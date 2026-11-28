@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:e8b029d3baab4ec3bf0f9c9a0b3592d53e1de32948da0c7498d7be042f7c07de",
+  "pageVersion": "sha256:a964a4c77621334679ee5d02b2245389e5c3658ca9fea688a35049afe87f6319",
   "claims": [
     {
       "id": "claim_e845d187861a403f8d664437f6a7bf03",
       "statement": "SuperBlock defines the root on-disk metadata header at block 0, validating filesystem identity with magic number 0x4F494653 ('OIFS').",
       "evidence": [
         {
-          "resource": "repo://src/superblock.rs#L21-L128",
-          "version": "repo-lines-v1:sha256:c78da153000ff267da5b65bd42e5d65ba49771a5669f3fb62c67a2127bdca865:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2ZWIzYTdhNmNjMzg2YTBjODczYzhiMmFiOGY5YjBhMjQxNjA1Y2Q1NzZjYmRiNDBhMzJmYTNmMjljYWY1NDJiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ZDk4MDUwOWNmYzIxNjdjZjAyN2FiMmIwYmQzZmRhNWZjN2Q2YzY0YmZkMWU0OTEwOTNmZTZlNjVkNGVmOWQwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhMDFiNDJmMTg5NmRmNTFlM2E2OWM3NjM2ZmE2YmU4ZmFhYThjNTc4MTVmMmNhOTAyNmVjYzE3NTU4ZWY5NThmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3Y2RkOTFiN2Y0NDJkM2Y1Y2JlODIyNDZlNTI2NjQwYWEwYjIxYTM4NTVhMGZjN2I3MzlkYmJkZWJkZmRkYjMzIn0"
+          "resource": "repo://src/superblock.rs#L21-L136",
+          "version": "repo-lines-v1:sha256:de83876fab70db0c80c891cbb8ef1abd9f47c8a7f161bb689f55c95733e38016:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2ZWIzYTdhNmNjMzg2YTBjODczYzhiMmFiOGY5YjBhMjQxNjA1Y2Q1NzZjYmRiNDBhMzJmYTNmMjljYWY1NDJiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ZDk4MDUwOWNmYzIxNjdjZjAyN2FiMmIwYmQzZmRhNWZjN2Q2YzY0YmZkMWU0OTEwOTNmZTZlNjVkNGVmOWQwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhMDFiNDJmMTg5NmRmNTFlM2E2OWM3NjM2ZmE2YmU4ZmFhYThjNTc4MTVmMmNhOTAyNmVjYzE3NTU4ZWY5NThmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3Y2RkOTFiN2Y0NDJkM2Y1Y2JlODIyNDZlNTI2NjQwYWEwYjIxYTM4NTVhMGZjN2I3MzlkYmJkZWJkZmRkYjMzIn0"
         }
       ]
     },
@@ -17,7 +17,7 @@
       "statement": "For small filesystem images with fewer than 1028 blocks, SuperBlock dynamically scales down the inode table to preserve backward compatibility while guaranteeing at least one data block.",
       "evidence": [
         {
-          "resource": "repo://src/superblock.rs#L256-L264",
+          "resource": "repo://src/superblock.rs#L265-L273",
           "version": "repo-lines-v1:sha256:0773433298e1910ac0cfbf989598ac7cfee4717191eb56e16aeda63c5c389218:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjM1N2RhMjA1ODg5YmE2ZDdjZmNkNTNhZmYxMTU5MTBmNGJlNDUxNjgxNDI1ZjU5NDlmMDJiMjQxN2IyNWIzZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNWE4ZWZkOGYyNzc4Y2VmM2YyMGMyMDkxNGU2OTY3OTAxZTlkZWE3ODMyOTMyZGFhMzFjZGQ1MTA0MjA5YzFjZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjRmNmY2ZjE4NGJmMGE2OWE0N2JiZjE2NmY5ZmI0MzQyM2I1M2FkZjJjM2QxM2Q5NDU3ZjYyMzlmZTI1ZDY3NSJ9"
         }
       ]
@@ -27,7 +27,7 @@
       "statement": "Kani formal proofs verify SuperBlock layout ordering guarantees superblock(0) < inode_bitmap(1) < data_bitmap(2) < inode_table <= data_block_start and that data never overruns the image.",
       "evidence": [
         {
-          "resource": "repo://src/superblock.rs#L600-L630",
+          "resource": "repo://src/superblock.rs#L650-L680",
           "version": "repo-lines-v1:sha256:a9419f833497fc4cf3f387925c70f1ff190bedee598878807bd5e7ef34654ee8:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyZTZkMTBjMTFkNmJiM2M4NGY1YzRiMjVmZjcxNTI5ODk4NzA2ZDk1MWEzZWMzMzFmNjdhMDMzZjBlN2E4NzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3NjI4Y2FhZDg0OWZjYmE0MDAzNTkwZDhhM2MyYjYwNzg4ZjVmOGUyMzgwZDc1MjY5ZDg1ZmUxNjMyMGVmMDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzMjU4NmExYmQzYWU3YzVjZTU0NjBiMjMxNjk3NTRjY2ZmY2Q4MDgxODQyMmEwYjg1YmQwMzM1NGFhZjA0NjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM4NTI0NTBjODYxMjQwZTQ0M2ExOTQ2YTMwMGU3OTdmNTMyNmY0ZWE2NjVkN2NhZWE2NWI5YzU5YWFmZTBmNzIifQ"
         }
       ]
@@ -37,11 +37,11 @@
       "statement": "SuperBlock::new_v3 is the primary layout constructor for v3 images (format_version=3). It computes bitmap spans in a single pass (no iterative fixed-point) to keep CBMC tractable: inode bitmap sized to inode_count, data bitmap sized to remaining data blocks, inode table capped at 1024 blocks (16,384 inodes at 256 bytes/record). Minimum 5 blocks for non-journaled; journaled requires 37+ blocks for the 33-block WAL region.",
       "evidence": [
         {
-          "resource": "repo://src/superblock.rs#L151-L210",
+          "resource": "repo://src/superblock.rs#L159-L218",
           "version": "repo-lines-v1:sha256:43d426f251534f3b2fe9dc8a95a987c1d9ad4124444f0a7446b3f2a8cd838dc7:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY0NDkzM2JlYmY3OGIxOGFkNjc4Mjk0MzM1NjdjYzk4MWNlYjdiM2FlOGIyZTRlNjA5NjRlOWYwNDQ4MjJmNTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRkZGI5YmQ1OThiMjNiZjExMGI1NzRhNWUwZmE2Mjc3ZmQ5ZTA2ZGZiZjRkMmIwMTkyMTYzYjQ1YTk0OTQ3ZTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgwNTE5NTNlYzU3OWRmOTA3OWNhNjQyOWZjZDg3MmZjNzk4MmIzYTY0NGYyODVmZDQ0YmJlZDc4NDFmNmFiNjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkwZTZhNzkwNTIyZDBmZWNlY2U3ZjMxOGUxZDE1Yzc4MzBiYTg3MzZiMmYxMzRkYTY0YWEwYWMyOTNhZDhmYzcifQ"
         },
         {
-          "resource": "repo://src/superblock.rs#L255-L270",
+          "resource": "repo://src/superblock.rs#L264-L279",
           "version": "repo-lines-v1:sha256:67b1ae827020cd75bf13820bcd04428941f648de8d8ee5f257f1cbb3e839daef:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNmMDQxMDk2NmQxNzUyZWVmMDY0MWJjMWUxYzg1YWQ1ZjIwOWY5NmZhMzIyYWQyZmU1OTAxNTFlNjViYjI2YzQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRkZGI5YmQ1OThiMjNiZjExMGI1NzRhNWUwZmE2Mjc3ZmQ5ZTA2ZGZiZjRkMmIwMTkyMTYzYjQ1YTk0OTQ3ZTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVmYmJhYmU5ZDI3NTZkYzVlMDZlNDQxYTM5OThiODA3MDUxODc4Y2RlZWVmNDI5NzUzMWFmNzI4MDIyMzVlNWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkwZTZhNzkwNTIyZDBmZWNlY2U3ZjMxOGUxZDE1Yzc4MzBiYTg3MzZiMmYxMzRkYTY0YWEwYWMyOTNhZDhmYzcifQ"
         }
       ]
@@ -51,22 +51,22 @@
       "statement": "SuperBlock::validate performs exhaustive bounds, geometry, and alignment checks against the mapped image size. It verifies magic, block size, minimum block count, block count vs mapped file size, fixed bitmap block positions (legacy) or derived bitmap spans (v3), region ordering and non-overlap, data block availability, inode count limits, table capacity vs data area, root inode bounds, format version support, migration cursor bounds, and encryption version consistency.",
       "evidence": [
         {
-          "resource": "repo://src/superblock.rs#L539-L609",
-          "version": "repo-lines-v1:sha256:1a6bac8470c2a09f5e6150254fa6a50ef5fda6894d0c10603ff1703bea47bf29:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRiNzYwOWVhZTVlNmZkYTE2YWEzZWI1ZDBkMTU3YjdkZDc5Y2VhYWI5NGRiNWI4NjUxZWVmNTk3NzM2NTkyNDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYyYWFjOGU1MGFkZTVhNTcyMTZhZDJhYzFhNzQ4NDVlZjI0ZDg5OTU0NTg4ZDY3ZTc2ZGFlYzA3MzMxMzg1YzAifQ"
+          "resource": "repo://src/superblock.rs#L578-L659",
+          "version": "repo-lines-v1:sha256:97c023367fd12d7dbc4c67d5c25f3c2c593978a2ce73f5acbb14b5d892e5a38d:eyJzZWxlY3RlZExpbmVDb3VudCI6ODIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRiNzYwOWVhZTVlNmZkYTE2YWEzZWI1ZDBkMTU3YjdkZDc5Y2VhYWI5NGRiNWI4NjUxZWVmNTk3NzM2NTkyNDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYyYWFjOGU1MGFkZTVhNTcyMTZhZDJhYzFhNzQ4NDVlZjI0ZDg5OTU0NTg4ZDY3ZTc2ZGFlYzA3MzMxMzg1YzAifQ"
         }
       ]
     },
     {
       "id": "claim_c157e9d1e26d422985332ce922906b22",
-      "statement": "Two encryption schemes are supported: version 1 (ENCRYPTION_SCHEME_LEGACY) uses XChaCha20-Poly1305 without associated data; version 2 (ENCRYPTION_SCHEME_CONTEXT_BOUND) adds AAD binding ciphertext to file/chunk/filename context (domain separator OIFS-AAD-v1, kind byte, inode ID, chunk index, flags). Validation rejects unknown versions and requires encryption_version=0 when encrypted=false.",
+      "statement": "Three encryption schemes are supported: version 1 (ENCRYPTION_SCHEME_LEGACY) uses XChaCha20-Poly1305 without associated data; version 2 (ENCRYPTION_SCHEME_CONTEXT_BOUND) adds AAD binding ciphertext to file/chunk/filename context (domain separator OIFS-AAD-v1, kind byte, inode ID, chunk index, flags); version 3 (ENCRYPTION_SCHEME_AES256_GCM_V3) uses C2SP XAES-256-GCM for payloads and RFC 8452 AES-256-GCM-SIV for filenames. Validation rejects unknown versions and requires encryption_version=0 when encrypted=false.",
       "evidence": [
         {
-          "resource": "repo://src/encryption.rs#L339-L346",
-          "version": "repo-lines-v1:sha256:3224ea6ff068266b821c34abe16162b44cecf0bb7478906b3e811e35a5b1a5f9:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmM5YjE2NTNmMTA3OTgyNDRlN2IwOTc4NzY3ZWVlZGEyNmI0ZjAxZTI2MGM5NjNlNmU1YTZjMTc2OGNmN2FiMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiN2Y2NzM0MjQ1ODlmZWUwZDkzMWU5NjNkOTk4NjAwNGMyYjQ0NzNlODQ3YThhOWVhNzUyMWFlNDRjOWM5MWJmOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmEwYjJlZjAzODhkMWQ5NWQ5ZjEyZjg0YTEzYTI0YmM3M2YzMmEyYTY5NzllMTY0MzMyOGUzNzFiNzhkNWYyYiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjc1ZTBiYjJkZjk3OTdlN2JhMDdkYWRkZTY2ZmI4OWNlZDk1MGNjYjFkMTU5YTRlYzQ4MDYzYTcwN2Y1ZGZiNCJ9"
+          "resource": "repo://src/encryption.rs#L751-L767",
+          "version": "repo-lines-v1:sha256:4c77b6f750d7c433066204cd148a1def5985f3ee55534d22a25601c44e376ac0:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZkZmNkOGIwNjMyMmU4MzA5MWVmNDUwOTBhYWJhMzc5NTdlZmJjZDM0MjU5YmIwZTUxZTkyOGQyZTYyZDAzMGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRjMjI5MmRkYzc1ZTg3NzE4YWFlMGQxNDhkM2JiOWVhOTg1YzhlNzM2MzkzZTVkZWI5NDJiM2E5MTZhMzZhNWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxMjFmMDMyMmZjN2E5YjM1OWZjMDU3NzZlYmJjYWU5ZWUzNzFjMDcwOTZiZmNmMDQxZjAwNDBlMDQzZjY0YzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQwOTc0NDUzMGFkYTBlN2I1ZTZiNDBkZTkyYmVhMjJlZmE1OTdkNWNkMGVhNzM3M2VjOTA5YTk2NjQ1MjQ1ZWMifQ"
         },
         {
-          "resource": "repo://src/superblock.rs#L570-L575",
-          "version": "repo-lines-v1:sha256:4e366f8fc2c53dc71f973a2147e113eb72a30567b5472d2e8bd1bac68125725f:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzE4ZjAyOTU3ZTU1YTFkZmU4ODgwODRhM2RmMDFlZGI1Nzk4ODY0NGU3MmIwNmIwMjRlYmQ5ZWM5YTk1OWYyNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDcxMTI3ZWQ0MjYyNjA4ZGNkNDkxYmZiMDE0NWRkZWRhZTcwNTFkMGVjMjA0N2RlMDhmMmQ1MGUxOTJjMTY5ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGQwZDUxMjlkYmI4MTUxODJjNTk4MTgxYjk0N2Q2ZWMyMzAyMzRkNzQxNDA4MGFjMDA3YjhkZWUyZGViZTMxMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjc1YjBjYWY3NjRmY2U5ZjU3NWM2NjQ4ZWQ1YTA3NTdjYjYzNTA1YTllMDdkOGExZTkxOGRjZGU3MWQxYTM1NiJ9"
+          "resource": "repo://src/superblock.rs#L605-L615",
+          "version": "repo-lines-v1:sha256:7a4ece8e00a77bba1464eeb3545a99c7beb40182a91a549f917a2dbb61544b88:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVkZGEzZTI0ZTY1MzhmY2Q3N2E0MzI0MTY3NDMyNDIwNThiMjlhNzFmZGRlOGZiMWVlYzYzYzYxZDg0MWFlNWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI2NWRiYzFlNjc1OTJiMTM4ZjZhZTg5ZDUyY2E0YTI2ZDQ1ZWRjMDY5Y2JlNjAxN2VkNjRmZGVmMmRjMWEwOTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIwMmY5YzEwZGVjY2Q5YjM3Yjg1OWE3MGM5OGE2MDBlZjg0OTBkYzYxNjVjZjdjYzJhNWZkMzQyOTU4YzU1MjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYwMDI5NjkyYWMyYjlhNDM4ZmE4NjgyNjRkZjBjODQxZTMzMWJkOTZkMDliOTIzZGM0MjMxMWIzNTY1N2RiNGQifQ"
         }
       ]
     },
@@ -79,7 +79,7 @@
           "version": "repo-lines-v1:sha256:5a580428ea97ae8e9ffa2b8fd2f1cc80d950d29ad162ba1249c543ee615a7925:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ3NjA5MDIxMjBjM2I2MTk4ZTQ0OWQyNmU2NTllNWVjZDhlMzIyMmZlNGRhMmU4NTA3NTBiMmQ3NGZkMjBmYTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5Mzc4ZjliOWFmZTgxNzRiNGRmODMwZDk1NmFiZDc1MzY2MmE4OGJlMTNkZTlkOTk2ODU5Mjk4MDAzODFjMTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg0NGRmYjdlOTgxMWRhM2UxNzA3ZTI2NjNlNjA0MDIxYWZjYzI3MzMyMTZkMzM1ZDEwNTJmYTg3ZjM3ZDI0NmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNmNjljNDkwNmRlODE4YTQ2MmZhMGU1ZTA5MDVhODk4MjVkMDk5YTk0OGVhZjdiOGFhYjhkNTRkMTM5NjFmNDgifQ"
         },
         {
-          "resource": "repo://src/superblock.rs#L404-L420",
+          "resource": "repo://src/superblock.rs#L415-L431",
           "version": "repo-lines-v1:sha256:c76d5375778fa4fca76fbde5fafd3852cf8e0e7d2e00c6deeb0df79f36e62775:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJhYmFiNjJhNDUzYTkwOTIzNTIwZDgwODA0NjA4NWIwMjcyOWYwNGQ4MjRiNzhjMDk4ZmQzODZiM2E2M2Y5ODQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQwM2FiMTNlZTk0NzgxYzlhNDczODA2NmY4NDA2MzY2ZDQ0MDA5OGQyODY3ODY1NTQzZjgzNDIwOTgxNDc3ZDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIyODQyNTEwZTU2MDNjNjlkZGQ5MDg2MTkwYzI0NzBkNjUxNzAzOTQyZGFiZjExM2M5NThlNDE0NTJjMDM5YzAifQ"
         }
       ]
@@ -100,11 +100,15 @@
       "evidence": [
         {
           "resource": "repo://src/superblock.rs#L151-L210",
-          "version": "repo-lines-v1:sha256:43d426f251534f3b2fe9dc8a95a987c1d9ad4124444f0a7446b3f2a8cd838dc7:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY0NDkzM2JlYmY3OGIxOGFkNjc4Mjk0MzM1NjdjYzk4MWNlYjdiM2FlOGIyZTRlNjA5NjRlOWYwNDQ4MjJmNTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRkZGI5YmQ1OThiMjNiZjExMGI1NzRhNWUwZmE2Mjc3ZmQ5ZTA2ZGZiZjRkMmIwMTkyMTYzYjQ1YTk0OTQ3ZTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgwNTE5NTNlYzU3OWRmOTA3OWNhNjQyOWZjZDg3MmZjNzk4MmIzYTY0NGYyODVmZDQ0YmJlZDc4NDFmNmFiNjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkwZTZhNzkwNTIyZDBmZWNlY2U3ZjMxOGUxZDE1Yzc4MzBiYTg3MzZiMmYxMzRkYTY0YWEwYWMyOTNhZDhmYzcifQ"
+          "version": "repo-lines-v1:sha256:ef6c1b8e923e25046a79fa10a078fe4dc6dde7573407056192965f890792ebe6:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkYzA2MmQxYjAxNWQwNDk3MmFmMzdhNGZiMTFjYmY2MTBkZmE2ZmM0ZmMyODcxMjAyMzM1YzE0MTE5NDNlNjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjllY2NiZDQwNDdlMmEwMzM5YTdkZTFkODlmNWJlZTlmZDIxYWVjZTg1MGQ2ZjEzMjQ0MWU1M2YwMTJlOTQ3NGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY3NjhkYTVmMTZkMDdlOTQyNmY2NTI1ZDM4ZjNkMzUwNDE1MDI2OGMwOTI1MjQ2ZjQwNzkxMjU3ZTZhMTZlZDQifQ"
         },
         {
-          "resource": "repo://src/superblock.rs#L352-L358",
-          "version": "repo-lines-v1:sha256:5d261a5291108cafe5f6f9ed2e7d82e992f3be007a7b466f0cccee9e12664467:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNmRkYjI2ZWMzMGEyZjVkMTRhZmE0N2Y4OGU5YzhjNDhhZDU5NmUzMDc2ZjMxZGFmNzM1ODA1NjE3ODIzZWVjYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjlmZmJjNzc0OWI1NzU1ZGM4NDdlZmQzMGIzYTY3Yjc5OWEyNGEzYmJhNDU2OTRhMzE0MDE5Y2E1ZmUxNDc4ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYWQzYWM0MTc4NmNlYWI1OTg0NWNmOTgwZDliMzU1Y2IwYzRkZDg0NTJmYzFlMjA4OGUwMWQwZGM2MjE2ZDgwOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiM2Y3MDZiYTJiZThmOTAxMzcwNzg5YjU2NWY3MTA3YTU2NjRjMmUzZGY1MTBlYzYyYzdjZjQzZGRiMjRmMDgzYSJ9"
+          "resource": "repo://src/superblock.rs#L471-L472",
+          "version": "repo-lines-v1:sha256:4c791891a4a7a8a1ddcb81d92c4a5027fcd525c5bf956abdf6016ce717fd067e:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMTViZDc0MmUxOGE3MWM1MDc5MmViNTI3NmY2ZjhjM2I2OTM0ODEzNzE5NjU0NTUyOWQxMjU0NWQ1OTk4MDIzZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjU3ZjJkOGU5ODY3NmJlZjdkMmE2ODViODQwOWYyODg5NjcwMGM0MzI2MTNjZWJiYmYxZWI5NzZmZTI1ZDE5NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjEzZWFmNTkzNjg4ZGY4YWY5ZTRjYjI1YjhmYzZjMTlhZTY5YmRjYzk1MWMwYzZjNzg4MjYyZTg0MTM4YTQwMyJ9"
+        },
+        {
+          "resource": "repo://src/superblock.rs#L481-L508",
+          "version": "repo-lines-v1:sha256:7ce71044adecabd8988cbbd828a04aa2ff0df88c5da2b144dc6405d89c15e364:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVjMWUyYTljMTQwMjAxYmZmMTU2MWU4MjBkZmE5YjJlMzQyMWZhY2YyM2E1MmU1NTU5MmM0NDk4YjdhYWViZjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA4MDk2YTgzYjdkYTEwODYxNGRhNTA4NzRhMGRkZDBhYmJlMTZmNzUyYzk4ZTFmYTA0MzBhM2QxOTM3MzIzNjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM2OTY3MDliODgzNTIyNzZkYTk5MmFjNzJjYmQyNGZmYTRmOWIyOTdmMmM0MjJmNTViYTI0YTYyYTBhYzUxMzciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFhMmI5NDc4ZGZmYTM1NmIxNjlhZGRhMWExZDM3ZjExNDcyZTA4NTg2ZWRlMmFjMDk0NGUzNTczMDVmMDE5YWQifQ"
         }
       ]
     },
@@ -113,26 +117,26 @@
       "statement": "Journal detection is purely geometric: legacy/journaled uses inode_table_block >= 36 (JOURNAL_INODE_TABLE_BLOCK); v3 uses has_journal_layout() checking inode_table_block == data_bitmap_block + data_bitmap_blocks() + JOURNAL_RESERVED_BLOCKS (33 blocks). The SuperBlock struct is unchanged between journaled and non-journaled images.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L1682-L1685",
+          "resource": "repo://src/journal.rs#L1856-L1859",
           "version": "repo-lines-v1:sha256:ce1652cb6c85e7183409c86db54ef85eec930bda4211e261dfe80f6b4332cce8:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjBjNDIzOTZmYTM3MGU4YjNhYmJiOTg2NTZhZjgwODAzNDFlZmMxYmVhNjI2Njc5ZGU1ODdjN2Q2NWY5M2EwNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTJhZGU0ZjE2MzMwZjlmZGQ0M2M0OTViODYxZjU1NDYzODVjZThmMGNkMTBiZWE1ZWY5M2YyZmVmYTA1YjY5NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTE1OWMyY2YxYjRkNDIxODU3MDgxYTY4OGM3NDI1ZTQ2ZTk4MzlhNmFmZjQxNDdmZTVhMWFlZGYzNTI4ZmUxMCJ9"
         },
         {
-          "resource": "repo://src/superblock.rs#L404-L420",
+          "resource": "repo://src/superblock.rs#L415-L431",
           "version": "repo-lines-v1:sha256:c76d5375778fa4fca76fbde5fafd3852cf8e0e7d2e00c6deeb0df79f36e62775:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJhYmFiNjJhNDUzYTkwOTIzNTIwZDgwODA0NjA4NWIwMjcyOWYwNGQ4MjRiNzhjMDk4ZmQzODZiM2E2M2Y5ODQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQwM2FiMTNlZTk0NzgxYzlhNDczODA2NmY4NDA2MzY2ZDQ0MDA5OGQyODY3ODY1NTQzZjgzNDIwOTgxNDc3ZDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIyODQyNTEwZTU2MDNjNjlkZGQ5MDg2MTkwYzI0NzBkNjUxNzAzOTQyZGFiZjExM2M5NThlNDE0NTJjMDM5YzAifQ"
         }
       ]
     },
     {
       "id": "claim_b0bf0232fcac4c1c90895d5b996f52cf",
-      "statement": "Encryption scheme versions: 0 = unencrypted, 1 = ENCRYPTION_SCHEME_LEGACY (XChaCha20-Poly1305 without AAD), 2 = ENCRYPTION_SCHEME_CONTEXT_BOUND (XChaCha20-Poly1305 with AAD binding ciphertext to inode ID, chunk index, and flags via domain separator OIFS-AAD-v1). Validation requires encryption_version in {1,2} when encrypted=true, and 0 when encrypted=false.",
+      "statement": "Encryption scheme versions: 0 = unencrypted, 1 = ENCRYPTION_SCHEME_LEGACY (XChaCha20-Poly1305 without AAD), 2 = ENCRYPTION_SCHEME_CONTEXT_BOUND (XChaCha20-Poly1305 with AAD binding ciphertext to inode ID, chunk index, and flags via domain separator OIFS-AAD-v1), 3 = ENCRYPTION_SCHEME_AES256_GCM_V3 (C2SP XAES-256-GCM for payloads, AES-256-GCM-SIV for filenames). Validation requires encryption_version in {1,2,3} when encrypted=true, and 0 when encrypted=false. Version 3 additionally requires a non-zero header_mac.",
       "evidence": [
         {
-          "resource": "repo://src/encryption.rs#L339-L346",
-          "version": "repo-lines-v1:sha256:3224ea6ff068266b821c34abe16162b44cecf0bb7478906b3e811e35a5b1a5f9:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmM5YjE2NTNmMTA3OTgyNDRlN2IwOTc4NzY3ZWVlZGEyNmI0ZjAxZTI2MGM5NjNlNmU1YTZjMTc2OGNmN2FiMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiN2Y2NzM0MjQ1ODlmZWUwZDkzMWU5NjNkOTk4NjAwNGMyYjQ0NzNlODQ3YThhOWVhNzUyMWFlNDRjOWM5MWJmOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmEwYjJlZjAzODhkMWQ5NWQ5ZjEyZjg0YTEzYTI0YmM3M2YzMmEyYTY5NzllMTY0MzMyOGUzNzFiNzhkNWYyYiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjc1ZTBiYjJkZjk3OTdlN2JhMDdkYWRkZTY2ZmI4OWNlZDk1MGNjYjFkMTU5YTRlYzQ4MDYzYTcwN2Y1ZGZiNCJ9"
+          "resource": "repo://src/encryption.rs#L751-L767",
+          "version": "repo-lines-v1:sha256:4c77b6f750d7c433066204cd148a1def5985f3ee55534d22a25601c44e376ac0:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZkZmNkOGIwNjMyMmU4MzA5MWVmNDUwOTBhYWJhMzc5NTdlZmJjZDM0MjU5YmIwZTUxZTkyOGQyZTYyZDAzMGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRjMjI5MmRkYzc1ZTg3NzE4YWFlMGQxNDhkM2JiOWVhOTg1YzhlNzM2MzkzZTVkZWI5NDJiM2E5MTZhMzZhNWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxMjFmMDMyMmZjN2E5YjM1OWZjMDU3NzZlYmJjYWU5ZWUzNzFjMDcwOTZiZmNmMDQxZjAwNDBlMDQzZjY0YzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQwOTc0NDUzMGFkYTBlN2I1ZTZiNDBkZTkyYmVhMjJlZmE1OTdkNWNkMGVhNzM3M2VjOTA5YTk2NjQ1MjQ1ZWMifQ"
         },
         {
-          "resource": "repo://src/superblock.rs#L570-L575",
-          "version": "repo-lines-v1:sha256:4e366f8fc2c53dc71f973a2147e113eb72a30567b5472d2e8bd1bac68125725f:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzE4ZjAyOTU3ZTU1YTFkZmU4ODgwODRhM2RmMDFlZGI1Nzk4ODY0NGU3MmIwNmIwMjRlYmQ5ZWM5YTk1OWYyNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDcxMTI3ZWQ0MjYyNjA4ZGNkNDkxYmZiMDE0NWRkZWRhZTcwNTFkMGVjMjA0N2RlMDhmMmQ1MGUxOTJjMTY5ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGQwZDUxMjlkYmI4MTUxODJjNTk4MTgxYjk0N2Q2ZWMyMzAyMzRkNzQxNDA4MGFjMDA3YjhkZWUyZGViZTMxMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjc1YjBjYWY3NjRmY2U5ZjU3NWM2NjQ4ZWQ1YTA3NTdjYjYzNTA1YTllMDdkOGExZTkxOGRjZGU3MWQxYTM1NiJ9"
+          "resource": "repo://src/superblock.rs#L605-L620",
+          "version": "repo-lines-v1:sha256:35478b614b542c58a23d2fe9b02d36d59835f7cf94ae7fa5fc63a96361397ff3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVkZGEzZTI0ZTY1MzhmY2Q3N2E0MzI0MTY3NDMyNDIwNThiMjlhNzFmZGRlOGZiMWVlYzYzYzYxZDg0MWFlNWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg2OTgyNTE3OTI0ZmU4ZDNlMTU2NjcxMTViMWY1YTIwMThlMGQ1NWNlNWEwMDFiMWUyZDVlMzFiOGIyNDEyMmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIwMmY5YzEwZGVjY2Q5YjM3Yjg1OWE3MGM5OGE2MDBlZjg0OTBkYzYxNjVjZjdjYzJhNWZkMzQyOTU4YzU1MjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkwYTJhYWIxYWZjNTRiNjk1ZTk2OGQwZjg1Zjc2MWNhODFkZTRiYjUxNmQ2YjE0M2EzYjZlZjBlM2E5NDEyMjcifQ"
         }
       ]
     },
@@ -145,7 +149,7 @@
           "version": "repo-lines-v1:sha256:3ec49b12c13d1476f7ecaecef79d289e24a55c7e79acf8fcc73fe2cf04f5d5ef:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFjN2I5ZTc5OTI4Yjk1YTI0N2ZlYTc0YTE5YmQyZWNmYTY5ODBhNDUyMjllZjc3YmQxOWExODQ5YjFiZGYyNzYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRjYzYwNjcxYjhhZjVjZWYyMmIwYzk3Y2FhN2VhMjRlYjU0ODA5NTZhMmZiMTRkM2E5NGY2YTc3NGExOWYyMWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNmZDZjZjZmOTZmMmUzZWZjM2VlYzVkY2MyMWU2YWMwZWQ5MDQ4YzQ5ZjJiNzg5Y2JlYTczZTJhOWQzMjM3MjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjEzODVhZGZhOGI2ZDRlZDM0MTM5MzJkMWIwNjg0ZGQ0MzcyYjQxYTk2ZWM3YTBjY2QxOTY0NjM3ZTg5MTg0MjIifQ"
         },
         {
-          "resource": "repo://src/superblock.rs#L112-L123",
+          "resource": "repo://src/superblock.rs#L120-L131",
           "version": "repo-lines-v1:sha256:b831bf32f6426e9c9fe572f992d0c7b050f891f5abcd92cdf4419e6bed0160e3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2NmNmMDIzNGIzZDgxZDE2MDUzMzIwYTkwMjBkYjFiOTUzZTc4ODk1NzFkZGI4YTZlNzkxZjI3Nzk3YzFlNDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdhM2FmMDEwOWZmODliYjIwMTBhMzAyOGJkNmI3OWE0ODY4OTI0YjU2ZmIyYzkxYTc1M2Y0ODMxMzlhMDg1MjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYyOTJhNGRhOTRjMDQzOGRkNDIyNjEyMDRhNzBiM2EyYzgyNDVlNWZiY2JkNThmZGUwZDA1ZGRiMjQxMjM3YjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY4MzMzMjZmNjE1MDAwMTgxZTk2NjgzOWQyODU3NTg0MjY3ZTc5Mzk3ODhkNDMxOTdmMjgzNWI2YjY3OGYxZTYifQ"
         }
       ]
@@ -153,6 +157,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-26T17:56:01.542Z"
+    "at": "2026-11-28T16:26:56.661Z"
   }
 }

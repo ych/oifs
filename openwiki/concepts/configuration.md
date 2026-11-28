@@ -1,11 +1,11 @@
 ---
 type: "Reference"
 title: "Configuration"
-description: "Documents all configuration knobs: Cargo features, CLI flags, environment variables, session modes, compression modes, durability modes, auto-defrag, storage modes, and their interactions."
+description: "Documents all configuration knobs: Cargo features, CLI flags, environment variables, session modes, compression modes, durability modes, auto-grow, Zstd dictionary registry, and their interactions."
 tags: ["configuration", "cli", "environment", "runtime", "storage", "compression", "durability", "defragmentation", "session", "ipc"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
@@ -15,7 +15,7 @@ sources:
     resource: repo://src/disk.rs
   - id: openwiki-source-ea9e30b0c99ad48bf309d4ab
     resource: repo://src/io_engine.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
 
 OIFS provides multiple configuration mechanisms to tailor functionality for different use cases, from embedded systems to high-performance clusters. Configuration occurs at build time via Cargo features, at runtime via CLI flags and environment variables, and through persistent filesystem properties stored in the superblock.
@@ -98,116 +98,212 @@ Command-specific configuration:
 
 The session mode determines how processes coordinate access to the same image. It is selected via CLI flags or the `OifsSession` API:
 
-| Mode | CLI Flag | API Method | Transport | Use Case |
-|------|----------|------------|-----------|----------|
-| `Standalone` | (none) | `get_or_open` | None (direct `mmap`) | Single process, zero overhead |
-| `Local` | `--ipc` | `open_local` | Unix Domain Socket in `/tmp` | Multi-process on one machine |
-| `Network` | `--network` / `-n` | `open_network` | TCP + rendezvous file (`.image.master`) | NFS, Lustre, multi-node clusters |
+| Mode | CLI Flag | Description |
+|------|----------|-------------|
+| `Standalone` | (default) | Single-process, no IPC; the caller owns the `DiskManager` directly. |
+| `Local` | `--ipc` | Multi-process on one machine via Unix Domain Socket (`/tmp/oifs-<hash>.sock`). |
+| `Network` | `--network` / `-n` | Cross-machine via TCP; requires `mcp` feature and explicit `--bind` for non-loopback. |
 
-**Network mode requires the `mcp` feature** (it pulls in `tokio` and `rmcp`). The `oifs_mcp` binary also requires the `mcp` feature.
+## DurabilityMode
 
-### Password Resolution
+Controls when and how `msync` is called on the backing memory map. Shared memory mappings (`MAP_SHARED`) write directly to the OS page cache, ensuring modifications survive application process crashes. Durability policies balance power-loss resilience against write throughput.
 
-Encrypted filesystems require a password. Resolution precedence:
+```rust
+pub enum DurabilityMode {
+    Lazy = 0,                 // Default
+    RangeAsync = 1,
+    Strict = 2,
+    LegacyWholeMmapAsync = 3,
+}
+```
 
-1. `--password` CLI flag
-2. `OIFS_PASSWORD` environment variable
-3. Interactive prompt (suppressed in `--json` mode to keep stdout pure for JSON pipelines)
+| Variant | Behavior | Use Case |
+|---------|----------|----------|
+| `Lazy` (default) | Mutations update the shared mmap and OS page cache without per-mutation `msync`. Changes are immediately visible to all processes and survive process crashes/panics. Persistence across sudden power loss is guaranteed on explicit `flush()`, on `Drop`, or via periodic OS kernel writeback. Delivers ~45x faster bulk write throughput. | General-purpose, high-throughput workloads where OS writeback latency is acceptable. |
+| `RangeAsync` | Asynchronously flushes only the modified byte ranges via `msync(MS_ASYNC)` on each mutation, avoiding full virtual-memory scans while scheduling dirty pages for early writeback. Batches up to 64 ops or 4 MiB before draining. | Databases needing better power-loss durability than `Lazy` without synchronous latency. |
+| `Strict` | Synchronously flushes modified byte ranges via `msync(MS_SYNC)` on every mutation. Guarantees data has reached physical storage before the function returns. | Mission-critical data where power-loss durability is non-negotiable. |
+| `LegacyWholeMmapAsync` | Asynchronously flushes the entire virtual memory map after every mutation (legacy whole-mapping flush behavior). | Compatibility with older behavior; superseded by `RangeAsync`. |
 
-The password is stored in a `Zeroizing<String>` buffer and wiped on drop.
+The mode can be set at runtime via `DiskManager::set_durability_mode()` or read via `durability_mode()`. The default is `Lazy`.
 
-## Persistent Filesystem Properties (Superblock)
+## CompressionMode
 
-The superblock (block 0) stores immutable and mutable filesystem properties that persist across mounts. Key feature flags and fields:
+Controls when files should be compressed using Zstd. Can be specified per-write operation.
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `encrypted` | `bool` | Whether the filesystem uses encryption |
-| `encryption_version` | `u8` | Encryption scheme: `1` = legacy (XChaCha20-Poly1305 without AAD), `2` = context-bound (AAD binds ciphertext to inode/chunk) |
-| `format_version` | `u32` | On-disk format: `1` = legacy bincode inodes, `2` = fixed 256-byte inodes (`INODE_FORMAT_V2`), `3` = v3 layout with multi-block bitmaps |
-| `migration_cursor` | `u64` | In-place format migration progress cursor (0 = no migration) |
-| Journal layout | Derived | Detected via `has_journal_layout()`: true when inode table starts after data bitmap + `JOURNAL_RESERVED_BLOCKS` (33 blocks: 1 header + 128 KB ring) |
+```rust
+pub enum CompressionMode {
+    Always,                                    // Always compress (Stream mode)
+    Never,                                     // Never compress
+    Auto,                                      // Default: compress files ≥ 8 KiB
+    Stream { level: i32 },                     // Full-file stream compression with explicit level (1–19, 0 = default 3)
+    Seekable { chunk_size: u32, level: i32 },  // Seekable chunked compression (64 KiB independent chunks)
+}
+```
 
-**No `case_insensitive` or `chunked` flags exist in the superblock.** Case sensitivity is not a filesystem-level setting. Chunked compression is a per-write `CompressionMode::Seekable` choice, not a persistent property.
+| Variant | Behavior | CLI Flag (`put`) |
+|---------|----------|------------------|
+| `Always` | Compress every file regardless of size using stream mode. | `--compress` |
+| `Never` | Disable compression entirely. | `--no-compress` |
+| `Auto` (default) | Compress files ≥ 8 KiB using stream mode; smaller files stored raw. | (default) |
+| `Stream { level }` | Single Zstd frame for entire file; explicit level 1–19 (0 = default 3). | `--compress` (level via API) |
+| `Seekable { chunk_size, level }` | 64 KiB independent Zstd frames; enables random-access reads without full decompression. Recommended level 1. | `--chunked` |
 
-### Encryption Schemes
+**Note:** The `--filter` flag (delta, shuffle, bitshuffle, both, auto) and `--typesize` (1, 2, 4, 8) control pre-compression filters applied before Zstd.
 
-- **Legacy (`ENCRYPTION_SCHEME_LEGACY = 1`)**: XChaCha20-Poly1305 without associated data. Files can be swapped or rolled back without detection.
-- **Context-bound (`ENCRYPTION_SCHEME_CONTEXT_BOUND = 2`)**: AEAD with associated data binding ciphertext to inode ID (and for chunks, to chunk index + flags). Prevents ciphertext relocation, reordering, and rollback attacks. New images use this scheme.
+## OpenMode
 
-### Format Versions
+File opening mode matching standard POSIX semantics.
 
-- **v1 (Legacy)**: Packed `bincode` inode records. Read-only; existing images stay usable but keep writing v1 records until migrated.
-- **v2 (Fixed Inode)**: 256-byte fixed-width inode records with explicit little-endian fields (`INODE_FORMAT_V2`).
-- **v3 (Layout)**: Multi-block bitmaps that scale with image size (removes the 128 MiB / 32,768 block cap of v1/v2). `FORMAT_VERSION_V3_LAYOUT = 3`.
+```rust
+pub enum OpenMode {
+    OpenExisting,    // Open existing file; fails with ENOENT if missing
+    CreateNew,       // Atomically create new file exclusively; fails with EEXIST if exists
+    CreateOrOpen,    // Open if exists, otherwise create
+}
+```
 
-### Journaling
+Used by `DiskManager::open_file()` and the internal write path to determine create/truncate semantics.
 
-When `--journal` is passed to `create`, the superblock reserves 33 blocks (1 header + 128 KB ring) between the data bitmap and the inode table. Uncommitted transactions are replayed automatically on the next mount, making `fsck` unnecessary after power loss. The presence of the journal is detected by layout geometry, not a dedicated boolean flag.
+## AutoGrowConfig
 
-## Compression Modes
+Policy controlling automatic image expansion on block or inode exhaustion. Disabled by default to preserve deterministic `AllocatorError::NoSpace` behavior.
 
-`CompressionMode` (from `src/disk.rs`) controls when and how files are compressed:
+```rust
+pub struct AutoGrowConfig {
+    pub enabled: bool,                    // Whether auto-grow is active
+    pub growth_factor: f64,               // Multiplicative target (1.1–4.0), default 1.5
+    pub min_increment_bytes: u64,         // Minimum byte increment per expansion, default 4 MiB
+    pub max_size_bytes: u64,              // Optional hard upper cap in bytes (0 = unbounded)
+    pub allow_relayout: bool,             // Allow online atomic re-layout when crossing bitmap/inode-table limits, default true
+}
+```
 
-| Mode | Behavior |
-|------|----------|
-| `Always` | Always compress, regardless of file size (stream mode) |
-| `Never` | Never compress |
-| `Auto` (default) | Compress files ≥ 8 KB |
-| `Stream { level }` | Full-file stream compression with explicit Zstd level (1–19, 0 = default 3) |
-| `Seekable { chunk_size, level }` | Seekable chunked compression with independent chunks (default 64 KB chunks, level 1 recommended) |
+**Factory methods:**
+- `AutoGrowConfig::disabled()` — Returns disabled config.
+- `AutoGrowConfig::enabled()` — Returns enabled config with defaults (1.5×, min +4 MiB, no cap).
+- `.with_growth_factor(f64)` — Sets growth factor (clamped to 1.1–4.0).
+- `.with_min_increment_bytes(u64)` — Sets minimum increment.
+- `.with_max_size_bytes(u64)` — Sets hard upper cap (0 = unlimited).
+- `.with_allow_relayout(bool)` — Enables/disables cross-boundary re-layout.
 
-The `--chunked` CLI flag selects `Seekable { chunk_size: 64KB, level: 3 }`.
+**CLI:** `--auto-grow[=MAX_MB]` enables auto-grow with an optional hard cap in MiB (e.g., `--auto-grow=64`).
+**API:** `DiskManager::set_auto_grow(config)`, `DiskManager::auto_grow_config()`, `OifsSession::set_auto_grow()`, `OifsSession::auto_grow_config()`.
 
-### Pre-compression Filters
+When capacity is exhausted, the target block count is computed as `max(current * growth_factor, current + min_increment, required)` and clamped to `max_size_bytes` if set.
 
-Applied before Zstd to improve compression ratio on structured data:
+## ZstdDictRegistry
 
-| Filter | CLI `--filter` Value | Description |
-|--------|---------------------|-------------|
-| None | `none` | No filter |
-| Delta | `delta` | First-order delta encoding (good for time-series, monotonic data) |
-| Byte Shuffle | `shuffle` | Groups identical significance bytes (good for AoS structs) |
-| Bit Shuffle | `bitshuffle` | Bit-level transpose (good for sparse bits, boolean masks) |
-| Numeric (Delta + Shuffle) | `both` or `numeric` | Delta then byte shuffle |
-| Auto | `auto` | Analyzes file content and selects best filter |
+Thread-safe registry of Zstd compression/decompression dictionaries (`CDict` / `DDict`) keyed by 32-bit `dict_id` (plus level for `CDict`). Multiple dictionary revisions coexist safely for decompression while one optional `default_dict_id` governs new writes.
 
-Element size (`--typesize`) controls filter granularity: 1, 2, 4, or 8 bytes (default 4).
+**Limits:** Max 64 registered dictionaries, max 256 cached `CDict`s, max 16 MiB raw dictionary size.
 
-## Durability Modes
+### Registration & Training
 
-`DurabilityMode` (from `src/disk.rs`) controls `msync` behavior:
+| Method | Description |
+|--------|-------------|
+| `register(dict_bytes: &[u8]) -> Result<u32>` | Validates and registers a trained Zstd dictionary; returns its `dict_id`. |
+| `register_and_use_zstd_dict(dict_bytes: &[u8]) -> Result<u32>` | Registers a dictionary **and** sets it as the active default compressor. |
+| `train_zstd_dict(samples, max_dict_bytes) -> Result<Vec<u8>>` | Trains a dictionary from caller-supplied sample buffers (256 B–16 MiB). |
+| `train_zstd_dict_from_dir(dir_inode_id, max_dict_bytes, max_samples) -> Result<Vec<u8>>` | Trains from regular files inside a directory (skips empty, >1 MiB files; max 64 MiB corpus). |
 
-| Mode | Value | Behavior |
-|------|-------|----------|
-| `Lazy` (default) | `0` | Mutations update shared mmap + OS page cache without per-mutation `msync`. Visible to all processes immediately; survives process crashes. Persistence across power loss guaranteed on explicit `flush()`, `Drop`, or kernel writeback. ~45x faster bulk writes. |
-| `Full` | `1` | Each mutation issues `msync(MS_SYNC)`. Maximum power-loss resilience; slower. |
+### Default Dictionary Control
 
-## Auto-Defragmentation
+| Method | Description |
+|--------|-------------|
+| `set_default(dict_id: Option<u32>) -> Result<()>` | Sets (or clears with `None`) the active default compression dictionary ID. |
+| `default_dict_id() -> Option<u32>` | Returns the currently active default dictionary ID. |
 
-Background coordination configured via `--auto-defrag[=THRESHOLD]` and `--defrag-interval`:
+### Lookup & Inspection
 
-- **Threshold** (default 0.25): Fragmentation ratio `(free_runs - 1) / (free_blocks - 1)`. 0.0 = fully contiguous, 1.0 = every free block isolated.
-- **Interval** (default 300 s): Time between fragmentation checks (min 10 ms).
-- Runs only on the IPC master (Standalone or master in Local/Network mode). Disabled in `--read-only` mode and on proxy (client) sessions.
+| Method | Description |
+|--------|-------------|
+| `get_ddict(dict_id) -> Option<Arc<DDict>>` | Returns the `DDict` for decompression. |
+| `get_raw(dict_id) -> Option<Arc<Vec<u8>>>` | Returns raw dictionary bytes (for streaming fallback). |
+| `get_raw_with_hash(dict_id) -> Option<(Arc<Vec<u8>>, [u8; 32])>` | Returns raw bytes and BLAKE2b-256 content hash. |
+| `registered_ids() -> Vec<u32>` | Sorted list of all registered `dict_id`s. |
+| `has_any() -> bool` | Whether at least one dictionary is registered. |
+| `is_subset_of(other) -> bool` | Whether every `(dict_id, hash)` in this registry exists in `other`. |
 
-## Storage Modes
+### Management
 
-`StorageMode` (from `src/storage.rs`) controls the file access strategy:
+| Method | Description |
+|--------|-------------|
+| `unregister(dict_id) -> bool` | Removes a dictionary; clears `default_dict_id` if it pointed to it. |
+| `clear()` | Removes all dictionaries and cached prepared contexts. |
 
-| Mode | Description |
-|------|-------------|
-| `Mmap` (default) | Memory-mapped I/O |
-| `Pread` | Positional `pread`/`pwrite` |
-| `FileIo` | User-space cached `pread`/`pwrite` with `OIFS_FILE_IO_CACHE_MB` budget |
-| `NoMmap` | Alias for `FileIo` (set by `--no-mmap`) |
+### CLI Usage
 
-## Configuration Interactions
+- `--dict <path>` — Registers a dictionary file; the first is also set as default compressor.
+- `oifs dict train --dir <path> --output <file> [--max-size <bytes>] [--max-samples <N>]` — Trains a dictionary from files in an OIFS directory.
 
-- `--no-mmap` overrides `OIFS_STORAGE_MODE` and sets `StorageMode::FileIo`.
-- `--network` requires the `mcp` feature (build-time).
-- `io_uring` backend requires Linux + `io_uring` feature + kernel ≥ 5.15 (or `OIFS_ALLOW_PRE_5_15`).
-- `--auto-defrag` only takes effect on the master process; proxy sessions warn and ignore it.
-- `--read-only` disables auto-defrag, auto-grow, and writes; opens with shared `F_RDLCK`.
-- Encryption and compression are independent: encrypted files may still be compressed (compression runs before encryption).
-- Password is required for `create --encrypt`, and for opening any encrypted image.
+### API Usage
+
+```rust
+// DiskManager
+dm.register_zstd_dict(&bytes)?;                 // Register only
+dm.register_and_use_zstd_dict(&bytes)?;         // Register + set default
+dm.set_default_zstd_dict(Some(id))?;            // Switch default
+dm.default_zstd_dict_id();                      // Query default
+dm.unregister_zstd_dict(id);                    // Remove
+dm.registered_zstd_dict_ids();                  // List
+dm.clear_zstd_dicts();                          // Clear all
+dm.train_zstd_dict_from_dir(dir_id, 112_640, 256)?; // Train from dir
+
+// OifsSession (Direct mode only)
+session.register_zstd_dict(&bytes)?;
+session.register_and_use_zstd_dict(&bytes)?;
+session.set_auto_grow(AutoGrowConfig::enabled().with_max_size_bytes(64 * 1024 * 1024))?;
+```
+
+### Dictionary Compression
+
+When a default dictionary is set, `CompressionMode::Stream` and `CompressionMode::Seekable` automatically use `CDict`-based compression at the configured level. Decompression automatically detects the `dict_id` from the frame header and looks up the matching `DDict`. If the required dictionary is not registered, reads fail with `DiskManagerError::MissingDictionary { dict_id }`.
+
+## StorageMode
+
+Image storage backend mode.
+
+```rust
+pub enum StorageMode {
+    Mmap = 0,   // Default: memmap2::MmapMut, zero-copy
+    FileIo = 1, // Pure pread/pwrite, no mmap, 16-shard 4 KiB metadata cache + 64-shard data page cache
+}
+```
+
+**Resolution precedence:** API explicit > `OIFS_STORAGE_MODE` env > default `Mmap`.
+
+**FileIo details:**
+- Eliminates `SIGBUS` crashes and `unsafe` mmap hazards.
+- Write-through in-memory bitmap mirrors.
+- Bounded metadata block cache (16 shards × 64 blocks = 4 MiB).
+- Configurable data page cache (default 32 MiB, max 4 GiB) via `OIFS_FILE_IO_CACHE_MB`.
+- Streaming reads > 64 KiB bypass data cache.
+
+**CLI:** `--no-mmap` sets `StorageMode::FileIo`.
+
+## IoBackend
+
+Payload read engine backend.
+
+```rust
+pub enum IoBackend {
+    Mmap = 0,      // Copy from shared mapping (default)
+    Pread = 1,     // Positional pread per extent
+    IoUring = 2,   // Batched async via Linux io_uring (Linux ≥ 5.15, feature = io_uring)
+}
+```
+
+**Resolution:** API > `OIFS_IO_BACKEND` env > default `Mmap`. Unsupported requests silently fall back to `Pread`. `IoBackend::resolve()` returns the effective backend.
+
+## Summary of Configuration Precedence
+
+| Setting | Highest Precedence | Lowest Precedence |
+|---------|-------------------|-------------------|
+| I/O Backend | `DiskManager::set_io_backend()` | Default: `Mmap` |
+| Storage Mode | `DiskManager::open_with_storage_mode()` | Default: `Mmap` |
+| Durability Mode | `DiskManager::set_durability_mode()` | Default: `Lazy` |
+| Auto-Grow | `DiskManager::set_auto_grow()` | Default: disabled |
+| Default Zstd Dict | `DiskManager::set_default_zstd_dict()` | None |
+| Session Mode | CLI `--ipc` / `--network` | Standalone |
+| Compression Mode | Per-write `CompressionMode` arg | `Auto` |
+| Open Mode | Per-open `OpenMode` arg | `CreateOrOpen` |

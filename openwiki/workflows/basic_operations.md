@@ -1,16 +1,16 @@
 ---
 type: "Reference"
 title: "Basic File/Directory Operations"
-openwiki_generated: true
+description: "End-to-end workflow for file/directory CRUD in OIFS: create, lookup, read, write, truncate, delete, list — with session modes, error handling, and atomicity guarantees."
+tags: ["workflow", "cli", "api", "session", "error-handling", "atomicity", "crud"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
-
 
 # Basic File/Directory Operations
 
@@ -30,6 +30,49 @@ This guide documents the end-to-end flows for core filesystem operations in OIFS
 | **Remote (Client)** | Same entry points; auto-detects existing Master | UDS or TCP | Additional processes attaching to an already-open image |
 
 `OifsSession` is an enum (`Direct { dm, server?, … }` | `Remote { client, … }`) that implements the full operation set by delegating either to the local `Arc<DiskManager>` or by sending framed `IpcRequest` messages to the Master.
+
+### Mode Selection in Code
+
+```rust
+use oifs::{OifsSession, SessionMode};
+
+// Standalone (default, no IPC)
+let session = OifsSession::open("disk.img", 10 * 1024 * 1024)?;
+
+// Local IPC (UDS in /tmp)
+let session = OifsSession::open_local("disk.img", 10 * 1024 * 1024)?;
+
+// Network (TCP + rendezvous file)
+let session = OifsSession::open_network("disk.img", 10 * 1024 * 1024, None)?;
+
+// Encrypted variants
+let session = OifsSession::open_with_password("disk.img", 10 * 1024 * 1024, Some("pwd"))?;        // standalone
+let session = OifsSession::open_local_with_password("disk.img", 10 * 1024 * 1024, Some("pwd"))?;   // local
+let session = OifsSession::open_network_with_password("disk.img", 10 * 1024 * 1024, None, Some("pwd"))?; // network
+
+// Journaled variants (WAL enabled)
+let session = OifsSession::open_journaled("disk.img", 10 * 1024 * 1024)?;            // standalone
+let session = OifsSession::open_journaled_local("disk.img", 10 * 1024 * 1024)?;      // local
+let session = OifsSession::open_journaled_with_mode("disk.img", 10 * 1024 * 1024, SessionMode::Network { bind_addr: None }, None, false)?; // network
+```
+
+### CLI Flags for Session Mode
+
+```bash
+# Standalone (default)
+oifs -i disk.img create --size 10
+
+# Local IPC (UDS)
+oifs -i disk.img --ipc create --size 10
+oifs -i disk.img --ipc put file.txt
+
+# Network (TCP + rendezvous)
+oifs -i disk.img --network create --size 10
+oifs -i disk.img --network put file.txt
+
+# Explicit bind address (Network mode)
+oifs -i disk.img --network --bind 0.0.0.0:9050 create --size 10
+```
 
 ---
 
@@ -52,12 +95,15 @@ oifs -i disk.img create --size 10 --encrypt --journal
 
 # Non-interactive password via env (CI/CD safe)
 OIFS_PASSWORD=secret oifs -i disk.img create --size 10 --encrypt --json
+
+# Specify cipher (default: XChaCha20-Poly1305 v3)
+oifs -i disk.img create --size 10 --encrypt --cipher xchacha20-poly1305-v3
 ```
 
 ### Programmatic (Session API)
 
 ```rust
-use oifs::{OifsSession, session::SessionMode};
+use oifs::{OifsSession, SessionMode};
 
 // Unencrypted, no journal
 let session = OifsSession::open_with_mode("disk.img", 10 * 1024 * 1024, SessionMode::Standalone, None, false)?;
@@ -70,6 +116,17 @@ let session = OifsSession::open_with_mode("disk.img", 10 * 1024 * 1024, SessionM
 
 // Encrypted, with journal
 let session = OifsSession::open_journaled_with_mode("disk.img", 10 * 1024 * 1024, SessionMode::Standalone, Some("password"), true)?;
+
+// Encrypted with explicit cipher
+use oifs::EncryptionCipher;
+let session = OifsSession::create_encrypted_with_cipher(
+    "disk.img",
+    10 * 1024 * 1024,
+    SessionMode::Standalone,
+    "password",
+    true,  // journal
+    EncryptionCipher::XChaCha20Poly1305V3,
+)?;
 ```
 
 ### Key Details
@@ -79,6 +136,7 @@ let session = OifsSession::open_journaled_with_mode("disk.img", 10 * 1024 * 1024
 | `--size <MB>` | Total image capacity in megabytes (default: 10). Must be ≥ 4 MB for viable layout. |
 | `--journal` | Enables metadata WAL. Reserves 33 blocks (1 header + 128 KB ring) between the data bitmap and inode table. Uncommitted transactions replay automatically on next mount — `fsck` not required after power loss. |
 | `--encrypt` | Enables XChaCha20-Poly1305 encryption. Password derived via Argon2id. If `--journal` is also set, the WAL region is encrypted too. |
+| `--cipher` | Encryption cipher: `xchacha20-poly1305-v3` (default), `aes256-gcm-siv-v1`. |
 | **Password precedence** | `--password` flag > `OIFS_PASSWORD` env > interactive masked prompt (disabled in `--json` mode). |
 
 ---
@@ -112,7 +170,7 @@ let session = OifsSession::open_with_mode("disk.img", 0, SessionMode::Standalone
 
 ## Core Operations Walkthrough
 
-This section walks through the complete lifecycle: **create → put → list → stat → get → rename → remove**.
+This section walks through the complete lifecycle: **create → put → list → stat → get → rename → remove → truncate**.
 
 ### 1. Create Image
 
@@ -253,6 +311,167 @@ session.remove("/local.txt")?;
 session.remove_dir("/logs", true)?; // recursive = true
 ```
 
+### 9. Create Directory (`mkdir`)
+
+```bash
+oifs -i demo.img mkdir /logs
+oifs -i demo.img mkdir /logs/2024
+```
+
+```rust
+session.create_directory(0, "logs")?; // parent=root (0)
+```
+
+### 10. Truncate File (`truncate`)
+
+```bash
+# Truncate to zero (empty file)
+oifs -i demo.img truncate /file.txt --size 0
+
+# Truncate to specific size
+oifs -i demo.img truncate /file.txt --size 1024
+```
+
+```rust
+session.truncate(inode_id, 0)?;           // empty
+session.truncate_path("/file.txt", 1024)?; // specific size
+```
+
+---
+
+## Complete Round-Trip Example
+
+The following demonstrates a full CRUD lifecycle in one script:
+
+```bash
+#!/bin/bash
+set -e
+
+IMG="workflow.img"
+
+# 1. Create journaled image
+oifs -i "$IMG" create --size 50 --journal
+
+# 2. Import files (create + put)
+oifs -i "$IMG" put ./README.md
+oifs -i "$IMG" put ./src/main.rs --compress
+oifs -i "$IMG" put ./data/metrics.bin --filter delta --typesize 8
+
+# 3. Create subdirectory
+oifs -i "$IMG" mkdir /docs
+
+# 4. Move file into subdirectory
+oifs -i "$IMG" rename /README.md /docs/README.md
+
+# 5. List and inspect
+oifs -i "$IMG" ls --recursive
+oifs -i "$IMG" stat /docs/README.md
+
+# 6. Export for verification
+mkdir -p ./verify
+oifs -i "$IMG" get /docs/README.md ./verify/README.md
+oifs -i "$IMG" get /main.rs ./verify/main.rs
+
+# 7. Truncate
+oifs -i "$IMG" truncate /main.rs --size 512
+
+# 8. Verify fsck clean
+oifs -i "$IMG" fsck
+
+# 9. Cleanup (remove image)
+rm "$IMG"
+```
+
+```rust
+use oifs::{OifsSession, SessionMode, CompressionMode, Filters::FilterConfig};
+use std::path::Path;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let session = OifsSession::open_journaled_with_mode(
+        "workflow.img", 50 * 1024 * 1024, SessionMode::Standalone, None, false)?;
+
+    // Put
+    session.put(Path::new("README.md"), None, CompressionMode::Auto, FilterConfig::none())?;
+    session.put(Path::new("src/main.rs"), None, CompressionMode::Always, FilterConfig::none())?;
+    session.put(
+        Path::new("data/metrics.bin"),
+        None,
+        CompressionMode::Auto,
+        FilterConfig { delta: true, typesize: 8, ..Default::default() }
+    )?;
+
+    // Mkdir
+    session.create_directory(0, "docs")?;
+
+    // Rename
+    session.rename("/README.md", "/docs/README.md")?;
+
+    // List
+    for e in session.list_dir(0)? {
+        println!("{} {}", e.kind, e.name);
+    }
+
+    // Stat
+    let stat = session.stat("/docs/README.md")?;
+    println!("size={} compressed={}", stat.size, stat.compressed_size);
+
+    // Get
+    session.get("/docs/README.md", "./verify/README.md")?;
+    session.get("/main.rs", "./verify/main.rs")?;
+
+    // Truncate
+    session.truncate_path("/main.rs", 512)?;
+
+    // Verify
+    let report = session.fsck()?;
+    assert!(report.is_clean, "fsck found corruption: {:?}", report);
+
+    // Cleanup
+    drop(session);
+    std::fs::remove_file("workflow.img")?;
+    Ok(())
+}
+```
+
+---
+
+## Atomicity Guarantees
+
+### Single-Transaction `create_file_with_data`
+
+The `DiskManager::create_file_with_data` method (and its filtered variant) atomically creates a file and writes its initial contents in a **single write-lock acquisition**:
+
+```rust
+// Single syscall-equivalent operation: allocate inode + write payload + update directory
+let inode_id = dm.create_file_with_data(parent_inode_id, name, data, compression_mode)?;
+```
+
+**Internally this performs:**
+1. **Stage 1 (lock-free)**: Filename encryption, collision check, inode ID prediction, compression/filtering, AEAD encryption
+2. **Stage 2 (exclusive lock)**: Allocate inode, write inode + data blocks + directory entry + parent inode update
+3. **Single durability sync**: One `msync` covering inode bitmap, data bitmap, both inodes, and directory block
+
+On journaled images (`--journal`), the entire operation is wrapped in a **single WAL transaction** — either all metadata persists or none does.
+
+### WAL-Protected Metadata Mutations
+
+When journaling is enabled (`--journal` at create time), these operations are atomic at the metadata level:
+- `create_file`, `create_file_with_data`, `create_directory`
+- `delete_file`, `delete_directory` (recursive)
+- `rename`, `truncate`
+- `write_data`, `write_data_with_filters`
+
+The WAL uses a 128 KB ring buffer with CRC32C checksums per frame. On mount, uncommitted transactions replay automatically — no `fsck` required after power loss.
+
+### Rollback on Failure
+
+If any stage fails after inode allocation, the method rolls back:
+- Frees allocated data blocks (updates data bitmap)
+- Frees the inode (updates inode bitmap)
+- Removes the directory entry if already inserted
+
+This ensures **no orphan inodes or leaked blocks** on partial failure.
+
 ---
 
 ## Multi-File Batch Operations
@@ -305,6 +524,22 @@ for entry in entries {
         session.get(&format!("/{}", entry.name), &dest)?;
     }
 }
+```
+
+### WriteBatch for Transactional Batching
+
+For multiple mutations that should commit together, use `WriteBatch`:
+
+```rust
+use oifs::WriteBatch;
+
+let mut batch = dm.begin_write_batch();
+batch
+    .create_file_with_data(0, "a.txt", b"content a", CompressionMode::Auto)
+    .create_file_with_data(0, "b.txt", b"content b", CompressionMode::Auto)
+    .mkdir(0, "subdir")
+    .rename(0, "a.txt", "subdir/a.txt");
+batch.commit()?; // single transaction on journaled images
 ```
 
 ---
@@ -389,100 +624,51 @@ dm.set_durability_mode(DurabilityMode::Strict);       // Sync msync per mutation
 
 ---
 
-## Complete Example: End-to-End Workflow
-
-```bash
-#!/bin/bash
-set -e
-
-IMG="workflow.img"
-
-# 1. Create journaled image
-oifs -i "$IMG" create --size 50 --journal
-
-# 2. Import files
-oifs -i "$IMG" put ./README.md
-oifs -i "$IMG" put ./src/main.rs --compress
-oifs -i "$IMG" put ./data/metrics.bin --filter delta --typesize 8
-
-# 3. List and inspect
-oifs -i "$IMG" ls --recursive
-oifs -i "$IMG" stat /README.md
-
-# 4. Export for verification
-mkdir -p ./verify
-oifs -i "$IMG" get /README.md ./verify/README.md
-oifs -i "$IMG" get /main.rs ./verify/main.rs
-
-# 5. Rename
-oifs -i "$IMG" rename /README.md /DOCS.md
-
-# 6. Verify fsck clean
-oifs -i "$IMG" fsck
-
-# 7. Cleanup (remove image)
-rm "$IMG"
-```
-
-```rust
-use oifs::{OifsSession, SessionMode, CompressionMode, Filters::FilterConfig};
-use std::path::Path;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let session = OifsSession::open_journaled_with_mode(
-        "workflow.img", 50 * 1024 * 1024, SessionMode::Standalone, None, false)?;
-
-    // Put
-    session.put(Path::new("README.md"), None, CompressionMode::Auto, FilterConfig::none())?;
-    session.put(Path::new("src/main.rs"), None, CompressionMode::Always, FilterConfig::none())?;
-    session.put(
-        Path::new("data/metrics.bin"),
-        None,
-        CompressionMode::Auto,
-        FilterConfig { delta: true, typesize: 8, ..Default::default() }
-    )?;
-
-    // List
-    for e in session.list_dir(0)? {
-        println!("{} {}", e.kind, e.name);
-    }
-
-    // Stat
-    let stat = session.stat("/README.md")?;
-    println!("size={} compressed={}", stat.size, stat.compressed_size);
-
-    // Get
-    session.get("/README.md", "./verify/README.md")?;
-    session.get("/main.rs", "./verify/main.rs")?;
-
-    // Rename
-    session.rename("/README.md", "/DOCS.md")?;
-
-    // Verify
-    let report = session.fsck()?;
-    assert!(report.is_clean, "fsck found corruption: {:?}", report);
-
-    // Cleanup
-    drop(session);
-    std::fs::remove_file("workflow.img")?;
-    Ok(())
-}
-```
-
----
-
 ## Error Handling Quick Reference
 
-| Error | Cause | Resolution |
-|-------|-------|------------|
+### DiskManagerError Variants
+
+| Error Variant | Cause | Resolution |
+|---------------|-------|------------|
+| `ReadOnly` | Mutation attempted on `--read-only` mount | Remove `--read-only` flag |
 | `PasswordRequired` | Encrypted image opened without password | Provide `--password` or `OIFS_PASSWORD` |
 | `DecryptionFailed` | Wrong password or corrupted data | Verify password; check image integrity |
 | `NotEncrypted` | Password given for unencrypted image | Remove `--password` / `OIFS_PASSWORD` |
-| `ReadOnly` | Mutation attempted on `--read-only` mount | Remove `--read-only` flag |
 | `AlreadyExists` | Create file/dir with existing name | Use different name or remove first |
 | `NotFound` | Lookup of missing path | Verify path exists with `ls`/`stat` |
 | `NoSpace` | Image full (blocks or inodes) | Enable `--auto-grow` or run `vacuum` |
 | `Locking` | Another process holds exclusive lock | Wait for other process; check `lsof` |
+| `Allocator(NoSpace)` | Out of blocks or inodes | Auto-grow, vacuum, or resize image |
+| `Io` | Underlying I/O error (disk full, permission) | Check disk space, permissions, hardware |
+| `Encryption` | AEAD authentication failed | Data corruption or wrong key |
+| `Journal` | WAL corruption or replay failure | Run `fsck`; may need manual recovery |
+| `InodeFormat` | On-disk inode decode failure | Run `fsck`; metadata corruption |
+| `MissingDictionary { dict_id }` | Zstd frame references unregistered dictionary | Register dictionary before reading |
+
+### IPC Transport Errors
+
+| Scenario | Error Manifestation | Resolution |
+|----------|---------------------|------------|
+| Master not running (Local) | `Connection refused` on UDS | Start master with `--ipc` first |
+| Master not running (Network) | `Connection refused` on TCP + missing `.master` file | Start master with `--network` first |
+| Stale rendezvous file | Connect to dead master PID | Remove `.master` file; restart master |
+| Authentication mismatch | `Authentication failed` / `Decryption failed` | Verify password; ensure same image |
+| Frame too large | `Message frame exceeds size limit` | Reduce payload size or chunk data |
+| Master crashed mid-request | `Broken pipe` / `Connection reset` | Client auto-reconnects on next request |
+
+### Read-Only Rejections
+
+Any mutation on a read-only mount (CLI `--read-only` or `DiskManager::open_read_only`) returns `DiskManagerError::ReadOnly`:
+
+```bash
+$ oifs -i disk.img --read-only put file.txt
+Error: Filesystem is mounted read-only
+```
+
+```rust
+let dm = DiskManager::open_read_only("disk.img")?;
+dm.create_file(0, "new.txt")?; // Err(DiskManagerError::ReadOnly)
+```
 
 ---
 

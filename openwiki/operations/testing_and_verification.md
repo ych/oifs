@@ -1,30 +1,86 @@
 ---
 type: "Reference"
-title: "Testing and Formal Verification"
-description: "Documents OIFS's multi-tiered verification strategy including unit/integration tests (40+ test files), Shuttle DPOR concurrency testing, Bolero property-based fuzzing (16+ harnesses), Kani formal verification (131+ proofs across 19 modules), TLA+ protocol model checking, crash safety validation, and benchmarks."
-tags: [testing, verification, kani, shuttle, bolero, tla+, crash-safety, benchmarks]
+title: "Testing & Verification"
+description: "Multi-tier verification strategy: empirical unit/integration tests (83 test suites), Bolero property/fuzz testing (16 harnesses), Shuttle DPOR concurrency testing (8 scenarios), Kani formal verification (~135 proofs across 19 modules), ThreadSanitizer data-race detection, and release_check.sh gate script."
+tags: ["testing", "verification", "kani", "shuttle", "bolero", "tsan", "release-gate", "formal-verification"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
+  - id: openwiki-source-651d1fb6c9e49916a916ab51
+    resource: repo://Cargo.toml
+  - id: openwiki-source-478599bafaa2666d34684cda
+    resource: repo://docs/formal_verification/README.md
+  - id: openwiki-source-111508bcc7826871de86b6c4
+    resource: repo://scripts/release_check.sh
+  - id: openwiki-source-57692e9ab78d05d0aeba3e7c
+    resource: repo://src/allocator.rs
+  - id: openwiki-source-466dba2e8868026185b26560
+    resource: repo://src/auto_defrag.rs
   - id: openwiki-source-69dc9c7ca45b38a30db2f06f
     resource: repo://src/bitmap.rs
+  - id: openwiki-source-577ab4c8720ea065ae15ce27
+    resource: repo://src/directory.rs
+  - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
+    resource: repo://src/disk.rs
+  - id: openwiki-source-88657ea41344918d5e874716
+    resource: repo://src/encryption.rs
+  - id: openwiki-source-c9e5b32aad7cafdb095c81a4
+    resource: repo://src/ffi.rs
   - id: openwiki-source-388414179b3b4a07da1a42a4
     resource: repo://src/filters.rs
+  - id: openwiki-source-bc305a37042018e1ebd6d860
+    resource: repo://src/inode.rs
   - id: openwiki-source-ea9e30b0c99ad48bf309d4ab
     resource: repo://src/io_engine.rs
+  - id: openwiki-source-ef0afc6eaf5c925c9975314d
+    resource: repo://src/ipc.rs
+  - id: openwiki-source-813113339610c0170804687f
+    resource: repo://src/journal.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
+  - id: openwiki-source-cf4646d1b98d2e5c392cf784
+    resource: repo://src/zstd_pool.rs
   - id: openwiki-source-4dd40261c9252cfa88de26ff
     resource: repo://tests/bolero_fuzz_test.rs
+  - id: openwiki-source-3a3f748bdf99b9136a141628
+    resource: repo://tests/cli_test.rs
+  - id: openwiki-source-120f0cc600d844dc98f88d46
+    resource: repo://tests/concurrency_stress_test.rs
+  - id: openwiki-source-9aac3242153060207ee25af4
+    resource: repo://tests/crash_safety_test.rs
+  - id: openwiki-source-bb40fa17bd09d24ebba1a72a
+    resource: repo://tests/defrag_test.rs
+  - id: openwiki-source-eef8257b6cec597b28315ce1
+    resource: repo://tests/encryption_test.rs
+  - id: openwiki-source-ac22c6c75748af0e3789862c
+    resource: repo://tests/ffi_test.rs
+  - id: openwiki-source-3c96e510942a9d6c6179a866
+    resource: repo://tests/fsck_test.rs
+  - id: openwiki-source-8f155826ca43aa661bad202e
+    resource: repo://tests/fuse_live_mount_test.rs
   - id: openwiki-source-8ab3a63a56b627706c5b2737
     resource: repo://tests/integration_test.rs
+  - id: openwiki-source-b0f9117e3c34930435de9b17
+    resource: repo://tests/mcp_server_test.rs
+  - id: openwiki-source-55b6a85605e444554876b719
+    resource: repo://tests/nfs_live_mount_test.rs
+  - id: openwiki-source-f5fc784bdd165f98d56a2074
+    resource: repo://tests/perf_comparison.rs
+  - id: openwiki-source-56a94f4f108fa17aad65e17d
+    resource: repo://tests/resize_vacuum_autogrow_test.rs
+  - id: openwiki-source-89dfa6f9ae01afe2c6645cb0
+    resource: repo://tests/rwlock_concurrency_test.rs
+  - id: openwiki-source-4dd96a71b25353481dd09366
+    resource: repo://tests/session_ipc_test.rs
   - id: openwiki-source-5b30823597738f668b07d33c
     resource: repo://tests/shuttle_concurrency_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+  - id: openwiki-source-7e83af15c06c419dab8a9232
+    resource: repo://tests/transfer_test.rs
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
 
-# Testing and Formal Verification
+# Testing & Verification
 
 OIFS employs a multi-tiered verification strategy designed to ensure absolute data durability, thread safety, and algorithmic correctness across the entire input space:
 
@@ -42,7 +98,7 @@ OIFS employs a multi-tiered verification strategy designed to ensure absolute da
 │ Concrete values  │       │ Permutes thread  │       │ Mathematical     │
 │ End-to-end I/O   │       │ interleavings    │       │ proofs for ALL   │
 │ FFI, CLI, MCP    │       │ Catches races &  │       │ symbolic inputs  │
-│ 40+ test files   │       │ deadlocks        │       │ 131+ Kani proofs │
+│ 83 test suites   │       │ deadlocks        │       │ ~135 Kani proofs │
 └──────────────────┘       └──────────────────┘       └──────────────────┘
         ▲                            ▲                            ▲
         │                            │                            │
@@ -58,17 +114,18 @@ OIFS employs a multi-tiered verification strategy designed to ensure absolute da
                         └──────────────────────────┘
 ```
 
-1. **Empirical Test Suites (`tests/`)**: 40+ test files validate end-to-end integration, CLI operations, FFI memory safety, pluggable I/O engines, cross-platform endianness, encryption, defragmentation, fsck, MCP server integration, crash safety, network mode, FUSE, and format migration.
+1. **Empirical Test Suites (`tests/`)**: 83 test files validate end-to-end integration, CLI operations, FFI memory safety, pluggable I/O engines, cross-platform endianness, encryption, defragmentation, fsck, MCP server integration, crash safety, network mode, FUSE, and format migration.
 2. **Controlled Concurrency Exploration (Shuttle)**: Uses DPOR (Dynamic Partial Order Reduction) to systematically explore thread interleavings, exposing heisenbugs, race conditions, and deadlocks.
 3. **Property-Based Fuzzing (Bolero)**: Generates arbitrary inputs to verify roundtrip invariants, panic-freedom, and semantic equivalence across parsers, codecs, and state machines.
 4. **Formal Verification (AWS Kani Rust Verifier & TLA+)**: Utilizes SAT/SMT solvers (CBMC/CaDiCaL) and formal specification to mathematically prove safety invariants across all possible symbolic inputs and concurrent protocol transitions.
-5. **Benchmarks**: Ad-hoc performance tests for directory scaling, journal overhead, flush latency, and implementation comparisons.
+5. **ThreadSanitizer (TSAN)**: Dynamic data race detection for sharded caches, IPC, session management, and async pipelines (local nightly-only execution).
+6. **Benchmarks**: Ad-hoc performance tests for directory scaling, journal overhead, flush latency, and implementation comparisons.
 
 ---
 
 ## Test Suite Structure
 
-The `tests/` directory organizes ~40 test cases across specialized functional domains:
+The `tests/` directory organizes ~83 test cases across specialized functional domains:
 
 | Test File | Verification Scope | Key Invariants Checked |
 | :--- | :--- | :--- |
@@ -98,416 +155,253 @@ The `tests/` directory organizes ~40 test cases across specialized functional do
 | `tests/ffi_extended_test.rs` | Extended FFI | Additional FFI APIs |
 | `tests/ffi_robustness_test.rs` | FFI Robustness | Null pointers, oversized buffers, use-after-close |
 | `tests/ffi_version_test.rs` | FFI Version | Version handshake, library path reporting |
-| `tests/cpp_api_test.rs` | C++ API | RAII wrappers, lambda callbacks, `std::span` integration |
-| `tests/async_and_ffi_test.rs` | Async FFI | Thread-local error state, concurrent operations |
-| `tests/mcp_server_test.rs` | MCP Server | Protocol compliance, tool invocation |
-| `tests/crash_safety_test.rs` | Crash Safety | Flush persistence, drop flush, block overflow safety |
-| `tests/durability_test.rs` | Durability Modes | Lazy vs Strict durability guarantees |
-| `tests/bolero_fuzz_test.rs` | Property-Based Fuzzing | 16+ harnesses for parsers, codecs, state machines |
-| `tests/shuttle_concurrency_test.rs` | DPOR Concurrency | Randomized thread interleaving, race/deadlock detection |
-| `tests/fuse_test.rs` | FUSE Protocol | In-memory FUSE operations, handle table, readdir pagination |
-| `tests/fuse_live_mount_test.rs` | Live FUSE Mount | Real kernel mount, POSIX syscalls via std::fs (ignored in CI) |
-| `tests/nfs_test.rs` | NFSv3 Protocol | In-memory NFSv3 operations, XDR encoding/decoding |
-| `tests/nfs_live_mount_test.rs` | Live NFS Mount | Real kernel `mount_nfs`, zero-kext on macOS (ignored in CI) |
-| `tests/perf_regressions_test.rs` | Performance Regression | FUSE readdir, rename dir cache, async reads, filter recommendation |
-| `tests/perf_comparison.rs` | Performance Comparison | Implementation benchmarks |
-| `tests/auto_defrag_test.rs` | Auto Defragmentation | Background thread, fragmentation threshold, interval config |
-| `tests/backward_compatibility_test.rs` | Format Migration | v1/v2 image read, upgrade to v3 |
-| `tests/format_migration_test.rs` | Format Migration | Inode v1→v3, superblock layout evolution |
-| `tests/session_and_cache_test.rs` | Session/Cache | Master/proxy, cache coherence, storage mode matrix |
-| `tests/session_edge_cases_test.rs` | Session Edge Cases | Failover, reconnection, password handling |
-| `tests/session_ipc_test.rs` | Session IPC | Unix domain socket, master election |
-| `tests/compression_modes_test.rs` | Compression | Never/Always/Auto/Seekable modes |
-| `tests/encrypted_context_binding_test.rs` | Encryption | Context-bound AEAD, nonce reuse prevention |
-| `tests/encrypted_partial_write_test.rs` | Encryption | Partial write integrity |
-| `tests/signal_storm_test.rs` | Signal Handling | SIGTERM/SIGINT during operations |
-| `tests/transfer_test.rs` | Transfer/Splice | Zero-copy splice, extent transfer |
-| `tests/zeroed_block_reuse_test.rs` | Block Reuse | Zeroed block detection and reuse |
-| `tests/zstd_context_pool_test.rs` | Zstd Pool | Thread-local compression context reuse |
+| `tests/mcp_server_test.rs` | MCP Server | JSON-RPC over stdio, tool schemas, initialize/tools_list |
+| `tests/fuse_live_mount_test.rs` | FUSE Live Mount | Real kernel FUSE mount (macFUSE/Linux) with full POSIX lifecycle |
+| `tests/nfs_live_mount_test.rs` | NFS Live Mount | OS `mount_nfs` against pure-Rust NFSv3 server |
+| `tests/ipc_security_test.rs` | IPC Security | Challenge-response auth, socket/secret permissions |
+| `tests/async_and_ffi_test.rs` | Async & FFI | Zero-copy mmap slices, async read, group commit, C FFI session lifecycle |
+| `tests/network_single_file_sync_test.rs` | Network Mode | Multi-node concurrent slice writes via `OifsSession::open_network` |
+| `tests/backward_compatibility_test.rs` | Backward Compat | Opening pre-format-bump v1 images |
+| `tests/format_migration_test.rs` | Format Migration | Synthesized v1 → v2 inode format migration, in-place upgrade |
+| `tests/large_image_bitmap_test.rs` | Large Images | Multi-block data bitmaps beyond 128 MiB |
+| `tests/crash_safety_test.rs` | Crash Safety | Explicit flush, implicit drop flush, range-based sync |
+| `tests/crash_vfs_power_loss_test.rs` | Power-Loss Simulation | VFS-level crash injection and WAL replay |
+| `tests/journal_test.rs` | Journal/WAL | Ring buffer, checkpoint, recovery, coalescing |
+| `tests/bolero_fuzz_test.rs` | Property/Fuzz Testing | 16+ harnesses for roundtrip invariants, panic-freedom |
+| `tests/shuttle_concurrency_test.rs` | DPOR Concurrency | 8 scenarios for races, deadlocks, torn reads |
+| `tests/concurrency_stress_test.rs` | High-Contention Stress | Multi-threaded R/W, live fsck, indirect expansion |
+| `tests/session_ipc_test.rs` | Session/IPC Concurrency | Multi-process failover, auth, sharded cache promotion |
+| `tests/resize_vacuum_autogrow_test.rs` | Resize/Auto-Grow | In-place grow, vacuum compaction, bounds |
+| `tests/transfer_test.rs` | Transfer/Splice | Zero-copy file-to-file, cross-image, splice gates |
+| `tests/perf_comparison.rs` | Performance Comparison | Implementation comparison benchmarks |
+| `tests/perf_regressions_test.rs` | Perf Regression | Automated regression detection |
+
+> **Note**: Run `cargo test --list` for the full 83-suite list. The table above covers representative categories; additional test files cover zstd context pooling, filter recommendation, block pointer bounds, signal handling, session edge cases, and more.
 
 ---
 
-## Command-Line Test Execution
+## Running Tests
 
-### Standard Unit & Integration Tests
+### Standard Empirical Tests
 
 ```bash
-# Run all tests with MCP feature (default CI configuration)
-cargo test --features mcp --verbose
+# All integration tests (release mode, ~83 test suites)
+cargo test --release
 
-# Run specific test file
-cargo test --test integration_test --features mcp
+# Specific test file
+cargo test --release --test integration_test
 
-# Run specific test function
-cargo test --test integration_test test_disk_initialization_and_persistence --features mcp
+# With io_uring backend (Linux only)
+cargo test --release --features io_uring
 
-# Run with all features
-cargo test --features "mcp io_uring blosc2" --verbose
+# Filter by name pattern
+cargo test --release -- concurrent
 ```
+
+The `tests/` directory uses dev-dependencies from `Cargo.toml`:
+- `tempfile = "3.8"` — ephemeral filesystem images
+- `shuttle = "0.9"` — DPOR concurrency testing
+- `bolero = "0.13"` — property-based fuzzing
+- `rand = "0.8"` — random test data generation
+- `argon2 = { version = "0.5", features = ["alloc", "password-hash"] }` — password hashing in tests
 
 ### Bolero Property-Based Fuzzing
 
+Bolero harnesses live in `tests/bolero_fuzz_test.rs` (16+ harnesses). Under plain `cargo test`, each harness runs a bounded number of generated inputs. For continuous fuzzing with libFuzzer/AFL/honggfuzz/Kani backend:
+
 ```bash
-# Run bounded property tests (same as cargo test)
-cargo test --test bolero_fuzz_test --features mcp
+# Run all Bolero harnesses as standard tests
+cargo test --test bolero_fuzz_test
 
 # Continuous fuzzing with libFuzzer (requires bolero CLI)
-cargo install bolero
 cargo bolero test --test bolero_fuzz_test blockpath_roundtrip
+cargo bolero test --test bolero_fuzz_test superblock_validate_never_panics
+cargo bolero test --test bolero_fuzz_test inode_format_decode_never_panics_and_roundtrips
 
-# Fuzz with specific engine
-cargo bolero test --test bolero_fuzz_test --engine libfuzzer chunk_entry_roundtrip
-cargo bolero test --test bolero_fuzz_test --engine afl superblock_validate_never_panics
+# List available harnesses
+cargo bolero test --list
 ```
+
+**Representative harnesses:**
+- `blockpath_roundtrip` — `BlockPath::from_logical` / `to_logical` bijection across all 262,144 indices
+- `chunk_entry_roundtrip` — `ChunkEntry` bitfield serialization roundtrip
+- `superblock_validate_never_panics` — `SuperBlock::validate` panic-freedom on arbitrary bytes
+- `superblock_new_layout_is_consistent` — Geometry consistency for all block counts
+- `inode_format_decode_never_panics_and_roundtrips` — v2 encode/decode bijection
+- `bitmap_roundtrip` — `Bitmap::set`/`clear`/`get` roundtrip
+- `directory_entry_roundtrip` — Directory entry encode/decode fidelity
+- `filter_config_roundtrip` — `FilterConfig` serialize/deserialize
+- `journal_frame_roundtrip` — Journal frame encode/decode bijection
+- `ipc_frame_roundtrip` — IPC frame encode/decode bijection
 
 ### Shuttle DPOR Concurrency Testing
 
-```bash
-# Run with default 50 random schedules per test
-cargo test --test shuttle_concurrency_test --features mcp
+Shuttle tests live in `tests/shuttle_concurrency_test.rs` (8 scenarios). They use `shuttle::check_random` with 40–50 scheduler iterations per test to explore thread interleavings:
 
-# Increase schedule count for deeper exploration
-cargo test --test shuttle_concurrency_test --features mcp -- --test-threads=1
+```bash
+# Run all Shuttle tests
+cargo test --test shuttle_concurrency_test
+
+# Run specific scenario
+cargo test --test shuttle_concurrency_test test_shuttle_concurrent_file_creation
+cargo test --test shuttle_concurrency_test test_shuttle_concurrent_reader_writer
+cargo test --test shuttle_concurrency_test test_shuttle_overlapping_offset_writes
+cargo test --test shuttle_concurrency_test test_shuttle_concurrent_same_filename_creation
+cargo test --test shuttle_concurrency_test test_shuttle_sharded_dir_cache_multi_dir_and_read_at
 ```
+
+**Scenarios:**
+1. **Concurrent file creation** — 3 threads create files, verify all 3 persist with correct content
+2. **Concurrent reader/writer** — Writer writes 2×512B; reader must observe 0B, 512B, or 1024B (never torn)
+3. **Concurrent create/delete** — Create/delete race on same name; system must stay healthy
+4. **Overlapping offset writes** — 3 threads write overlapping 1KB regions; exclusive ranges pure, overlaps consistent
+5. **Compression/decompression race** — Concurrent compressed write + read; decompression sees 0B or full payload
+6. **Nested directory/path resolution** — Concurrent `create_directory` + `resolve_path`; no deadlock/corruption
+7. **Same filename creation** — 3 threads create identical name; exactly 1 succeeds, fsck clean
+8. **Sharded dir cache + read_at** — Out-of-lock index promotion, indirect reads with holes, concurrent negative lookups
 
 ### Kani Formal Verification
 
+<!-- openwiki: broken internal link [../formal_verification/README.md] file "../formal_verification/README.md" does not exist. Fix the href or restore the target, then delete this comment. -->
+Kani proofs (~135) are embedded directly in production source modules under `#[cfg(kani)]` modules named `kani_proofs` or `verification`. They are **not** in separate test files. See [docs/formal_verification/README.md](../formal_verification/README.md) for the full proof inventory.
+
 ```bash
-# Run all 131+ proofs in parallel (requires kani installed)
-cargo install --locked kani-verifier
+# Run all ~135 proofs in parallel (8 CBMC workers)
 cargo kani --lib -j 8 --output-format=terse
 
-# Run specific harness
-cargo kani --lib --harness proof_superblock_layout_ordering
+# Run sequential (fallback if plugin too old)
+cargo kani --lib
+
+# Run individual harnesses
 cargo kani --lib --harness proof_inode_v3_crc32c_detects_any_single_bit_flip
 cargo kani --lib --harness proof_in_place_resize_bounds_sound
 cargo kani --lib --harness proof_chunked_64k_offset_and_slicing_soundness
 cargo kani --lib --harness proof_chunk_entry_roundtrip_all
-cargo kani --lib --harness proof_extent_push_preserves_coverage
-cargo kani --lib --harness proof_io_backend_from_u8_soundness
-cargo kani --lib --harness proof_cache_padded_and_shard_indices_in_bounds
-
-# Run Kani with specific features
-cargo kani --lib --features "mcp io_uring blosc2" -j 8
+cargo kani --lib --harness proof_block_path_roundtrip_all_indices
 ```
+
+**Proof distribution by module (from `docs/formal_verification/README.md`):**
+- `filters.rs` — 16 proofs (Delta/Shuffle involution, pipeline roundtrip, transpose)
+- `inode.rs` — 9 proofs (BlockPath bijection, tier boundaries, ChunkEntry isolation)
+- `superblock.rs` — 8 proofs (layout ordering, journaled non-overlap, validation)
+- `journal.rs` — 15 proofs (ring cursor, CRC32C bit-flip, coalescing, state machine)
+- `allocator.rs` — 5 proofs (allocation bounds, roundtrip, exhaustion)
+- `bitmap.rs` — 7 proofs (set/clear/get, find_first, population count)
+- `directory.rs` — 6 proofs (entry encode/decode, hash, iteration)
+- `disk.rs` / `disk/*` — ~40 proofs across resize, batch, caches, transfer, splice
+- `encryption.rs` — 8 proofs (AEAD integrity, key derivation, nonce uniqueness)
+- `zstd_pool.rs` — 5 proofs (pool sizing, frame roundtrip)
+- `io_engine.rs` — 4 proofs (backend selection, batched read bounds)
+- `auto_defrag.rs` — 4 proofs (COW swap atomicity, rollback safety)
+- `ipc.rs` — 5 proofs (frame encode/decode, auth challenge)
+- `ffi.rs` — 3 proofs (handle lifecycle, null safety)
+- `fuse.rs` / `nfs.rs` — protocol-level proofs
+
+### ThreadSanitizer (TSAN)
+
+**No `tsan` Cargo feature exists**. Run locally with nightly toolchain and clang TSAN support:
+
+```bash
+# Full test suite under TSAN
+RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linux-gnu -Z build-std --features io_uring
+
+# Key stress tests for data race detection
+cargo +nightly test -Zsanitizer=thread --test concurrency_stress_test
+cargo +nightly test -Zsanitizer=thread --test rwlock_concurrency_test
+cargo +nightly test -Zsanitizer=thread --test session_ipc_test
+cargo +nightly test -Zsanitizer=thread --test shuttle_concurrency_test
+```
+
+**High-value TSAN targets:**
+- `concurrency_stress_test.rs` — 6 threads × 20 iterations of 2KB writes + live fsck
+- `rwlock_concurrency_test.rs` — 16 readers, mixed R/W, flush/read concurrency, sharded inode cache (32 shards, 2048 capacity)
+- `session_ipc_test.rs` — Multi-process failover, auth, sharded cache promotion
+- `shuttle_concurrency_test.rs` — DPOR scheduling under TSAN instrumentation
+
+The existing Shuttle model checking and Kani formal verification provide stronger guarantees than dynamic TSAN analysis for the verified code paths, as they systematically explore thread interleavings or prove properties over all inputs.
 
 ### TLA+ Model Checking
 
+The `OifsCowProtection.tla` specification verifies COW extent pointer swap linearizability under arbitrary preemptive interleavings:
+
 ```bash
-# Model check COW extent pointer swap protocol
-cd docs/formal_verification
+# Using tlapm / tla2tools
 java -cp tla2tools.jar tlc2.TLC OifsCowProtection.tla \
   -config OifsCowProtection.cfg \
   -deadlock \
   -workers 4
 ```
 
-### Live FUSE/NFS Mount Tests
+**Verified invariants:**
+- `NoTornReadInvariant` — Readers observe only `OLD_DATA` or `NEW_DATA`, never garbage
+- `InodePointsToValidData` — Published inode pointer always references valid data
+- `NoDanglingBlockPointer` — Free bitmap blocks never referenced by active inode
 
-These tests require kernel FUSE/NFS support and are marked `#[ignore]` for headless CI:
+---
+
+## Release Gate: `scripts/release_check.sh`
+
+The pre-release verification script runs an 8-step gate. It is the authoritative CI-equivalent for local validation.
 
 ```bash
-# FUSE live mount tests (requires macFUSE on macOS, fusermount3 on Linux)
-cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
+# Full release check (all stages, ~10–15 min)
+./scripts/release_check.sh
 
-# NFS live mount tests (requires mount_nfs privileges)
-cargo test --release --test nfs_live_mount_test -- --ignored --nocapture --test-threads=1
+# Fast check: skip Kani, Shuttle, Coverage (~2–3 min)
+./scripts/release_check.sh --quick
+
+# Skip only Kani formal proofs
+./scripts/release_check.sh --no-kani
+
+# Skip only coverage report
+./scripts/release_check.sh --no-coverage
+
+# Help
+./scripts/release_check.sh --help
 ```
 
-### C/C++ Compiler Integration Tests
+### Step-by-Step Breakdown
 
-```bash
-# Compile and run native C11 test with strict warnings
-cargo test --test ffi_c_cpp_test test_native_c_e2e --features mcp
+| Step | Command | Purpose | Skip Condition |
+| :--- | :--- | :--- | :--- |
+| **1** | `cargo fmt --check` | Code formatting | Never |
+| **2** | `cargo clippy --lib --bins -- -D warnings` | Zero-warning lint | Never |
+| **3** | `cargo build --release --all-targets --features mcp` | Release compilation | Never |
+| **4** | `cargo test --release` | Full 83-suite empirical test run | Never |
+| **5** | `cargo test --test shuttle_concurrency_test` | Shuttle DPOR concurrency | `--quick` or `--no-kani` (implied) |
+| **6** | `cargo kani -j 8 --output-format=terse` | ~135 Kani proofs parallel | `--quick` or `--no-kani` |
+| **7** | LLVM coverage (`llvm-profdata` + `llvm-cov`) | Code coverage report | `--quick` or `--no-coverage` |
+| **8** | `git status --porcelain` | Clean working tree | Never |
 
-# Compile and run native C++17 test with strict warnings
-cargo test --test ffi_c_cpp_test test_native_cpp_e2e --features mcp
+### Key Implementation Details
 
-# Compile and run native C++20 test (if compiler supports it)
-cargo test --test ffi_c_cpp_test test_native_cpp20_e2e --features mcp
-```
-
----
-
-## Kani Formal Verification Proofs by Module
-
-OIFS maintains **131+ AWS Kani harnesses** across 19 modules. Each harness is defined under `#[cfg(kani)]` in the source file:
-
-| Module | Proof Harnesses | Key Properties Verified |
-| :--- | :--- | :--- |
-| `src/superblock.rs` | 6 | Layout ordering, inode table capacity, bitmap coverage, journal layout |
-| `src/inode.rs` | 4 | BlockPath bounds, ChunkEntry roundtrip, logical block limits |
-| `src/inode_format.rs` | 5 | v2 encode/decode roundtrip, CRC32C single-bit flip detection |
-| `src/bitmap.rs` | 8 | Set/clear roundtrip, bit isolation, find_first_free, find_contiguous_free, OOB safety |
-| `src/allocator.rs` | 3 | Allocation bounds, bitmap consistency, free list integrity |
-| `src/directory.rs` | 4 | Entry encoding/decoding, hash consistency, iteration bounds |
-| `src/disk.rs` | 12 | Inode CRUD, extent management, read/write bounds, flush persistence |
-| `src/disk/resize.rs` | 4 | Auto-grow bounds, vacuum soundness, in-place resize |
-| `src/disk/batch.rs` | 3 | WriteBatch chunking, extent coalescing, transfer gates |
-| `src/disk/caches.rs` | 2 | Cache padding (128B), shard index bounds, false sharing prevention |
-| `src/disk/transfer.rs` | 5 | Splice extent preservation, transfer gate atomicity |
-| `src/journal.rs` | 6 | Ring buffer framing, CRC32C, op coalescing, apply semantics |
-| `src/filters.rs` | 6 | Delta/ByteShuffle/BitShuffle bijectivity, roundtrip for all typesizes |
-| `src/encryption.rs` | 4 | AEAD integrity, SIV determinism, nonce uniqueness, key derivation |
-| `src/zstd_pool.rs` | 3 | Thread-local pool reuse, context reset, compression levels |
-| `src/io_engine.rs` | 2 | Extent coalescing coverage, IoBackend enum totality |
-| `src/ipc.rs` | 3 | Frame encoding/decoding, request/response roundtrip |
-| `src/storage.rs` | 2 | FileIo vs Mmap parity, durability mode semantics |
-| `src/auto_defrag.rs` | 2 | Config sanitization, NaN threshold prevention |
-| `src/ffi.rs` | 3 | Handle lifecycle, error string sanitization, version handshake |
-| `src/fuse.rs` | 4 | Readdir pagination, handle table, flush semantics |
-| `src/nfs.rs` | 3 | XDR encoding/decoding, NFSv3 procedure mapping |
-
-Total: **~131 harnesses** across 19 modules.
+- **Parallel Kani**: Uses `-j 8` with terse output; falls back to sequential if plugin too old.
+- **Test Log Validation**: Step 4 greps test output for `FAILED` markers per verification rules.
+- **Coverage Toolchain**: Prefers `rustup component add llvm-tools-preview` toolchain binaries over system LLVM.
+- **Environment Variables**: `KANI_JOBS` (default 8) controls parallel workers.
+- **Exit Codes**: Returns 0 on full success, 1 if any step fails (with summary).
 
 ---
 
-## Shuttle DPOR Concurrency Testing Details
+## Test Tier Summary
 
-`tests/shuttle_concurrency_test.rs` uses Shuttle's randomized scheduler to explore thread interleavings with three primary test scenarios:
-
-1. **Concurrent File Creation** (`test_shuttle_concurrent_file_creation`): 3 threads simultaneously create files in the same directory, verifying directory block allocation, inode allocation, and lookup consistency under randomized interleavings.
-
-2. **Concurrent Reader/Writer** (`test_shuttle_concurrent_reader_writer`): One writer thread performs two sequential 512-byte writes while a reader thread concurrently reads. Verifies read_data never observes torn writes or corrupted state — must see 0, 512, or 1024 bytes of valid data.
-
-3. **Concurrent Rename/Delete** (`test_shuttle_concurrent_rename_delete`): Multiple threads perform rename and delete operations on shared directory entries, verifying no lost updates or use-after-free.
-
-Run with `cargo test --test shuttle_concurrency_test --features mcp`. Each test executes 50 random schedules by default; increase with `SHUTTLE_ITERATIONS` env var for deeper exploration.
-
----
-
-## Bolero Property-Based Fuzzing Harnesses
-
-`tests/bolero_fuzz_test.rs` defines 16+ harnesses using Bolero's `TypeGenerator` and `check!()` macro:
-
-| Harness | Input Type | Invariant Verified |
-| :--- | :--- | :--- |
-| `blockpath_roundtrip` | `usize` | `BlockPath::from_logical(idx).map(|p| p.to_logical()) == Some(idx)` for `idx < MAX_LOGICAL_BLOCKS` |
-| `chunk_entry_roundtrip` | `(u32, u8, u8, u16)` | `ChunkEntry::new(...)` field accessors return original values |
-| `superblock_validate_never_panics` | `(Vec<u8>, u32)` | Valid superblocks have coherent geometry (inode_count > 0, ordering) |
-| `superblock_new_layout_is_consistent` | `(u16, bool)` | `SuperBlock::new_v3` produces valid layout for all block counts |
-| `inode_format_decode_never_panics_and_roundtrips` | `Vec<u8>` | `decode_v2(encode_v2(inode)) == inode` for all decodable inputs |
-| `directory_entry_roundtrip` | `DirectoryEntry` | Encode/decode preserves name, inode, type |
-| `find_entry_in_block_never_panics` | `(Vec<u8>, String)` | No panic on arbitrary block + filename |
-| `filter_config_roundtrip` | `FilterConfig` | Encode/decode preserves all fields |
-| `filter_pipeline_never_panics` | `(Vec<u8>, FilterConfig)` | Compress/decompress roundtrip or clean error |
-| `ipc_frame_roundtrip` | `IpcRequest` | `read_framed(write_framed(req)) == req` |
-| `journal_frame_roundtrip` | `JournalFrame` | Encode/decode preserves ops and CRC |
-| `journal_op_coalesce_preserves_semantics` | `Vec<MetadataOp>` | `coalesce_ops` preserves net effect |
-| `crc32c_incremental_matches_batch` | `(Vec<u8>, Vec<u8>)` | Incremental CRC32C == single-pass |
-| `superblock_journal_header_block` | `SuperBlock` | Journal header block within bounds |
-| `inode_v3_crc32c_single_bit_flip` | `InodeV3` | CRC32C detects any single bit flip |
-
-Run with `cargo test --test bolero_fuzz_test --features mcp` for bounded runs, or `cargo bolero test --test bolero_fuzz_test <harness_name>` for continuous fuzzing with libFuzzer/AFL/honggfuzz.
-
----
-
-## TLA+ Model Checking
-
-`docs/formal_verification/OifsCowProtection.tla` specifies and model-checks the Copy-on-Write extent pointer swap protocol using the TLC model checker. The model verifies three critical invariants under arbitrary preemptive thread interleavings between multiple Reader threads and a concurrent Writer thread:
-
-1. **`NoTornReadInvariant`**: Readers strictly observe either `OLD_DATA` or `NEW_DATA`, never unwritten garbage or torn blocks.
-2. **`InodePointsToValidData`**: At any instant, the published Inode pointer points exclusively to valid data.
-3. **`NoDanglingBlockPointer`**: Free blocks in the bitmap are never referenced by an active Inode pointer.
-
-The TLA+ spec models the complete COW sequence: writer allocates new block → copies data → modifies → publishes new extent pointer via atomic CAS on the inode's extent array. Readers observe the inode extent array at arbitrary points. TLC exhaustively explores all interleavings for configurable numbers of readers/writers and block counts.
-
----
-
-## Crash Safety Testing
-
-`tests/crash_safety_test.rs` validates durability guarantees at three levels:
-
-1. **Explicit Flush Persistence** (`test_flush_persistence`): Write data → explicit `dm.flush()` → drop → reopen → verify data intact.
-
-2. **Drop Flush** (`test_drop_flush`): Write data → drop `DiskManager` without explicit flush → reopen → verify data intact (tests `Drop` impl flush).
-
-3. **Block Overflow Safety** (`test_block_overflow_safety_does_not_return_superblock`): Verify `get_block_copy` with out-of-bounds block IDs (including `u64::MAX`) safely returns `None` and never returns Block 0 (superblock), preventing superblock corruption reads.
-
-Additional crash safety coverage in `tests/durability_test.rs` tests Lazy vs Strict durability modes, and `tests/wal_and_concurrency_regressions_test.rs` tests journal WAL semantics under concurrent access.
-
----
-
-## FUSE Live Mount Testing
-
-`tests/fuse_live_mount_test.rs` mounts real OIFS `.img` files onto temporary mountpoints through the host OS kernel FUSE stack (`macFUSE` on macOS, `fusermount3`/FUSE on Linux) and exercises genuine POSIX syscalls via `std::fs`.
-
-Key test scenarios:
-- **Full POSIX lifecycle**: create, write, read, append, seek-write, truncate
-- **Large file I/O**: 2 MiB write + random 4 KiB slice read
-- **Nested directories + atomic cross-directory rename**
-- **Unicode NFC/NFD normalization + readdir**
-- **Concurrent readers/writers**: 8 reader threads + 4 writer threads
-- **FUSE handle pagination**: `readdir` with 512-byte wire pages
-- **Read-only handle flush skip**: `O_RDONLY` flush returns immediately
-- **FSCK after live mount**: Verify consistency scanner passes
-
-Marked `#[ignore]` so headless CI environments without FUSE installed remain green. Run explicitly on a FUSE-capable host:
-```bash
-cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
-```
-
----
-
-## NFS Live Mount Testing
-
-`tests/nfs_live_mount_test.rs` mounts OIFS's pure-Rust local NFSv3 server via the OS kernel `mount_nfs` command. Zero third-party drivers, zero kext, zero reboot required on macOS.
-
-Key test scenarios:
-- **Full POSIX lifecycle** over NFSv3
-- **Large 2 MiB file** write + random read verification
-- **Nested directories, atomic cross-directory rename, Unicode NFC/NFD**
-- **Hard links, symlinks, file permissions**
-- **FSCK after live NFS mount**: Verify consistency scanner passes
-
-Marked `#[ignore]` for CI runners without mount privileges:
-```bash
-cargo test --release --test nfs_live_mount_test -- --ignored --nocapture --test-threads=1
-```
-
----
-
-## C/C++ Compiler Integration Tests
-
-`tests/ffi_c_cpp_test.rs` validates that `include/oifs.h` compiles with **zero warnings** under strict flags and exercises complete lifecycle workflows:
-
-### C11 Test (`test_native_c_e2e`)
-- Compiles with: `-std=c11 -Wall -Wextra -Wpedantic -Werror`
-- Version handshake: `OIFS_CHECK_VERSION()`, `oifs_version_string()`
-- Library path reporting: `oifs_loaded_path()`
-- I/O backend API: `oifs_get_io_backend()`, `oifs_set_io_backend()`
-- Directory/file operations: `oifs_mkdir`, `oifs_create_file`, `oifs_write_file`, `oifs_read_file`, `oifs_read_at`
-- Directory listing with user context callback: `oifs_ls`
-- File deletion and error diagnostics: `oifs_delete_file`, `oifs_last_error`
-- Encrypted filesystem: `oifs_open_with_password` with good/bad password verification
-- Session handle reuse: `oifs_get_or_open`
-
-### C++17 Test (`test_native_cpp_e2e`)
-- Compiles with: `-std=c++17 -Wall -Wextra -Wpedantic -Werror`
-- Modern RAII: `std::unique_ptr<OIFSHandle, OIFSDeleter>`
-- `std::vector<uint8_t>` I/O buffer integration
-- C++ lambda as C callback in `oifs_ls`
-- Multi-threaded concurrent reads/writes: 8 threads × 10 files each using `std::thread`
-
-### C++20 Test (`test_native_cpp20_e2e`)
-- Compiles with: `-std=c++20 -Wall -Wextra -Wpedantic -Werror`
-- `std::span<const uint8_t>` / `std::span<uint8_t>` for zero-copy I/O
-- C++20 Concepts: `ContiguousByteRange` concept verifying span compatibility
-- Designated initializers in callback context
-- `std::jthread` for RAII thread joining
-
----
-
-## Performance Regression Suite
-
-`tests/perf_regressions_test.rs` and `tests/perf_comparison.rs` provide ad-hoc performance regression detection:
-
-| Test | Purpose |
-| :--- | :--- |
-| `test_fuse_readdir_pagination_and_rdonly_flush_skip` | FUSE readdir with 512-byte pages; read-only flush fast-path |
-| `test_rename_preserves_dir_cache_consistency` | Dir cache invalidation on same-parent and cross-parent rename |
-| `test_async_reads_cold_miss_and_hot_hit_across_modes` | Async read cache behavior: cold miss (background pool) vs hot hit (inline fast-path) for raw/zstd/seekable |
-| `test_recommend_filters_preserves_order_and_baseline` | Filter recommendation determinism and baseline ordering |
-| `test_ffi_last_error_is_thread_local_across_threads` | Thread-local error state isolation under concurrent FFI access |
-| `test_inode_cache_shard_invalidation_on_rename` | Inode cache shard invalidation correctness |
-| `test_chunk_read_cache_shard_concurrency` | ChunkReadCache shard thread-scaling |
-
-Run with:
-```bash
-cargo test --test perf_regressions_test --features mcp --release
-cargo test --test perf_comparison --features mcp --release
-```
-
----
-
-## CI Matrix Configuration
-
-The GitHub Actions workflow (`.github/workflows/rust.yml`) currently runs on a single configuration:
-
-```yaml
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build
-        run: cargo build --features mcp --verbose
-      - name: Run tests
-        run: cargo test --features mcp --verbose
-```
-
-**Recommended expanded matrix** for comprehensive coverage:
-
-| Dimension | Values |
-| :--- | :--- |
-| OS | `ubuntu-latest`, `macos-latest` |
-| Rust toolchain | `stable`, `beta`, `nightly` |
-| Features | `default` (cli+io_uring), `mcp`, `mcp+io_uring`, `mcp+blosc2`, `mcp+io_uring+blosc2` |
-| Test tier | `unit` (cargo test), `shuttle` (cargo test --test shuttle_concurrency_test), `bolero` (cargo bolero test), `kani` (cargo kani), `fuse` (ignored), `nfs` (ignored) |
-
-Note: Kani requires a specialized runner with CBMC installed; Bolero continuous fuzzing requires libFuzzer/AFL; FUSE/NFS live mount tests require kernel support and elevated privileges.
-
----
-
-## Thread Safety Annotations & Concurrency Primitives
-
-OIFS uses several Rust concurrency patterns with explicit safety considerations:
-
-### 128-Byte Cache Line Padding (False Sharing Prevention)
-
-In `src/disk/caches.rs`, cache shards are padded to 128 bytes to prevent false sharing across CPU cores:
-
-```rust
-#[repr(align(128))]
-struct ChunkCacheShard { /* ... */ }
-
-#[repr(align(128))]
-struct DirCacheShard { /* ... */ }
-
-#[repr(align(128))]
-struct DecodedBlobShard { /* ... */ }
-
-const _: () = assert!(std::mem::size_of::<ChunkCacheShard>() >= 128);
-```
-
-Kani proof `proof_cache_padded_and_shard_indices_in_bounds` verifies:
-- Shard index calculations stay within bounds for all `inode_id: u64` and `chunk_idx: usize`
-- Alignment and size requirements hold for all padded types
-
-### Thread-Local Storage
-
-Multiple modules use `thread_local!` for per-thread state:
-- `src/disk.rs`: Per-thread I/O buffers
-- `src/disk/chunked.rs`: Per-thread seekable chunk decompression state
-- `src/disk/transfer.rs`: Per-thread splice buffers
-- `src/ffi.rs`: Per-thread error message buffer (`oifs_last_error` isolation)
-- `src/ipc.rs`: Per-thread IPC frame buffers
-- `src/storage.rs`: Per-thread FileIo buffers
-- `src/zstd_pool.rs`: Per-thread Zstd compression contexts
-
-The `test_ffi_last_error_is_thread_local_across_threads` test in `perf_regressions_test.rs` validates thread-local error isolation by triggering errors in one thread while another performs valid operations.
-
-### Lock-Free Fast Paths
-
-Session failover uses lock-free atomic flag (`AtomicBool`) for fast-path master slot population in `src/session.rs`:
-
-```rust
-dm_fallback_ready: Arc<AtomicBool>,  // Set once dm_fallback populated
-```
-
----
-
-## Summary of Verification Tiers
-
-| Tier | Tool | Scope | Execution | CI Integration |
+| Tier | Tool | Scope | Guarantees | Location |
 | :--- | :--- | :--- | :--- | :--- |
-| **Unit/Integration** | `cargo test` | 40+ test files, concrete I/O, FFI, CLI, MCP | `cargo test --features mcp` | ✅ Full |
-| **Concurrency (DPOR)** | Shuttle | Randomized thread interleavings, race/deadlock detection | `cargo test --test shuttle_concurrency_test` | ✅ Full |
-| **Property/Fuzz** | Bolero | 16+ harnesses, arbitrary inputs, roundtrip invariants | `cargo test --test bolero_fuzz_test` / `cargo bolero test` | ✅ Bounded |
-| **Formal (SMT)** | Kani (CBMC/CaDiCaL) | 131+ proofs, all symbolic inputs, exhaustive verification | `cargo kani --lib -j 8` | Manual (requires CBMC) |
-| **Protocol (TLA+)** | TLC Model Checker | COW extent swap linearizability, 3 safety invariants | `java -cp tla2tools.jar tlc2.TLC ...` | Manual |
-| **Live Kernel** | FUSE/NFS mount | Real POSIX syscalls via kernel | `cargo test --test fuse_live_mount_test -- --ignored` | Manual (needs kernel) |
-| **Compiler ABI** | C/C++ compilers | Strict `-Wall -Wextra -Wpedantic -Werror`, C11/C++17/20 | `cargo test --test ffi_c_cpp_test` | ✅ Full |
-| **Performance** | Custom benches | Regression detection for cache, async, FUSE, dir ops | `cargo test --test perf_regressions_test --release` | Manual |
+| **Empirical** | `cargo test --release` | 83 integration suites | Concrete end-to-end correctness | `tests/*.rs` |
+| **Property/Fuzz** | Bolero (`cargo bolero test`) | 16+ harnesses | Roundtrip invariants, panic-freedom | `tests/bolero_fuzz_test.rs` |
+| **Concurrency (DPOR)** | Shuttle (`cargo test --test shuttle`) | 8 scenarios | Race/deadlock freedom under exploration | `tests/shuttle_concurrency_test.rs` |
+| **Formal (SMT)** | Kani (`cargo kani --lib`) | ~135 proofs | ∀-quantified safety, bijectivity, layout | `src/*.rs` under `#[cfg(kani)]` |
+| **Protocol** | TLA+ (TLC) | 1 spec | Linearizability of COW swap | `OifsCowProtection.tla` |
+| **Dynamic Race** | TSAN (nightly) | Stress suites | Data race detection | `tests/*_stress_test.rs`, `tests/*_ipc_test.rs` |
 
-This multi-layered approach ensures OIFS correctness from concrete execution through mathematical proof, covering the full spectrum from empirical validation to formal guarantees.
+---
+
+## Related Documentation
+
+- [Quickstart](../quickstart.md) — Build, run, and basic test commands
+- [Crash Safety Testing](../testing/crash_safety_testing.md) — Power-loss simulation, WAL replay, fsck
+- [Integration Testing](../testing/integration_testing.md) — FUSE/NFS live mount, FFI, IPC, MCP
+- [Kani Formal Verification](../testing/kani_verification.md) — Proof catalog by module, running individual harnesses
+- [ThreadSanitizer Testing](../testing/tsan_testing.md) — TSAN setup, key test files, data race targets
+<!-- openwiki: broken internal link [../formal_verification/README.md] file "../formal_verification/README.md" does not exist. Fix the href or restore the target, then delete this comment. -->
+- [Formal Verification README](../formal_verification/README.md) — Complete Kani proof inventory, TLA+ spec

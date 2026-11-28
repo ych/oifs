@@ -5,13 +5,13 @@ description: Pure-Rust FUSE kernel protocol engine implementing ABI v7.28 with c
 tags: [fuse, abi, kernel-protocol, mount, linux, macos, scm_rights, read-only, normalization, metadata-storm]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
   - id: openwiki-source-062270e1dcd4de6ec5011c98
     resource: repo://src/fuse.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
 
 # FUSE Kernel Protocol Engine
@@ -99,440 +99,648 @@ The dispatcher validates:
 - Opcode is supported (`FuseOpcode::from_u32`)
 - Payload length matches declared sizes for each opcode
 
-### Opcode Dispatch
+### Supported Opcodes
 
-`dispatch_frame_for_platform` matches on `FuseOpcode` and routes to typed handlers:
+The engine implements 28 FUSE opcodes (major 7, minor 28):
 
-```mermaid
-sequenceDiagram
-    participant Kernel
-    participant Dispatcher as OifsFuseState::dispatch_frame
-    participant Handler as Typed Handler (lookup, read, write...)
-    participant Disk as DiskManager
+| Opcode | Value | Description |
+|--------|-------|-------------|
+| `FUSE_LOOKUP` | 1 | Pathname lookup |
+| `FUSE_FORGET` | 2 | Reference count drop |
+| `FUSE_GETATTR` | 3 | Get inode attributes |
+| `FUSE_SETATTR` | 4 | Set inode attributes (size only) |
+| `FUSE_MKDIR` | 9 | Create directory |
+| `FUSE_UNLINK` | 10 | Remove file |
+| `FUSE_RMDIR` | 11 | Remove directory |
+| `FUSE_RENAME` | 12 | Rename/move |
+| `FUSE_OPEN` | 14 | Open file |
+| `FUSE_READ` | 15 | Read file |
+| `FUSE_WRITE` | 16 | Write file |
+| `FUSE_STATFS` | 17 | Filesystem statistics |
+| `FUSE_RELEASE` | 18 | Release file handle |
+| `FUSE_FSYNC` | 20 | Synchronize file |
+| `FUSE_SETXATTR` | 21 | Set extended attribute (stub) |
+| `FUSE_GETXATTR` | 22 | Get extended attribute (stub) |
+| `FUSE_LISTXATTR` | 23 | List extended attributes (stub) |
+| `FUSE_REMOVEXATTR` | 24 | Remove extended attribute (stub) |
+| `FUSE_FLUSH` | 25 | Flush file handle |
+| `FUSE_INIT` | 26 | Protocol handshake |
+| `FUSE_OPENDIR` | 27 | Open directory |
+| `FUSE_READDIR` | 28 | Read directory |
+| `FUSE_RELEASEDIR` | 29 | Release directory handle |
+| `FUSE_FSYNCDIR` | 30 | Synchronize directory |
+| `FUSE_ACCESS` | 34 | Check access permissions |
+| `FUSE_CREATE` | 35 | Create and open file |
+| `FUSE_DESTROY` | 38 | Teardown filesystem |
+| `FUSE_BATCH_FORGET` | 42 | Batch forget |
+| `FUSE_RENAME2` | 45 | Rename with flags |
 
-    Kernel->>Dispatcher: Raw frame (header + payload)
-    Dispatcher->>Dispatcher: Parse FuseInHeader (40B)
-    Dispatcher->>Dispatcher: Validate len == buf.len()
-    Dispatcher->>Dispatcher: FuseOpcode::from_u32(opcode)
-    alt Unsupported opcode
-        Dispatcher-->>Kernel: error_frame(ENOSYS)
-    else Supported
-        Dispatcher->>Handler: Call typed method (lookup/read/write...)
-        Handler->>Disk: DiskManager operation
-        Disk-->>Handler: Result / Error
-        Handler-->>Dispatcher: FuseEntryOut / FuseAttrOut / data / error
-        Dispatcher->>Dispatcher: Encode for platform (Linux/MacOs)
-        Dispatcher-->>Kernel: FuseOutHeader + body
-    end
-```
+Unsupported opcodes return `-ENOSYS`.
 
-Supported opcodes (excerpt):
+### One-Way Notifications
 
-| Opcode | Value | Handler | Read-only check |
-|--------|-------|---------|-----------------|
-| `Init` | 26 | `handle_init` | No |
-| `Lookup` | 1 | `lookup` | No |
-| `Getattr` | 3 | `getattr` | No |
-| `Setattr` | 4 | `setattr_size` | **Yes** (`-EROFS`) |
-| `Mkdir` | 9 | `mkdir` | **Yes** |
-| `Unlink` | 10 | `unlink` | **Yes** |
-| `Rmdir` | 11 | `rmdir` | **Yes** |
-| `Rename` | 12 | `rename` | **Yes** |
-| `Open` | 14 | `open` | Write flags → **Yes** |
-| `Create` | 35 | `create` | **Yes** |
-| `Read` | 15 | `read` | No |
-| `Write` | 16 | `write` | **Yes** |
-| `Flush` | 25 | `flush` | Only if dirty |
-| `Fsync` | 20 | `fsync` | Only if dirty |
-| `Setxattr` | 21 | `setxattr` | **Yes** → `-ENOTSUP` |
-| `Getxattr` | 22 | `getxattr` | `-ENOTSUP` |
-| `Statfs` | 17 | `statfs` | No |
-| `Release` | 18 | `release` | No |
-| `Opendir` | 27 | `opendir` | No |
-| `Readdir` | 28 | `readdir` | No |
-| `Releasedir` | 29 | `releasedir` | No |
-| `Access` | 34 | `access` | Write mask → `-EROFS` |
-| `Destroy` | 38 | `destroy` | No |
-| `Forget` | 2 | (one-way) | No |
-| `BatchForget` | 42 | (one-way) | No |
+`FUSE_FORGET` and `FUSE_BATCH_FORGET` are one-way notifications from the kernel. The dispatcher returns an **empty `Vec<u8>`** (no reply frame) for these opcodes.
 
-One-way notifications (`FUSE_FORGET`, `FUSE_BATCH_FORGET`) return an empty `Vec` — no reply frame is sent to the kernel.
+## FuseHandleTable — Single-FD Multiplexing
 
-## FUSE Session & State Management
-
-### OifsFuseState
-
-The protocol state machine is `OifsFuseState`, which holds:
-
-| Field | Purpose |
-|-------|---------|
-| `options: FuseMountOptions` | Mount configuration |
-| `handles: FuseHandleTable` | Open file/directory handle table |
-| `parent_map: RwLock<FxHashMap<u64, u64>>` | Child→parent inode mapping for `..` entries |
-| `fast_parents: Box<[AtomicU64; 256]>` | Lock-free parent cache (packed child<<32 \| parent) |
-| `dir_snapshots: RwLock<VecDeque<...>>` | Sorted directory entry cache (LRU, 8 entries) |
-| `append_lock: Mutex<()>` | Serializes `O_APPEND` writes |
-| `initialized: AtomicBool` | `FUSE_INIT` completed |
-| `destroyed: AtomicBool` | `FUSE_DESTROY` processed |
-| `max_write: AtomicU32` | Negotiated `max_write` payload size |
-
-### Lifecycle
-
-<!-- openwiki: mermaid parse failed and this diagram was converted to a text fence so it does not break rendering. Fix the diagram source and restore the mermaid fence. Parser error: Parse error on line 2: ...eated: OifsFuseState::new() Created Expecting 'SPACE', 'NL', 'HIDE_EMPTY', 'scale', 'COMPOSIT_STATE', 'STRUCT_STOP', 'STATE_DESCR', 'ID', 'FORK', 'JOIN', 'CHOICE', 'CONCURRENT', 'note', 'acc_title', 'acc_descr', 'acc_descr_multiline_value', 'CLICK', 'classDef', 'style', 'class', 'direction_tb', 'direction_bt', 'direction_rl', 'direction_lr', 'EDGE_STATE', got 'DESCR' -->
-```text
-stateDiagram-v2
-    [*] --> Created: OifsFuseState::new()
-    Created --> Initializing: FUSE_INIT received
-    Initializing --> Active: InitOut negotiated (max_write, max_pages)
-    Active --> Active: Request/Response dispatch
-    Active --> Destroying: FUSE_DESTROY received
-    Destroying --> Destroyed: handles.clear(), flush if !RO
-    Destroyed --> [*]
-    
-    note right of Active
-        Single-threaded kernel
-        FD or multi-threaded
-        UnixStream transport
-    end note
-```
-
-### OifsFuseFs
-
-High-level VFS façade wrapping `Arc<DiskManager>` + `OifsFuseState`. Provides:
-- **Binary dispatcher**: `dispatch_frame(&[u8]) -> Vec<u8>`
-- **Typed VFS API**: `lookup`, `getattr`, `read`, `write`, `mkdir`, `unlink`, `rename`, `opendir`, `readdir`, `statfs`, `access`, `setxattr`/`getxattr`/`listxattr`/`removexattr` (all `-ENOTSUP`), `open`/`create`/`release`/`flush`/`fsync`
-
-## Handle Table: FuseHandleTable
-
-Maps kernel `fh: u64` → `FuseFileHandle { inode_id, flags, is_dir }`.
-
-- **Lock-free hot path**: 256 SeqLock slots (`fast_slots`) for zero-contention `get(fh)`.
-- **Fallback**: `RwLock<FxHashMap<u64, FuseFileHandle>>` for insert/remove and cold lookups.
-- **Invalidation**: `invalidate_inode(inode_id)` on unlink/rmdir/overwrite; `clear()` on `FUSE_DESTROY`.
+The `FuseHandleTable` maps FUSE `fh: u64` values to `FuseFileHandle` records:
 
 ```rust
 pub struct FuseFileHandle {
-    pub inode_id: u64,
-    pub flags: u32,      // POSIX open flags
-    pub is_dir: bool,    // true for FUSE_OPENDIR
+    pub inode_id: u64,      // OIFS inode backing this handle
+    pub flags: u32,         // POSIX open flags (O_RDONLY, O_WRONLY, O_APPEND, etc.)
+    pub is_dir: bool,       // true for directory handles
 }
 ```
 
-## Protocol Negotiation: FUSE_INIT Handshake
+### Lock-Free Hot Path
 
-```mermaid
-sequenceDiagram
-    participant Kernel
-    participant OIFS as OifsFuseState::handle_init
+Hot `get(fh)` lookups use a **lock-free SeqLock** with 256 fast slots:
 
-    Kernel->>OIFS: FUSE_INIT { major, minor, max_readahead, flags }
-    OIFS->>OIFS: Validate major >= 7
-    OIFS->>OIFS: minor = min(kernel_minor, 28)
-    OIFS->>OIFS: max_readahead = min(kernel, 1MiB)
-    OIFS->>OIFS: negotiated_flags = kernel_flags & supported
-    OIFS->>OIFS: negotiate_max_write(requested, flags, platform, page_size, linux_max_pages_limit)
-    OIFS-->>Kernel: FUSE_INIT_OUT { major:7, minor, max_readahead, flags, max_write, max_pages, time_gran:1ns }
+```rust
+const FUSE_FAST_HANDLE_SLOTS: usize = 256;
 ```
+
+- **SeqLock design**: Each slot has a sequence counter + data fields. Readers snapshot `seq`, read data, verify `seq` unchanged and even. Writers increment `seq` (odd), write data, increment `seq` (even).
+- **Fallback**: Misses fall back to the `RwLock<FxHashMap<u64, FuseFileHandle>>` backing map.
+- **Insert**: Allocates monotonically increasing `fh` from `AtomicU64`, writes to both fast slot and backing map.
+- **Remove**: Removes from backing map, invalidates fast slot.
+- **Invalidate by inode**: `invalidate_inode(inode_id)` removes all handles pointing to an inode (used after unlink/rmdir/overwrite).
+
+This design allows thousands of concurrent open handles without any additional OS file descriptors beyond the single `.img` FD.
+
+## Strict Read-Only Enforcement
+
+Read-only mode is enforced at **two layers**:
+
+1. **`DiskManager::is_read_only()`**: Set when opening the image with `F_RDLCK` (file lock) or explicitly via `DiskManager::open_read_only()`.
+2. **`FuseMountOptions::read_only`**: Set via mount options (`-o ro` or `FuseMountOptions { read_only: true, .. }`).
+
+**Every mutating operation checks `self.is_read_only(dm)` first**:
+
+```rust
+pub fn is_read_only(&self, dm: &DiskManager) -> bool {
+    dm.is_read_only() || self.options.read_only
+}
+```
+
+Mutating operations that return `-EROFS` with **zero disk writes**:
+
+| Operation | Check Location |
+|-----------|----------------|
+| `setattr` (size change) | `OifsFuseState::setattr_size` |
+| `mkdir` | `OifsFuseState::mkdir` |
+| `unlink` | `OifsFuseState::unlink` |
+| `rmdir` | `OifsFuseState::rmdir` |
+| `rename` | `OifsFuseState::rename` |
+| `create` | `OifsFuseState::create` |
+| `open` with `O_CREAT|O_TRUNC|O_WRONLY|O_RDWR|O_APPEND` | `OifsFuseState::open` |
+| `write` | `OifsFuseState::write` |
+| `setxattr` / `removexattr` | `OifsFuseState::setxattr` / `removexattr` |
+| `flush` / `fsync` (async flush only) | `OifsFuseState::flush` / `fsync` |
+
+Read operations (`lookup`, `getattr`, `read`, `readdir`, `statfs`, `access`, `getxattr`, `listxattr`) succeed normally.
+
+## FUSE_INIT Negotiation & Dynamic max_write
+
+### Handshake Flow
+
+1. Kernel sends `FUSE_INIT_IN` with `major`, `minor`, `max_readahead`, `flags`.
+2. Engine validates `major >= 7`, negotiates `minor = min(kernel_minor, 28)`.
+3. Engine advertises supported flags: `ASYNC_READ | BIG_WRITES | ATOMIC_O_TRUNC | MAX_PAGES`.
+4. Engine negotiates `max_write` and `max_pages` based on platform, kernel flags, and host page size.
 
 ### max_write Negotiation
 
-| Platform | Kernel Flags | Effective Cap |
-|----------|--------------|---------------|
-| **Linux** < 4.20 (no `FUSE_MAX_PAGES`) | — | 128 KiB (32 pages × 4 KiB) |
-| **Linux** 4.20–6.12 (`FUSE_MAX_PAGES`) | `max_pages_limit` (default 256) | `max_pages_limit × page_size` |
-| **Linux** 6.13+ | `max_pages_limit` (sysfs, up to 1024) | `max_pages_limit × page_size` (up to 4 MiB) |
-| **macOS** | `FUSE_BIG_WRITES` required | Requested (default 1 MiB), emitted as `-o iosize=<bytes>` |
-
-`negotiate_max_write` is called with:
-- `requested = options.effective_max_write()` (clamped to 4 KiB–4 MiB, 4 KiB aligned)
-- `init_flags` from kernel
-- `platform = options.abi_platform`
-- `page_size = host_page_size()`
-- `linux_max_pages_limit = detect_linux_fuse_max_pages_limit()` (reads `/sys/module/fuse/parameters/max_pages_limit`)
-
-## Mount Options: FuseMountOptions
-
 ```rust
-pub struct FuseMountOptions {
-    pub read_only: bool,                    // Enforce -EROFS on all mutations
-    pub compression_mode: CompressionMode,  // Applied to FUSE writes
-    pub uid: u32,                           // Owner UID in FuseAttr
-    pub gid: u32,                           // Owner GID in FuseAttr
-    pub attr_ttl_secs: u64,                 // attr_valid TTL (default 1s)
-    pub entry_ttl_secs: u64,                // entry_valid TTL (default 1s)
-    pub allow_other: bool,                  // allow_other mount option
-    pub abi_platform: FuseAbiPlatform,      // Linux / MacOs wire layout
-    pub reject_macos_metadata: bool,        // Fast-reject ._*, .DS_Store, etc. (default true)
-    pub normalize_nfc: bool,                // NFD→NFC filename normalization (default true)
-    pub volname: Option<String>,            // macOS volume name
-    pub max_write: u32,                     // Requested max_write (default 1 MiB)
-}
+pub fn negotiate_max_write(
+    requested: u32,
+    init_flags: u32,
+    platform: FuseAbiPlatform,
+    page_size: u32,
+    linux_max_pages_limit: u32,
+) -> (u32, u16)
 ```
 
-### OS-Filtered Mount Option Strings
+| Platform | Kernel Flags | Negotiated max_write |
+|----------|--------------|---------------------|
+| Linux < 4.20 (no `MAX_PAGES`) | — | `min(requested, 128 KiB)` |
+| Linux 4.20–6.12 (`MAX_PAGES`, no sysfs) | `MAX_PAGES` | `min(requested, 256 × page_size)` = 1 MiB |
+| Linux 6.13+ (`max_pages_limit` sysfs) | `MAX_PAGES` | `min(requested, max_pages_limit × page_size)` up to 4 MiB |
+| macOS (no `BIG_WRITES`) | — | 4 KiB (minimum) |
+| macOS (`BIG_WRITES`, no `MAX_PAGES`) | `BIG_WRITES` | `requested` (capped at 4 MiB) |
+| macOS (`BIG_WRITES` + `MAX_PAGES`) | `BIG_WRITES \| MAX_PAGES` | `requested`, `max_pages = max_write / page_size` |
 
-`build_mount_options_for_os(target_os, effective_read_only)` returns `-o` strings:
+**Defaults**:
+- `FUSE_DEFAULT_MAX_WRITE = 1 MiB`
+- `FUSE_MIN_MAX_WRITE = 4 KiB`
+- `FUSE_MAX_SUPPORTED_WRITE = 4 MiB`
+- `FUSE_LEGACY_MAX_WRITE = 128 KiB` (Linux < 4.20)
 
-| Option | Linux | macOS |
-|--------|-------|-------|
-| `fsname=oifs` | ✅ | ✅ |
-| `default_permissions` | ✅ | ✅ |
-| `ro` | ✅ (if read_only) | ✅ (if read_only) |
-| `allow_other` | ✅ (if requested) | ✅ (if requested) |
-| `subtype=oifs` | ✅ | ❌ |
-| `noappledouble` | ❌ | ✅ |
-| `noapplexattr` | ❌ | ✅ |
-| `local` | ❌ | ✅ |
-| `iosize=<max_write>` | ❌ | ✅ |
-| `volname=<name>` | ❌ | ✅ |
+The `FuseMountOptions::effective_max_write()` clamps to `[4 KiB, 4 MiB]` aligned to 4 KiB boundaries.
 
-**Key mount options explained**:
+### Linux max_pages_limit Detection
 
-- **`default_permissions`**: Enables kernel permission checking based on `uid`/`gid`/`mode` in `FuseAttr` (instead of FUSE daemon doing it). Required for correct multi-user access.
-- **`allow_other`**: Allows non-owner users to access the mount (requires `user_allow_other` in `/etc/fuse.conf` on Linux).
-- **`ro`**: Kernel-enforced read-only mount; combined with OIFS internal read-only check for defense in depth.
-- **`fsname=oifs`**: Sets the filesystem name visible in `df`/`mount` output.
-- **`subtype=oifs`** (Linux only): Sets `fstype=fuse.oifs` in `/proc/mounts`.
-- **`noappledouble`/`noapplexattr`** (macOS only): Suppresses `._*` AppleDouble files and Apple extended attributes that macFUSE would otherwise synthesize.
-- **`iosize`** (macOS only): Tunes the kernel I/O unit size; set to negotiated `max_write`.
-- **`volname`** (macOS only): Volume label shown in Finder sidebar.
+```rust
+pub fn detect_linux_fuse_max_pages_limit() -> u32
+```
+
+Reads `/sys/module/fuse/parameters/max_pages_limit` (Linux 6.13+), clamped to `[32, 1024]`. Defaults to `256` on older kernels or non-Linux.
 
 ## Cross-Platform Mount Runners
 
-### Linux: `/dev/fuse` + `fusermount3`
+### Linux: fusermount3 / fusermount + SCM_RIGHTS
 
-1. **Unprivileged path** (default): `spawn_fusermount_scm_rights`:
-   - Creates `socketpair(AF_UNIX, SOCK_STREAM)`
-   - Spawns `fusermount3 -o <opts> -- <mountpoint>` with `_FUSE_COMMFD=child_fd`
-   - `fusermount3` opens `/dev/fuse`, passes FD via `SCM_RIGHTS` over socketpair
-   - Parent receives FD, enters `serve_fuse_fd_with_platform(fd, Linux)`
+```mermaid
+sequenceDiagram
+    participant App as OifsFuseFs
+    participant Helper as fusermount3
+    participant Kernel as Linux Kernel
+    
+    App->>Helper: socketpair()
+    App->>Helper: spawn with _FUSE_COMMFD=child_fd
+    Helper->>Kernel: mount("fuse.oifs", mountpoint, fd=...)
+    Kernel-->>Helper: FUSE FD via SCM_RIGHTS on _FUSE_COMMFD
+    Helper-->>App: FUSE FD via SCM_RIGHTS on parent socket
+    App->>Kernel: serve_fuse_fd(FUSE FD)
+```
 
-2. **Privileged fallback**: `mount_linux_direct_dev_fuse`:
-   - Opens `/dev/fuse` directly
-   - Calls `mount("oifs", mountpoint, "fuse.oifs", MS_NOSUID|MS_NODEV|MS_RDONLY?, "fd=N,rootmode=40000,user_id=...,group_id=...,default_permissions,allow_other?")`
-   - Enters `serve_fuse_fd_with_platform(fd, Linux)`
+1. Creates `socketpair(AF_UNIX, SOCK_STREAM)`
+2. Spawns `fusermount3` (falls back to `fusermount`) with:
+   - `_FUSE_COMMFD=child_fd` (FD_CLOEXEC cleared)
+   - `-o <options> -- <mountpoint>`
+3. Receives kernel FUSE FD via `SCM_RIGHTS` on parent socket
+4. Enters `serve_fuse_fd()` loop on the kernel FD
 
-### macOS: `macFUSE` / `osxfuse` (kext) or `FUSE-T` (kext-free NFSv4)
+**Mount options** (Linux-filtered):
+```
+fsname=oifs,default_permissions,subtype=oifs[,ro][,allow_other]
+```
 
-- **Backend discovery**: `discover_macos_fuse_backend()` checks:
-  1. `FUSE-T`: `/Library/Application Support/fuse-t/bin/mount_fuse-t` or `go-nfsv4`
-  2. `macFUSE`: `/Library/Filesystems/macfuse.fs/Contents/Resources/mount_macfuse`
-  3. `osxfuse`: `/Library/Filesystems/osxfuse.fs/Contents/Resources/mount_osxfuse`
+**Fallback**: Direct `/dev/fuse` + `mount(2)` for privileged/root containers (`MS_NOSUID | MS_NODEV [| MS_RDONLY]`).
 
-- **macFUSE/osxfuse mount flow**:
-  1. `socketpair` + `_FUSE_CALL_BY_LIB=1`, `_FUSE_COMMFD=child_fd`, `_FUSE_COMMVERS=2`, `_FUSE_DAEMON_PATH=<exe>`
-  2. Spawns `mount_macfuse -o <opts> <mountpoint>` (no positional device arg)
-  3. Child passes `/dev/macfuseN` FD via `SCM_RIGHTS`
-  4. Parent enters `serve_fuse_fd_with_platform(fd, MacOs)`
+### macOS: macFUSE / osxfuse via mount_macfuse / mount_osxfuse
 
-- **FUSE-T**: Uses NFSv4 userspace daemon; cannot be served via `/dev/macfuse` FD. Returns error directing to use `serve_fuse_fd`/`serve_stream`/`dispatch_frame` directly.
+```mermaid
+sequenceDiagram
+    participant App as OifsFuseFs
+    participant Helper as mount_macfuse
+    participant Kernel as macOS Kernel
+    
+    App->>Helper: socketpair()
+    App->>Helper: spawn with _FUSE_CALL_BY_LIB=1, _FUSE_COMMFD, _FUSE_COMMVERS=2, _FUSE_DAEMON_PATH
+    Helper->>Kernel: mount("osxfuse", mountpoint, ...)
+    Kernel-->>Helper: /dev/macfuseN FD
+    Helper-->>App: FUSE FD via SCM_RIGHTS
+    App->>Kernel: serve_fuse_fd(FUSE FD, MacOs ABI)
+```
 
-### serve_fuse_fd (Packet Device Loop)
+1. Discovers backend: `FUSE-T` (kext-free NFSv4), `macFUSE` (`/Library/Filesystems/macfuse.fs/.../mount_macfuse`), or `osxfuse` (`mount_osxfuse`).
+2. Creates `socketpair(AF_UNIX, SOCK_STREAM)`.
+3. Spawns mount helper with:
+   - `_FUSE_CALL_BY_LIB=1`
+   - `_FUSE_COMMFD=child_fd`
+   - `_FUSE_COMMVERS=2`
+   - `_FUSE_DAEMON_PATH=/path/to/daemon`
+   - `-o <options> <mountpoint>`
+4. Receives kernel FUSE FD via `SCM_RIGHTS`.
+5. Spawns background thread to `wait()` on helper (avoids deadlock: kernel `mount(2)` blocks until `FUSE_INIT` is answered).
+6. Enters `serve_fuse_fd_with_platform(fd, MacOs)`.
+
+**Mount options** (macOS-specific):
+```
+fsname=oifs,default_permissions,noappledouble,noapplexattr,local,
+iosize=<max_write>,volname=<name>[,ro][,allow_other]
+```
+
+- `noappledouble` / `noapplexattr`: Suppress `._*` and AppleDouble xattr traffic.
+- `local`: Opt out of remote filesystem behaviors.
+- `iosize`: Sets kernel `max_write` (emitted as mount option on macOS).
+- `volname`: Volume display name in Finder.
+
+**FUSE-T**: Currently unsupported for kernel mount (uses NFSv4 userspace daemon). Returns clear error suggesting `macFUSE` install or userspace `serve_fuse_fd` / `serve_stream` / `dispatch_frame`.
+
+### FUSE-T (Kext-Free Apple Silicon)
+
+`discover_macos_fuse_backend()` detects `FUSE-T` at:
+- `/Library/Application Support/fuse-t/bin/mount_fuse-t`
+- `/usr/local/bin/go-nfsv4`
+- `/opt/homebrew/bin/go-nfsv4`
+
+FUSE-T is a **userspace NFSv4 daemon**, not a kernel FUSE implementation. OIFS does not yet support it as a kernel mount target but can serve FUSE frames over any FD/socket if the FUSE-T daemon provides a `/dev/macfuse`-compatible device.
+
+## UTF-8 NFD → NFC Normalization
+
+macOS APFS/Finder stores filenames in **NFD (decomposed)** form (e.g., `é` = `e` + `´` = U+0065 U+0301). Linux and OIFS directory indices expect **NFC (composed)** form (U+00E9). The engine normalizes transparently:
 
 ```rust
-loop {
-    n = read(fd, buf, buf_len);
-    if EINTR/EAGAIN/ENOENT -> continue
-    if ENODEV/ECONNRESET/EOF -> Ok(())
-    req = &buf[..n];
-    resp = dispatch_frame_for_platform(req, platform);
-    if !resp.is_empty() { write(fd, resp); }
-    if opcode == FUSE_DESTROY -> Ok(())
+pub fn normalize_filename_nfc(name: &str) -> Cow<'_, str>
+```
+
+### Algorithm
+
+1. **Fast path**: Returns `Cow::Borrowed` for ASCII-only or already-composed strings (single scan).
+2. **Canonical composition** for:
+   - **Korean Hangul Jamo**: Algorithmic `L + V → LV`, `LV + T → LVT` (Unicode §3.12).
+   - **Japanese Kana**: Dakuten (U+3099) and handakuten (U+309A) combining on Hiragana/Katakana.
+   - **Latin / European / Cyrillic**: Combining diacritics (grave, acute, circumflex, tilde, macron, breve, dot above, diaeresis, ring above, double acute, caron, cedilla, ogonek).
+
+### Integration
+
+```rust
+#[inline]
+fn normalize_name<'a>(&self, name: &'a str) -> Cow<'a, str> {
+    if self.options.normalize_nfc {
+        normalize_filename_nfc(name)
+    } else {
+        Cow::Borrowed(name)
+    }
 }
 ```
 
-- Buffer size: `effective_max_write() + 4096`, clamped to `[128KiB+4KiB, 16MiB]`
-- Atomic `read`/`write` per frame (no framing needed on packet devices)
-- Retries on `EINTR`, ignores `ENOENT` (interrupted kernel request)
+Applied at **every VFS entry point**: `lookup`, `mkdir`, `create`, `unlink`, `rmdir`, `rename`, `readdir` (when reading directory entries). Controlled by `FuseMountOptions::normalize_nfc` (default: `true`).
 
-### serve_stream (Unix Stream)
+## macOS Finder Metadata Storm Protection
 
-For `AF_UNIX SOCK_STREAM`/`SOCK_SEQPACKET` (e.g., tests, IPC):
-1. Read 40-byte `FuseInHeader` (exact)
-2. Read remaining `header.len - 40` bytes
-3. Dispatch, write full response
-4. Exit on `FUSE_DESTROY` or clean EOF
+macOS Finder aggressively creates metadata files that churn the FUSE namespace:
 
-## Attribute Caching & TTLs
+| Pattern | Examples |
+|---------|----------|
+| `._*` | `._foo.txt`, `._.DS_Store` (AppleDouble) |
+| Explicit names | `.DS_Store`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems` |
 
-The kernel caches inode attributes and directory entries based on TTLs returned in `FUSE_LOOKUP`, `FUSE_GETATTR`, `FUSE_SETATTR` responses.
-
-| Cache Type | Struct Field | Default | Configurable via |
-|------------|--------------|---------|------------------|
-| **Attribute cache** | `FuseAttrOut.attr_valid` / `attr_valid_nsec` | 1 second | `FuseMountOptions.attr_ttl_secs` |
-| **Entry cache** (positive) | `FuseEntryOut.entry_valid` / `entry_valid_nsec` | 1 second | `FuseMountOptions.entry_ttl_secs` |
-| **Negative entry cache** | `FuseEntryOut.entry_valid` (on `-ENOENT`) | 1 second | Same as positive (`entry_ttl_secs`) |
-
-**Implementation**:
+### Fast Reject
 
 ```rust
-fn build_entry_out(&self, dm, inode_id, inode) -> Result<FuseEntryOut, i32> {
-    Ok(FuseEntryOut {
-        nodeid: inode_to_nodeid(inode_id)?,
-        generation: 0,
-        entry_valid: self.options.entry_ttl_secs,   // <-- TTL
-        attr_valid: self.options.attr_ttl_secs,     // <-- TTL
-        entry_valid_nsec: 0,
-        attr_valid_nsec: 0,
-        attr: FuseAttr::from_inode(...),
-    })
+pub fn is_macos_metadata_filename(name: &str) -> bool {
+    name.starts_with("._")
+        || matches!(name, ".DS_Store" | ".Spotlight-V100" | ".Trashes" | ".fseventsd" | ".TemporaryItems")
 }
 ```
 
-- **No explicit invalidation**: OIFS relies on short TTLs (default 1s) for coherence. For lower latency, reduce TTLs; for less kernel→userspace traffic, increase them.
-- **`generation: 0`**: Not used (would require kernel `FUSE_INIT` `FUSE_EXPORT_SUPPORT` + `FUSE_HANDLE_KILLPRIV_V2` which OIFS doesn't advertise).
-
-## macOS-Specific Behaviors
-
-### FUSE-T vs macFUSE/osxfuse
-
-| Aspect | FUSE-T (kext-free) | macFUSE / osxfuse (kext) |
-|--------|-------------------|-------------------------|
-| **Mechanism** | NFSv4 userspace daemon | Kernel extension + `/dev/macfuseN` |
-| **OIFS mount support** | ❌ (cannot serve via FD) | ✅ via `mount_macfuse`/`mount_osxfuse` |
-| **Wire ABI** | N/A (NFSv4) | macOS 104-byte `FuseAttr` |
-| **Detection** | `discover_macos_fuse_backend()` | Same |
-
-### macOS Finder Metadata Storm Protection
-
-When `reject_macos_metadata = true` (default), these filenames are rejected at VFS entry with `-ENOENT`:
-
-- `._*` (AppleDouble resource forks)
-- `.DS_Store`
-- `.Spotlight-V100`
-- `.Trashes`
-- `.fseventsd`
-- `.TemporaryItems`
-
-This prevents Finder/Spotlight from creating thousands of metadata files inside the OIFS container.
-
-### UTF-8 NFD → NFC Normalization
-
-When `normalize_nfc = true` (default), incoming filenames are normalized:
-
-- **Input**: NFD (decomposed) as emitted by macOS APFS/Finder (e.g., `e` + `´` = 2 codepoints)
-- **Output**: NFC (composed) as expected by Linux/OIFS directory indices (e.g., `é` = 1 codepoint)
-- **Fast path**: ASCII and already-composed strings returned as `Cow::Borrowed` (zero allocation)
-- **Supported compositions**: Hangul Jamo (L+V→LV, LV+T→LVT), Japanese Kana dakuten/handakuten, Latin/Cyrillic combining diacritics
-
-## Extended Attributes (xattr)
-
-**Unsupported on OIFS**. All xattr operations return `-ENOTSUP` (not `-ENOSYS` or `-EINVAL`, which would cause macOS Finder copies to abort):
-
-| Opcode | Handler | Returns |
-|--------|---------|---------|
-| `SETXATTR` | `setxattr` | `-ENOTSUP` (or `-EROFS` if read-only) |
-| `GETXATTR` | `getxattr` | `-ENOTSUP` |
-| `LISTXATTR` | `listxattr` | `-ENOTSUP` |
-| `REMOVEXATTR` | `removexattr` | `-ENOTSUP` (or `-EROFS` if read-only) |
-
-Wire headers parsed for both Linux (8B) and macOS (16B with `position` for resource forks).
-
-## Read-Only Enforcement
-
-Two-layer defense:
-
-1. **Mount option** `ro` / `FuseMountOptions.read_only`: Kernel blocks write syscalls at VFS layer.
-2. **OIFS internal check**: `is_read_only(dm)` = `dm.is_read_only() || options.read_only`. Every mutating handler (`setattr_size`, `mkdir`, `unlink`, `rmdir`, `rename`, `open` with write flags, `create`, `write`, `setxattr`, `removexattr`, `flush`/`fsync` if dirty) returns `-EROFS` **before any disk access**.
+At **every lookup-style entry point** (`lookup`, `mkdir`, `create`, `unlink`, `rmdir`, `rename`):
 
 ```rust
-fn is_read_only(&self, dm: &DiskManager) -> bool {
-    dm.is_read_only() || self.options.read_only
-}
-
-pub fn write(&self, ...) -> Result<u32, i32> {
-    if self.is_read_only(dm) { return Err(-libc::EROFS); }
-    ...
+#[inline]
+fn reject_if_macos_metadata(&self, name: &str) -> Result<(), i32> {
+    if self.options.reject_macos_metadata && is_macos_metadata_filename(name) {
+        return Err(-libc::ENOENT);
+    }
+    Ok(())
 }
 ```
 
-## SCM_RIGHTS File Descriptor Passing
+Returns `-ENOENT` (not `-EINVAL` or `-EPERM`) so Finder treats the file as non-existent and stops retrying.
 
-Used by both Linux `fusermount3` and macOS `mount_macfuse` to pass the kernel FUSE device FD to the userspace daemon.
+### xattr Operations
 
-```rust
-pub fn send_fd_scm_rights(sock_fd: RawFd, fd: RawFd) -> io::Result<()>
-pub fn recv_fd_scm_rights(sock_fd: RawFd) -> io::Result<OwnedFd>
-```
-
-- Ancillary data: `cmsg_level=SOL_SOCKET`, `cmsg_type=SCM_RIGHTS`
-- `sendmsg`/`recvmsg` with `CMSG_SPACE`/`CMSG_LEN` calculations
-- Linux: uses `MSG_CMSG_CLOEXEC` on receive
-- Sets `FD_CLOEXEC` on received FD
-
-## Formal Verification (Kani)
-
-The engine includes Kani proofs for critical invariants:
-
-| Proof | Property |
-|-------|----------|
-| `proof_fuse_nodeid_inode_bijection_and_root_mapping` | `inode_to_nodeid` / `nodeid_to_inode` form strict bijection; root `0 ↔ 1`; `u64::MAX` rejected |
-| `proof_fuse_dirent_align_and_record_bounds` | `fuse_dirent_align(24 + name_len)` always multiple of 8, `≥ unaligned`, `< unaligned + 8` |
-| `proof_fuse_frame_header_parse_no_panic_and_bounds` | `FuseInHeader::parse` never panics; rejects `<40B`; rejects `len != buf.len()` |
-
-## Usage Examples
-
-### Programmatic Frame Dispatch
+All extended attribute operations return **`-ENOTSUP`** (never `-ENOSYS` or `-EINVAL`):
 
 ```rust
-let dm = DiskManager::open("data.oifs", 100_000_000)?;
-let opts = FuseMountOptions::for_host_kernel();
-let fuse_fs = OifsFuseFs::new(dm, opts);
-
-// Raw binary frame dispatch (for custom transports)
-let request = build_lookup_frame(1, FUSE_ROOT_ID, "hello.txt");
-let response = fuse_fs.dispatch_frame(&request);
+pub fn setxattr(...) -> Result<(), i32> { Err(-libc::ENOTSUP) }
+pub fn getxattr(...) -> Result<Vec<u8>, i32> { Err(-libc::ENOTSUP) }
+pub fn listxattr(...) -> Result<Vec<u8>, i32> { Err(-libc::ENOTSUP) }
+pub fn removexattr(...) -> Result<(), i32> { Err(-libc::ENOTSUP) }
 ```
 
-### Kernel Mount (Linux)
+`-ENOTSUP` tells macOS Finder "xattrs not supported on this filesystem" → Finder stops issuing xattr calls. `-ENOSYS` would imply "not implemented" → Finder retries with fallbacks. `-EINVAL` would imply "bad arguments" → Finder retries differently.
+
+Controlled by `FuseMountOptions::reject_macos_metadata` (default: `true`).
+
+## Dual ABI Wire Structures
+
+### FuseAttr (88 B Linux / 104 B macOS)
 
 ```rust
-let dm = DiskManager::open("data.oifs", 100_000_000)?;
-let opts = FuseMountOptions {
-    read_only: false,
-    allow_other: true,
-    ..FuseMountOptions::for_host_kernel()
-};
-let fuse_fs = OifsFuseFs::new(dm, opts);
-fuse_fs.mount("/mnt/oifs")?;  // Spawns fusermount3, serves until unmount
+pub struct FuseAttr {
+    pub ino: u64,
+    pub size: u64,
+    pub blocks: u64,
+    pub atime: u64,
+    pub mtime: u64,
+    pub ctime: u64,
+    pub crtime: u64,      // macOS only
+    pub atimensec: u32,
+    pub mtimensec: u32,
+    pub ctimensec: u32,
+    pub crtimensec: u32,  // macOS only
+    pub mode: u32,
+    pub nlink: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub rdev: u32,
+    pub flags: u32,       // macOS only (BSD chflags)
+    pub blksize: u32,
+    pub padding: u32,
+}
 ```
 
-### Kernel Mount (macOS)
+**Layout differences**:
+- Linux: `ctime` at offset 40, `atimensec` at 48, `mode` at 60 (88 bytes total).
+- macOS: `crtime` at 48, `atimensec` at 56, `mode` at 72, `flags` at 92 (104 bytes total).
+
+### FuseEntryOut (128 B Linux / 144 B macOS)
 
 ```rust
-let dm = DiskManager::open("data.oifs", 100_000_000)?;
-let opts = FuseMountOptions {
-    volname: Some("MyOIFS".into()),
-    ..FuseMountOptions::for_host_kernel()  // abi_platform = MacOs
-};
-let fuse_fs = OifsFuseFs::new(dm, opts);
-fuse_fs.mount("/Volumes/MyOIFS")?;  // Uses mount_macfuse + SCM_RIGHTS
+pub struct FuseEntryOut {
+    pub nodeid: u64,
+    pub generation: u64,
+    pub entry_valid: u64,
+    pub attr_valid: u64,
+    pub entry_valid_nsec: u32,
+    pub attr_valid_nsec: u32,
+    pub attr: FuseAttr,  // platform-sized
+}
 ```
 
-### Userspace-Only (No Kernel Mount)
+### FuseAttrOut (104 B Linux / 120 B macOS)
 
 ```rust
-let dm = DiskManager::open("data.oifs", 100_000_000)?;
-let opts = FuseMountOptions::default();
-let fuse_fs = OifsFuseFs::new(dm, opts);
-
-// Serve over Unix domain socket pair
-let (client, server) = UnixStream::pair()?;
-std::thread::spawn(move || fuse_fs.serve_stream(&mut server));
-// Client speaks FUSE ABI v7.28 over the socket
+pub struct FuseAttrOut {
+    pub attr_valid: u64,
+    pub attr_valid_nsec: u32,
+    pub dummy: u32,
+    pub attr: FuseAttr,  // platform-sized
+}
 ```
 
-### Custom max_write
+### xattr Headers (8 B Linux / 16 B macOS)
 
 ```rust
-let opts = FuseMountOptions {
-    max_write: 4 * 1024 * 1024,  // Request 4 MiB (clamped by kernel)
-    ..FuseMountOptions::default()
-};
+pub struct FuseSetXattrIn { pub size: u32, pub flags: u32, pub position: u32, pub padding: u32 }
+pub struct FuseGetXattrIn { pub size: u32, pub padding: u32, pub position: u32, pub padding2: u32 }
 ```
 
-## Related Pages
+macOS adds `position` (resource fork byte offset) + padding.
 
-- [Async I/O & Pluggable Engines](async_io_and_engines.md) — Data block read engines (mmap/pread/io_uring)
-- [Concurrency and Session](concurrency_and_session.md) — Multi-process coordination, master election
-- [Architecture Overview](../architecture/overview.md) — System-wide component diagram
+### Directory Entries
+
+```rust
+pub struct FuseDirEntry {
+    pub ino: u64,
+    pub off: u64,
+    pub file_type: u32,  // FUSE_DT_DIR (4) or FUSE_DT_REG (8)
+    pub name: String,
+}
+```
+
+Wire encoding: 24-byte header (`ino`, `off`, `namelen`, `file_type`) + UTF-8 name + zero-padding to 8-byte boundary (`fuse_dirent_align`).
+
+## Attribute Caching & TTL
+
+`FuseMountOptions` controls cache TTLs:
+
+| Option | Default | FUSE Field |
+|--------|---------|------------|
+| `attr_ttl_secs` | 1 | `attr_valid` in `FuseAttrOut` / `FuseEntryOut` |
+| `entry_ttl_secs` | 1 | `entry_valid` in `FuseEntryOut` |
+
+**Zero nanoseconds** (`attr_valid_nsec = 0`, `entry_valid_nsec = 0`). The kernel caches attributes/entries for the TTL duration, reducing `GETATTR`/`LOOKUP` round-trips.
+
+## Directory Snapshot Cache
+
+`OifsFuseState` maintains a **multi-page sorted directory snapshot cache** (`VecDeque` capacity 8):
+
+```rust
+struct DirSnapshotKey {
+    dir_id: u64,
+    write_gen: u64,        // DiskManager::inode_gen(dir_id)
+    size: u64,             // dir_inode.size
+    modified_at: u64,      // dir_inode.modified_at
+}
+type SortedDirEntries = Arc<[(String, u64)]>;  // (name, child_inode_id)
+```
+
+- **Key**: `(dir_id, write_gen, size, modified_at)` — invalidates on any directory mutation.
+- **Value**: Arc-wrapped sorted `Vec<(name, child_inode_id)>` for zero-copy sharing.
+- **Lookup**: Checks cache (newest-first) for matching key → returns `Arc` clone.
+- **Miss**: Reads directory via `ReadSession::list_dir`, sorts by name, stores in cache (evicts oldest if full, evicts other snapshots for same `dir_id`).
+- **readdir**: Uses snapshot to emit `.`, `..`, then children with accurate `file_type` (looks up child inode for `DT_DIR` vs `DT_REG`).
+
+## Parent Directory Cache (for `..` entries)
+
+Accurate `..` entries require knowing each directory's parent. Maintained via:
+
+```rust
+parent_map: RwLock<FxHashMap<u64, u64>>,      // child_inode -> parent_inode
+fast_parents: Box<[AtomicU64; 256]>,         // packed (child << 32) | parent
+```
+
+- `record_parent(child, parent)`: Called on `mkdir`, `create` (new file), `lookup` (directory), `rename` (moved directory), `readdir` (when seeing child directory).
+- `forget_parent(child)`: Called on `unlink`, `rmdir`, `rename` (overwritten destination).
+- `parent_nodeid_of(inode_id)`: Fast path via `fast_parents` (lower 32 bits = parent for child ≤ u32::MAX), fallback to `parent_map`.
+
+Root inode (`0`) maps to parent `0` → `FUSE_ROOT_ID (1)`.
+
+## Append Serialization
+
+Concurrent `O_APPEND` writes are serialized via a dedicated mutex:
+
+```rust
+append_lock: Mutex<()>,
+```
+
+In `write()`:
+```rust
+let is_append = ((handle.flags | flags) & libc::O_APPEND) != 0;
+if is_append {
+    let _guard = self.append_lock.lock().unwrap();
+    // read current size, write at end
+}
+```
+
+Without this, concurrent appends would race on `logical_file_size()` reads.
+
+## DiskManager Integration
+
+### Read Path
+
+```rust
+pub fn read(&self, dm: &DiskManager, nodeid, fh, offset, size) -> Result<Vec<u8>, i32> {
+    let inode_id = fh != 0 ? handles.get(fh).inode_id : nodeid_to_inode(nodeid);
+    let inode = dm.read_allocated_inode(inode_id)?;
+    let logical_size = logical_file_size(&inode);
+    if offset >= logical_size { return Ok(vec![]); }
+    let mut buf = vec![0; to_read];
+    let n = dm.read_at(inode_id, offset, &mut buf)?;
+    buf.truncate(n);
+    Ok(buf)
+}
+```
+
+- Uses `fh` if provided, else resolves `nodeid` → `inode_id`.
+- `logical_file_size()` handles encrypted non-seekable files (stored size = plaintext + 16-byte tag).
+- `dm.read_at()` handles compression, encryption, seekable/non-seekable transparently.
+
+### Write Path
+
+```rust
+pub fn write(&self, dm, nodeid, fh, offset, data, flags) -> Result<u32, i32> {
+    if is_read_only(dm) { return Err(-EROFS); }
+    let (inode_id, handle_flags) = fh != 0 ? handles.get(fh) : (nodeid_to_inode(nodeid), 0);
+    let is_append = ((handle_flags | flags) & O_APPEND) != 0;
+    if is_append {
+        lock(append_lock);
+        let inode = dm.read_allocated_inode(inode_id)?;
+        offset = logical_file_size(&inode);
+    } else {
+        let inode = dm.read_allocated_inode(inode_id)?;
+    }
+    dm.write_data(inode_id, offset, data, compression_mode)?;
+    Ok(data.len() as u32)
+}
+```
+
+- Read-only check first.
+- `O_APPEND` serializes via `append_lock`, computes offset from current logical size.
+- `dm.write_data()` handles compression mode (`Auto`, `Always`, `Never`, `Stream`, `Seekable`), encryption, block allocation.
+
+### Truncate (setattr size)
+
+```rust
+pub fn setattr_size(&self, dm, nodeid, new_size) -> Result<FuseAttrOut, i32> {
+    if is_read_only(dm) { return Err(-EROFS); }
+    let (inode_id, inode) = resolve_file_inode(dm, nodeid)?;
+    if inode.mode == Directory { return Err(-EISDIR); }
+    dm.truncate(inode_id, new_size)?;
+    let updated = dm.read_inode(inode_id)?;
+    build_attr_out(dm, inode_id, &updated)
+}
+```
+
+### Flush / Fsync
+
+```rust
+pub fn flush(&self, dm, nodeid, fh) -> Result<(), i32> {
+    if !is_read_only(dm) { dm.flush_async()?; }
+    Ok(())
+}
+
+pub fn fsync(&self, dm, nodeid, fh, datasync) -> Result<(), i32> {
+    if !is_read_only(dm) { dm.flush()?; }
+    Ok(())
+}
+```
+
+- `flush` → async flush (`msync(MS_ASYNC)` or equivalent).
+- `fsync` → sync flush (`msync(MS_SYNC)` or `fdatasync`).
+- No-op on read-only mounts.
+
+## VFS Facade: OifsFuseFs
+
+`OifsFuseFs` wraps `Arc<DiskManager>` + `OifsFuseState` and exposes:
+
+### High-Level API (method-per-opcode)
+
+| Method | FUSE Opcode |
+|--------|-------------|
+| `lookup(parent, name)` | LOOKUP |
+| `getattr(nodeid)` | GETATTR |
+| `setattr_size(nodeid, new_size)` | SETATTR |
+| `mkdir(parent, name, mode)` | MKDIR |
+| `unlink(parent, name)` | UNLINK |
+| `rmdir(parent, name)` | RMDIR |
+| `rename(parent, name, newparent, newname, flags)` | RENAME / RENAME2 |
+| `open(nodeid, flags)` | OPEN |
+| `create(parent, name, flags, mode)` | CREATE |
+| `read(nodeid, fh, offset, size)` | READ |
+| `write(nodeid, fh, offset, data, flags)` | WRITE |
+| `flush(nodeid, fh)` | FLUSH |
+| `fsync(nodeid, fh, datasync)` | FSYNC / FSYNCDIR |
+| `release(nodeid, fh)` | RELEASE |
+| `opendir(nodeid, flags)` | OPENDIR |
+| `readdir(nodeid, fh, offset, max_bytes)` | READDIR |
+| `releasedir(nodeid, fh)` | RELEASEDIR |
+| `statfs(nodeid)` | STATFS |
+| `access(nodeid, mask)` | ACCESS |
+| `setxattr/getxattr/listxattr/removexattr` | XATTR stubs |
+
+### Binary Frame Dispatcher
+
+```rust
+pub fn dispatch_frame(&self, request: &[u8]) -> Vec<u8>
+pub fn dispatch_frame_for_platform(&self, request: &[u8], platform: FuseAbiPlatform) -> Vec<u8>
+```
+
+- Parses `FuseInHeader`, validates length, opcode.
+- Dispatches to typed handlers, builds `FuseOutHeader` + body.
+- Returns empty `Vec` for `FORGET`/`BATCH_FORGET`.
+- Never panics — all bounds checked, malformed frames return `-EINVAL`.
+
+### Transport Runners
+
+| Method | Description |
+|--------|-------------|
+| `serve_fuse_fd(fd)` | Atomic packet device (`/dev/fuse`, `/dev/macfuseN`, `SOCK_DGRAM/SEQPACKET`) |
+| `serve_fuse_fd_with_platform(fd, platform)` | Same with explicit ABI |
+| `serve_stream(stream)` | Framed Unix stream (`UnixStream`) |
+| `mount(mountpoint)` | Kernel mount (Linux: `fusermount3`; macOS: `mount_macfuse`) |
+
+## Kani Formal Verification
+
+The engine includes Kani proof harnesses:
+
+```rust
+#[cfg(kani)]
+mod kani_proofs {
+    #[kani::proof]
+    fn proof_fuse_nodeid_inode_bijection_and_root_mapping() { ... }
+
+    #[kani::proof]
+    fn proof_fuse_dirent_align_and_record_bounds() { ... }
+
+    #[kani::proof]
+    fn proof_fuse_frame_header_parse_no_panic_and_bounds() { ... }
+}
+```
+
+Proves:
+1. **NodeID ↔ Inode bijection**: `inode_to_nodeid(0) = 1 (FUSE_ROOT_ID)`, `nodeid_to_inode(0) = None`, `nodeid_to_inode(1) = Some(0)`, round-trip for all `inode_id < u64::MAX`.
+2. **Dirent alignment**: `fuse_dirent_align(24 + name_len)` always multiple of 8, `≥ unaligned`, `< unaligned + 8`, for `name_len ≤ 255`.
+3. **Header parse safety**: `FuseInHeader::parse` never panics, rejects `< 40` bytes, rejects `declared_len != buf.len()`.
+
+## Mount Options Summary
+
+```rust
+pub struct FuseMountOptions {
+    pub read_only: bool,
+    pub compression_mode: CompressionMode,
+    pub uid: u32,
+    pub gid: u32,
+    pub attr_ttl_secs: u64,
+    pub entry_ttl_secs: u64,
+    pub allow_other: bool,
+    pub abi_platform: FuseAbiPlatform,
+    pub reject_macos_metadata: bool,
+    pub normalize_nfc: bool,
+    pub volname: Option<String>,
+    pub max_write: u32,
+}
+```
+
+| Option | Default | Effect |
+|--------|---------|--------|
+| `read_only` | `false` | `-EROFS` on all mutations |
+| `compression_mode` | `Auto` | Write compression policy |
+| `uid`/`gid` | `geteuid()`/`getegid()` | Reported in `FuseAttr` |
+| `attr_ttl_secs` | `1` | Attribute cache TTL |
+| `entry_ttl_secs` | `1` | Entry cache TTL |
+| `allow_other` | `false` | `allow_other` mount option |
+| `abi_platform` | `Linux` / `host()` | Wire structure layout |
+| `reject_macos_metadata` | `true` | `-ENOENT` on Finder metadata |
+| `normalize_nfc` | `true` | NFD→NFC filename normalization |
+| `volname` | `None` | macOS volume name |
+| `max_write` | `1 MiB` | Negotiated `max_write` cap |
+
+### `FuseMountOptions::for_host_kernel()`
+
+Returns defaults with `abi_platform = FuseAbiPlatform::host()` (macOS → `MacOs`, else `Linux`).
+
+### `build_mount_options_for_os(target_os, effective_read_only)`
+
+Produces OS-filtered `-o` option strings:
+
+**Linux**: `fsname=oifs,default_permissions,subtype=oifs[,ro][,allow_other]`
+**macOS**: `fsname=oifs,default_permissions,noappledouble,noapplexattr,local,iosize=<max_write>,volname=<name>[,ro][,allow_other]`
+
+Strips macOS-only options on Linux to prevent `fusermount3` "unknown option" failures.

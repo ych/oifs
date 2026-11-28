@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:5f3456d10ec9e3b503505e0ccb7237028a36a3e1ae6d677cca9fb41390f7b47a",
+  "pageVersion": "sha256:7863a86593df4517477e93fe35394b3558e22242db8fa68be6446fc64c23c70c",
   "claims": [
     {
       "id": "claim_e4324002aa984914bc33c806f659a82d",
@@ -57,7 +57,7 @@
       "statement": "The current durability mode is accessible via DiskManager::durability_mode and can be modified at runtime via set_durability_mode.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L2277-L2293",
+          "resource": "repo://src/disk.rs#L2492-L2508",
           "version": "repo-lines-v1:sha256:aa8a15b1de9f06658bba812ada3499ccb874dce0eafe6ae745d192d6f6bd40d5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUyMDIyZmY4MGU2ZjczMGUxNWE0Y2I0ZWI0NTEyNjI4YTg1MjIwOGUxZGE3ZWM5NzAwOTk5YjhiNDM4OGY0NzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI5ZDczZDdkMWJhOWRkM2EyMTI1YTk5YTEwNDI3Zjc3NTU0N2YwMDFkMTcyNzcwZmEzZTIwYWI3MjZjYTAyOGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZmZmQ1NGRiYWUyOThkNTE3OTYwOWJjYmJiYzdlMTMzN2QyM2JmNjIwMTZhOWE5ZmJjYmUzNzU2YTJkZjJlNDgifQ"
         }
       ]
@@ -127,82 +127,12 @@
       "statement": "The journal recovery mechanism (recover_journal) replays durable-but-unapplied transactions automatically on mount in three phases: validation of CRC32C-checked frames, redo of absolute post-image writes, and ring reset to clean state.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L2179-L2250",
+          "resource": "repo://src/disk.rs#L2394-L2465",
           "version": "repo-lines-v1:sha256:836c2faf17938e59b2daa58a2493007278deefe6859d1bb055e77bc8e00c9d20:eyJzZWxlY3RlZExpbmVDb3VudCI6NzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4MmRkMGYzZTM1OWUyOTFkZDg5NzcxNGM1MjYyNjRjMGQwMzg5NDc5MzMxNTRmZGIzZjU3ZTcwNDNjYzU2ZjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzODUzNmMxNDYyZTNjMDkwMWViZDhkYjFhMDcyZjJmOTY4ZWU1NDRkMmZkMDU2YzA5MDIwY2RlYzk3ODk3NzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVjODc5NTU3MDg1Y2UwZGZjODQ1YmNhYWNjY2ZkNjVlOGNiYjRkYTI3NmE0MmQ2NTI2NjM0NmIyNjc2YTk2MDEifQ"
         },
         {
-          "resource": "repo://src/journal.rs#L1543-L1623",
+          "resource": "repo://src/journal.rs#L1717-L1797",
           "version": "repo-lines-v1:sha256:7966199be22a1abfd58e48dada7df5bd550be56776c319eebd971ec69b93606b:eyJzZWxlY3RlZExpbmVDb3VudCI6ODEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA1ZTM4ZmY2ZDU2NjEzMTA0OTkxZTI3ZDNlNjRlZTE5OTc0ZjAyMDExNTcwZjFhZjBjZTdmNjZkMjllZmIyODEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZiMmY4NGExOGQ0NjM0ZDM3ZDRkYmZlNzc0NjU1YjBkOTllMzA3ZjYyMjFkNTk1MTQ5YmQxYTlmMWYxNDIxMDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzOWI2MTFmYjIyOGI0YzU5NTBjYzZkZTAyOTIwM2ZiZWM2NjVkNDkyNmQwMGRhNWIzYjBkM2MzMzE4NTc4ZWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI0N2IzMjhjNmEyYTNmOTE2YjJjYmMxNTQwMWM4MTJiYjVlNzQyYjgyMTIxNTA0YzUwMzA5MjNmYzlhNmI0ZDUifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_e601e7186dd8435bb823d8e40be6bf8a",
-      "statement": "Defragmentation crash safety is tested by simulating power loss at two precise mid-round phases: pre-commit (data copied, WAL still pre-defrag) and post-commit (WAL committed, metadata not applied), verifying fsck cleanliness and data integrity after mount recovery.",
-      "evidence": [
-        {
-          "resource": "repo://src/disk/maintenance.rs#L1494-L1554",
-          "version": "repo-lines-v1:sha256:bee3d25264f6fde8523de27f135814610faf89987a90cf0431473e0337072236:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMxOTI4NTFmZjBmYTNkMDdhY2M5MDY2ZjVhMWJjYzY4YzY5NDQ5YzRkOTgzZDg0Zjc2OTBkODFjZDU2NWU2NjgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNjNTQ4MDkzMzdjNjNhZjk0MzYyYzc4ZjYzOGRhZDc5YWE2OTA0NTRlZmJlY2FkODA3YTcwMGVhODQzNjk3NmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdjYzUyZjNhZTg1MTcxYmUwZjc3MzgyOWU0YWYwMGZmYmU1ZTY4MjdmNmVkOGVmN2M5OGE3OTk4YzE5YTYzZTQifQ"
-        },
-        {
-          "resource": "repo://tests/journal_test.rs#L1863-L1960",
-          "version": "repo-lines-v1:sha256:b3f0693bb1a623bf91c929d490b4c5bf766c59c6ff50ab5ba3e707e1d9796699:eyJzZWxlY3RlZExpbmVDb3VudCI6OTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzZWEyZTg5ZDA2MzhkNTk1OWEwY2MyMDVkY2NjY2RmYWNjYWQwY2UxMmQwM2JmZWM5ZWZmZDJlN2RmODAwMTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQyY2Q0ZGI0OGEzNTBlOGYwYjQ3OTQ0YzQ2ZTNmZmRiYmExMzJkMjI5MGE5MWQ3MDEyYjU2ZWI0NmM4YWI0ZjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNmZDUwNWQ3Y2MxNzQwZWI0OWNlYjRkZGQzYTUxOTRhZGExMjFmODJhMzMyOTgzZmIxMzI1MGUyMWQ2OWYyMDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI0NDI0MDgzZjk2MDQxZWNkYzNiNWJlOTJhMWJhMDlhNzU4NGIwYWI2YjNmYTE1MzY5YTcxZDRmOTQ0YWY1ODAifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_0fb2053869c6484196e78c001a356336",
-      "statement": "Large journaled defragmentation exceeding the WAL ring capacity is tested to complete in multiple checkpointed COW rounds without WAL overflow, with fsck verification after reopen.",
-      "evidence": [
-        {
-          "resource": "repo://tests/journal_test.rs#L1962-L2004",
-          "version": "repo-lines-v1:sha256:2f502433693fcde082709e359a894dfac3d5075c5beb7e2fc30c37d6a403097c:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4OGY3N2E0YmQxOTZlYmRmYWIxODBjODU3MGY5ZDc0NDQ5N2MyMTgzOWI4YTQwNmRkODc0ODY4NTlmZjRkYjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRjODA2ZjU4MzFiZjc2ZGQxMThlNzBkNGVhN2RlYzg1ODg0MTBjZjYyMTM5NGFmNjUwMzc1ZDY0NWIyODA1YjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_01463a6e31184e83a264b2890d3f8e15",
-      "statement": "Truncate operations on journaled filesystems stage all metadata changes (zeroing slack, clearing block pointers, freeing data bitmap bits, pruning indirect blocks, updating inode size) into a single WAL transaction before committing.",
-      "evidence": [
-        {
-          "resource": "repo://src/disk.rs#L8713-L8912",
-          "version": "repo-lines-v1:sha256:51f7f2fa3e61c7f6fb7cfe84c668a307d2291b7915b0c8967137c5ae8ed695a5:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNmIwNDQ5MTQ2OTcyMmU4MzYzYTk0ZTQwNDQ1MzhlMDEzYTJhMjE3ZTM2YjFlNTY4YmE2MGFjYjdiNGM4ZjJlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3NTMwYzQ2MTc4ZGQ0NTMzYjU4MjE0YWFiNjNkMTJmZTA0NTk1NjIwMGNhZTFiMWI2MDk0YzZjYmU1MTIzNWE3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyMTU5YmIxYmFhMGEwNGRhNTAzNzg4ZDhjNDk0ODgzMWZjOGU1NzJiNzY0MmUzYjVkMDE3NWUwOTM4MWYxYjhhIn0"
-        }
-      ]
-    },
-    {
-      "id": "claim_41d475a9757d4e9781fcab9846872912",
-      "statement": "FSCK validation after simulated crashes is tested through direct on-disk corruption injection (orphan inodes, leaked blocks, missing blocks, cross-linked blocks) and after defragmentation crash simulations, verifying the structural consistency checker detects all error categories.",
-      "evidence": [
-        {
-          "resource": "repo://tests/defrag_seekable_chunk_test.rs#L1-L135",
-          "version": "repo-lines-v1:sha256:14da3859eaded4690a843c3af79e4390a518f676a9849d61c3f9aeebb64e8ca2:eyJzZWxlY3RlZExpbmVDb3VudCI6MTM1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4OTczMmMzNmI2ZjE5NTNiMDg3ZTdhMTQ1OWRmNjIwN2Q5ZGY1NjlkOWE3YzVjOWUwZDg2ZTQxZjc1MmVlMTQzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
-        },
-        {
-          "resource": "repo://tests/fsck_extended_test.rs#L1-L177",
-          "version": "repo-lines-v1:sha256:8f165e347186bbd91245edb2bea8f3bb8b0cf20330d2f8f0b0ddb1fe4a11e079:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4ZWJjOGU4MWZhZGRjNDM0YjM4ODIwZTAwNzk2NjcxM2VlNzJmZmNhMjA3NDQwZGQ3M2ZiZDQ1MTA4NWYzMWVhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
-        },
-        {
-          "resource": "repo://tests/fsck_test.rs#L1-L69",
-          "version": "repo-lines-v1:sha256:c5e292f104705dbd48bad2faf76ecf0bc180d9dd1d55a88e1f7d8b965c34a996:eyJzZWxlY3RlZExpbmVDb3VudCI6NjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmNDY4MTFjZTk1ZDdjMjJmZGJmNWRjOTBiZWY5ZDQ1MGEwZjZkNjQzYTJhNTFkYzUyMGJkZDg4MmEzMWJiZjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://tests/journal_test.rs#L1863-L1960",
-          "version": "repo-lines-v1:sha256:b3f0693bb1a623bf91c929d490b4c5bf766c59c6ff50ab5ba3e707e1d9796699:eyJzZWxlY3RlZExpbmVDb3VudCI6OTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzZWEyZTg5ZDA2MzhkNTk1OWEwY2MyMDVkY2NjY2RmYWNjYWQwY2UxMmQwM2JmZWM5ZWZmZDJlN2RmODAwMTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQyY2Q0ZGI0OGEzNTBlOGYwYjQ3OTQ0YzQ2ZTNmZmRiYmExMzJkMjI5MGE5MWQ3MDEyYjU2ZWI0NmM4YWI0ZjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNmZDUwNWQ3Y2MxNzQwZWI0OWNlYjRkZGQzYTUxOTRhZGExMjFmODJhMzMyOTgzZmIxMzI1MGUyMWQ2OWYyMDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI0NDI0MDgzZjk2MDQxZWNkYzNiNWJlOTJhMWJhMDlhNzU4NGIwYWI2YjNmYTE1MzY5YTcxZDRmOTQ0YWY1ODAifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_e173f00d7e0a44c782d58c1a53f29aa8",
-      "statement": "Crash injection uses deterministic on-disk image byte manipulation between well-defined phases (pre-commit, post-commit, post-apply) rather than fork/kill harnesses, enabling precise control of crash points at syscall/phase boundaries.",
-      "evidence": [
-        {
-          "resource": "repo://tests/journal_test.rs#L153-L180",
-          "version": "repo-lines-v1:sha256:c4b0dfc2113234a033b5efb58b4e03fdf841acd6a3bd78d12129f670fe5864a7:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZhNjUxZTgwYzFhNDU3ZWZlNTkyMmYwMjBhOTc2MmFjNDMwN2Q3YjIzYTA0YzYwMmFhNDZjY2VlM2U2NTRlODgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM2ODVjZmYyNzRjYTJjNDJmN2Y5YmEzYzQ1ZTMzMmUxNDQ3ZjY4MGU0YjIxOWY0NTEyMGJkMTBmNjVhMzY5NjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdmOWFkNDYzYmU3MWM1ZjQyMDk0NmFmYmYwN2QwZmU5ZjVmMTFkYTgyZjFlOTQ5MDNjYzMzOTVkOGMxYTBiMzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFlNDc3NmNjNTBlOGFiZjVlOWMzYTExMTNiZjlmNjFkM2VhNzQ1MjhiOTk4ZDNmZjgyMmEyZjZkNjUxYzUxYjkifQ"
-        },
-        {
-          "resource": "repo://tests/journal_test.rs#L1863-L1960",
-          "version": "repo-lines-v1:sha256:b3f0693bb1a623bf91c929d490b4c5bf766c59c6ff50ab5ba3e707e1d9796699:eyJzZWxlY3RlZExpbmVDb3VudCI6OTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzZWEyZTg5ZDA2MzhkNTk1OWEwY2MyMDVkY2NjY2RmYWNjYWQwY2UxMmQwM2JmZWM5ZWZmZDJlN2RmODAwMTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQyY2Q0ZGI0OGEzNTBlOGYwYjQ3OTQ0YzQ2ZTNmZmRiYmExMzJkMjI5MGE5MWQ3MDEyYjU2ZWI0NmM4YWI0ZjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNmZDUwNWQ3Y2MxNzQwZWI0OWNlYjRkZGQzYTUxOTRhZGExMjFmODJhMzMyOTgzZmIxMzI1MGUyMWQ2OWYyMDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI0NDI0MDgzZjk2MDQxZWNkYzNiNWJlOTJhMWJhMDlhNzU4NGIwYWI2YjNmYTE1MzY5YTcxZDRmOTQ0YWY1ODAifQ"
         }
       ]
     },
@@ -221,46 +151,120 @@
       ]
     },
     {
-      "id": "claim_fafa57561eab44b9a29334193b6bc2ff",
-      "statement": "Defragmentation crash safety is tested by simulating power loss at two precise mid-round phases: pre-commit (data copied, WAL still pre-defrag) and post-commit (WAL committed, metadata not applied), verifying fsck cleanliness and data integrity after mount recovery.",
+      "id": "claim_6ca74571bc674123b18fc098c1658281",
+      "statement": "crash_vfs_power_loss_test.rs implements exhaustive power-loss simulation using oifs::storage::crash_sim to record every pwrite(2), set_len(2), and sync_data(2) barrier, then replays exhaustive prefix cuts (0..=N) verifying WAL recovery restores a valid atomic commit point at every crash point.",
       "evidence": [
         {
-          "resource": "repo://tests/journal_test.rs#L1863-L1960",
-          "version": "repo-lines-v1:sha256:b3f0693bb1a623bf91c929d490b4c5bf766c59c6ff50ab5ba3e707e1d9796699:eyJzZWxlY3RlZExpbmVDb3VudCI6OTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzZWEyZTg5ZDA2MzhkNTk1OWEwY2MyMDVkY2NjY2RmYWNjYWQwY2UxMmQwM2JmZWM5ZWZmZDJlN2RmODAwMTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQyY2Q0ZGI0OGEzNTBlOGYwYjQ3OTQ0YzQ2ZTNmZmRiYmExMzJkMjI5MGE5MWQ3MDEyYjU2ZWI0NmM4YWI0ZjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNmZDUwNWQ3Y2MxNzQwZWI0OWNlYjRkZGQzYTUxOTRhZGExMjFmODJhMzMyOTgzZmIxMzI1MGUyMWQ2OWYyMDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI0NDI0MDgzZjk2MDQxZWNkYzNiNWJlOTJhMWJhMDlhNzU4NGIwYWI2YjNmYTE1MzY5YTcxZDRmOTQ0YWY1ODAifQ"
+          "resource": "repo://tests/crash_vfs_power_loss_test.rs#L100-L200",
+          "version": "repo-lines-v1:sha256:3154146bd0e2c237e64efc6e01709605ff2ede6f7fcfc6d4cea5d3b6f77869d8:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyZDcwYjQ5ZTUxNTdjNGVkMGZkODA5MzAxOTRjYTUyYjgxMGI4MzJkNTE4NTIzMWFkYWQwZWQ3MGU5NWMxZmMwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5YTJiNDA4MTFkNzJjNDZjNDJhM2ZiM2U3YjQxZmMzZjEwM2NlYzM5ZWY4YzI0Y2VhOGVlNjNjZDQ0NDVkMDAzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkYTQ5OWI0MDI4M2FmMDFmZDczYjcyYTc3YWMwYjFlOGY4NDg4ZDM2MGU1YjJlNzg2MjRjNzEzN2EyMzliNDM4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwMzUyNzcyMjYxNDNhMDg1ZmE5MjBlYjg3MGZiYmJhYTZhOWFmOGQ3ODEzNWJhZGM0MDcyMjg1NmEzZTc1YjMyIn0"
+        },
+        {
+          "resource": "repo://tests/crash_vfs_power_loss_test.rs#L200-L300",
+          "version": "repo-lines-v1:sha256:8ed673a7a91fd4ebff974e81e3e17eba47ea3b9958d3fbc4253adc3418eeccd8:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5YTJiNDA4MTFkNzJjNDZjNDJhM2ZiM2U3YjQxZmMzZjEwM2NlYzM5ZWY4YzI0Y2VhOGVlNjNjZDQ0NDVkMDAzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjZDZkZjEyZjVhMGNkNTRlODY3YjVhYzFjZTQ1ZjRiZjcwZGViNTgyY2JlMWZkNmRjMTQxMzhkMmJkYmFjM2FiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlOWYxMTQzYzQ4MWJiZjhjOTBkNTE0Nzc2NjRiYmVkNDFhNGNmNTU0MzgwNzQwN2EyNGViYmU3ZmJjYmE0MGRkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4MTc2ZTRjYWQzYzZiNWU2NTU5ZjJiZWZhNjE1ZTk5NGJkZjU1ODQ3YmU0MGVmYzg3MDAxY2RhMDRhNjE5NWUyIn0"
         }
       ]
     },
     {
-      "id": "claim_1620159ebae54006b6a6d60e8c188e98",
-      "statement": "FSCK validation after simulated crashes is tested through direct on-disk corruption injection (orphan inodes, leaked blocks, missing blocks, cross-linked blocks) and after defragmentation crash simulations, verifying the structural consistency checker detects all error categories.",
+      "id": "claim_625d49bfbf9344399eeba1263a156cf1",
+      "statement": "crash_vfs_power_loss_test.rs performs adversarial intra-barrier fault injection: within each sync epoch it tests last-write-only persistence, random subset drops with reordering (6 variants per epoch), and 512-byte torn-sector truncations plus 32-byte torn WAL ring frame truncations on both plain and encrypted images.",
       "evidence": [
         {
-          "resource": "repo://tests/fsck_extended_test.rs#L1-L177",
-          "version": "repo-lines-v1:sha256:8f165e347186bbd91245edb2bea8f3bb8b0cf20330d2f8f0b0ddb1fe4a11e079:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4ZWJjOGU4MWZhZGRjNDM0YjM4ODIwZTAwNzk2NjcxM2VlNzJmZmNhMjA3NDQwZGQ3M2ZiZDQ1MTA4NWYzMWVhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+          "resource": "repo://tests/crash_vfs_power_loss_test.rs#L300-L400",
+          "version": "repo-lines-v1:sha256:99ef02c470d938b8115edeeae3628ab77f8d38f30ed37facdedf2835b57d1938:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjZDZkZjEyZjVhMGNkNTRlODY3YjVhYzFjZTQ1ZjRiZjcwZGViNTgyY2JlMWZkNmRjMTQxMzhkMmJkYmFjM2FiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5M2IwNTk3ODk2MjFjNGIyYWE5NjU5N2RiZDU0NDFmNTIxMDZlNDlmNWJmYjdhYmY1ZTc3Yzg5YTQ0NDNlYzAwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4NzU3NDIxZmYxZTQ2ODYxMDAzZjE4MGJkOTNmYmI1MjY5ZmUxMDBmMWFhN2FlOWM4ZWI4NDM0OGQ4MzZlODkwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4NDczOWJmMzNiOTExZWRjZjc5MWE0ZTU1NWFhNTNmM2FkOGM0MzMxZGQwY2NjMTViMjFkYzBkZmU2ZjVlYTU3In0"
         },
         {
-          "resource": "repo://tests/fsck_test.rs#L1-L69",
-          "version": "repo-lines-v1:sha256:c5e292f104705dbd48bad2faf76ecf0bc180d9dd1d55a88e1f7d8b965c34a996:eyJzZWxlY3RlZExpbmVDb3VudCI6NjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmNDY4MTFjZTk1ZDdjMjJmZGJmNWRjOTBiZWY5ZDQ1MGEwZjZkNjQzYTJhNTFkYzUyMGJkZDg4MmEzMWJiZjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://tests/journal_test.rs#L1863-L1960",
-          "version": "repo-lines-v1:sha256:b3f0693bb1a623bf91c929d490b4c5bf766c59c6ff50ab5ba3e707e1d9796699:eyJzZWxlY3RlZExpbmVDb3VudCI6OTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzZWEyZTg5ZDA2MzhkNTk1OWEwY2MyMDVkY2NjY2RmYWNjYWQwY2UxMmQwM2JmZWM5ZWZmZDJlN2RmODAwMTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQyY2Q0ZGI0OGEzNTBlOGYwYjQ3OTQ0YzQ2ZTNmZmRiYmExMzJkMjI5MGE5MWQ3MDEyYjU2ZWI0NmM4YWI0ZjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNmZDUwNWQ3Y2MxNzQwZWI0OWNlYjRkZGQzYTUxOTRhZGExMjFmODJhMzMyOTgzZmIxMzI1MGUyMWQ2OWYyMDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI0NDI0MDgzZjk2MDQxZWNkYzNiNWJlOTJhMWJhMDlhNzU4NGIwYWI2YjNmYTE1MzY5YTcxZDRmOTQ0YWY1ODAifQ"
+          "resource": "repo://tests/crash_vfs_power_loss_test.rs#L400-L500",
+          "version": "repo-lines-v1:sha256:2fe44c4b96a950e46ec3fefe56dec59c1bc30b40be887cf17ac416785eaf0f61:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5M2IwNTk3ODk2MjFjNGIyYWE5NjU5N2RiZDU0NDFmNTIxMDZlNDlmNWJmYjdhYmY1ZTc3Yzg5YTQ0NDNlYzAwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4OGFjOGZlM2YzMDdhMTkxMWMzYjRmNmY1MjgzYjc0ZTRjZmUyODFmNTcyMDIzNDA5ZGQ3M2EwOGEwMjAzZTJmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2ZjNhNzg1OGQzN2MxN2JlMGY5MDg3MzkxZDZlNTY4OTFlMWU0Mzc5ODhkYWVmZmUxNjg0NDlkYmY3NzQxNmIxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5Mjk2NTU1MGQ2OWM3NDMwYjhmOGQzZTM1M2EwYThlMGZiNjUyMjJkZTczYmU4ZjFhM2JlOWFjOWRhYTZhYmE3In0"
         }
       ]
     },
     {
-      "id": "claim_144ec2bb23554511b5a2fe0242ac5c77",
-      "statement": "The rename operation on journaled filesystems is atomic and recoverable: cross-directory moves preserve inode ID and data, overwrites free victim inodes and blocks atomically, and all variants reopen cleanly after simulated crash.",
+      "id": "claim_cfef23f4bacf4644b6cf73b67f00f219",
+      "statement": "crash_vfs_power_loss_test.rs includes live SIGKILL recovery tests that spawn a child worker writing self-checksumming payloads in Strict mode (Mmap and FileIo), abruptly send SIGKILL, and verify WAL recovery and fsck cleanliness on reopen.",
       "evidence": [
         {
-          "resource": "repo://tests/rename_test.rs#L1-L100",
-          "version": "repo-lines-v1:sha256:94847da81d011dcda07ff7ee8a0309e99209af8b7709d20f4d4b484c4d9e1f01:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZWJhOWY1NDA5YTc5NjQzNzExYzk2NTk0ZjQzMzgxZjU5OTBlOTc0ZTJiZTUwNjMzNTZmZDZkMjhjODQwYzRkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiNzFjMmYxN2EzOWJhNDU2ZTU1MDViNmU5NzA2M2NmMjc3MTY5MDNkOGNkZTBmMjk1MDBmZmM1ODU3MDIxOTM0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxZmJhNDJlM2FmM2M3NzgxZTg3MTg2MjIwMjI1MTM5NjI5NWYyYTMwMGE2OTUwMGQ3MmU4MDgxYjg4MDAxMmEyIn0"
+          "resource": "repo://tests/crash_vfs_power_loss_test.rs#L500-L641",
+          "version": "repo-lines-v1:sha256:34c74a4bdb2fc6271fea4f2a2769704168f9602c9452551863f7d23ded74f22a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4OGFjOGZlM2YzMDdhMTkxMWMzYjRmNmY1MjgzYjc0ZTRjZmUyODFmNTcyMDIzNDA5ZGQ3M2EwOGEwMjAzZTJmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1YzQzM2QzN2FlZTljMDc3NDczYTI0YzJmMTBjNjRlNjczMzc3MWJjODJjMjM5YjIxYzExZTc2ODQ5ZDM3N2EyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_59c568e07a0647339d831db8f44fac06",
+      "statement": "data_integrity_regressions_test.rs validates bit-flip corruption detection and FSCK repair verification, including journaled double-indirect to single-indirect to direct shrink transitions that must leave DIB pruned cleanly and pass fsck after each transition.",
+      "evidence": [
+        {
+          "resource": "repo://tests/data_integrity_regressions_test.rs#L100-L200",
+          "version": "repo-lines-v1:sha256:622e54277c63a8178d9d607547a8e354e6a3f7f1b5c034a76d69d6df35208a45:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjZTNhZThlZjk2YjJjN2RmNjU5ODYyZGY0MWMyYTc3ZDA3NGMyNTc5YzM1N2YxYjRhOGI0M2E5MjI0ZDBmYTNkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxZTY3M2FiZDQ1N2E5N2VlYTE3YTYwMDYyZWIwZmFlYTZiZGYwOTQ4NjhjYzZiOGY4YzBlYmRhMmY2MWVkNDJmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkMzVlOGY5YWM4YTMyN2Y1NGYyZGQwYzAyYjMwODAzN2JlMTY2YjRlY2M0ODAxNzlmMGExNWMzZGY4ZDk5OWJiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmZTBiNzc5OTlmZTY4ZTQzZTk4YWY4OTRiNDdmMGQ2MjEyNzg2OTNlOTVhMTk2YWE4YzIxYzViMGQ3YjhhMzhiIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_57840532a75848f2b8bd2f1a03c14f97",
+      "statement": "data_integrity_regressions_test.rs tests cache coherency: non-journaled seekable overwrite invalidates ChunkReadCache so subsequent read_at returns fresh data, and concurrent same-second writers on standard compressed and seekable files verify decoded_blob_cache returns consistent uniform-fill data without mixed/stale bytes.",
+      "evidence": [
+        {
+          "resource": "repo://tests/data_integrity_regressions_test.rs#L200-L300",
+          "version": "repo-lines-v1:sha256:f662a5b9e8e3c1b62f3debb2f02571e9f7e089b457d0ad599a9441d413999d9d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZTY3M2FiZDQ1N2E5N2VlYTE3YTYwMDYyZWIwZmFlYTZiZGYwOTQ4NjhjYzZiOGY4YzBlYmRhMmY2MWVkNDJmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1NmFlYTE1NThjMGU0YzIyNTUxMzgyMjE1MzA1NmFlZThmMTE5Y2I5NGY4ODhhMTBkZDc3M2IxYzAzNWFlOTEzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3ZGU2MzY5MjU5ZTA2YmIxYWU0ZDI5ZmJhOTM4MDRmODMxNDI3YjRjNjU0NDg1NTMzZDM5ZTQ5Yjc3Y2YyYmZhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2YjJhMDhlNDMxOTg0NGI0Yzc0NTM3YWVhZjc3ZjJmZTEwN2ZjOWJkODgwMjIxZDM0MTkxMDg2ZjI1NDJmYzY1In0"
+        },
+        {
+          "resource": "repo://tests/wal_and_concurrency_regressions_test.rs#L200-L246",
+          "version": "repo-lines-v1:sha256:00243060fb7f310986f7b58489498f704e85447907190d9c1baf00fb961bf010:eyJzZWxlY3RlZExpbmVDb3VudCI6NDcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEwN2E5ZjZhNTA1OGMxZjE2NmQ3OTdiOTNhNDViNjM5NjcxMzc1Y2M4YjRlYzlhYTFjZTFiNmJiOTZkZTc3N2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMwMjk0ZDYzMzhkOTNjZGRmOGIyMzhkNGMxMjdiOGM3YjE5MWZiZDc1ZWVkNjNiYzkxMTM4MjliMzc4NGE4YTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_4625d88851de4bf3a47b520bccdaa179",
+      "statement": "data_integrity_regressions_test.rs verifies filtered reads (delta, shuffle, bitshuffle without compression) correctly unapply filters across read_data, read_at, FileReadHandle::read_at, and read_at_async, and that splice_range_to into an unfiltered destination uses LogicalReencode rather than raw block copy.",
+      "evidence": [
+        {
+          "resource": "repo://tests/data_integrity_regressions_test.rs#L100-L200",
+          "version": "repo-lines-v1:sha256:622e54277c63a8178d9d607547a8e354e6a3f7f1b5c034a76d69d6df35208a45:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjZTNhZThlZjk2YjJjN2RmNjU5ODYyZGY0MWMyYTc3ZDA3NGMyNTc5YzM1N2YxYjRhOGI0M2E5MjI0ZDBmYTNkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxZTY3M2FiZDQ1N2E5N2VlYTE3YTYwMDYyZWIwZmFlYTZiZGYwOTQ4NjhjYzZiOGY4YzBlYmRhMmY2MWVkNDJmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkMzVlOGY5YWM4YTMyN2Y1NGYyZGQwYzAyYjMwODAzN2JlMTY2YjRlY2M0ODAxNzlmMGExNWMzZGY4ZDk5OWJiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmZTBiNzc5OTlmZTY4ZTQzZTk4YWY4OTRiNDdmMGQ2MjEyNzg2OTNlOTVhMTk2YWE4YzIxYzViMGQ3YjhhMzhiIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_cd09207f3c4d46f6b4f4d7096658dff2",
+      "statement": "wal_and_concurrency_regressions_test.rs tests COW ENOSPC preservation: when a journaled copy-on-write overwrite fails with ENOSPC, the original file data remains intact and fsck passes on reopen, proving COW does not overwrite live blocks prior to commit.",
+      "evidence": [
+        {
+          "resource": "repo://tests/wal_and_concurrency_regressions_test.rs#L1-L100",
+          "version": "repo-lines-v1:sha256:f8a3513c3c122c2c1d15b69b8f398d99ab4a576ca03fd9fb97defd1e61e1e34f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhMDk4NmJkZDllYjQ2MmUzZGQ2MzE1Y2RiNzA1MWM5YTQ5NWRmMzAwNDY4ZjdmZjVlNjVmMWM4NDc1NzlmOWY5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwY2Y2YmUxZjM5OTA1YTY4ZDU4YThiZWMyYWMyMmU4OTY0NTIzMzg4MGVhYzBmZmY2MGNkMjUwYTdmMDZlMjVhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxNTMyMDYxZDdlYTAzMzc2ZDNmOWNiZWNkNGU5YzQxNmQ0YjI2MWYwMjc0NTY0OTA3MDQ0MDk4YTE3NDQxMGZmIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_7df5ef55e4164beaa07505af8ce6d987",
+      "statement": "wal_and_concurrency_regressions_test.rs validates Strict mode journal ring wrap behavior: creating 450 small files triggers ring wrap with auto-checkpoint before overwriting uncheckpointed frames, and a raw byte snapshot taken while open (simulating power loss before Drop) recovers all files correctly with fsck clean.",
+      "evidence": [
+        {
+          "resource": "repo://tests/wal_and_concurrency_regressions_test.rs#L100-L200",
+          "version": "repo-lines-v1:sha256:d0ab97ec2ddaecbc29ecf10c92248803d4a3cd7c6250f81a198a1533c1c6c25c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwY2Y2YmUxZjM5OTA1YTY4ZDU4YThiZWMyYWMyMmU4OTY0NTIzMzg4MGVhYzBmZmY2MGNkMjUwYTdmMDZlMjVhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhMDdhOWY2YTUwNThjMWYxNjZkNzk3YjkzYTQ1YjYzOTY3MTM3NWNjOGI0ZWM5YWExY2UxYjZiYjk2ZGU3NzdiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4ZmEyNDQ5YWU2OTVjYmMyMTYzNGE4YjVlNTg5NzZiZGFkNTVhMmNmMTdkNmZiZTQ4NmJhYTFkOTU3M2Y5YWQwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxMThmOWEyYjExOGYyNGI3NWJjYzU2M2ViN2RkNGU4YTAxOGE3MTk4MWFlMmZlN2IzMjBkZWEzZjFiMmUwNTI1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_2dab634eb3384057b02ccad285794626",
+      "statement": "wal_and_concurrency_regressions_test.rs verifies async task poll panic safety: polling an OifsAsyncTask whose background worker panicked must panic cleanly rather than hanging indefinitely in Pending state.",
+      "evidence": [
+        {
+          "resource": "repo://tests/wal_and_concurrency_regressions_test.rs#L100-L150",
+          "version": "repo-lines-v1:sha256:2c89b2586e8e60a80f0e0febf496d3f3ea5196a5379b143d8a8724c430ee7f66:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjZjZiZTFmMzk5MDVhNjhkNThhOGJlYzJhYzIyZTg5NjQ1MjMzODgwZWFjMGZmZjYwY2QyNTBhN2YwNmUyNWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE3NjEwMzlhOWZlNmIxMGU4MDFmMjdmMzVkNTM2NTUzMWI5NjJhMzQ1YjIwOTViODFmMmExMWVmYzRiYTE2YTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhmYTI0NDlhZTY5NWNiYzIxNjM0YThiNWU1ODk3NmJkYWQ1NWEyY2YxN2Q2ZmJlNDg2YmFhMWQ5NTczZjlhZDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjUzYmJlMTFmNGZlODAyNmU0MDg0NmFjZGMzNzA2NmJmYWVhNDc1NjcxOWIyMzNjMjU1ZGU5ZjU1MDNmNjY3ZTMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_730f4c36408c44f2a50d87a3ceafee5b",
+      "statement": "wal_and_concurrency_regressions_test.rs tests session failover canonicalization: when the master OifsSession drops, a client session triggers failover (promoting to Master or reconnecting), and both pre-existing clients and new clients continue operating against the surviving IPC server with consistent data.",
+      "evidence": [
+        {
+          "resource": "repo://tests/wal_and_concurrency_regressions_test.rs#L200-L246",
+          "version": "repo-lines-v1:sha256:00243060fb7f310986f7b58489498f704e85447907190d9c1baf00fb961bf010:eyJzZWxlY3RlZExpbmVDb3VudCI6NDcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEwN2E5ZjZhNTA1OGMxZjE2NmQ3OTdiOTNhNDViNjM5NjcxMzc1Y2M4YjRlYzlhYTFjZTFiNmJiOTZkZTc3N2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMwMjk0ZDYzMzhkOTNjZGRmOGIyMzhkNGMxMjdiOGM3YjE5MWZiZDc1ZWVkNjNiYzkxMTM4MjliMzc4NGE4YTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-26T17:56:01.542Z"
+    "at": "2026-11-28T16:26:56.661Z"
   }
 }

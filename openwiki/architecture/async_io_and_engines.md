@@ -5,7 +5,7 @@ description: "Covers the pluggable I/O engine abstraction (Mmap, Pread, IoUring)
 tags: ["architecture", "io", "async", "io-uring", "group-commit", "read-session", "file-read-handle"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs

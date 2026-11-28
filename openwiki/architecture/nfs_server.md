@@ -5,7 +5,7 @@ description: "Pure-Rust local loopback NFSv3 server implementing ONC RPC v2, XDR
 tags: ["nfs", "rpc", "xdr", "mount", "loopback", "network-filesystem"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs

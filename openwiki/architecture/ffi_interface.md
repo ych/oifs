@@ -1,11 +1,11 @@
 ---
 type: "Reference"
 title: "C FFI & C++ API"
-description: "Documents the public C FFI (oifs.h) and modern C++17/20 header-only API (oifs.hpp): opaque handles, error codes, sync/async operations, PinnableSlice zero-copy views, and co_await integration."
-tags: ["ffi", "c-api", "cpp-api", "async", "zero-copy", "pinnable-slice"]
+description: "Documents the public C FFI (oifs.h) and modern C++17/20 header-only API (oifs.hpp): opaque handles, error codes, sync/async operations, PinnableSlice zero-copy views, co_await integration, WriteBatch, auto-grow, Zstd dictionaries, and version handshake."
+tags: ["ffi", "c-api", "cpp-api", "async", "zero-copy", "pinnable-slice", "write-batch", "auto-grow"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-f9a8a5ec259e5381eba4c51a
     resource: repo://include/oifs.h
@@ -13,7 +13,7 @@ sources:
     resource: repo://include/oifs.hpp
   - id: openwiki-source-c9e5b32aad7cafdb095c81a4
     resource: repo://src/ffi.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
 
 # C FFI & C++17/20 API Surface
@@ -27,6 +27,7 @@ This page documents:
 - `co_await` integration for C++20 coroutines
 - C++ RAII wrappers with move semantics
 - Error code conventions
+- Write batching, auto-grow, Zstd dictionaries, and online maintenance
 - Ownership/lifetime diagrams for FFI handles
 
 ---
@@ -50,15 +51,16 @@ typedef struct OIFSHandle OIFSHandle;
 Additional opaque handles:
 | Handle | Purpose |
 |--------|---------|
-| `OIFSHandle` | Filesystem instance (wraps `DiskManager`) |
-| `OIFSReadSession` | Amortized read lock + inode cache for batch reads |
-| `OIFSFileHandle` | Pinned file within a read session (zero `RwLock` overhead) |
-| `OIFSAsyncFuture` | In-flight async operation (inline fast-path or background) |
+| `OIFSHandle` | Filesystem instance (wraps `DiskManager` + lazily-initialized FUSE dispatcher) |
+| `OIFSReadSession` | Amortized read lock + inode cache for batch reads (Arc-protected lifetime) |
+| `OIFSFileHandle` | Pinned file within a read session (zero `RwLock` overhead, Arc-kept session) |
+| `OIFSAsyncFuture` | In-flight async operation (inline fast-path or background pool) |
 | `OIFSFilterConfig` | SIMD pre-compression filter pipeline config |
+| `OIFSWriteBatch` | Explicit multi-operation atomic write batch builder |
 
 ### Handle-Isolated Error State
 
-Each `OIFSHandle` maintains its own thread-local `last_error` via a `RefCell` slot and an atomic counter (`FFI_ACTIVE_ERROR_THREADS`). Successful calls clear it; failures populate it. Retrieve with `oifs_last_error`. This avoids global `errno` races in multithreaded hosts ([`src/ffi.rs#L11-L55`](repo://src/ffi.rs#L11-L55)).
+Each `OIFSHandle` maintains its own thread-local `last_error` via a `RefCell` slot (`FFI_LAST_ERROR`) and an atomic counter (`FFI_ACTIVE_ERROR_THREADS`). Successful calls clear it; failures populate it. Retrieve with `oifs_last_error`. This avoids global `errno` races in multithreaded hosts ([`src/ffi.rs#L25-L55`](repo://src/ffi.rs#L25-L55)).
 
 ---
 
@@ -78,7 +80,7 @@ const char* oifs_version_string(void);
 int32_t oifs_check_version(uint32_t req_major, uint32_t req_minor, uint32_t req_patch);
 int32_t oifs_loaded_path(char* buf, size_t buf_size);
 ```
-Policy: **block older versions, permit newer versions** ([`include/oifs.h#L600-L645`](repo://include/oifs.h#L600-L645)).
+Policy: **block older versions, permit newer versions** ([`include/oifs.h#L600-L645`](repo://include/oifs.h#L600-L645)). Returns `0` (exact match), `1` (newer library loaded, warn but allowed), `-1` (older incompatible library, blocked).
 
 ### Lifecycle & Open Modes
 ```c
@@ -87,6 +89,8 @@ OIFSHandle* oifs_open(const char* path, uint64_t size);
 OIFSHandle* oifs_open_with_password(const char* path, uint64_t size, const char* password);
 OIFSHandle* oifs_open_with_options(const char* path, uint64_t size, const char* password,
                                    uint8_t storage_mode, uint8_t journaled);
+OIFSHandle* oifs_open_with_cipher(const char* path, uint64_t size, const char* password,
+                                  uint8_t storage_mode, uint8_t journaled, uint8_t cipher);
 OIFSHandle* oifs_open_read_only(const char* path, const char* password, uint8_t storage_mode);
 
 /* Session registry reuse (IPC / local / network) */
@@ -98,6 +102,16 @@ int32_t oifs_is_read_only(const OIFSHandle* handle);
 int32_t oifs_flush(OIFSHandle* handle);
 int32_t oifs_set_durability_mode(OIFSHandle* handle, uint8_t mode);
 int32_t oifs_set_file_io_cache_bytes(OIFSHandle* handle, size_t bytes);
+
+/* Encryption cipher query */
+int32_t oifs_encryption_cipher(const OIFSHandle* handle);  /* 0=unencrypted, 1/2=XChaCha20, 3=XAES-256-GCM */
+
+/* I/O Engine Backend Configuration */
+#define OIFS_IO_BACKEND_MMAP     0
+#define OIFS_IO_BACKEND_PREAD    1
+#define OIFS_IO_BACKEND_IO_URING 2
+int32_t oifs_set_io_backend(OIFSHandle* handle, uint8_t backend);
+int32_t oifs_get_io_backend(OIFSHandle* handle);
 ```
 
 ### Directory Operations
@@ -299,29 +313,93 @@ int32_t oifs_analyze_fragmentation(OIFSHandle* handle, OIFSFragmentationStats* o
 int32_t oifs_defragment(OIFSHandle* handle, OIFSDefragStats* out_stats);
 ```
 
+### Dynamic Auto-Grow, Online Resize & Vacuum
+```c
+#define OIFS_RESIZE_METHOD_NO_OP            0
+#define OIFS_RESIZE_METHOD_IN_PLACE         1
+#define OIFS_RESIZE_METHOD_ATOMIC_RELAYOUT  2
+
+typedef struct { /* ... */ } OIFSAutoGrowConfig;
+typedef struct { /* ... */ } OIFSResizeStats;
+typedef struct { /* ... */ } OIFSVacuumOptions;
+typedef struct { /* ... */ } OIFSVacuumStats;
+
+int64_t oifs_image_size_bytes(const OIFSHandle* handle);
+int32_t oifs_set_auto_grow(OIFSHandle* handle, const OIFSAutoGrowConfig* config);
+int32_t oifs_get_auto_grow(const OIFSHandle* handle, OIFSAutoGrowConfig* out_config);
+int32_t oifs_grow(OIFSHandle* handle, uint64_t new_size_bytes, OIFSResizeStats* out_stats);
+int32_t oifs_resize(OIFSHandle* handle, uint64_t new_size_bytes, OIFSResizeStats* out_stats);
+int32_t oifs_vacuum(OIFSHandle* handle, const OIFSVacuumOptions* options, OIFSVacuumStats* out_stats);
+```
+
+### Explicit Multi-Op Write Batch
+```c
+typedef struct OIFSWriteBatch OIFSWriteBatch;
+
+typedef struct {
+    uint64_t ops_executed;
+    uint64_t wal_transactions;
+    uint64_t created_count;
+} OIFSBatchCommitResult;
+
+OIFSWriteBatch* oifs_batch_begin(OIFSHandle* handle);
+void oifs_batch_free(OIFSWriteBatch* batch);
+size_t oifs_batch_len(const OIFSWriteBatch* batch);
+int32_t oifs_batch_create_file_with_data(
+    OIFSWriteBatch* batch,
+    const char* path,
+    const uint8_t* buf,
+    uint64_t buf_size,
+    uint32_t policy_flags,
+    int32_t zstd_level,
+    const OIFSFilterConfig* filter_cfg
+);
+int32_t oifs_batch_mkdir(OIFSWriteBatch* batch, const char* path);
+int32_t oifs_batch_delete(OIFSWriteBatch* batch, const char* path);
+int32_t oifs_batch_rename(OIFSWriteBatch* batch, const char* old_path, const char* new_path);
+int32_t oifs_batch_commit(
+    OIFSWriteBatch* batch,
+    OIFSBatchCommitResult* out_result,
+    uint64_t* out_created_inodes,
+    size_t out_created_cap
+);
+```
+
+### Zstd Dictionary Registration
+```c
+int64_t oifs_register_zstd_dict(OIFSHandle* handle,
+                                const uint8_t* dict_bytes, uint64_t dict_len,
+                                int use_as_default);
+int32_t oifs_set_default_zstd_dict(OIFSHandle* handle, uint32_t dict_id);
+int64_t oifs_default_zstd_dict_id(OIFSHandle* handle);
+int32_t oifs_unregister_zstd_dict(OIFSHandle* handle, uint32_t dict_id);
+int64_t oifs_registered_zstd_dict_ids(OIFSHandle* handle, uint32_t* out_ids, size_t out_cap);
+int32_t oifs_clear_zstd_dicts(OIFSHandle* handle);
+
+/* Offline dictionary training (no open handle required) */
+typedef struct { const uint8_t* data; uint64_t len; } OIFSByteSlice;
+int64_t oifs_train_zstd_dict(const OIFSByteSlice* samples, size_t sample_count,
+                             uint64_t max_dict_bytes,
+                             uint8_t* out_dict, uint64_t out_dict_cap);
+int64_t oifs_train_zstd_dict_from_dir(OIFSHandle* handle, const char* dir_path,
+                                      uint64_t max_dict_bytes, uint64_t max_samples,
+                                      uint8_t* out_dict, uint64_t out_dict_cap);
+```
+
 ### Error Handling
 ```c
 int32_t oifs_last_error(OIFSHandle* handle, char* buf, uint32_t buf_size);
 ```
 Returns 0 on success, -1 on failure. The error message is NUL-terminated. Each handle maintains thread-local error state.
 
-### I/O Engine Backend Configuration
-```c
-#define OIFS_IO_BACKEND_MMAP     0
-#define OIFS_IO_BACKEND_PREAD    1
-#define OIFS_IO_BACKEND_IO_URING 2
-
-int32_t oifs_set_io_backend(OIFSHandle* handle, uint8_t backend);
-int32_t oifs_get_io_backend(OIFSHandle* handle);
-```
-
 ---
 
-## C++17/20 Header-Only RAPI Wrapper (`oifs.hpp`)
+## C++17/20 Header-Only RAII Wrapper (`oifs.hpp`)
 
 The header-only wrapper in [`include/oifs.hpp`](repo://include/oifs.hpp) provides type-safe RAII classes with move semantics, exception-based error handling, and C++20 coroutine support.
 
 ### Core Types & Utilities
+
 ```cpp
 namespace oifs {
 
@@ -334,6 +412,8 @@ enum class WritePolicy : uint32_t { Default = 0x00, Raw = 0x01, Stream = 0x02, S
 enum class CloneMethod : uint8_t { ApfsClonefile = 0, LinuxFiclone = 1, StandardCopy = 2 };
 enum class TransferMethod : uint8_t { Reflink = 0, CopyFileRange = 1, RawBlockCopy = 2, LogicalReencode = 3 };
 enum class SpliceTrimMode : uint8_t { Keep = 0, PunchHole = 1, CollapseRange = 2 };
+enum class ResizeMethod : uint8_t { NoOp = 0, InPlace = 1, AtomicRelayout = 2 };
+enum class EncryptionCipher : uint8_t { Default = 0, XChaCha20Poly1305 = 2, Aes256Gcm = 3 };
 
 struct FilterConfig { /* ... */ };  // SIMD pre-compression filters
 struct FileStat { /* ... */ };      // Inode metadata
@@ -345,18 +425,108 @@ struct SpliceStats { /* ... */ };
 struct FsckReport { /* ... */ };
 struct FragmentationStats { /* ... */ };
 struct DefragStats { /* ... */ };
+struct AutoGrowConfig { /* ... */ };
+struct ResizeStats { /* ... */ };
+struct VacuumOptions { /* ... */ };
+struct VacuumStats { /* ... */ };
+struct BatchCommitResult { std::vector<uint64_t> created_inodes; uint64_t ops_executed = 0; uint64_t wal_transactions = 0; };
 
-template<typename T> class Span { /* C++17-compatible span */ };
-class ByteView { /* Non-owning read-only byte view */ };
-class MutableByteSpan { /* Non-owning mutable byte view */ };
-ByteView as_bytes(Span<const T>);   // Convert typed spans to ByteView
+/**
+ * Lightweight typed non-owning contiguous span (C++17 & C++20 compatible).
+ * In C++20 mode, implicitly converts to `std::span<T>`.
+ */
+template <typename T>
+class Span {
+public:
+    constexpr Span() noexcept : data_(nullptr), size_(0) {}
+    constexpr Span(T* data, std::size_t size) noexcept : data_(data), size_(size) {}
+    constexpr T* data() const noexcept { return data_; }
+    constexpr std::size_t size() const noexcept { return size_; }
+    constexpr std::size_t size_bytes() const noexcept { return size_ * sizeof(T); }
+    constexpr bool empty() const noexcept { return size_ == 0; }
+    constexpr T* begin() const noexcept { return data_; }
+    constexpr T* end() const noexcept { return data_ + size_; }
+    constexpr T& operator[](std::size_t idx) const noexcept { return data_[idx]; }
+#if __cplusplus >= 202002L && defined(__cpp_lib_span)
+    constexpr operator std::span<T>() const noexcept { return std::span<T>(data_, size_); }
+#endif
+private:
+    T* data_;
+    std::size_t size_;
+};
+
+/**
+ * Non-owning read-only view over a contiguous byte buffer.
+ * Provides alignment/size validation for typed spans via as_span<T>().
+ */
+class ByteView {
+public:
+    constexpr ByteView() noexcept : data_(nullptr), size_(0) {}
+    constexpr ByteView(const uint8_t* data, std::size_t size) noexcept : data_(data), size_(size) {}
+    ByteView(const char* data, std::size_t size) noexcept
+        : data_(reinterpret_cast<const uint8_t*>(data)), size_(size) {}
+    ByteView(std::string_view sv) noexcept
+        : data_(reinterpret_cast<const uint8_t*>(sv.data())), size_(sv.size()) {}
+    ByteView(const std::vector<uint8_t>& vec) noexcept : data_(vec.data()), size_(vec.size()) {}
+#if __cplusplus >= 202002L && defined(__cpp_lib_span)
+    constexpr ByteView(std::span<const uint8_t> sp) noexcept : data_(sp.data()), size_(sp.size()) {}
+#endif
+    constexpr const uint8_t* data() const noexcept { return data_; }
+    constexpr std::size_t size() const noexcept { return size_; }
+    constexpr bool empty() const noexcept { return size_ == 0; }
+    constexpr const uint8_t* begin() const noexcept { return data_; }
+    constexpr const uint8_t* end() const noexcept { return data_ + size_; }
+    constexpr uint8_t operator[](std::size_t idx) const noexcept { return data_[idx]; }
+    std::string_view as_string_view() const noexcept;
+    std::vector<uint8_t> to_vector() const;
+    template <typename T> Span<const std::remove_cv_t<T>> as_span() const;  // Validates size multiple and pointer alignment
+private:
+    const uint8_t* data_;
+    std::size_t size_;
+};
+
+/**
+ * Converts a typed contiguous span or vector of trivially copyable elements into a `ByteView`.
+ */
+template <typename T> inline ByteView as_bytes(Span<const T> data) noexcept;
+template <typename T, typename Alloc> inline ByteView as_bytes(const std::vector<T, Alloc>& vec) noexcept;
+#if __cplusplus >= 202002L && defined(__cpp_lib_span)
+template <typename T, std::size_t Extent> inline ByteView as_bytes(std::span<const T, Extent> data) noexcept;
+#endif
+
+/**
+ * Non-owning mutable view over a contiguous byte buffer.
+ */
+class MutableByteSpan {
+public:
+    constexpr MutableByteSpan() noexcept : data_(nullptr), size_(0) {}
+    constexpr MutableByteSpan(uint8_t* data, std::size_t size) noexcept : data_(data), size_(size) {}
+    MutableByteSpan(char* data, std::size_t size) noexcept
+        : data_(reinterpret_cast<uint8_t*>(data)), size_(size) {}
+    MutableByteSpan(std::vector<uint8_t>& vec) noexcept : data_(vec.data()), size_(vec.size()) {}
+    template <std::size_t N> constexpr MutableByteSpan(uint8_t (&arr)[N]) noexcept : data_(arr), size_(N) {}
+#if __cplusplus >= 202002L && defined(__cpp_lib_span)
+    constexpr MutableByteSpan(std::span<uint8_t> sp) noexcept : data_(sp.data()), size_(sp.size()) {}
+#endif
+    constexpr uint8_t* data() const noexcept { return data_; }
+    constexpr std::size_t size() const noexcept { return size_; }
+    constexpr bool empty() const noexcept { return size_ == 0; }
+    constexpr uint8_t* begin() const noexcept { return data_; }
+    constexpr uint8_t* end() const noexcept { return data_ + size_; }
+    constexpr uint8_t& operator[](std::size_t idx) const noexcept { return data_[idx]; }
+private:
+    uint8_t* data_;
+    std::size_t size_;
+};
 
 } // namespace oifs
 ```
 
+**Verified:** `ByteView`, `MutableByteSpan`, and `Span<T>` in `oifs.hpp` provide non-owning contiguous memory views with C++20 `std::span` interoperability, alignment/size validation for typed spans (via `ByteView::as_span<T>()` which checks both `size % sizeof(T) == 0` and pointer alignment to `alignof(T)`), and conversion helpers (`as_bytes` overloads for spans, vectors, and `std::span`; `ByteView::to_vector()` for owned copies) ([`include/oifs.hpp#L212-L412`](repo://include/oifs.hpp#L212-L412)).
+
 ### RAII Wrapper Classes
 
-All C++ RAII wrappers are **move-only** (copy constructors/assignment deleted, default move operations, destructors call corresponding C FFI close/free functions):
+All C++ RAII wrappers are **move-only** (copy constructors/assignment deleted, default move operations, destructors call corresponding C FFI close/free functions) ([`include/oifs.hpp#L550-L700`](repo://include/oifs.hpp#L550-L700), [`include/oifs.hpp#L700-L919`](repo://include/oifs.hpp#L700-L919), [`include/oifs.hpp#L1131-L1231`](repo://include/oifs.hpp#L1131-L1231)):
 
 | C++ Class | C Handle | Destructor Action |
 |-----------|----------|-------------------|
@@ -364,6 +534,7 @@ All C++ RAII wrappers are **move-only** (copy constructors/assignment deleted, d
 | `ReadSession` | `OIFSReadSession*` | `oifs_end_read` |
 | `FileReadHandle` | `OIFSFileHandle*` | `oifs_file_close` |
 | `AsyncFuture` | `OIFSAsyncFuture*` | `oifs_async_free` |
+| `WriteBatch` | `OIFSWriteBatch*` | `oifs_batch_free` |
 
 #### `FileSystem` — Primary entry point
 ```cpp
@@ -386,13 +557,18 @@ public:
     static FileSystem open(std::string_view path, uint64_t size = 0);
     static FileSystem open_with_password(std::string_view path, uint64_t size, std::string_view password);
     static FileSystem open_with_options(std::string_view path, const OpenOptions& opts);
-    static FileSystem open_read_only(std::string_view path, std::string_view password = {}, StorageMode mode = StorageMode::Mmap);
+    static FileSystem open_with_options(std::string_view path, uint64_t size, std::string_view password,
+                                        StorageMode storage_mode, bool journaled = false);
+    static FileSystem open_read_only(std::string_view path, std::string_view password = {},
+                                     StorageMode mode = StorageMode::Mmap);
     static FileSystem get_or_open(std::string_view path, uint64_t size = 0);
-    static FileSystem get_or_open_with_password(std::string_view path, uint64_t size, std::string_view password);
+    static FileSystem get_or_open_with_password(std::string_view path, uint64_t size,
+                                                std::string_view password);
     static CloneMethod clone_image(std::string_view src, std::string_view dst);
     
     // Properties
     bool is_read_only() const noexcept;
+    uint8_t encryption_scheme_version() const;  // 0=unencrypted, 1/2=XChaCha20, 3=XAES-256-GCM
     std::string last_error() const;
     
     // Configuration
@@ -416,49 +592,111 @@ public:
     uint64_t resolve_path(std::string_view path) const;
     
     // Sync I/O
-    std::vector<uint8_t> read_file(std::string_view path, std::size_t max_bytes = MAX_READ_FILE_BYTES) const;
+    static constexpr std::size_t MAX_READ_FILE_BYTES = /* 2GB on 64-bit, SIZE_MAX on 32-bit */;
+    std::vector<uint8_t> read_file(std::string_view path,
+                                   std::size_t max_bytes = MAX_READ_FILE_BYTES) const;
     std::size_t read_at(std::string_view path, uint64_t offset, MutableByteSpan dst) const;
     std::size_t read_at_inode(uint64_t inode_id, uint64_t offset, MutableByteSpan dst) const;
     void read_at_batch(OIFSReadBatchItem* items, std::size_t count) const;
     void read_at_batch(std::vector<OIFSReadBatchItem>& items) const;
     
     void write_file(std::string_view path, ByteView data);
-    void write_file(std::string_view path, uint64_t offset, ByteView data, uint32_t policy_flags = ..., int32_t zstd_level = 0);
-    void write_file(std::string_view path, uint64_t offset, ByteView data, WritePolicy policy, int32_t zstd_level = 0);
-    void write_file(std::string_view path, uint64_t offset, ByteView data, uint32_t policy_flags, int32_t zstd_level, FilterConfig filter);
-    template<typename T> void write_span(std::string_view path, uint64_t offset, Span<const T> data, WritePolicy policy = ..., int32_t zstd_level = 0, FilterConfig filter = ...);
+    void write_file(std::string_view path, uint64_t offset, ByteView data,
+                    uint32_t policy_flags = ..., int32_t zstd_level = 0);
+    void write_file(std::string_view path, uint64_t offset, ByteView data,
+                    WritePolicy policy, int32_t zstd_level = 0);
+    void write_file(std::string_view path, uint64_t offset, ByteView data,
+                    uint32_t policy_flags, int32_t zstd_level, FilterConfig filter);
+    template<typename T> void write_span(std::string_view path, uint64_t offset,
+                                         Span<const T> data, WritePolicy policy = ...,
+                                         int32_t zstd_level = 0, FilterConfig filter = ...);
     
     // Single-transaction create + write
-    uint64_t create_file_with_data(std::string_view path, ByteView data, uint32_t policy_flags = ..., int32_t zstd_level = 0);
-    uint64_t create_file_with_data(std::string_view path, ByteView data, WritePolicy policy, int32_t zstd_level = 0);
-    uint64_t create_file_with_data(std::string_view path, ByteView data, uint32_t policy_flags, int32_t zstd_level, FilterConfig filter);
-    template<typename T> uint64_t create_file_with_span(std::string_view path, Span<const T> data, WritePolicy policy = ..., int32_t zstd_level = 0, FilterConfig filter = ...);
+    uint64_t create_file_with_data(std::string_view path, ByteView data,
+                                   uint32_t policy_flags = ..., int32_t zstd_level = 0);
+    uint64_t create_file_with_data(std::string_view path, ByteView data,
+                                   WritePolicy policy, int32_t zstd_level = 0);
+    uint64_t create_file_with_data(std::string_view path, ByteView data,
+                                   uint32_t policy_flags, int32_t zstd_level,
+                                   FilterConfig filter);
+    template<typename T> uint64_t create_file_with_span(std::string_view path,
+                                                        Span<const T> data,
+                                                        WritePolicy policy = ...,
+                                                        int32_t zstd_level = 0,
+                                                        FilterConfig filter = ...);
     
     // Cross-image operations
-    TransferStats transfer_file_to(std::string_view src_path, FileSystem& dst, std::string_view dst_path, TransferOptions opts = {});
-    SpliceStats splice_range_to(uint64_t src_inode, uint64_t src_off, FileSystem& dst, uint64_t dst_inode, uint64_t dst_off, uint64_t len, SpliceOptions opts = {});
+    TransferStats transfer_file_to(std::string_view src_path, FileSystem& dst,
+                                   std::string_view dst_path, TransferOptions opts = {});
+    SpliceStats splice_range_to(uint64_t src_inode, uint64_t src_off, FileSystem& dst,
+                                uint64_t dst_inode, uint64_t dst_off, uint64_t len,
+                                SpliceOptions opts = {});
     
     // Read session
     ReadSession begin_read() const;
     
     // Async I/O
     AsyncFuture read_at_async(uint64_t inode_id, uint64_t offset, MutableByteSpan dst) const;
-    AsyncFuture create_file_with_data_async(std::string_view path, ByteView data, uint32_t policy_flags = ..., int32_t zstd_level = 0);
-    AsyncFuture create_file_with_data_async(std::string_view path, ByteView data, WritePolicy policy, int32_t zstd_level = 0);
-    AsyncFuture write_file_async(std::string_view path, uint64_t offset, ByteView data, uint32_t policy_flags = ..., int32_t zstd_level = 0);
-    AsyncFuture write_file_async(std::string_view path, uint64_t offset, ByteView data, WritePolicy policy, int32_t zstd_level = 0);
+    AsyncFuture create_file_with_data_async(std::string_view path, ByteView data,
+                                            uint32_t policy_flags = ..., int32_t zstd_level = 0);
+    AsyncFuture create_file_with_data_async(std::string_view path, ByteView data,
+                                            WritePolicy policy, int32_t zstd_level = 0);
+    AsyncFuture write_file_async(std::string_view path, uint64_t offset, ByteView data,
+                                 uint32_t policy_flags = ..., int32_t zstd_level = 0);
+    AsyncFuture write_file_async(std::string_view path, uint64_t offset, ByteView data,
+                                 WritePolicy policy, int32_t zstd_level = 0);
     AsyncFuture write_file_async(std::string_view path, ByteView data);
     AsyncFuture flush_async();
     
     // Async with C++ callbacks
-    template<typename Fn> void read_at_async_cb(uint64_t inode_id, uint64_t offset, uint64_t len, Fn&& cb) const;
-    template<typename Fn> void create_file_with_data_async_cb(std::string_view path, ByteView data, uint32_t policy_flags, int32_t zstd_level, Fn&& cb);
-    template<typename Fn> void create_file_with_data_async_cb(std::string_view path, ByteView data, WritePolicy policy, int32_t zstd_level, Fn&& cb);
-    template<typename Fn> void create_file_with_data_async_cb(std::string_view path, ByteView data, Fn&& cb);
+    template<typename Fn> void read_at_async_cb(uint64_t inode_id, uint64_t offset,
+                                                uint64_t len, Fn&& cb) const;
+    template<typename Fn> void create_file_with_data_async_cb(std::string_view path,
+                                                               ByteView data,
+                                                               uint32_t policy_flags,
+                                                               int32_t zstd_level,
+                                                               Fn&& cb);
+    template<typename Fn> void create_file_with_data_async_cb(std::string_view path,
+                                                               ByteView data,
+                                                               WritePolicy policy,
+                                                               int32_t zstd_level,
+                                                               Fn&& cb);
+    template<typename Fn> void create_file_with_data_async_cb(std::string_view path,
+                                                               ByteView data,
+                                                               Fn&& cb);
+    
+    // Write batch
+    WriteBatch begin_write_batch();
+    
+    // Zstd dictionary management
+    uint32_t register_zstd_dict(ByteView dict_bytes);
+    uint32_t register_and_use_zstd_dict(ByteView dict_bytes);
+    void set_default_zstd_dict(std::optional<uint32_t> dict_id);
+    std::optional<uint32_t> default_zstd_dict_id() const;
+    bool unregister_zstd_dict(uint32_t dict_id);
+    std::vector<uint32_t> registered_zstd_dict_ids() const;
+    void clear_zstd_dicts();
+    
+    // Offline dictionary training (static)
+    static std::vector<uint8_t> train_zstd_dict(const std::vector<ByteView>& samples,
+                                                std::size_t max_dict_bytes);
+    static std::vector<uint8_t> train_zstd_dict(const std::vector<std::vector<uint8_t>>& samples,
+                                                std::size_t max_dict_bytes);
+    std::vector<uint8_t> train_zstd_dict_from_dir(std::string_view dir_path,
+                                                  std::size_t max_dict_bytes,
+                                                  std::size_t max_samples = 1024) const;
     
     // FUSE
     std::size_t fuse_dispatch_frame(ByteView req_frame, MutableByteSpan resp_buf) const;
     std::vector<uint8_t> fuse_dispatch_frame(ByteView req_frame) const;
+    
+    // Online maintenance
+    uint64_t image_size_bytes() const;
+    void set_auto_grow(const AutoGrowConfig& config);
+    AutoGrowConfig auto_grow_config() const;
+    ResizeStats grow(uint64_t new_size_bytes);
+    ResizeStats resize(uint64_t new_size_bytes);
+    VacuumStats vacuum(const VacuumOptions& options = {});
     
     // Diagnostics
     FsckReport verify_integrity() const;
@@ -591,6 +829,39 @@ public:
 - **Pending futures**: Suspend and await `oifs_async_wait` on an owned waiter `std::thread`
 - **Cancellation safety**: If the coroutine is cancelled/destroyed early from outside the waiter thread, `~Awaiter()` marks `cancelled = true` and synchronously joins `worker`, holding the drop barrier until the underlying Rust task stops touching any caller buffer (preventing UAF)
 
+#### `WriteBatch` — Move-only explicit multi-op atomic write batch builder
+```cpp
+class WriteBatch {
+public:
+    WriteBatch() noexcept = default;
+    explicit WriteBatch(OIFSWriteBatch* batch, std::weak_ptr<OIFSHandle*> owner_handle = {});
+    ~WriteBatch() noexcept;
+    
+    WriteBatch(const WriteBatch&) = delete;
+    WriteBatch& operator=(const WriteBatch&) = delete;
+    WriteBatch(WriteBatch&&) noexcept = default;
+    WriteBatch& operator=(WriteBatch&&) noexcept = default;
+    
+    explicit operator bool() const noexcept;
+    OIFSWriteBatch* raw() const noexcept;
+    void reset() noexcept;
+    std::size_t size() const noexcept;
+    bool empty() const noexcept;
+    
+    WriteBatch& create_file_with_data(std::string_view path, ByteView data,
+                                      uint32_t policy_flags = ..., int32_t zstd_level = 0,
+                                      FilterConfig filter = FilterConfig::none());
+    WriteBatch& create_file_with_data(std::string_view path, ByteView data,
+                                      WritePolicy policy, int32_t zstd_level = 0,
+                                      FilterConfig filter = FilterConfig::none());
+    WriteBatch& mkdir(std::string_view path);
+    WriteBatch& delete_file(std::string_view path);
+    WriteBatch& rename(std::string_view old_path, std::string_view new_path);
+    
+    BatchCommitResult commit();  // Returns created_inodes, ops_executed, wal_transactions
+};
+```
+
 ---
 
 ## Ownership & Lifetime Diagram
@@ -602,6 +873,8 @@ flowchart TB
         S1 -->|oifs_session_open_file| F1[OIFSFileHandle]
         F1 -->|oifs_file_mmap_slice| M1[Zero-Copy mmap slice]
         F1 -->|oifs_file_read_at| B1[Copy fallback]
+        H1 -->|oifs_batch_begin| WB1[OIFSWriteBatch]
+        H1 -->|oifs_read_at_async| AF1[OIFSAsyncFuture]
     end
     
     subgraph Cpp["C++ RAII Wrappers"]
@@ -610,6 +883,7 @@ flowchart TB
         FR[FileReadHandle] -.->|shared_ptr owns| F1
         PS[PinnableSlice] -.->|shared_ptr keeps alive| FR
         AF[AsyncFuture] -.->|owns| AFh[OIFSAsyncFuture]
+        WB[WriteBatch] -.->|owns| WB1
     end
     
     style FS fill:#f9f,stroke:#333
@@ -617,6 +891,7 @@ flowchart TB
     style FR fill:#bfb,stroke:#333
     style PS fill:#ff9,stroke:#333
     style AF fill:#f99,stroke:#333
+    style WB fill:#9ff,stroke:#333
 ```
 
 **Key lifetime invariants:**
@@ -625,6 +900,7 @@ flowchart TB
 3. `FileReadHandle` holds `shared_ptr<OIFSFileHandle>` — keeps underlying read session and mmap alive even if `ReadSession` is destroyed first
 4. `PinnableSlice` (when pinned) holds a `shared_ptr` to the `FileReadHandle`'s `OIFSFileHandle` — zero-copy view remains valid for the slice's lifetime
 5. `AsyncFuture` owns `OIFSAsyncFuture`; destructor calls `oifs_async_free` which enforces a drop barrier for in-flight background writes
+6. `WriteBatch` owns `OIFSWriteBatch`; destructor calls `oifs_batch_free`
 
 ---
 

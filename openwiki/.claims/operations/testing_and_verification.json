@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:bf6e1d7279f0fcf4bd8041cfe90c8a1c7e4069957a4d429b7b158f7c18f44454",
+  "pageVersion": "sha256:9cec41a5bf509971fb9ded9ea835ca6c197d40d614c159a43126ebf6f400cc60",
   "claims": [
     {
       "id": "claim_24ccddb574a5445b9214d61443534bd2",
@@ -17,7 +17,7 @@
       "statement": "Kani formal proofs in src/filters.rs prove roundtrip bijectivity for the Delta, ByteShuffle, and BitShuffle pre-compression filters across element sizes, ensuring apply/unapply reverses exactly.",
       "evidence": [
         {
-          "resource": "repo://src/filters.rs#L1108-L1233",
+          "resource": "repo://src/filters.rs#L1755-L1880",
           "version": "repo-lines-v1:sha256:5b8ff5e1a55b9a5d68778aa9ecff5ebbaa273e527de55776b6ecde2828e80c0b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTI2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxOWExOTIxMGQyODZiNGI5N2QwZDNkODU4NmNjMzNmYjJjYTc2YmI1NTBiOTU3ODk0ODUyOGNlNmEzYzE5NzIxIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxOWU3NjM1NWNmMTE5OTQ4MGMzZjk5ODM2YjE0ODZjODQxZDg5MWZhYWQ5MDRjNjA4ZTA5MzAyMmQzNzU3YWVlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5YTU5NGYwM2ZjZTdiYmQxNjAwZjdhNTE4MWVlNTZhMDllNDgwMzQ0YmQzZDMwMzViNDI4OTBjZTY3MTE3MWVhIn0"
         }
       ]
@@ -37,7 +37,7 @@
       "statement": "Kani formal verification in src/superblock.rs proves that SuperBlock layout calculation preserves strictly ordered, non-overlapping regions and that the data region never overruns the image.",
       "evidence": [
         {
-          "resource": "repo://src/superblock.rs#L600-L630",
+          "resource": "repo://src/superblock.rs#L650-L680",
           "version": "repo-lines-v1:sha256:a9419f833497fc4cf3f387925c70f1ff190bedee598878807bd5e7ef34654ee8:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyZTZkMTBjMTFkNmJiM2M4NGY1YzRiMjVmZjcxNTI5ODk4NzA2ZDk1MWEzZWMzMzFmNjdhMDMzZjBlN2E4NzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3NjI4Y2FhZDg0OWZjYmE0MDAzNTkwZDhhM2MyYjYwNzg4ZjVmOGUyMzgwZDc1MjY5ZDg1ZmUxNjMyMGVmMDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzMjU4NmExYmQzYWU3YzVjZTU0NjBiMjMxNjk3NTRjY2ZmY2Q4MDgxODQyMmEwYjg1YmQwMzM1NGFhZjA0NjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM4NTI0NTBjODYxMjQwZTQ0M2ExOTQ2YTMwMGU3OTdmNTMyNmY0ZWE2NjVkN2NhZWE2NWI5YzU5YWFmZTBmNzIifQ"
         }
       ]
@@ -57,26 +57,222 @@
       ]
     },
     {
-      "id": "claim_e9ecceaf3745478d828dbb86db82c5ac",
-      "statement": "The test suite comprises 40+ integration, CLI, FFI, encryption, fsck, defragmentation, crash safety, network, FUSE, and concurrency test modules under tests/ that complement the probabilistic Shuttle runs and exhaustive Kani proofs.",
+      "id": "claim_86a24fbaa32648339d7f9211691172ff",
+      "statement": "The release_check.sh script runs an 8-step pre-release gate: fmt, clippy, release build with MCP feature, full 83-suite test run, Shuttle DPOR concurrency tests, ~135 Kani proofs (parallel with -j 8), LLVM coverage report, and git cleanliness check.",
       "evidence": [
         {
-          "resource": "repo://tests/bolero_fuzz_test.rs",
-          "version": "repo-file-v1:sha256:818a67f4667c1f8234f20adce3aca20af6cb2acaba4506e843e643c3e6d79277"
+          "resource": "repo://scripts/release_check.sh#L1-L332",
+          "version": "repo-lines-v1:sha256:f364cbccae5de47fb8d4a8ce6d42887ea8225e424f0f6a28660312d59744ddb1:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZDk1ZmMwNGE4MGM5NTJmNDljZTQxODg2MjdjNTNiMGZiZThjNDQwNDFiOTUyZDU5MmFjZDFkZTk5ODYxNDY2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzNzY5ZDIzN2NkNDIwYjlkMzhiOTgxYTBhNGY2NzcwMTkwYTRhODNkY2ExZmU1NmM0ZjViYTFlMmNiYzBlZjc2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_d7f11341a2244c97a1e6124bc65a88b4",
+      "statement": "Bolero property-based fuzzing provides 16+ harnesses in tests/bolero_fuzz_test.rs covering roundtrip invariants for BlockPath, ChunkEntry, SuperBlock validation, inode format encode/decode, Bitmap, directory entries, FilterConfig, journal frames, and IPC frames.",
+      "evidence": [
+        {
+          "resource": "repo://tests/bolero_fuzz_test.rs#L1-L100",
+          "version": "repo-lines-v1:sha256:05422c7333a42858979800232dac5fe9bab4a92220bb4e2a0932d6d54c0f4e0e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyMDZjNzQxYzg0OTgwODgzYjBkNDZiNzYwZTk2NzhmZTQwM2VjNmNlNzMzM2NmM2Y4NGZiNGM4MzMyMGIzYmQyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyZjA3NDU3YWRlMjc2MWE4YzIxMTRkZTZhNDM5NzliMmI0NzJiNzBiMjkyNjRmZmFhMzkzNjc5NzMyYWYzM2EwIn0"
         },
         {
-          "resource": "repo://tests/integration_test.rs",
-          "version": "repo-file-v1:sha256:5b140b8375daa1b39f90ad1e07024353250dbfeb87ecd6d7b9e048752e4fa28f"
+          "resource": "repo://tests/bolero_fuzz_test.rs#L100-L473",
+          "version": "repo-lines-v1:sha256:4502f392822731bad3c2f770aa0865af84801df556cba65acab0a26f9dbdb824:eyJzZWxlY3RlZExpbmVDb3VudCI6Mzc0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmMzljNDE1ZWRiNTkxMmU5YWY0NjU1MGNiMTA4Mzg5NmRjMGExNWJhZTAzMjZlZDI2NDUxZDgzYTE0YjBjMmJiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_a2c9b24d6d38435d9d9e9cc95627fe70",
+      "statement": "Shuttle DPOR concurrency testing in tests/shuttle_concurrency_test.rs defines 8 scenarios: concurrent file creation, reader/writer race, create/delete race, overlapping offset writes (3 threads), compression/decompression race, nested directory/path resolution, same-filename creation (3 threads), and sharded dir cache with indirect read_at.",
+      "evidence": [
+        {
+          "resource": "repo://tests/shuttle_concurrency_test.rs#L1-L521",
+          "version": "repo-lines-v1:sha256:eb73ddda923de88be50b90e389fd7c355d37c3e581961cf54cb77ff0de636ba2:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmNWRiMzVjZmNjZWI3ODIwMjJjMTk2MzEzYWYzMDllN2MwYjYxNzJiNjhmMzkwMDhhOTRmOTdkODI1ZmNjNmFmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_1a08ce424d354fe3b25fe6cddbc29678",
+      "statement": "Kani formal verification embeds ~135 proofs across 19 modules (filters, inode, superblock, journal, allocator, bitmap, directory, disk/resize/batch/caches/transfer, encryption, zstd_pool, io_engine, auto_defrag, ipc, ffi, fuse, nfs) under #[cfg(kani)] modules in production source files, not separate test files.",
+      "evidence": [
+        {
+          "resource": "repo://docs/formal_verification/README.md#L1-L55",
+          "version": "repo-lines-v1:sha256:52936bf2624a059c6c298544fbeee2ab7238829695169c9f3b4f504a679f7d6b:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmZDZkNjJhZjFkYmQ1M2U2YzI1YWY5YjI5NThlNGFhMTllYWFhNmI5NWQyOTk4ZGE2OTMyZDJmYzAzODgwOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3YzA2YzU2MWQ1YzMyNzM0MzY4NTI2OGE0NmIzMzkxZjM5OThlZWU4OTBkMmJlNTFmMGQyMWNjNGE1M2FlNmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://src/allocator.rs",
+          "version": "repo-file-v1:sha256:e6f1cd54bbedc33afcbd30e9dbe9466c2a4cd54bc2d0303fd2c799218e7519a2"
+        },
+        {
+          "resource": "repo://src/auto_defrag.rs",
+          "version": "repo-file-v1:sha256:c7cf8c88cc0f6e44beb66514dd719867e9c72898eb17a42444e5dec00b4ae733"
+        },
+        {
+          "resource": "repo://src/bitmap.rs",
+          "version": "repo-file-v1:sha256:701c3952998cfb41d4b788c59fdb4caaf4f2546f612ec0558131a51161725489"
+        },
+        {
+          "resource": "repo://src/directory.rs",
+          "version": "repo-file-v1:sha256:32107da93b6c9738785f503953cfcff0e8be6eee1ffd150b64700a87f44fa144"
+        },
+        {
+          "resource": "repo://src/disk.rs",
+          "version": "repo-file-v1:sha256:83f0d19c88613a888f0f07ceda37873a4f3418e2da3251c303c48e7a8e89d3a7"
+        },
+        {
+          "resource": "repo://src/encryption.rs",
+          "version": "repo-file-v1:sha256:9fdb0aabf45d0cc3b7fce2593a42d2951dc7c1230f1af713204fc8aee86924a2"
+        },
+        {
+          "resource": "repo://src/ffi.rs",
+          "version": "repo-file-v1:sha256:3d5a14df7abd2175f94ba1486d3bf1808bb7453a4f286a96470540c92c9b7752"
+        },
+        {
+          "resource": "repo://src/filters.rs",
+          "version": "repo-file-v1:sha256:880d2f27d1d03745e9d73bde1b5a82c92a870d8f9170311cc71779b8c8793b0f"
+        },
+        {
+          "resource": "repo://src/inode.rs",
+          "version": "repo-file-v1:sha256:09c2f93f03697bc86bf0ac5b602271683dabb01100306153a49f1f76c7a0aa39"
+        },
+        {
+          "resource": "repo://src/io_engine.rs",
+          "version": "repo-file-v1:sha256:946aedfd067e8497be2ffad0bfcce226eb37c030318aeabc7815729af4e9a33d"
+        },
+        {
+          "resource": "repo://src/ipc.rs",
+          "version": "repo-file-v1:sha256:66e5068c1b22b938adbc9abd668430d6ac4d316c4926d8e5f1ae6d1d9f7d903d"
+        },
+        {
+          "resource": "repo://src/journal.rs",
+          "version": "repo-file-v1:sha256:0a8be6cad4de3523b5dcd01202c1b06ba716af23ce1018dc9a6fcd4f68d5fd78"
+        },
+        {
+          "resource": "repo://src/superblock.rs",
+          "version": "repo-file-v1:sha256:e556d939aa6799850f285166d64dafd0e9adfdb0544501f69e66038249994223"
+        },
+        {
+          "resource": "repo://src/zstd_pool.rs",
+          "version": "repo-file-v1:sha256:4b50a6fa7c56554dc0ad18de4eda30b8a0428d01491ef7c097cd28faa3825845"
+        }
+      ]
+    },
+    {
+      "id": "claim_ec937173d8904a7ea495c4ee030ecd7d",
+      "statement": "ThreadSanitizer testing requires nightly toolchain with -Zsanitizer=thread flag; no tsan Cargo feature exists. Key targets: concurrency_stress_test.rs (6 threads × 20 iterations + live fsck), rwlock_concurrency_test.rs (16 readers, mixed R/W, 32-shard inode cache), session_ipc_test.rs (multi-process failover), and shuttle_concurrency_test.rs under TSAN instrumentation.",
+      "evidence": [
+        {
+          "resource": "repo://Cargo.toml#L1-L86",
+          "version": "repo-lines-v1:sha256:1e7bf44071910a3b488941b3a5c7300a74c64c55c9b78d382ab917002b7c10d0:eyJzZWxlY3RlZExpbmVDb3VudCI6ODYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhhM2NkNWE4MWIzZjlhNjIxYWE0OTNkOTBjNDVmNDJhYjU3MWQ0ZTQyYjhhZTVhZmYzNTFjYjBhMDJkMDZkODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://tests/concurrency_stress_test.rs",
+          "version": "repo-file-v1:sha256:9fd1e531c31eaaabfc04e58ce5c0b2a42e28f0e629e56c8fe4c85dfb0756207e"
+        },
+        {
+          "resource": "repo://tests/rwlock_concurrency_test.rs",
+          "version": "repo-file-v1:sha256:210b3f2e873bffa28e04618a33680aac8c946c0366d8d658e67af72a48891613"
+        },
+        {
+          "resource": "repo://tests/session_ipc_test.rs",
+          "version": "repo-file-v1:sha256:e4b4b35304fa36d824aac0c110e17e9c1ec34b8b0437b029a3bc04d006e2b49e"
         },
         {
           "resource": "repo://tests/shuttle_concurrency_test.rs",
           "version": "repo-file-v1:sha256:eb73ddda923de88be50b90e389fd7c355d37c3e581961cf54cb77ff0de636ba2"
         }
       ]
+    },
+    {
+      "id": "claim_4d1b5d610aa841b4b9a419407a41b8b4",
+      "statement": "The tests/ directory contains 83 test files covering integration, CLI, FFI, encryption, fsck, defragmentation, crash safety, network mode, FUSE, NFS, MCP server, Bolero fuzzing, Shuttle concurrency, stress testing, session/IPC, resize/vacuum, transfer/splice, and performance benchmarks.",
+      "evidence": [
+        {
+          "resource": "repo://tests/bolero_fuzz_test.rs",
+          "version": "repo-file-v1:sha256:818a67f4667c1f8234f20adce3aca20af6cb2acaba4506e843e643c3e6d79277"
+        },
+        {
+          "resource": "repo://tests/cli_test.rs",
+          "version": "repo-file-v1:sha256:735f2c8af48fa74620bc3007f3e1e874d613bfab6ff6ba754f9ae81ed80d3f90"
+        },
+        {
+          "resource": "repo://tests/concurrency_stress_test.rs",
+          "version": "repo-file-v1:sha256:9fd1e531c31eaaabfc04e58ce5c0b2a42e28f0e629e56c8fe4c85dfb0756207e"
+        },
+        {
+          "resource": "repo://tests/crash_safety_test.rs",
+          "version": "repo-file-v1:sha256:e0f36249db06f6770b9942b74d7edb0835e04871f5191d9a9ec2ea16e64987f7"
+        },
+        {
+          "resource": "repo://tests/defrag_test.rs",
+          "version": "repo-file-v1:sha256:4083d9205dfcfa2139fc211624c0ba4f21969d1a2c89aca5fef351820fa6c9b1"
+        },
+        {
+          "resource": "repo://tests/encryption_test.rs",
+          "version": "repo-file-v1:sha256:d5f6f681bbd71d17d37949e1e89d9f2a499aa9d7631563af664a1c639e048541"
+        },
+        {
+          "resource": "repo://tests/ffi_test.rs",
+          "version": "repo-file-v1:sha256:029d3a648199b1b7672e5de4a0b70d4cac271e66f57746e59b4f34a6dca28720"
+        },
+        {
+          "resource": "repo://tests/fsck_test.rs",
+          "version": "repo-file-v1:sha256:c5e292f104705dbd48bad2faf76ecf0bc180d9dd1d55a88e1f7d8b965c34a996"
+        },
+        {
+          "resource": "repo://tests/fuse_live_mount_test.rs",
+          "version": "repo-file-v1:sha256:2f45c5cf3fbf061d831f0830f573e4d1810b8136ed2cea8fa5d9ac3d9cd6eb05"
+        },
+        {
+          "resource": "repo://tests/integration_test.rs",
+          "version": "repo-file-v1:sha256:5b140b8375daa1b39f90ad1e07024353250dbfeb87ecd6d7b9e048752e4fa28f"
+        },
+        {
+          "resource": "repo://tests/mcp_server_test.rs",
+          "version": "repo-file-v1:sha256:cd960e23203221cfac92843987651e27c77d054be89877eee1662166dcc825fa"
+        },
+        {
+          "resource": "repo://tests/nfs_live_mount_test.rs",
+          "version": "repo-file-v1:sha256:e5090b279889c4c5f8dc073e7675c1a7323ff9105cd5d4c8dfbfbe0cce3220e1"
+        },
+        {
+          "resource": "repo://tests/perf_comparison.rs",
+          "version": "repo-file-v1:sha256:def7f117580ec95b5d1af46f78f258e0da59e8c686f2146246c16519d126fe59"
+        },
+        {
+          "resource": "repo://tests/resize_vacuum_autogrow_test.rs",
+          "version": "repo-file-v1:sha256:26f50080f0c3c5bb040060ef04ea0a1cf85fdef7eef4464b40b77727382fc2da"
+        },
+        {
+          "resource": "repo://tests/rwlock_concurrency_test.rs",
+          "version": "repo-file-v1:sha256:210b3f2e873bffa28e04618a33680aac8c946c0366d8d658e67af72a48891613"
+        },
+        {
+          "resource": "repo://tests/session_ipc_test.rs",
+          "version": "repo-file-v1:sha256:e4b4b35304fa36d824aac0c110e17e9c1ec34b8b0437b029a3bc04d006e2b49e"
+        },
+        {
+          "resource": "repo://tests/shuttle_concurrency_test.rs",
+          "version": "repo-file-v1:sha256:eb73ddda923de88be50b90e389fd7c355d37c3e581961cf54cb77ff0de636ba2"
+        },
+        {
+          "resource": "repo://tests/transfer_test.rs",
+          "version": "repo-file-v1:sha256:61c27149802c3bb969aca327d432e9a741ef2790648d15433189e95c7bac196a"
+        }
+      ]
+    },
+    {
+      "id": "claim_b7190d763a9c40619f6e91e978d3362c",
+      "statement": "TLA+ specification OifsCowProtection.tla verifies COW extent pointer swap linearizability under arbitrary preemptive interleavings with three invariants: NoTornReadInvariant, InodePointsToValidData, and NoDanglingBlockPointer.",
+      "evidence": [
+        {
+          "resource": "repo://docs/formal_verification/README.md#L1-L55",
+          "version": "repo-lines-v1:sha256:52936bf2624a059c6c298544fbeee2ab7238829695169c9f3b4f504a679f7d6b:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmZDZkNjJhZjFkYmQ1M2U2YzI1YWY5YjI5NThlNGFhMTllYWFhNmI5NWQyOTk4ZGE2OTMyZDJmYzAzODgwOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3YzA2YzU2MWQ1YzMyNzM0MzY4NTI2OGE0NmIzMzkxZjM5OThlZWU4OTBkMmJlNTFmMGQyMWNjNGE1M2FlNmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-26T17:56:01.542Z"
+    "at": "2026-11-28T16:26:56.661Z"
   }
 }

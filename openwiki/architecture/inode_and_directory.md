@@ -5,7 +5,7 @@ description: Detailed specification of OIFS's 256-byte inode structure (format v
 tags: [inode, directory, directory-entry, block-pointers, filetype, kani-verified, chunked-compression, encryption]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-577ab4c8720ea065ae15ce27
     resource: repo://src/directory.rs
@@ -19,43 +19,26 @@ sources:
     resource: repo://src/fuse.rs
   - id: openwiki-source-bc305a37042018e1ebd6d860
     resource: repo://src/inode.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
 
 ## Responsibility and ownership
 
 The inode and directory subsystem defines the structural foundation of the OIFS filesystem across these modules:
 
-<!-- openwiki: broken internal link [../src/inode.rs] file "../src/inode.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-<!-- openwiki: broken internal link [../src/inode.rs#L33-L69] file "../src/inode.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-<!-- openwiki: broken internal link [../src/inode.rs#L10-L15] file "../src/inode.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`src/inode.rs`](../src/inode.rs): Defines the 256-byte fixed-size [`Inode`](../src/inode.rs#L33-L69) struct, the [`FileType`](../src/inode.rs#L10-L15) discrimination model, block pointer tiers, encryption nonces, filter flags, chunked compression support, and `ChunkEntry` bit layout.
-<!-- openwiki: broken internal link [../src/inode_format.rs] file "../src/inode_format.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`src/inode_format.rs`](../src/inode_format.rs): Implements deterministic on-disk encoding/decoding for the **format v2** 256-byte inode record (`INODE_SLOT_SIZE = 256`), including the frozen field layout `[0..166)`, `record_version` at offset 166, `flags` (u32) at offset 167, CRC32C at offset 171, and zero-filled padding to byte 256. Legacy v1 (`bincode`) decoding is retained for backward compatibility.
-<!-- openwiki: broken internal link [../src/directory.rs] file "../src/directory.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-<!-- openwiki: broken internal link [../src/directory.rs#L5-L10] file "../src/directory.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-<!-- openwiki: broken internal link [../src/directory.rs#L84-L93] file "../src/directory.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-<!-- openwiki: broken internal link [../src/directory.rs#L211-L232] file "../src/directory.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-<!-- openwiki: broken internal link [../src/directory.rs#L170-L208] file "../src/directory.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-<!-- openwiki: broken internal link [../src/directory.rs#L234-L250] file "../src/directory.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`src/directory.rs`](../src/directory.rs): Defines the on-disk variable-length [`DirectoryEntry`](../src/directory.rs#L5-L10) record format, streaming [`DirectoryIterator`](../src/directory.rs#L84-L93), and zero-allocation lookup algorithms ([`find_entry_in_block`](../src/directory.rs#L211-L232), [`find_entry_in_block_with_hash`](../src/directory.rs#L170-L208), [`find_insert_offset_in_block`](../src/directory.rs#L234-L250)). Also provides SipHash-2-4 filename hashing for fast filtering.
-<!-- openwiki: broken internal link [../src/disk/caches.rs] file "../src/disk/caches.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-<!-- openwiki: broken internal link [../src/disk/caches.rs#L301-L328] file "../src/disk/caches.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-<!-- openwiki: broken internal link [../src/disk/caches.rs#L353-L395] file "../src/disk/caches.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`src/disk/caches.rs`](../src/disk/caches.rs): Defines [`DirIndex`](../src/disk/caches.rs#L301-L328) with `stored` (on-disk ciphertext) and `plain` (plaintext) maps, cold-scan promotion threshold (`DIR_INDEX_BUILD_AFTER_SCANS = 8`), `may_have_holes` and `tail_offset` for O(1) inserts, and the 32-shard [`ShardedDirCache`](../src/disk/caches.rs#L353-L395) using Fibonacci hashing.
-<!-- openwiki: broken internal link [../src/encryption.rs] file "../src/encryption.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`src/encryption.rs`](../src/encryption.rs): Implements deterministic filename encryption via 192-bit SIV nonce (`derive_filename_siv_nonce`), XChaCha20-Poly1305 AEAD with `parent_inode` bound in AAD (`filename_aad_stack`), and Base64URL `_e_` prefix encoding. Legacy v1 (12-byte nonce) fallback is supported.
-<!-- openwiki: broken internal link [../src/fuse.rs] file "../src/fuse.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`src/fuse.rs`](../src/fuse.rs): Implements UTF-8 NFD→NFC filename normalization for macOS FUSE compatibility, filtering macOS metadata filenames (`._*`, `.DS_Store`, etc.), and providing the FUSE VFS layer backed by `DiskManager`.
-<!-- openwiki: broken internal link [../src/superblock.rs] file "../src/superblock.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [`src/superblock.rs`](../src/superblock.rs): Manages filesystem layout, format versioning (`format_version`), and inode table placement. Controls whether inodes use legacy v1 or fixed v2 format via `inode_record_version_for()`.
+- [`src/inode.rs`](repo://src/inode.rs): Defines the 256-byte fixed-size [`Inode`](repo://src/inode.rs#L33-L69) struct, the [`FileType`](repo://src/inode.rs#L10-L15) discrimination model, block pointer tiers, encryption nonces, filter flags, chunked compression support, and `ChunkEntry` bit layout.
+- [`src/inode_format.rs`](repo://src/inode_format.rs): Implements deterministic on-disk encoding/decoding for the **format v2** 256-byte inode record (`INODE_SLOT_SIZE = 256`), including the frozen field layout `[0..166)`, `record_version` at offset 166, `flags` (u32) at offset 167, CRC32C at offset 171, and zero-filled padding to byte 256. Legacy v1 (`bincode`) decoding is retained for backward compatibility.
+- [`src/directory.rs`](repo://src/directory.rs): Defines the on-disk variable-length [`DirectoryEntry`](repo://src/directory.rs#L5-L10) record format, streaming [`DirectoryIterator`](repo://src/directory.rs#L84-L93), and zero-allocation lookup algorithms ([`find_entry_in_block`](repo://src/directory.rs#L211-L232), [`find_entry_in_block_with_hash`](repo://src/directory.rs#L170-L208), [`find_insert_offset_in_block`](repo://src/directory.rs#L234-L250)). Also provides SipHash-2-4 filename hashing for fast filtering.
+- [`src/disk/caches.rs`](repo://src/disk/caches.rs): Defines [`DirIndex`](repo://src/disk/caches.rs#L301-L328) with `stored` (on-disk ciphertext) and `plain` (plaintext) maps, cold-scan promotion threshold (`DIR_INDEX_BUILD_AFTER_SCANS = 8`), `may_have_holes` and `tail_offset` for O(1) inserts, and the 32-shard [`ShardedDirCache`](repo://src/disk/caches.rs#L353-L395) using Fibonacci hashing.
+- [`src/encryption.rs`](repo://src/encryption.rs): Implements deterministic filename encryption via 192-bit SIV nonce (`derive_filename_siv_nonce`), XChaCha20-Poly1305 AEAD with `parent_inode` bound in AAD (`filename_aad_stack`), and Base64URL `_e_` prefix encoding. Legacy v1 (12-byte nonce) fallback is supported.
+- [`src/fuse.rs`](repo://src/fuse.rs): Implements UTF-8 NFD→NFC filename normalization for macOS FUSE compatibility, filtering macOS metadata filenames (`._*`, `.DS_Store`, etc.), and providing the FUSE VFS layer backed by `DiskManager`.
+- [`src/superblock.rs`](repo://src/superblock.rs): Manages filesystem layout, format versioning (`format_version`), and inode table placement. Controls whether inodes use legacy v1 or fixed v2 format via `inode_record_version_for()`.
 
 ---
 
 ## The 256-byte Inode structure (format v2)
 
-<!-- openwiki: broken internal link [../src/inode.rs#L33-L69] file "../src/inode.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-Every file and directory in OIFS is represented by an [`Inode`](../src/inode.rs#L33-L69) stored within the contiguous Inode Table starting at `superblock.inode_table_block`. The on-disk format is **format v2**: a deterministic 256-byte record (`INODE_SLOT_SIZE = 256`) with frozen field offsets `[0..166)`, a `record_version` byte at offset 166, `flags` (u32) at offset 167, CRC32C at offset 171, and zero padding to byte 256. The in-memory `#[repr(C)]` struct mirrors this layout.
+Every file and directory in OIFS is represented by an [`Inode`](repo://src/inode.rs#L33-L69) stored within the contiguous Inode Table starting at `superblock.inode_table_block`. The on-disk format is **format v2**: a deterministic 256-byte record (`INODE_SLOT_SIZE = 256`) with frozen field offsets `[0..166)`, a `record_version` byte at offset 166, `flags` (u32) at offset 167, CRC32C at offset 171, and zero padding to byte 256. The in-memory `#[repr(C)]` struct mirrors this layout.
 
 ```rust
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
@@ -99,291 +82,207 @@ pub struct Inode {
 }
 ```
 
-### On-disk format v2 record layout (fixed 256 bytes)
+### Frozen field layout (offsets `[0..166)`)
 
+| Offset | Size | Field | Description |
+|--------|------|-------|-------------|
+| 0      | 1    | `mode` | `FileType` discriminant (0 = File, 1 = Directory) |
+| 1–8    | 8    | `size` | Logical / uncompressed file size (u64, little-endian) |
+| 9–16   | 8    | `compressed_size` | Physical size on disk; 0 when stored raw |
+| 17–24  | 8    | `created_at` | Unix epoch seconds |
+| 25–32  | 8    | `modified_at` | Unix epoch seconds |
+| 33–128 | 96   | `blocks` | 12 × u64 block pointers (direct[0..9], single[10], double[11]) |
+| 129    | 1    | `encrypted` | Boolean flag |
+| 130–153| 24   | `encryption_nonce` | XChaCha20-Poly1305 nonce |
+| 154    | 1    | `filter_typesize` | Element size for pre-compression filters (0 = disabled) |
+| 155    | 1    | `filter_delta` | Delta encoding applied |
+| 156    | 1    | `filter_shuffle` | Byte shuffle applied |
+| 157    | 1    | `filter_bitshuffle` | Bit shuffle applied |
+| 158–165| 8    | `triple_indirect` | Third-level indirect block pointer |
+
+Offsets `[0..166)` are **frozen** for all format v2 revisions; new fields may only be appended into the reserved tail `[167..256)`.
+
+### Versioned metadata (offsets `166..175`)
+
+| Offset | Size | Field | Description |
+|--------|------|-------|-------------|
+| 166    | 1    | `record_version` | Record revision within format v2 family (`2` = no CRC, `3` = includes CRC32C) |
+| 167–170| 4    | `flags` | Extended inode flags (`INODE_FLAG_SEEKABLE_64K = 0x0001`) |
+| 171–174| 4    | `crc32c` | CRC32C checksum over bytes `[0..171)` when `record_version == 3` |
+
+Bytes `175..256` are zero-filled padding. The deterministic layout guarantees reproducible on-disk images and prevents memory leaks from uninitialized `repr(C)` padding.
+
+### Chunked compression (`INODE_FLAG_SEEKABLE_64K`)
+
+When `flags & INODE_FLAG_SEEKABLE_64K != 0`, the inode uses **seekable 64 KB chunked compression**. Each 64-bit slot in `blocks[0..12]` (and indirect blocks) represents a 64 KB logical chunk instead of a single 4 KB block. The [`ChunkEntry`](repo://src/inode.rs#L126-L158) layout packs four fields into 64 bits:
+
+| Bits | Field | Meaning |
+|------|-------|---------|
+| 0–31 | `start_block: u32` | Physical start block on disk |
+| 32–39| `block_count: u8` | Contiguous 4 KB blocks allocated (1..16) |
+| 40–47| `flags: u8` | `FLAG_EMPTY=0`, `FLAG_COMPRESSED=1`, `FLAG_RAW=2` |
+| 48–63| `compressed_len: u16` | Exact compressed byte length (≤ 65535) |
+
+---
+
+## Block pointer hierarchy (`BlockPath`)
+
+OIFS addresses file data through a four-tier pointer tree encoded in the inode. The [`BlockPath`](repo://src/inode.rs#L206-L264) enum provides a canonical decomposition of a logical block index into the pointer tree coordinates.
+
+<!-- openwiki: mermaid parse failed and this diagram was converted to a text fence so it does not break rendering. Fix the diagram source and restore the mermaid fence. Parser error: Parse error on line 2: ...Direct: inode.blocks[i]] A ->|10..5 Expecting 'SQE', 'DOUBLECIRCLEEND', 'PE', '-)', 'STADIUMEND', 'SUBROUTINEEND', 'PIPE', 'CYLINDEREND', 'DIAMOND_STOP', 'TAGEND', 'TRAPEND', 'INVTRAPEND', 'UNICODE_TEXT', 'TEXT', 'TAGSTART', got 'SQS' -->
 ```text
-[0]           u8     mode tag (0 = File, 1 = Directory)
-[1..9]        u64    size                  (logical / uncompressed)
-[9..17]       u64    compressed_size       (physical, 0 when stored raw)
-[17..25]      u64    created_at
-[25..33]      u64    modified_at
-[33..129]     12×u64 block pointers (direct[0..9], single[10], double[11])
-[129]         u8     encrypted flag (0/1)
-[130..154]    24B    encryption_nonce (XChaCha20-Poly1305)
-[154]         u8     filter_typesize
-[155]         u8     filter_delta
-[156]         u8     filter_shuffle
-[157]         u8     filter_bitshuffle
-[158..166]    u64    triple_indirect
-[166]         u8     record_version (2 = legacy v2 no CRC, 3 = v3 with CRC32C)
-[167..171]    u32    flags (extended inode flags)
-[171..175]    u32    crc32c (CRC32C over bytes [0..171) when record_version == 3)
-[175..256]    zero padding (reserved for future additive fields)
+flowchart TD
+    A[Logical Block Index] -->|0..9| B[Direct: inode.blocks[i]]
+    A -->|10..521| C[Single Indirect: inode.blocks[10] -> slot i]
+    A -->|522..262665| D[Double Indirect: inode.blocks[11] -> slot a -> slot b]
+    A -->|262666..134480393| E[Triple Indirect: inode.triple_indirect -> slot a -> slot b -> slot c]
 ```
 
-**Field stability guarantee**: Offsets `[0..166)` are frozen for all revisions ≥ 2. New fields may only be appended into the reserved tail `[167..256)`; existing offsets must never move, or every previously written record becomes unreadable.
+| Tier | Inode slot | Capacity | Logical range |
+|------|------------|----------|---------------|
+| Direct | `blocks[0..9]` | 10 blocks (40 KB) | 0 .. 9 |
+| Single indirect | `blocks[10]` | 512 blocks (2 MB) | 10 .. 521 |
+| Double indirect | `blocks[11]` | 512² blocks (1 GB) | 522 .. 262,665 |
+| Triple indirect | `triple_indirect` | 512³ blocks (512 GB) | 262,666 .. 134,480,393 |
 
-### Versioning
+`PTRS_PER_BLOCK = 512` (4 KB block / 8-byte pointer). Maximum file size is ~513 GB.
 
-Two independent version numbers gate decoding:
-
-- **SuperBlock `format_version`** selects the *decoder family*. `1` means the historical `bincode` layout (no self-describing version byte); `≥ 2` means the fixed 256-byte record described here.
-- **`record_version`** (inode_format.rs) selects the record revision *within* the fixed family, making future formats additive.
-
-The split matters because a version byte alone cannot bootstrap the v1 → v2 step: a v1 `bincode` record and a v2 record are not reliably distinguishable by inspection, so the superblock has to say which decoder to use. Once inside the fixed family, `record_version` lets a future v3 append fields at offsets ≥ 166 without moving any existing field, so a v3 image can be migrated lazily one record at a time.
-
-### Encoding / Decoding
-
-- `encode_v2()` produces a fully deterministic 256-byte record with zero-filled padding.
-- `decode_v2()` validates the file-type tag, verifies CRC32C when `record_version == 3`, and rejects unknown tags rather than guessing.
-- `encode_for()` / `decode_for()` dispatch based on superblock `format_version`, preserving v1 compatibility for unmigrated images.
+`BlockPath::from_logical(idx)` returns the tier and slot indices; `BlockPath::to_logical()` is the exact inverse. Both are verified by Kani for **all** possible indices.
 
 ---
 
-## ChunkEntry: 64KB Seekable Compression
+## Directory entry format
 
-When an inode has `INODE_FLAG_SEEKABLE_64K` set (`0x0001`), each 64-bit slot in `blocks[0..12]` (and indirect blocks) represents a **64KB logical chunk** rather than a single 4KB block. This enables random access within compressed files.
+On-disk directory blocks store a concatenated sequence of variable-length [`DirectoryEntry`](repo://src/directory.rs#L5-L10) records:
 
-```rust
-#[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct ChunkEntry(pub u64);
+```
++----------+----------+--------------+-------------------+
+| inode:u64 | hash:u64 | name_len:u16 | name bytes (UTF-8) |
++----------+----------+--------------+-------------------+
 ```
 
-### Bit layout (64 bits)
-
-| Bits | Field | Description |
-|------|-------|-------------|
-| 0..32 | `start_block: u32` | Physical start block on disk |
-| 32..40 | `block_count: u8` | Number of contiguous 4KB blocks allocated (1..16) |
-| 40..48 | `flags: u8` | Chunk state: `FLAG_EMPTY=0`, `FLAG_COMPRESSED=1`, `FLAG_RAW=2` |
-| 48..64 | `compressed_len: u16` | Exact compressed byte length (≤ 65535) |
-
-**State predicates**:
-- `is_empty()`: `raw == 0 || flags == FLAG_EMPTY` (sparse hole)
-- `is_compressed()`: `flags == FLAG_COMPRESSED` (Zstd compressed)
-- `is_raw()`: `flags == FLAG_RAW` (uncompressed fallback when compression inflates)
-
-Each chunk maps up to 16 × 4KB = 64KB physical blocks, matching the logical chunk size. The `compressed_len` allows the reader to know exactly how many bytes to read and decompress.
-
----
-
-## BlockPath: Hierarchical Block Addressing
-
-<!-- openwiki: broken internal link [../src/inode.rs#L203-L228] file "../src/inode.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-OIFS uses a 4-tier block pointer hierarchy (direct, single indirect, double indirect, triple indirect) to address up to ~513GB per file (4KB blocks). The [`BlockPath`](../src/inode.rs#L203-L228) enum decomposes a logical block index into the exact pointer-tree slots.
-
-```rust
-pub enum BlockPath {
-    Direct(usize),      // inode.blocks[i]              (0 ≤ i < 10)
-    Single(usize),      // inode.blocks[10] -> slot i   (0 ≤ i < 512)
-    Double(usize, usize), // inode.blocks[11] -> a -> b (0 ≤ a,b < 512)
-    Triple(usize, usize, usize), // inode.triple_indirect -> a -> b -> c (0 ≤ a,b,c < 512)
-}
-```
-
-### Tier boundaries (constants)
-
-```rust
-const DIRECT_BLOCKS: usize = 10;         // blocks[0..9]
-const PTRS_PER_BLOCK: usize = 512;       // 4096 / 8
-const SINGLE_END: usize = DIRECT_BLOCKS + PTRS_PER_BLOCK;                    // 522
-const DOUBLE_END: usize = SINGLE_END + PTRS_PER_BLOCK * PTRS_PER_BLOCK;      // 262,666
-const MAX_LOGICAL_BLOCKS: usize = DOUBLE_END + PTRS_PER_BLOCK^3;             // ~134M blocks (~513GB)
-```
-
-### Decomposition / reconstruction
-
-```rust
-BlockPath::from_logical(idx)  // logical block index → BlockPath
-BlockPath::to_logical(self)   // BlockPath → logical block index (inverse)
-BlockPath::slots_in_bounds(self) // validates all indices < PTRS_PER_BLOCK
-```
-
-The decomposition is **provably correct** via Kani symbolic verification: for every possible logical block index, the pointer-tree decomposition never produces an out-of-bounds slot and is exactly invertible (no two logical blocks map to the same physical pointer slot, and none is skipped). The Kani harness exhaustively verifies tier boundaries and round-trip properties.
-
----
-
-## Directory Entry Format
-
-A directory is stored as a sequence of variable-length `DirectoryEntry` records in one or more 4KB data blocks. The on-disk wire format per entry:
-
-```text
-[0..8]     u64  inode_id
-[8..16]    u64  hash (SipHash-2-4 of plaintext filename; 0 = legacy/unhashed)
-[16..18]   u16  name_len (1..255)
-[18..]     bytes  name (UTF-8, no NUL, no '/', no '\', not "." or "..")
-```
-
-Entries are packed contiguously; a `name_len == 0` marks the end of valid entries (remaining bytes are zero). The max filename length is 255 bytes (`DirectoryEntry::MAX_FILENAME_LEN`).
-
-### SipHash-2-4 for fast filtering
-
-```rust
-pub fn hash_filename(name: &str) -> u64;
-pub fn hash_filename_bytes(bytes: &[u8]) -> u64;
-```
-
-The hash is stored in each directory entry. During lookup, `find_entry_in_block_with_hash()` first compares the precomputed target hash against the stored entry hash (if both are non-zero) — a single `u64` comparison — before doing the string `memcmp`. This turns most negative lookups into a single 8-byte integer compare per entry, avoiding UTF-8 string comparisons.
-
-**SipHash-2-4 parameters** (fixed, deterministic):
-- `k0 = 0x0706050403020100`, `k1 = 0x0f0e0d0c0b0a0908`
-- Initialization constants: `0x736f6d6570736575`, `0x646f72616e646f6d`, `0x6c7967656e657261`, `0x7465646279746573`
-
-The hash is **not cryptographic**; it is a fast, deterministic filter. Collisions merely fall back to string comparison.
+- `hash` = SipHash-2-4 of the **stored** filename (plaintext on unencrypted FS, `_e_` ciphertext on encrypted FS). Zero means "hash not computed" and forces a string comparison.
+- `name_len ≤ 255` (`MAX_FILENAME_LEN`).
+- A `name_len == 0` terminates the entry list.
+- Records are packed contiguously; no alignment padding.
 
 ### Zero-allocation lookup primitives
 
-All directory scans operate on raw `&[u8]` slices with zero heap allocation:
+All directory operations work directly on `&[u8]` block slices:
 
-- `find_entry_in_block(slice, name)` — linear scan, string compare only
-- `find_entry_in_block_with_hash(slice, name, hash)` — hash filter + string compare
-- `find_insert_offset_in_block(slice)` — finds append position (end of last entry)
-- `remove_entry_in_block_bytes(slice, name, hash)` — in-place removal, compacts entries forward, zeroes tail
-- `has_valid_entry_in_block(slice)` — returns true if ≥ 1 valid entry
-- `for_each_valid_inode_in_block(slice, f)` — visitor for `fsck` (yields inode IDs)
+| Function | Purpose |
+|----------|---------|
+| [`find_entry_in_block`](repo://src/directory.rs#L211-L232) | Linear scan with SipHash fast-path filter |
+| [`find_entry_in_block_with_hash`](repo://src/directory.rs#L170-L208) | Caller-provides precomputed hash for hot paths |
+| [`find_insert_offset_in_block`](repo://src/directory.rs#L234-L250) | Returns first free offset for append |
+| [`remove_entry_in_block_bytes`](repo://src/directory.rs#L255-L290) | In-place deletion + compaction + zero-tail |
+| [`has_valid_entry_in_block`](repo://src/directory.rs#L292-L310) | `fsck` validation |
+| [`for_each_valid_inode_in_block`](repo://src/directory.rs#L312-L330) | `fsck` enumeration |
+
+SipHash-2-4 uses fixed keys (`k0 = 0x0706050403020100`, `k1 = 0x0f0e0d0c0b0a0908`) for deterministic, fast filtering. The hash is stored in the directory entry itself so repeated scans never recompute it.
 
 ---
 
-## Multi-Block Directories and SipHash Indexing
+## Multi-block directories and `DirIndex`
 
-A directory can span up to `MAX_DIR_BLOCKS = 65,536` blocks (256 MB directory table, supporting millions of files). The directory inode's `blocks[]` array and `size` field encode the block list:
+A directory may span multiple 4 KB blocks. The inode `size` field encodes the block count: `num_blocks = (size + BLOCK_SIZE - 1) / BLOCK_SIZE`. Logical block indices `0 .. num_blocks-1` map through the same `BlockPath` hierarchy as file data.
 
+### Directory index cache (`DirIndex`)
+
+[`DirIndex`](repo://src/disk/caches.rs#L301-L328) is a per-directory in-memory cache with two maps:
+
+| Map | Key | Value | Purpose |
+|-----|-----|-------|---------|
+| `stored` | On-disk name (ciphertext on encrypted FS) | `(inode_id, phys_block_id, stored_hash)` | Authoritative lookup; survives across mounts |
+| `plain` | Plaintext name | `(inode_id, plain_hash)` | Encrypted FS: avoids re-encrypting for `list_dir` / cache hits |
+
+Index lifecycle:
+1. **Empty** – created on first access.
+2. **Partial** – populated by positive lookups or first cold scan.
+3. **Complete** (`complete = true`) – every on-disk entry is present in `stored`. After this, **misses are authoritative** (no disk access).
+4. **Plain-complete** (`plain_complete = true`) – on encrypted FS, `plain` mirrors `stored`.
+
+Promotion to `complete` happens when:
+- A negative lookup occurs (already a full block scan), **or**
+- `cold_scans` reaches `DIR_INDEX_BUILD_AFTER_SCANS = 8`.
+
+The cold-scan counter increments on each targeted scan that doesn't find the entry. The full index is built **outside** the shard write lock to minimize contention.
+
+### Insert optimization (`may_have_holes`, `tail_offset`)
+
+- `tail_offset: Option<(phys_block_id, next_insert_offset)>` – cached append position for the last block. Growing directories insert in **O(1)** blocks.
+- `may_have_holes: bool` – true if any earlier block (`0 .. num_blocks-2`) might have free space from deletions. When `false`, the allocator skips scanning historical blocks entirely.
+
+### Sharded directory cache
+
+[`ShardedDirCache`](repo://src/disk/caches.rs#L353-L395) stripes `dir_inode_id -> DirIndex` across **32 independent `RwLock` shards** using a 64-bit Fibonacci hash:
 ```rust
-pub fn dir_block_count(size: u64, first_block: u64, block_size: u64) -> usize {
-    if block_size == 0 { return 0; }
-    if size == 0 {
-        usize::from(first_block != 0)  // legacy: 1 block
-    } else {
-        (size.div_ceil(block_size) as usize).min(MAX_DIR_BLOCKS)
-    }
-}
+shard = (dir_inode_id.wrapping_mul(0x517cc1b727220a95) as usize) & 31
 ```
-
-**Legacy v1 single-block directories** used `blocks[0]` only and stored `size == 0`. The `size == 0 && first_block != 0` pattern implies exactly one block.
-
-### DirIndex: In-memory directory cache
-
-<!-- openwiki: broken internal link [../src/disk/caches.rs#L301-L328] file "../src/disk/caches.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-To avoid repeated full-directory scans, each directory gets a [`DirIndex`](../src/disk/caches.rs#L301-L328) when promoted:
-
-```rust
-pub(crate) struct DirIndex {
-    pub(crate) complete: bool,              // true once every on-disk entry is in `plain`
-    pub(crate) plain_complete: bool,
-    pub(crate) cold_scans: u32,             // counts full scans before promotion
-    pub(crate) may_have_holes: bool,        // earlier blocks may have free space from deletions
-    pub(crate) tail_offset: Option<(u64, u16)>, // (physical_block_id, next_insert_offset) for O(1) append
-    pub(crate) stored: FxHashMap<String, (u64, u64, u64)>, // ciphertext name → (inode, block_id, stored_hash)
-    pub(crate) plain: FxHashMap<String, (u64, u64)>,       // plaintext name → (inode, plain_hash)
-}
-```
-
-**Promotion logic**:
-- A directory starts with an empty `DirIndex` (`complete = false`).
-- Each cold scan (`lookup` that misses the cache) increments `cold_scans`.
-- After `DIR_INDEX_BUILD_AFTER_SCANS = 8` cold scans **or** on a **negative lookup** (name not found after full scan), the directory is fully indexed: `build_dir_index()` reads all blocks, populates `stored` and `plain` maps, sets `complete = true`, and caches `tail_offset`.
-- Once `complete`, **both hits and misses are O(1)** via hash map lookup.
-
-On **encrypted filesystems**, `stored` holds the ciphertext names (as stored on disk) while `plain` holds plaintext names → avoids re-encrypting during `list_dir` or re-lookup. On **unencrypted filesystems**, both maps are identical (plaintext = ciphertext).
-
-### ShardedDirCache: 32-way concurrent cache
-
-```rust
-const NUM_DIR_CACHE_SHARDS: usize = 32;
-type DirCacheShard = CachePadded<RwLock<FxHashMap<u64, DirIndex>>>;
-```
-
-<!-- openwiki: broken internal link [../src/disk/caches.rs#L353-L395] file "../src/disk/caches.rs" does not exist. Fix the href or restore the target, then delete this comment. -->
-The [`ShardedDirCache`](../src/disk/caches.rs#L353-L395) divides `dir_inode_id → DirIndex` across 32 independent `RwLock` shards using **64-bit Fibonacci hashing** (multiplicative bijection with `0x517cc1b727220a95`). This ensures:
-
-- Cold indexing (`build_dir_index`), `list_dir` promotion, or `create_file`/`delete_file` cache maintenance on one directory **never stalls** concurrent `lookup`, `resolve_path`, or `list_dir` operations on other directories.
-- Shard index computation: `(dir_inode_id.wrapping_mul(0x517cc1b727220a95) as usize) & 31` — single multiply + bitwise AND, no modulo.
-
-Operations:
-- `read_shard(dir_inode_id)` / `write_shard(dir_inode_id)` — acquire shard lock
-- `remove(dir_inode_id)` — evicts index on directory deletion/rename
-- `clear()` — drops all indices (format migration)
-- `for_each_mut(f)` — iterates all indices (used for cache-wide invalidation)
+This ensures `lookup`, `list_dir`, `create_file`, and `delete_file` on different directories never contend on the same lock.
 
 ---
 
-## Filename Encryption
+## Filename encryption
 
-On encrypted filesystems, directory entries store **ciphertext filenames** (with `_e_` prefix) instead of plaintext. Encryption is **deterministic** (SIV construction) so identical names in the same parent directory produce identical ciphertext, enabling hash-based lookup on ciphertext.
+OIFS encrypts directory entry names on encrypted filesystems. The ciphertext stored on disk is a self-contained, authenticated package.
 
-### Encryption algorithm
+### Format v2 / v3 (default): XChaCha20-Poly1305 SIV (192-bit nonce)
 
-```
-encrypt_filename(key, parent_inode, name):
-    1. Skip if name is "", ".", ".." (pass through plaintext)
-    2. nonce = derive_filename_siv_nonce(key, parent_inode, name_bytes)
-       // BLAKE2b-512("OIFS_SIV_FILENAME_V2_XCHACHA20" || filename_siv_key || parent_inode_le || name) → first 24 bytes
-    3. aad = filename_aad_stack(parent_inode) // binds parent inode to AAD
-    4. ciphertext = XChaCha20-Poly1305_encrypt(key.filename_cipher_key, nonce, aad, name)
-    5. payload = [24-byte nonce | ciphertext | 16-byte Poly1305 tag]
-    6. encoded = "_e_" + Base64URL_unpadded(payload)
-    7. return encoded
-```
+1. **SIV nonce derivation** (deterministic, 192-bit):
+   ```
+   nonce = BLAKE2b-512(
+       "OIFS_SIV_FILENAME_V2_XCHACHA20" || filename_siv_key || parent_inode_le || plaintext_name
+   )[0..24]
+   ```
+   - `filename_siv_key` is a domain-separated subkey of the master `EncryptionKey`.
+   - `parent_inode` binds the ciphertext to its containing directory.
 
-**Key separation**: The master `EncryptionKey` derives two independent subkeys via HKDF:
-- `filename_siv_key` → used only for SIV nonce derivation
-- `filename_cipher_key` → used only for XChaCha20-Poly1305 encryption
+2. **AEAD encryption**: XChaCha20-Poly1305 with `nonce` and AAD = `filename_aad_stack(parent_inode)` (20-byte stack buffer: kind `0x03` + domain `"OIFS-AAD-v1"` + `parent_inode_le`).
 
-**AAD binding**: `parent_inode` (8-byte LE) is included in Poly1305 AAD, so a ciphertext block cannot be transplanted to a different parent directory without authentication failure.
+3. **Encoding**: Base64URL (unpadded) of `[nonce(24) || ciphertext || tag(16)]` prefixed with `"_e_"`.
 
-### Decryption with legacy fallback
+4. **Decryption** verifies the SIV nonce **in constant time** (`ct_eq_slice`) against a freshly recomputed `derive_filename_siv_nonce(key, parent_inode, candidate_plaintext)`. This guarantees ciphertext integrity and directory binding.
 
-```
-decrypt_filename_authenticated(key, parent_inode, name, encryption_version):
-    1. If not prefixed "_e_" → return plaintext unchanged
-    2. Decode Base64URL → payload
-    3. If payload_len ≥ 40 (24 nonce + ≥1 ciphertext + 16 tag):
-         nonce = payload[0..24]
-         ciphertext_with_tag = payload[24..]
-         decrypted = XChaCha20-Poly1305_decrypt(key.filename_cipher_key, nonce, aad, ciphertext_with_tag)
-         Verify SIV: derive_filename_siv_nonce(key, parent_inode, decrypted) == nonce (constant-time)
-         If OK → return decrypted
-    4. If encryption_version < ENCRYPTION_SCHEME_CONTEXT_BOUND:
-         Try legacy v1 decrypt (12-byte ChaCha20-Poly1305, BLAKE2b-512 "OIFS_SIV_FILENAME_V1")
-         Verify SIV similarly
-    5. Return DecryptionFailed
-```
+5. **Legacy v1 fallback** (12-byte nonce, ChaCha20Poly1305 without AAD) is attempted **only** when `encryption_version < ENCRYPTION_SCHEME_CONTEXT_BOUND (2)`.
 
-**Constant-time SIV verification** uses `ct_eq_slice` to avoid timing side-channels on the nonce comparison.
+### Format v3 (default for new images): AES-256-GCM-SIV (RFC 8452)
+
+When `encryption_version == ENCRYPTION_SCHEME_AES256_GCM_V3 (3)`:
+
+- **Nonce**: 12 bytes = `"OFN3" || parent_inode_le` (deterministic per directory).
+- **AAD**: Same `filename_aad_stack(parent_inode)`.
+- **Cipher**: `AES-256-GCM-SIV` via `aes-gcm-siv` crate (misuse-resistant SIV).
+- **Encoding**: Base64URL of `[ciphertext || tag(16)]` prefixed with `"_e_"`. The nonce is **not** stored (derived from `parent_inode`).
+- **No legacy fallback**: v3 filenames never fall back to v1/v2.
+
+### Prefix filtering
+
+`FILENAME_ENC_PREFIX = "_e_"` is a reserved prefix. On encrypted filesystems, `dir_lookup` **only** matches the authenticated `_e_` ciphertext; plaintext names are never accepted, preventing unauthenticated directory-entry injection.
 
 ---
 
-## Cache Interactions
+## Kani-verified invariants
 
-### Inode cache: BoundedInodeCache
-
-- 32 shards, Second-Chance (Clock) eviction, capacity 2048 entries
-- `get(inode_id)` → marks `referenced` bit (shared load, keeps cache line in Shared MESI state)
-- `insert(inode_id, inode)` → evicts LRU unreferenced entry when shard full
-- `remove(inode_id)` / `clear()` — invalidation on write/migration
-
-### Payload caches
-
-- **ChunkReadCache** (16 shards): Caches decompressed 64KB chunks for seekable files. Key = `(inode_id, chunk_idx, raw_entry, valid_len)`. Max 2 entries/shard.
-- **DecodedBlobCache** (16 shards): Caches full decoded payloads for non-seekable compressed/encrypted files. Key = `(inode_id, size, compressed_size, first_block, nonce)`. Bounded by 32 MB total, 16 MB/entry.
-
-### Directory cache: ShardedDirCache
-
-As described above — 32 shards, `DirIndex` promotion after 8 cold scans or on negative lookup, O(1) lookups once complete, Fibonacci hashing for shard distribution.
+| Property | Location | Proof |
+|----------|----------|-------|
+| `BlockPath` roundtrip invertibility for **all** indices | [`src/inode.rs#L286-L370`](repo://src/inode.rs#L286-L370) | `proof_block_path_roundtrip_all_indices` |
+| `BlockPath` tier boundaries exactly match on-disk format | [`src/inode.rs#L300-L318`](repo://src/inode.rs#L300-L318) | `proof_block_path_tier_boundaries` + symbolic |
+| `Inode::new` produces zero-initialized inode with correct mode | [`src/inode.rs#L374-L393`](repo://src/inode.rs#L374-L393) | `proof_inode_new_file` / `proof_inode_new_directory` |
+| `ChunkEntry` bit-packing roundtrip | [`src/inode.rs#L431-L448`](repo://src/inode.rs#L431-L448) | `proof_chunk_entry_new_getters` / `proof_chunk_entry_raw_roundtrip` |
+| Inode format v2 encode/decode roundtrip with CRC32C | [`src/inode_format.rs#L563-L695`](repo://src/inode_format.rs#L563-L695) | `proof_inode_format_v2_roundtrip_crc` |
+| Directory entry serialize/deserialize identity | [`src/directory.rs#L742-L848`](repo://src/directory.rs#L742-L848) | `proof_directory_entry_roundtrip` + `proof_find_entry_*` |
+| SipHash filter soundness (no false negatives) | [`src/directory.rs#L822-L828`](repo://src/directory.rs#L822-L828) | `proof_hash_filter_soundness` |
+| AAD domain separation for file/chunk/filename | [`src/encryption.rs#L2152-L2210`](repo://src/encryption.rs#L2152-L2210) | `proof_aad_domain_separation` |
+| Constant-time slice equality | [`src/encryption.rs#L2181-L2193`](repo://src/encryption.rs#L2181-L2193) | `proof_ct_eq_slice_correctness` |
+| ShardedDirCache Fibonacci hashing in-bounds | [`src/disk.rs#L10964-L10991`](repo://src/disk.rs#L10964-L10991) | `proof_sharded_dir_cache_shard_index_in_bounds` |
 
 ---
 
-## Summary of Key Invariants
+## Cross-references
 
-| Invariant | Enforced by |
-|-----------|-------------|
-| Inode slot = exactly 256 bytes, zero-padded | `encode_v2()` / `INODE_SLOT_SIZE` |
-| Frozen field offsets `[0..166)` never change | `INODE_V2_PAYLOAD_LEN`, Kani proof |
-| CRC32C covers `[0..171)` when `record_version == 3` | `encode_v2_inner(stamp_v3_crc=true)` / `decode_v2()` |
-| BlockPath decomposition is bijective and bounds-safe | `from_logical()` / `to_logical()` / Kani proofs |
-| ChunkEntry bit fields are isolated | `new()` / accessors / Kani field isolation proof |
-| DirIndex promotion: `cold_scans ≥ 8` ∨ negative lookup → `complete = true` | `build_dir_index()` logic in `DiskManager` |
-| SipHash filter never causes false negatives | `check_hash_filter_soundness` Kani proof |
-| Filename encryption binds `parent_inode` in AAD + SIV | `filename_aad_stack`, `derive_filename_siv_nonce` |
-| Sharded caches never contend across unrelated inodes/dirs | 32-way Fibonacci sharding (`0x517cc1b727220a95`) |
+- [Block Allocation](../architecture/block_allocation.md) – Bitmap allocator, block groups, `get_or_alloc_block`.
+- [Compression and Filters](../architecture/compression_and_filters.md) – Zstd, pre-compression filters (shuffle/delta/bitshuffle), chunked seekable format.
+- [Encryption](../architecture/encryption.md) – Master key derivation, payload encryption, associated data construction.
+- [FUSE Engine](../architecture/fuse_engine.md) – VFS layer, path resolution, filename normalization.
+- [Superblock and Layout](../architecture/superblock_and_layout.md) – Filesystem geometry, format versioning, inode table placement.

@@ -5,11 +5,11 @@ description: "Central coordinator for OIFS storage: image open/create, superbloc
 tags: ["disk-manager", "persistence", "storage", "durability", "encryption", "compression", "superblock", "inode"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
 
 # DiskManager & Persistence
@@ -149,7 +149,7 @@ flowchart TB
     end
 
     subgraph S2["Stage 2: Zero Locks (CPU-bound)"]
-        F1 --> G2[plan_write_prepared:<br/>filter → compress → encrypt]
+        F1 --> G2[plan_write_prepared:<br/>filter -> compress -> encrypt]
         G2 --> H2[Produce WritePlan:<br/>FullOverwrite /<br/>CompressedAppend /<br/>Recompress / Raw]
     end
 

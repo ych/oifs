@@ -8,12 +8,22 @@ use shuttle::thread;
 use std::sync::Arc;
 use tempfile::tempdir;
 
+fn check_random_with_stack<F>(f: F, iterations: usize)
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    let mut config = shuttle::Config::new();
+    // Debug frames for DiskManager + Zstd exceed Shuttle's 60 KiB default stack.
+    config.stack_size = 1024 * 1024;
+    shuttle::Runner::new(shuttle::scheduler::RandomScheduler::new(iterations), config).run(f);
+}
+
 /// Test 1: Multiple threads concurrently creating files in the same directory.
 /// Verifies directory block allocation, inode allocation, and lookup consistency
 /// under randomized thread interleavings.
 #[test]
 fn test_shuttle_concurrent_file_creation() {
-    shuttle::check_random(
+    check_random_with_stack(
         || {
             let dir = tempdir().unwrap();
             let img_path = dir.path().join("shuttle_create.img");
@@ -63,7 +73,7 @@ fn test_shuttle_concurrent_file_creation() {
 /// Verifies that read_data never observes torn writes or corrupted state.
 #[test]
 fn test_shuttle_concurrent_reader_writer() {
-    shuttle::check_random(
+    check_random_with_stack(
         || {
             let dir = tempdir().unwrap();
             let img_path = dir.path().join("shuttle_rw.img");
@@ -125,7 +135,7 @@ fn test_shuttle_concurrent_reader_writer() {
 /// Ensures that concurrent create/delete operations maintain inode and directory table integrity without deadlocks.
 #[test]
 fn test_shuttle_concurrent_create_delete() {
-    shuttle::check_random(
+    check_random_with_stack(
         || {
             let dir = tempdir().unwrap();
             let img_path = dir.path().join("shuttle_cd.img");
@@ -174,7 +184,7 @@ fn test_shuttle_concurrent_create_delete() {
 /// and no byte is uninitialized or torn.
 #[test]
 fn test_shuttle_overlapping_offset_writes() {
-    shuttle::check_random(
+    check_random_with_stack(
         || {
             let dir = tempdir().unwrap();
             let img_path = dir.path().join("shuttle_overlap.img");
@@ -260,7 +270,7 @@ fn test_shuttle_overlapping_offset_writes() {
 /// never corrupted zstd frames or partial reads.
 #[test]
 fn test_shuttle_concurrent_compression_and_decompression_race() {
-    shuttle::check_random(
+    check_random_with_stack(
         || {
             let dir = tempdir().unwrap();
             let img_path = dir.path().join("shuttle_compress.img");
@@ -316,7 +326,7 @@ fn test_shuttle_concurrent_compression_and_decompression_race() {
 /// - T3 queries `resolve_path` for `dir_a/file_a.txt` and `dir_b/file_b.txt`
 #[test]
 fn test_shuttle_nested_directory_and_path_resolution_race() {
-    shuttle::check_random(
+    check_random_with_stack(
         || {
             let dir = tempdir().unwrap();
             let img_path = dir.path().join("shuttle_nested.img");
@@ -386,7 +396,7 @@ fn test_shuttle_nested_directory_and_path_resolution_race() {
 fn test_shuttle_concurrent_same_filename_creation() {
     use oifs::disk::DiskManagerError;
 
-    shuttle::check_random(
+    check_random_with_stack(
         || {
             let dir = tempdir().unwrap();
             let img_path = dir.path().join("shuttle_same_name.img");
@@ -442,7 +452,7 @@ fn test_shuttle_concurrent_same_filename_creation() {
 /// shards, and concurrent indirect-tier `read_at` calls never deadlock or return stale data.
 #[test]
 fn test_shuttle_sharded_dir_cache_multi_dir_and_read_at() {
-    shuttle::check_random(
+    check_random_with_stack(
         || {
             let dir = tempdir().unwrap();
             let img_path = dir.path().join("shuttle_sharded_dir_and_read_at.img");

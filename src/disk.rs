@@ -166,6 +166,36 @@ pub enum OpenMode {
     CreateOrOpen,
 }
 
+/// Outcome returned by [`DiskManager::create_or_open_regular_file`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CreateOrOpenOutcome {
+    /// Target regular file inode ID.
+    pub inode_id: u64,
+    /// Post-operation inode metadata read under the commit lock.
+    pub inode: Inode,
+    /// `true` if a new file was created; `false` if an existing regular file was opened.
+    pub created: bool,
+}
+
+/// Outcome returned by [`DiskManager::rename_detailed`] and [`DiskManager::rename_noreplace`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenameOutcome {
+    /// Moved inode ID.
+    pub moved_inode_id: u64,
+    /// File type of the moved inode.
+    pub moved_file_type: crate::inode::FileType,
+    /// Overwritten destination `(inode_id, file_type)` if the rename replaced an existing entry.
+    pub overwritten: Option<(u64, crate::inode::FileType)>,
+}
+
+/// Target-type policy enforced atomically inside [`DiskManager::delete_entry_in_lock`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeleteTargetPolicy {
+    AnyFileOrEmptyDir,
+    NonDirectoryOnly,
+    EmptyDirectoryOnly,
+}
+
 /// Statistics about disk fragmentation
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FragmentationStats {
@@ -2730,7 +2760,7 @@ impl DiskManager {
             }
         }
 
-        let parent = Self::read_inode_internal(guard, parent_id)?;
+        let parent = Self::read_allocated_inode_internal(guard, parent_id)?;
         if parent.mode != crate::inode::FileType::Directory {
             return Err(DiskManagerError::Io(std::io::Error::other("Not dir")));
         }
@@ -3486,7 +3516,7 @@ impl DiskManager {
         })?;
 
         // ---- Phase 1: in-lock validation (re-verify parent & collision in case of race) ----
-        let mut parent_inode = Self::read_inode_internal(guard, parent_inode_id)?;
+        let mut parent_inode = Self::read_allocated_inode_internal(guard, parent_inode_id)?;
         if parent_inode.mode != crate::inode::FileType::Directory {
             return Err(DiskManagerError::Io(std::io::Error::other("Not dir")));
         }
@@ -3694,6 +3724,160 @@ impl DiskManager {
         Ok(new_inode_id)
     }
 
+    fn create_entry_in_lock(
+        guard: &mut DiskManagerInner,
+        parent_inode_id: u64,
+        name: &str,
+        stored_name: String,
+        stored_hash: u64,
+        file_type: crate::inode::FileType,
+    ) -> Result<(u64, Inode), DiskManagerError> {
+        if guard.read_only {
+            return Err(DiskManagerError::ReadOnly);
+        }
+        if guard.superblock.has_journal_layout() {
+            let new_id = Self::create_entry_journaled(
+                guard,
+                parent_inode_id,
+                name,
+                stored_name,
+                stored_hash,
+                file_type,
+            )?;
+            let new_inode = Self::read_allocated_inode_internal(guard, new_id)?;
+            return Ok((new_id, new_inode));
+        }
+
+        // 1. Read Parent (re-verify under write lock in case of concurrent changes)
+        let mut parent_inode = Self::read_allocated_inode_internal(guard, parent_inode_id)?;
+        if parent_inode.mode != crate::inode::FileType::Directory {
+            return Err(DiskManagerError::Io(std::io::Error::other("Not dir")));
+        }
+
+        // Check if file or directory was created in a race
+        if Self::dir_lookup(guard, parent_inode_id, name)?.is_some() {
+            let type_str = if file_type == crate::inode::FileType::Directory {
+                "Directory"
+            } else {
+                "File"
+            };
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} '{}' already exists", type_str, name),
+            )));
+        }
+
+        // 2. Allocate Inode with bounded wrapping search hint
+        let hint = guard.free_inode_hint;
+        let usable_inodes = guard.superblock.usable_inode_count();
+        let new_inode_id = {
+            let mut bitmap_slice = guard.inode_bitmap_slice_mut().ok_or_else(|| {
+                DiskManagerError::Io(std::io::Error::other("inode bitmap not found"))
+            })?;
+            let mut allocator = SimpleBlockAllocator::new(&mut bitmap_slice, 0);
+            let id = allocator.allocate_bounded(Some(hint), usable_inodes)?;
+            bitmap_slice.set_dirty_bits(id as usize, 1);
+            id
+        };
+        guard.free_inode_hint = if new_inode_id + 1 >= usable_inodes {
+            0
+        } else {
+            new_inode_id + 1
+        };
+
+        // 3. Init Inode with proper timestamps
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut new_inode = Inode::new(file_type);
+        new_inode.created_at = now;
+        new_inode.modified_at = now;
+
+        if file_type == crate::inode::FileType::Directory {
+            let dir_data_block = match Self::alloc_and_zero_block(guard) {
+                Ok(b) => b,
+                Err(e) => {
+                    Self::rollback_unlinked_file(guard, new_inode_id, &new_inode);
+                    return Err(e);
+                }
+            };
+            new_inode.blocks[0] = dir_data_block;
+            new_inode.size = BLOCK_SIZE as u64;
+        }
+
+        Self::write_inode_internal(guard, new_inode_id, &new_inode)?;
+
+        // 4. Update Parent Dir
+        let entry = crate::directory::DirectoryEntry {
+            inode: new_inode_id,
+            hash: stored_hash,
+            name: stored_name,
+        };
+        let (written_blk, new_tail, all_earlier_full) = match Self::append_dir_entry_to_dir(
+            guard,
+            parent_inode_id,
+            &mut parent_inode,
+            &entry,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                Self::rollback_unlinked_file(guard, new_inode_id, &new_inode);
+                return Err(e);
+            }
+        };
+
+        // 5. Update Parent Mtime
+        parent_inode.modified_at = now;
+        Self::write_inode_internal(guard, parent_inode_id, &parent_inode)?;
+
+        // Keep the directory index consistent (only if one exists; otherwise nothing is stale).
+        let stored_name = entry.name;
+        let encrypted = guard.encryption_key.is_some();
+        if let Some(ix) = guard
+            .dir_cache
+            .write_shard(parent_inode_id)
+            .get_mut(&parent_inode_id)
+        {
+            if encrypted {
+                ix.plain.insert(
+                    name.to_string(),
+                    (new_inode_id, crate::directory::hash_filename(name)),
+                );
+            }
+            ix.stored
+                .insert(stored_name, (new_inode_id, written_blk, stored_hash));
+            if encrypted && ix.complete && ix.plain.len() == ix.stored.len() {
+                ix.plain_complete = true;
+            }
+            if let Some(tail) = new_tail {
+                ix.tail_offset = Some(tail);
+            }
+            if all_earlier_full {
+                ix.may_have_holes = false;
+            }
+        }
+
+        if guard.durability_mode().is_range_based() {
+            let ranges = [
+                guard.inode_bitmap_byte_range(),
+                guard.data_bitmap_byte_range(),
+                guard.inode_byte_range(new_inode_id),
+                guard.inode_byte_range(parent_inode_id),
+                guard.block_byte_range(written_blk),
+                if file_type == crate::inode::FileType::Directory {
+                    guard.block_byte_range(new_inode.blocks[0])
+                } else {
+                    (0, 0)
+                },
+            ];
+            guard.sync_mutation_ranges(&ranges)?;
+        } else {
+            guard.sync_mutation_ranges(&[])?;
+        }
+        Ok((new_inode_id, new_inode))
+    }
+
     fn create_entry_internal(
         &self,
         parent_inode_id: u64,
@@ -3713,7 +3897,7 @@ impl DiskManager {
         // --- STAGE 1: Out-of-Lock Fast Validation & Filename Encryption ---
         let (stored_name, stored_hash) = {
             let guard = self.inner.read().unwrap();
-            let parent_inode = Self::read_inode_internal(&guard, parent_inode_id)?;
+            let parent_inode = Self::read_allocated_inode_internal(&guard, parent_inode_id)?;
             if parent_inode.mode != crate::inode::FileType::Directory {
                 return Err(DiskManagerError::Io(std::io::Error::other("Not dir")));
             }
@@ -3741,188 +3925,26 @@ impl DiskManager {
         for attempt in 0..2 {
             // --- STAGE 2: In-Lock Allocation & Commitment ---
             let mut guard = self.inner.write().unwrap();
-
-            // Journaled images take the WAL-first path; legacy images keep the
-            // original in-place implementation untouched (zero-overhead guarantee).
-            let res: Result<u64, DiskManagerError> = if guard.superblock.has_journal_layout() {
-                let r = Self::create_entry_journaled(
-                    &mut guard,
-                    parent_inode_id,
-                    name,
-                    stored_name.clone(),
-                    stored_hash,
-                    file_type,
-                );
-                drop(guard);
-                self.maybe_drain_async_ranges();
-                r
-            } else {
-                // 1. Read Parent (re-verify under write lock in case of concurrent changes)
-                let mut parent_inode = Self::read_inode_internal(&guard, parent_inode_id)?;
-                if parent_inode.mode != crate::inode::FileType::Directory {
-                    return Err(DiskManagerError::Io(std::io::Error::other("Not dir")));
-                }
-
-                // Check if file or directory was created in a race
-                if Self::dir_lookup(&guard, parent_inode_id, name)?.is_some() {
-                    let type_str = if file_type == crate::inode::FileType::Directory {
-                        "Directory"
-                    } else {
-                        "File"
-                    };
-                    return Err(DiskManagerError::Io(std::io::Error::new(
-                        std::io::ErrorKind::AlreadyExists,
-                        format!("{} '{}' already exists", type_str, name),
-                    )));
-                }
-
-                // 2. Allocate Inode with bounded wrapping search hint
-                let hint = guard.free_inode_hint;
-                let usable_inodes = guard.superblock.usable_inode_count();
-                let new_inode_id = (|| -> Result<u64, DiskManagerError> {
-                    let mut bitmap_slice = guard.inode_bitmap_slice_mut().ok_or_else(|| {
-                        DiskManagerError::Io(std::io::Error::other("inode bitmap not found"))
-                    })?;
-                    let mut allocator = SimpleBlockAllocator::new(&mut bitmap_slice, 0);
-                    let id = allocator.allocate_bounded(Some(hint), usable_inodes)?;
-                    bitmap_slice.set_dirty_bits(id as usize, 1);
-                    Ok(id)
-                })();
-                let new_inode_id = match new_inode_id {
-                    Ok(id) => id,
-                    Err(DiskManagerError::Allocator(AllocatorError::NoSpace)) if attempt == 0 => {
-                        drop(guard);
-                        if self.try_auto_grow_on_nospace(2, 1)? {
-                            continue;
-                        }
-                        return Err(DiskManagerError::Allocator(AllocatorError::NoSpace));
-                    }
-                    Err(e) => return Err(e),
-                };
-                guard.free_inode_hint = if new_inode_id + 1 >= usable_inodes {
-                    0
-                } else {
-                    new_inode_id + 1
-                };
-
-                // 3. Init Inode with proper timestamps
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs();
-                let mut new_inode = Inode::new(file_type);
-                new_inode.created_at = now;
-                new_inode.modified_at = now;
-
-                if file_type == crate::inode::FileType::Directory {
-                    let dir_data_block = match Self::alloc_and_zero_block(&mut guard) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            Self::rollback_unlinked_file(&mut guard, new_inode_id, &new_inode);
-                            if attempt == 0
-                                && matches!(e, DiskManagerError::Allocator(AllocatorError::NoSpace))
-                            {
-                                drop(guard);
-                                if self.try_auto_grow_on_nospace(2, 1)? {
-                                    continue;
-                                }
-                            }
-                            return Err(e);
-                        }
-                    };
-                    new_inode.blocks[0] = dir_data_block;
-                    new_inode.size = BLOCK_SIZE as u64;
-                }
-
-                Self::write_inode_internal(&mut guard, new_inode_id, &new_inode)?;
-
-                // 4. Update Parent Dir
-                let entry = crate::directory::DirectoryEntry {
-                    inode: new_inode_id,
-                    hash: stored_hash,
-                    name: stored_name.clone(),
-                };
-                let (written_blk, new_tail, all_earlier_full) = match Self::append_dir_entry_to_dir(
-                    &mut guard,
-                    parent_inode_id,
-                    &mut parent_inode,
-                    &entry,
-                ) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        Self::rollback_unlinked_file(&mut guard, new_inode_id, &new_inode);
-                        if attempt == 0
-                            && matches!(e, DiskManagerError::Allocator(AllocatorError::NoSpace))
-                        {
-                            drop(guard);
-                            if self.try_auto_grow_on_nospace(2, 1)? {
-                                continue;
-                            }
-                        }
-                        return Err(e);
-                    }
-                };
-
-                // 5. Update Parent Mtime
-                parent_inode.modified_at = now;
-                Self::write_inode_internal(&mut guard, parent_inode_id, &parent_inode)?;
-
-                // Keep the directory index consistent (only if one exists; otherwise nothing is stale).
-                let stored_name = entry.name;
-                let encrypted = guard.encryption_key.is_some();
-                if let Some(ix) = guard
-                    .dir_cache
-                    .write_shard(parent_inode_id)
-                    .get_mut(&parent_inode_id)
-                {
-                    if encrypted {
-                        ix.plain.insert(
-                            name.to_string(),
-                            (new_inode_id, crate::directory::hash_filename(name)),
-                        );
-                    }
-                    ix.stored
-                        .insert(stored_name, (new_inode_id, written_blk, stored_hash));
-                    if encrypted && ix.complete && ix.plain.len() == ix.stored.len() {
-                        ix.plain_complete = true;
-                    }
-                    if let Some(tail) = new_tail {
-                        ix.tail_offset = Some(tail);
-                    }
-                    if all_earlier_full {
-                        ix.may_have_holes = false;
-                    }
-                }
-
-                let sync_res = if guard.durability_mode().is_range_based() {
-                    let ranges = [
-                        guard.inode_bitmap_byte_range(),
-                        guard.data_bitmap_byte_range(),
-                        guard.inode_byte_range(new_inode_id),
-                        guard.inode_byte_range(parent_inode_id),
-                        guard.block_byte_range(written_blk),
-                        if file_type == crate::inode::FileType::Directory {
-                            guard.block_byte_range(new_inode.blocks[0])
-                        } else {
-                            (0, 0)
-                        },
-                    ];
-                    guard.sync_mutation_ranges(&ranges)
-                } else {
-                    guard.sync_mutation_ranges(&[])
-                };
-                drop(guard);
-                self.maybe_drain_async_ranges();
-                sync_res?;
-                return Ok(new_inode_id);
-            };
+            let res = Self::create_entry_in_lock(
+                &mut guard,
+                parent_inode_id,
+                name,
+                stored_name.clone(),
+                stored_hash,
+                file_type,
+            );
+            drop(guard);
             match res {
+                Ok((new_inode_id, _)) => {
+                    self.maybe_drain_async_ranges();
+                    return Ok(new_inode_id);
+                }
                 Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
                     if attempt == 0 && self.try_auto_grow_on_nospace(2, 1)? =>
                 {
                     continue;
                 }
-                other => return other,
+                Err(other) => return Err(other),
             }
         }
         Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
@@ -3992,7 +4014,7 @@ impl DiskManager {
         // --- STAGE 1: Out-of-Lock Validation & Filename Encryption ---
         let (stored_name, stored_hash, cdict, enc_key, enc_scheme, predicted_inode_id) = {
             let guard = self.inner.read().unwrap();
-            let parent_inode = Self::read_inode_internal(&guard, parent_inode_id)?;
+            let parent_inode = Self::read_allocated_inode_internal(&guard, parent_inode_id)?;
             if parent_inode.mode != crate::inode::FileType::Directory {
                 return Err(DiskManagerError::Io(std::io::Error::other("Not dir")));
             }
@@ -4095,7 +4117,7 @@ impl DiskManager {
         }
 
         // Re-verify parent & collision under exclusive write lock.
-        let mut parent_inode = Self::read_inode_internal(&guard, parent_inode_id)?;
+        let mut parent_inode = Self::read_allocated_inode_internal(&guard, parent_inode_id)?;
         if parent_inode.mode != crate::inode::FileType::Directory {
             return Err(DiskManagerError::Io(std::io::Error::other("Not dir")));
         }
@@ -4361,7 +4383,7 @@ impl DiskManager {
         prep: FullOverwritePayload<'_>,
         filter_config: crate::filters::FilterConfig,
     ) -> Result<u64, DiskManagerError> {
-        let mut parent_inode = Self::read_inode_internal(guard, parent_inode_id)?;
+        let mut parent_inode = Self::read_allocated_inode_internal(guard, parent_inode_id)?;
         if parent_inode.mode != crate::inode::FileType::Directory {
             return Err(DiskManagerError::Io(std::io::Error::other("Not dir")));
         }
@@ -4608,6 +4630,186 @@ impl DiskManager {
         Ok(new_inode_id)
     }
 
+    /// Atomically creates or opens a regular file under a single write lock.
+    ///
+    /// Eliminates lookup-then-create / lookup-then-truncate TOCTOU races across FUSE, NFSv3,
+    /// and internal callers:
+    /// - When `exclusive` is `true`, fails with `AlreadyExists` even if a concurrent creator wins.
+    /// - Rejects an existing directory target with `"Is a directory"` (`EISDIR` / `NFS3ERR_ISDIR`).
+    /// - Optionally truncates/extends the regular file atomically under the same write lock.
+    pub fn create_or_open_regular_file(
+        &self,
+        parent_inode_id: u64,
+        name: &str,
+        exclusive: bool,
+        truncate_to: Option<u64>,
+    ) -> Result<CreateOrOpenOutcome, DiskManagerError> {
+        if self.is_read_only() {
+            return Err(DiskManagerError::ReadOnly);
+        }
+        crate::directory::validate_filename(name).map_err(|e| {
+            DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                e.to_string(),
+            ))
+        })?;
+
+        // Fast read-lock pre-validation and SIV filename encryption outside the write lock.
+        let (stored_name, stored_hash) = {
+            let guard = self.inner.read().unwrap();
+            let parent_inode = Self::read_allocated_inode_internal(&guard, parent_inode_id)?;
+            if parent_inode.mode != crate::inode::FileType::Directory {
+                return Err(DiskManagerError::Io(std::io::Error::other(
+                    "Not a directory",
+                )));
+            }
+            if guard.encryption_key.is_some()
+                && matches!(truncate_to, Some(sz) if sz > Self::MAX_READ_DATA_BYTES as u64)
+            {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Truncate size exceeds maximum stream size",
+                )));
+            }
+            if let Some(existing_id) = Self::dir_lookup(&guard, parent_inode_id, name)? {
+                if exclusive {
+                    return Err(DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        format!("File '{}' already exists", name),
+                    )));
+                }
+                let existing = Self::read_allocated_inode_internal(&guard, existing_id)?;
+                if existing.mode != crate::inode::FileType::File {
+                    return Err(DiskManagerError::Io(std::io::Error::other(
+                        "Is a directory",
+                    )));
+                }
+            }
+            let stored_name = Self::stored_filename(&guard, parent_inode_id, name)?.into_owned();
+            let stored_hash = crate::directory::hash_filename(&stored_name);
+            (stored_name, stored_hash)
+        };
+
+        let est_data_blks = truncate_to.unwrap_or(0).div_ceil(BLOCK_SIZE as u64);
+        let est_total_blks = est_data_blks
+            .saturating_add(est_data_blks.div_ceil(512))
+            .saturating_add(4);
+        self.ensure_capacity_for(est_total_blks, 1)?;
+
+        for attempt in 0..2 {
+            let mut guard = self.inner.write().unwrap();
+            if guard.read_only {
+                return Err(DiskManagerError::ReadOnly);
+            }
+            let parent_inode = Self::read_allocated_inode_internal(&guard, parent_inode_id)?;
+            if parent_inode.mode != crate::inode::FileType::Directory {
+                return Err(DiskManagerError::Io(std::io::Error::other(
+                    "Not a directory",
+                )));
+            }
+
+            if let Some(existing_id) = Self::dir_lookup(&guard, parent_inode_id, name)? {
+                if exclusive {
+                    return Err(DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        format!("File '{}' already exists", name),
+                    )));
+                }
+                let existing = Self::read_allocated_inode_internal(&guard, existing_id)?;
+                if existing.mode != crate::inode::FileType::File {
+                    return Err(DiskManagerError::Io(std::io::Error::other(
+                        "Is a directory",
+                    )));
+                }
+                let mut mutated = false;
+                let final_inode = if let Some(sz) = truncate_to
+                    && (sz != existing.size || (sz == 0 && existing.compressed_size > 0))
+                {
+                    mutated = true;
+                    match Self::truncate_internal(&mut guard, existing_id, sz) {
+                        Ok(()) => Self::read_allocated_inode_internal(&guard, existing_id)?,
+                        Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
+                            if attempt == 0 =>
+                        {
+                            drop(guard);
+                            if self.try_auto_grow_on_nospace(est_total_blks, 0)? {
+                                continue;
+                            }
+                            return Err(DiskManagerError::Allocator(AllocatorError::NoSpace));
+                        }
+                        Err(e) => return Err(e),
+                    }
+                } else {
+                    existing
+                };
+                drop(guard);
+                if mutated {
+                    self.maybe_drain_async_ranges();
+                }
+                return Ok(CreateOrOpenOutcome {
+                    inode_id: existing_id,
+                    inode: final_inode,
+                    created: false,
+                });
+            }
+
+            let (new_inode_id, created_inode) = match Self::create_entry_in_lock(
+                &mut guard,
+                parent_inode_id,
+                name,
+                stored_name.clone(),
+                stored_hash,
+                crate::inode::FileType::File,
+            ) {
+                Ok(v) => v,
+                Err(DiskManagerError::Allocator(AllocatorError::NoSpace)) if attempt == 0 => {
+                    drop(guard);
+                    if self.try_auto_grow_on_nospace(est_total_blks, 1)? {
+                        continue;
+                    }
+                    return Err(DiskManagerError::Allocator(AllocatorError::NoSpace));
+                }
+                Err(e) => return Err(e),
+            };
+
+            let final_inode = if let Some(sz) = truncate_to
+                && sz > 0
+            {
+                match Self::truncate_internal(&mut guard, new_inode_id, sz) {
+                    Ok(()) => Self::read_allocated_inode_internal(&guard, new_inode_id)?,
+                    Err(e) => {
+                        let _ = Self::delete_entry_in_lock(
+                            &mut guard,
+                            parent_inode_id,
+                            name,
+                            None,
+                            DeleteTargetPolicy::NonDirectoryOnly,
+                        );
+                        if attempt == 0
+                            && matches!(e, DiskManagerError::Allocator(AllocatorError::NoSpace))
+                        {
+                            drop(guard);
+                            if self.try_auto_grow_on_nospace(est_total_blks, 1)? {
+                                continue;
+                            }
+                        }
+                        return Err(e);
+                    }
+                }
+            } else {
+                created_inode
+            };
+            drop(guard);
+            self.maybe_drain_async_ranges();
+            return Ok(CreateOrOpenOutcome {
+                inode_id: new_inode_id,
+                inode: final_inode,
+                created: true,
+            });
+        }
+        Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
+    }
+
     /// Creates a file if it does not exist, or opens (looks up) the existing file.
     ///
     /// This provides safe idempotent file opening under multi-threaded concurrency.
@@ -4619,6 +4821,12 @@ impl DiskManager {
         if self.is_read_only() {
             return match self.lookup(parent_inode_id, name) {
                 Ok(inode_id) => {
+                    let inode = self.read_allocated_inode(inode_id)?;
+                    if inode.mode != crate::inode::FileType::File {
+                        return Err(DiskManagerError::Io(std::io::Error::other(
+                            "Is a directory",
+                        )));
+                    }
                     debug_assert!(!Self::open_mode_requires_write(
                         OpenMode::CreateOrOpen,
                         true
@@ -4635,13 +4843,8 @@ impl DiskManager {
                 Err(e) => Err(e),
             };
         }
-        match self.create_file(parent_inode_id, name) {
-            Ok(inode_id) => Ok(inode_id),
-            Err(DiskManagerError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.lookup(parent_inode_id, name)
-            }
-            Err(e) => Err(e),
-        }
+        self.create_or_open_regular_file(parent_inode_id, name, false, None)
+            .map(|out| out.inode_id)
     }
 
     /// Opens a file with the specified [`OpenMode`] matching standard POSIX semantics.
@@ -7062,13 +7265,21 @@ impl DiskManager {
     /// Returns `ErrorKind::NotFound` if the inode is unallocated or out of bounds.
     pub fn read_allocated_inode(&self, inode_id: u64) -> Result<Inode, DiskManagerError> {
         let guard = self.inner.read().unwrap();
+        Self::read_allocated_inode_internal(&guard, inode_id)
+    }
+
+    #[inline]
+    fn read_allocated_inode_internal(
+        guard: &DiskManagerInner,
+        inode_id: u64,
+    ) -> Result<Inode, DiskManagerError> {
         if !guard.is_inode_allocated(inode_id) {
             return Err(DiskManagerError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "Inode not allocated",
             )));
         }
-        Self::read_inode_internal(&guard, inode_id)
+        Self::read_inode_internal(guard, inode_id)
     }
 
     fn read_inode_internal(
@@ -7878,59 +8089,84 @@ impl DiskManager {
         false
     }
 
+    #[inline]
+    fn check_delete_target_policy(
+        guard: &DiskManagerInner,
+        target_inode: &Inode,
+        policy: DeleteTargetPolicy,
+    ) -> Result<(), DiskManagerError> {
+        match (policy, target_inode.mode) {
+            (DeleteTargetPolicy::NonDirectoryOnly, crate::inode::FileType::Directory) => {
+                return Err(DiskManagerError::Io(std::io::Error::other(
+                    "Is a directory",
+                )));
+            }
+            (DeleteTargetPolicy::EmptyDirectoryOnly, m)
+                if m != crate::inode::FileType::Directory =>
+            {
+                return Err(DiskManagerError::Io(std::io::Error::other(
+                    "Not a directory",
+                )));
+            }
+            _ => {}
+        }
+        if target_inode.mode == crate::inode::FileType::Directory
+            && !Self::is_dir_empty(guard, target_inode)?
+        {
+            return Err(DiskManagerError::Io(std::io::Error::other(
+                "Directory is not empty",
+            )));
+        }
+        Ok(())
+    }
+
     fn delete_file_journaled(
         guard: &mut DiskManagerInner,
         parent_inode_id: u64,
         name: &str,
-        matched_name: &str,
-        _target_inode_id: u64,
-        phys_blk: u64,
-    ) -> Result<(), DiskManagerError> {
-        if !guard.is_inode_allocated(parent_inode_id) {
-            return Err(DiskManagerError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "Parent directory not found",
-            )));
-        }
-        let mut parent_inode = Self::read_inode_internal(guard, parent_inode_id)?;
+        matched_name_hint: Option<&str>,
+        phys_blk_hint: Option<u64>,
+        policy: DeleteTargetPolicy,
+    ) -> Result<(u64, crate::inode::FileType), DiskManagerError> {
+        let mut parent_inode = Self::read_allocated_inode_internal(guard, parent_inode_id)?;
         if parent_inode.mode != crate::inode::FileType::Directory {
             return Err(DiskManagerError::Io(std::io::Error::other(
                 "Not a directory",
             )));
         }
 
-        let initial_hash = crate::directory::hash_filename(matched_name);
-        let (matched_name, target_inode_id, phys_blk, matched_hash) =
-            if Self::dir_owns_data_block(&guard.backing, &parent_inode, phys_blk)
-                && let Ok(Some(id)) = guard.backing.with_block(phys_blk, |s| {
-                    crate::directory::find_entry_in_block_with_hash(s, matched_name, initial_hash)
+        let (matched_name, target_inode_id, phys_blk, matched_hash) = if let (Some(mh), Some(pb)) =
+            (matched_name_hint, phys_blk_hint)
+            && Self::dir_owns_data_block(&guard.backing, &parent_inode, pb)
+            && let Some(id) = guard
+                .backing
+                .with_block(pb, |s| {
+                    crate::directory::find_entry_in_block_with_hash(
+                        s,
+                        mh,
+                        crate::directory::hash_filename(mh),
+                    )
                 })
-            {
-                (matched_name.to_string(), id, phys_blk, initial_hash)
-            } else {
-                let target_name = Self::stored_filename(guard, parent_inode_id, name)?;
-                let h = crate::directory::hash_filename(target_name.as_ref());
-                Self::locate_entry_in_dir(&guard.backing, &parent_inode, target_name.as_ref(), h)
-                    .map(|(id, blk)| (target_name.into_owned(), id, blk, h))
-                    .ok_or_else(|| {
-                        DiskManagerError::Io(std::io::Error::new(
-                            std::io::ErrorKind::NotFound,
-                            "File not found",
-                        ))
-                    })?
-            };
+                .ok()
+                .flatten()
+        {
+            (mh.to_string(), id, pb, crate::directory::hash_filename(mh))
+        } else {
+            let target_name = Self::stored_filename(guard, parent_inode_id, name)?;
+            let h = crate::directory::hash_filename(target_name.as_ref());
+            Self::locate_entry_in_dir(&guard.backing, &parent_inode, target_name.as_ref(), h)
+                .map(|(id, blk)| (target_name.into_owned(), id, blk, h))
+                .ok_or_else(|| {
+                    DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "File not found",
+                    ))
+                })?
+        };
 
         // ---- Phase 1: compute post-images (no mutation) ----
-        let file_inode = Self::read_inode_internal(guard, target_inode_id)?;
-        // Deleting a non-empty directory would orphan every child
-        // (their inodes and blocks would stay allocated but unreachable).
-        if file_inode.mode == crate::inode::FileType::Directory
-            && !Self::is_dir_empty(guard, &file_inode)?
-        {
-            return Err(DiskManagerError::Io(std::io::Error::other(
-                "Directory is not empty",
-            )));
-        }
+        let file_inode = Self::read_allocated_inode_internal(guard, target_inode_id)?;
+        Self::check_delete_target_policy(guard, &file_inode, policy)?;
 
         // Build minimal differing slice op by compacting a copy and diffing against old bytes.
         let mut dir_image = guard
@@ -8024,141 +8260,68 @@ impl DiskManager {
             guard.sync_mutation_ranges(&[])?;
         }
         Self::maybe_checkpoint(guard)?;
-        Ok(())
+        Ok((target_inode_id, file_inode.mode))
     }
 
-    pub fn delete_file(&self, parent_inode_id: u64, name: &str) -> Result<(), DiskManagerError> {
-        if self.is_read_only() {
+    fn delete_entry_in_lock(
+        guard: &mut DiskManagerInner,
+        parent_inode_id: u64,
+        name: &str,
+        cached_loc: Option<(&str, u64)>,
+        policy: DeleteTargetPolicy,
+    ) -> Result<(u64, crate::inode::FileType), DiskManagerError> {
+        if guard.read_only {
             return Err(DiskManagerError::ReadOnly);
         }
-        crate::directory::validate_filename(name).map_err(|e| {
-            DiskManagerError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                e.to_string(),
-            ))
-        })?;
-
-        // --- STAGE 1: Out-of-Lock Validation & O(1) Target Resolution ---
-        let (matched_name, target_inode_id, phys_blk) = {
-            let guard = self.inner.read().unwrap();
-            let parent_inode = Self::read_inode_internal(&guard, parent_inode_id)?;
-            if parent_inode.mode != crate::inode::FileType::Directory {
-                return Err(DiskManagerError::Io(std::io::Error::other(
-                    "Not a directory",
-                )));
-            }
-
-            let target_name = Self::stored_filename(&guard, parent_inode_id, name)?;
-            let candidates = [Some(target_name.as_ref())];
-
-            // Fast path: check `dir_cache` for O(1) `(inode_id, phys_blk)` resolution.
-            let cached_loc = {
-                let cache = guard.dir_cache.read_shard(parent_inode_id);
-                cache.get(&parent_inode_id).map(|ix| {
-                    let found = candidates.iter().flatten().find_map(|c| {
-                        ix.stored
-                            .get(*c)
-                            .map(|&(id, blk, _)| ((*c).to_string(), id, blk))
-                    });
-                    (found, ix.complete)
-                })
-            };
-
-            match cached_loc {
-                Some((Some(loc), _)) => loc,
-                Some((None, true)) => {
-                    return Err(DiskManagerError::Io(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "File not found",
-                    )));
-                }
-                _ => candidates
-                    .iter()
-                    .flatten()
-                    .find_map(|c| {
-                        Self::locate_entry_in_dir(
-                            &guard.backing,
-                            &parent_inode,
-                            c,
-                            crate::directory::hash_filename(c),
-                        )
-                        .map(|(id, blk)| ((*c).to_string(), id, blk))
-                    })
-                    .ok_or_else(|| {
-                        DiskManagerError::Io(std::io::Error::new(
-                            std::io::ErrorKind::NotFound,
-                            "File not found",
-                        ))
-                    })?,
-            }
-        }; // Read guard is dropped!
-
-        // --- STAGE 2: In-Lock Modification & Commit ---
-        let mut guard = self.inner.write().unwrap();
-
-        // Journaled images take the WAL-first path; legacy images keep the
-        // original in-place implementation untouched (zero-overhead guarantee).
         if guard.superblock.has_journal_layout() {
-            let res = Self::delete_file_journaled(
-                &mut guard,
+            return Self::delete_file_journaled(
+                guard,
                 parent_inode_id,
                 name,
-                &matched_name,
-                target_inode_id,
-                phys_blk,
+                cached_loc.map(|(m, _)| m),
+                cached_loc.map(|(_, blk)| blk),
+                policy,
             );
-            drop(guard);
-            if res.is_ok() {
-                self.maybe_drain_async_ranges();
-            }
-            return res;
         }
 
-        if !guard.is_inode_allocated(parent_inode_id) {
-            return Err(DiskManagerError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "Parent directory not found",
-            )));
-        }
-        let mut parent_inode = Self::read_inode_internal(&guard, parent_inode_id)?;
+        let mut parent_inode = Self::read_allocated_inode_internal(guard, parent_inode_id)?;
         if parent_inode.mode != crate::inode::FileType::Directory {
             return Err(DiskManagerError::Io(std::io::Error::other(
                 "Not a directory",
             )));
         }
 
-        let initial_hash = crate::directory::hash_filename(&matched_name);
-        let (matched_name, target_inode_id, phys_blk, matched_hash) =
-            if Self::dir_owns_data_block(&guard.backing, &parent_inode, phys_blk)
-                && let Ok(Some(id)) = guard.backing.with_block(phys_blk, |s| {
-                    crate::directory::find_entry_in_block_with_hash(s, &matched_name, initial_hash)
+        let (matched_name, target_inode_id, phys_blk, matched_hash) = if let Some((mh, pb)) =
+            cached_loc
+            && Self::dir_owns_data_block(&guard.backing, &parent_inode, pb)
+            && let Some(id) = guard
+                .backing
+                .with_block(pb, |s| {
+                    crate::directory::find_entry_in_block_with_hash(
+                        s,
+                        mh,
+                        crate::directory::hash_filename(mh),
+                    )
                 })
-            {
-                (matched_name, id, phys_blk, initial_hash)
-            } else {
-                let target_name = Self::stored_filename(&guard, parent_inode_id, name)?;
-                let h = crate::directory::hash_filename(target_name.as_ref());
-                Self::locate_entry_in_dir(&guard.backing, &parent_inode, target_name.as_ref(), h)
-                    .map(|(id, blk)| (target_name.into_owned(), id, blk, h))
-                    .ok_or_else(|| {
-                        DiskManagerError::Io(std::io::Error::new(
-                            std::io::ErrorKind::NotFound,
-                            "File not found",
-                        ))
-                    })?
-            };
-
-        let file_inode = Self::read_inode_internal(&guard, target_inode_id)?;
-        // Deleting a non-empty directory would orphan every child
-        // (their inodes and blocks would stay allocated but unreachable). The
-        // check runs before the parent entry is removed.
-        if file_inode.mode == crate::inode::FileType::Directory
-            && !Self::is_dir_empty(&guard, &file_inode)?
+                .ok()
+                .flatten()
         {
-            return Err(DiskManagerError::Io(std::io::Error::other(
-                "Directory is not empty",
-            )));
-        }
+            (mh.to_string(), id, pb, crate::directory::hash_filename(mh))
+        } else {
+            let target_name = Self::stored_filename(guard, parent_inode_id, name)?;
+            let h = crate::directory::hash_filename(target_name.as_ref());
+            Self::locate_entry_in_dir(&guard.backing, &parent_inode, target_name.as_ref(), h)
+                .map(|(id, blk)| (target_name.into_owned(), id, blk, h))
+                .ok_or_else(|| {
+                    DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "File not found",
+                    ))
+                })?
+        };
+
+        let file_inode = Self::read_allocated_inode_internal(guard, target_inode_id)?;
+        Self::check_delete_target_policy(guard, &file_inode, policy)?;
 
         // Compact only the affected directory block in place with zero heap allocations.
         guard
@@ -8241,7 +8404,7 @@ impl DiskManager {
             .unwrap()
             .as_secs();
         parent_inode.modified_at = now;
-        Self::write_inode_internal(&mut guard, parent_inode_id, &parent_inode)?;
+        Self::write_inode_internal(guard, parent_inode_id, &parent_inode)?;
 
         if guard.durability_mode().is_range_based() {
             let ranges = [
@@ -8255,9 +8418,122 @@ impl DiskManager {
         } else {
             guard.sync_mutation_ranges(&[])?;
         }
+        Ok((target_inode_id, file_inode.mode))
+    }
+
+    fn delete_entry_internal(
+        &self,
+        parent_inode_id: u64,
+        name: &str,
+        policy: DeleteTargetPolicy,
+    ) -> Result<u64, DiskManagerError> {
+        if self.is_read_only() {
+            return Err(DiskManagerError::ReadOnly);
+        }
+        crate::directory::validate_filename(name).map_err(|e| {
+            DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                e.to_string(),
+            ))
+        })?;
+
+        // --- STAGE 1: Out-of-Lock Validation & O(1) Target Resolution ---
+        let (matched_name, target_inode_id, phys_blk) = {
+            let guard = self.inner.read().unwrap();
+            let parent_inode = Self::read_allocated_inode_internal(&guard, parent_inode_id)?;
+            if parent_inode.mode != crate::inode::FileType::Directory {
+                return Err(DiskManagerError::Io(std::io::Error::other(
+                    "Not a directory",
+                )));
+            }
+
+            let target_name = Self::stored_filename(&guard, parent_inode_id, name)?;
+            let candidates = [Some(target_name.as_ref())];
+
+            // Fast path: check `dir_cache` for O(1) `(inode_id, phys_blk)` resolution.
+            let cached_loc = {
+                let cache = guard.dir_cache.read_shard(parent_inode_id);
+                cache.get(&parent_inode_id).map(|ix| {
+                    let found = candidates.iter().flatten().find_map(|c| {
+                        ix.stored
+                            .get(*c)
+                            .map(|&(id, blk, _)| ((*c).to_string(), id, blk))
+                    });
+                    (found, ix.complete)
+                })
+            };
+
+            let (matched, tid, blk) = match cached_loc {
+                Some((Some(loc), _)) => loc,
+                Some((None, true)) => {
+                    return Err(DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "File not found",
+                    )));
+                }
+                _ => candidates
+                    .iter()
+                    .flatten()
+                    .find_map(|c| {
+                        Self::locate_entry_in_dir(
+                            &guard.backing,
+                            &parent_inode,
+                            c,
+                            crate::directory::hash_filename(c),
+                        )
+                        .map(|(id, blk)| ((*c).to_string(), id, blk))
+                    })
+                    .ok_or_else(|| {
+                        DiskManagerError::Io(std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            "File not found",
+                        ))
+                    })?,
+            };
+            if policy != DeleteTargetPolicy::AnyFileOrEmptyDir {
+                let target_inode = Self::read_allocated_inode_internal(&guard, tid)?;
+                Self::check_delete_target_policy(&guard, &target_inode, policy)?;
+            }
+            (matched, tid, blk)
+        }; // Read guard is dropped!
+        let _ = target_inode_id;
+
+        // --- STAGE 2: In-Lock Modification & Commit ---
+        let mut guard = self.inner.write().unwrap();
+        let res = Self::delete_entry_in_lock(
+            &mut guard,
+            parent_inode_id,
+            name,
+            Some((&matched_name, phys_blk)),
+            policy,
+        );
         drop(guard);
-        self.maybe_drain_async_ranges();
-        Ok(())
+        match res {
+            Ok((deleted_id, _)) => {
+                self.maybe_drain_async_ranges();
+                Ok(deleted_id)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn delete_file(&self, parent_inode_id: u64, name: &str) -> Result<(), DiskManagerError> {
+        self.delete_entry_internal(parent_inode_id, name, DeleteTargetPolicy::AnyFileOrEmptyDir)
+            .map(|_| ())
+    }
+
+    /// Atomically unlinks a regular (non-directory) file under a single write lock, returning its freed inode ID.
+    pub fn unlink_file(&self, parent_inode_id: u64, name: &str) -> Result<u64, DiskManagerError> {
+        self.delete_entry_internal(parent_inode_id, name, DeleteTargetPolicy::NonDirectoryOnly)
+    }
+
+    /// Atomically removes an empty directory under a single write lock, returning its freed inode ID.
+    pub fn rmdir_empty(&self, parent_inode_id: u64, name: &str) -> Result<u64, DiskManagerError> {
+        self.delete_entry_internal(
+            parent_inode_id,
+            name,
+            DeleteTargetPolicy::EmptyDirectoryOnly,
+        )
     }
 
     /// Returns `true` if `target_id` is `ancestor_id` or lies inside any subdirectory
@@ -8337,6 +8613,27 @@ impl DiskManager {
         new_parent_inode_id: u64,
         new_name: &str,
     ) -> Result<(), DiskManagerError> {
+        self.rename_detailed(
+            old_parent_inode_id,
+            old_name,
+            new_parent_inode_id,
+            new_name,
+            false,
+        )
+        .map(|_| ())
+    }
+
+    /// Atomically renames/moves an entry like [`Self::rename`] while returning the moved inode ID,
+    /// its file type, and any overwritten destination `(inode_id, file_type)` determined under the
+    /// same write lock.
+    pub fn rename_detailed(
+        &self,
+        old_parent_inode_id: u64,
+        old_name: &str,
+        new_parent_inode_id: u64,
+        new_name: &str,
+        no_replace: bool,
+    ) -> Result<RenameOutcome, DiskManagerError> {
         if self.is_read_only() {
             return Err(DiskManagerError::ReadOnly);
         }
@@ -8362,12 +8659,13 @@ impl DiskManager {
                 old_name,
                 new_parent_inode_id,
                 new_name,
+                no_replace,
             );
             drop(guard);
             match res {
-                Ok(()) => {
+                Ok(outcome) => {
                     self.maybe_drain_async_ranges();
-                    return Ok(());
+                    return Ok(outcome);
                 }
                 Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
                     if attempt == 0 && self.try_auto_grow_on_nospace(2, 0)? =>
@@ -8380,14 +8678,32 @@ impl DiskManager {
         Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
     }
 
+    /// Atomically renames an entry only if the destination does not already exist (`RENAME_NOREPLACE`).
+    pub fn rename_noreplace(
+        &self,
+        old_parent_inode_id: u64,
+        old_name: &str,
+        new_parent_inode_id: u64,
+        new_name: &str,
+    ) -> Result<RenameOutcome, DiskManagerError> {
+        self.rename_detailed(
+            old_parent_inode_id,
+            old_name,
+            new_parent_inode_id,
+            new_name,
+            true,
+        )
+    }
+
     fn rename_internal(
         guard: &mut DiskManagerInner,
         old_parent_inode_id: u64,
         old_name: &str,
         new_parent_inode_id: u64,
         new_name: &str,
-    ) -> Result<(), DiskManagerError> {
-        let mut old_parent = Self::read_inode_internal(guard, old_parent_inode_id)?;
+        no_replace: bool,
+    ) -> Result<RenameOutcome, DiskManagerError> {
+        let mut old_parent = Self::read_allocated_inode_internal(guard, old_parent_inode_id)?;
         if old_parent.mode != crate::inode::FileType::Directory {
             return Err(DiskManagerError::Io(std::io::Error::other(
                 "Not a directory",
@@ -8398,7 +8714,7 @@ impl DiskManager {
         let mut new_parent_opt = if same_parent {
             None
         } else {
-            let np = Self::read_inode_internal(guard, new_parent_inode_id)?;
+            let np = Self::read_allocated_inode_internal(guard, new_parent_inode_id)?;
             if np.mode != crate::inode::FileType::Directory {
                 return Err(DiskManagerError::Io(std::io::Error::other(
                     "Not a directory",
@@ -8427,12 +8743,22 @@ impl DiskManager {
                     ))
                 })?;
 
-        // POSIX no-op: renaming an entry onto itself succeeds without mutating anything.
-        if same_parent && old_name == new_name {
-            return Ok(());
-        }
+        let src_inode = Self::read_allocated_inode_internal(guard, src_inode_id)?;
 
-        let src_inode = Self::read_inode_internal(guard, src_inode_id)?;
+        // POSIX no-op: renaming an entry onto itself succeeds unless NOREPLACE is requested.
+        if same_parent && old_name == new_name {
+            if no_replace {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "Destination already exists",
+                )));
+            }
+            return Ok(RenameOutcome {
+                moved_inode_id: src_inode_id,
+                moved_file_type: src_inode.mode,
+                overwritten: None,
+            });
+        }
 
         // Prevent moving a directory into itself or any of its descendants.
         // Skip BFS completely when renaming within the same parent unless moving into self.
@@ -8453,10 +8779,20 @@ impl DiskManager {
             Self::locate_entry_in_dir(&guard.backing, np_ref, &new_stored, new_hash)
         };
         let dst_info = if let Some((dst_inode_id, dst_phys_blk)) = dst_loc {
-            if dst_inode_id == src_inode_id {
-                return Ok(());
+            if no_replace {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "Destination already exists",
+                )));
             }
-            let dst_inode = Self::read_inode_internal(guard, dst_inode_id)?;
+            if dst_inode_id == src_inode_id {
+                return Ok(RenameOutcome {
+                    moved_inode_id: src_inode_id,
+                    moved_file_type: src_inode.mode,
+                    overwritten: None,
+                });
+            }
+            let dst_inode = Self::read_allocated_inode_internal(guard, dst_inode_id)?;
             match (src_inode.mode, dst_inode.mode) {
                 (crate::inode::FileType::Directory, m)
                     if m != crate::inode::FileType::Directory =>
@@ -8482,7 +8818,7 @@ impl DiskManager {
                 _ => {}
             }
             let dst_blocks = Self::collect_inode_blocks(&guard.backing, &dst_inode);
-            Some((dst_inode_id, dst_phys_blk, dst_blocks))
+            Some((dst_inode_id, dst_phys_blk, dst_blocks, dst_inode.mode))
         } else {
             None
         };
@@ -8516,7 +8852,7 @@ impl DiskManager {
         }
 
         // 2. If overwriting an existing destination, remove its entry from `dst_phys_blk`.
-        if let Some((_, dst_phys_blk, _)) = &dst_info {
+        if let Some((_, dst_phys_blk, _, _)) = &dst_info {
             let blk_buf = load_block_mut(&guard.backing, &mut modified_blocks, *dst_phys_blk)?;
             crate::directory::remove_entry_in_block_bytes(blk_buf, &new_stored, new_hash);
         }
@@ -8617,7 +8953,7 @@ impl DiskManager {
         }
 
         if journaled {
-            if let Some((dst_inode_id, _, ref dst_blocks)) = dst_info {
+            if let Some((dst_inode_id, _, ref dst_blocks, _)) = dst_info {
                 journal_ops.push(crate::journal::MetadataOp::SetInodeBitmap {
                     inode_id: dst_inode_id,
                     allocated: false,
@@ -8670,7 +9006,7 @@ impl DiskManager {
             if let Some(sim) = sim_opt {
                 guard.free_block_hint = sim.free_block_hint;
             }
-            if let Some((dst_inode_id, _, ref dst_blocks)) = dst_info {
+            if let Some((dst_inode_id, _, ref dst_blocks, _)) = dst_info {
                 if let Some(min_freed) = dst_blocks.iter().copied().min()
                     && min_freed < guard.free_block_hint
                 {
@@ -8690,7 +9026,7 @@ impl DiskManager {
             if let Some(ref np) = new_parent_opt {
                 Self::write_inode_internal(guard, new_parent_inode_id, np)?;
             }
-            if let Some((dst_inode_id, _, ref dst_blocks)) = dst_info {
+            if let Some((dst_inode_id, _, ref dst_blocks, _)) = dst_info {
                 let mut min_freed_blk = u64::MAX;
                 let mut max_freed_blk = 0u64;
                 {
@@ -8731,7 +9067,7 @@ impl DiskManager {
 
         // Refresh in-memory caches for parents and any overwritten destination in place.
         let encrypted = guard.superblock.encrypted;
-        let dst_phys_blk_opt = dst_info.as_ref().map(|&(_, b, _)| b);
+        let dst_phys_blk_opt = dst_info.as_ref().map(|&(_, b, _, _)| b);
         guard.cache_inode(old_parent_inode_id, old_parent);
         if same_parent {
             let mut cache = guard.dir_cache.write_shard(old_parent_inode_id);
@@ -8802,7 +9138,10 @@ impl DiskManager {
                 }
             }
         }
-        if let Some((dst_inode_id, _, _)) = dst_info {
+        let overwritten = dst_info
+            .as_ref()
+            .map(|&(dst_inode_id, _, _, dst_mode)| (dst_inode_id, dst_mode));
+        if let Some((dst_inode_id, _, _, _)) = dst_info {
             guard.inode_cache.remove(dst_inode_id);
             guard.dir_cache.remove(dst_inode_id);
             guard.invalidate_payload_caches(dst_inode_id);
@@ -8828,7 +9167,11 @@ impl DiskManager {
         if journaled {
             Self::maybe_checkpoint(guard)?;
         }
-        Ok(())
+        Ok(RenameOutcome {
+            moved_inode_id: src_inode_id,
+            moved_file_type: src_inode.mode,
+            overwritten,
+        })
     }
 
     /// Truncates or extends a file to the specified size in bytes.
@@ -8919,7 +9262,7 @@ impl DiskManager {
         if guard.read_only {
             return Err(DiskManagerError::ReadOnly);
         }
-        let mut inode = Self::read_inode_internal(guard, inode_id)?;
+        let mut inode = Self::read_allocated_inode_internal(guard, inode_id)?;
         if inode.mode != crate::inode::FileType::File {
             return Err(DiskManagerError::Io(std::io::Error::other(
                 "Cannot truncate non-file inode",
@@ -8940,10 +9283,37 @@ impl DiskManager {
             return Self::truncate_chunked_64k(guard, inode_id, new_size);
         }
 
-        // Case 1: Compressed / Encrypted / Filtered file
-        if inode.compressed_size > 0 || inode.encrypted || inode.filter_typesize > 0 {
-            let mut full_data = Self::read_data_internal(guard, inode_id, &inode)?;
-            full_data.resize(new_size as usize, 0);
+        // Case 1: Compressed / Encrypted / Filtered file (including extending a newly created
+        // 0-byte file on an encrypted image so the extended zero bytes are encrypted).
+        if inode.compressed_size > 0
+            || inode.encrypted
+            || inode.filter_typesize > 0
+            || (guard.encryption_key.is_some() && new_size > 0)
+        {
+            if new_size > Self::MAX_READ_DATA_BYTES as u64 {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Truncate size exceeds maximum stream size",
+                )));
+            }
+            let target_len = new_size as usize;
+            let mut full_data = if inode.size == 0 && !inode.encrypted && inode.compressed_size == 0
+            {
+                Vec::new()
+            } else {
+                Self::read_data_internal(guard, inode_id, &inode)?
+            };
+            if target_len > full_data.len() {
+                full_data
+                    .try_reserve_exact(target_len - full_data.len())
+                    .map_err(|_| {
+                        DiskManagerError::Io(std::io::Error::new(
+                            std::io::ErrorKind::OutOfMemory,
+                            "Insufficient memory to extend truncated file",
+                        ))
+                    })?;
+            }
+            full_data.resize(target_len, 0);
 
             let filter_config = crate::filters::FilterConfig {
                 typesize: inode.filter_typesize,
@@ -9599,6 +9969,12 @@ impl<'a> ReadSession<'a> {
             )));
         }
         DiskManager::read_inode_internal(&self.guard, inode_id)
+    }
+
+    /// Returns `true` if `inode_id` is currently marked allocated without re-acquiring the outer lock.
+    #[inline]
+    pub fn is_inode_allocated(&self, inode_id: u64) -> bool {
+        self.guard.is_inode_allocated(inode_id)
     }
 
     /// Returns the monotonic mutation generation for `inode_id`'s slot without re-locking.

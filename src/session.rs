@@ -1003,6 +1003,11 @@ impl OifsSession {
         parent_inode_id: u64,
         name: &str,
     ) -> Result<u64, SessionError> {
+        if let Some(dm) = self.disk_manager() {
+            return dm
+                .create_or_open_file(parent_inode_id, name)
+                .map_err(SessionError::DiskManager);
+        }
         match self.create_file(parent_inode_id, name) {
             Ok(inode_id) => Ok(inode_id),
             Err(SessionError::DiskManager(crate::disk::DiskManagerError::Io(e)))

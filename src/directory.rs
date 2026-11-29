@@ -482,6 +482,178 @@ fn check_dir_block_count(size: u64, first_block: u64) {
     }
 }
 
+/// Default direct-mapped fast parent cache slot count (power of two).
+pub(crate) const DEFAULT_FAST_PARENT_SLOTS: usize = 1024;
+
+/// Packs a `(child, parent)` directory inode pair into a single 64-bit atomic word
+/// when `child > 0` and both IDs fit in `u32`.
+#[inline]
+pub(crate) const fn pack_parent_pair(child: u64, parent: u64) -> Option<u64> {
+    if child > 0 && child <= u32::MAX as u64 && parent <= u32::MAX as u64 {
+        Some((child << 32) | parent)
+    } else {
+        None
+    }
+}
+
+/// Extracts the parent inode ID from a packed `fast_parents` word iff `packed` belongs to `inode_id`.
+#[inline]
+pub(crate) const fn fast_slot_parent_if_match(packed: u64, inode_id: u64) -> Option<u64> {
+    if inode_id > 0 && inode_id <= u32::MAX as u64 && packed != 0 && (packed >> 32) == inode_id {
+        Some(packed & 0xFFFF_FFFF)
+    } else {
+        None
+    }
+}
+
+/// Returns `true` iff a `fast_parents` slot word `cur` currently belongs to `child`
+/// and may be cleared on deletion without clobbering a slot-colliding sibling directory.
+#[inline]
+pub(crate) const fn fast_slot_should_clear(cur: u64, child: u64) -> bool {
+    child > 0 && child <= u32::MAX as u64 && cur != 0 && (cur >> 32) == child
+}
+
+/// Returns `true` iff an observation captured at `obs_epoch` is still current at `cur_epoch`.
+#[inline]
+pub(crate) const fn should_commit_observed_epoch(cur_epoch: u64, obs_epoch: u64) -> bool {
+    cur_epoch == obs_epoch
+}
+
+/// Race-free reverse parent directory index shared by the FUSE and NFSv3 VFS front-ends.
+///
+/// Combines a direct-mapped wait-free `AtomicU64` slot array (`fast_parents`) with an
+/// authoritative fallback `RwLock<FxHashMap<u64, u64>>` (`parent_map`) and a monotonic
+/// `mutation_epoch` counter so concurrent `lookup`/`readdir` observations can never
+/// overwrite an interleaved `mkdir`/`rmdir`/`rename`, and hash-colliding deletions never
+/// clobber another directory's fast slot.
+pub(crate) struct ParentIndex<const SLOTS: usize> {
+    parent_map: std::sync::RwLock<crate::FxHashMap<u64, u64>>,
+    fast_parents: Box<[std::sync::atomic::AtomicU64; SLOTS]>,
+    mutation_epoch: crate::CachePadded<std::sync::atomic::AtomicU64>,
+}
+
+impl<const SLOTS: usize> Default for ParentIndex<SLOTS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const SLOTS: usize> ParentIndex<SLOTS> {
+    pub(crate) fn new() -> Self {
+        assert!(
+            SLOTS.is_power_of_two(),
+            "ParentIndex SLOTS must be a power of two"
+        );
+        let mut parents = crate::FxHashMap::default();
+        parents.insert(0, 0);
+        let fast_vec: Vec<std::sync::atomic::AtomicU64> = (0..SLOTS)
+            .map(|_| std::sync::atomic::AtomicU64::new(0))
+            .collect();
+        let fast_parents: Box<[std::sync::atomic::AtomicU64; SLOTS]> = fast_vec
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("fixed parent slot count"));
+        Self {
+            parent_map: std::sync::RwLock::new(parents),
+            fast_parents,
+            mutation_epoch: crate::CachePadded::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn current_epoch(&self) -> u64 {
+        self.mutation_epoch
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(crate) fn begin_mutation(&self) {
+        self.mutation_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    #[inline]
+    fn fast_slot_idx(child: u64) -> usize {
+        (child as usize) & (SLOTS - 1)
+    }
+
+    pub(crate) fn record_authoritative(&self, child: u64, parent: u64) {
+        use std::sync::atomic::Ordering;
+        let mut map = crate::write_unpoisoned(&self.parent_map);
+        if child > 0 {
+            map.insert(child, parent);
+            if let Some(packed) = pack_parent_pair(child, parent) {
+                self.fast_parents[Self::fast_slot_idx(child)].store(packed, Ordering::Release);
+            }
+        }
+        self.mutation_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn forget_authoritative(&self, child: u64) {
+        use std::sync::atomic::Ordering;
+        let mut map = crate::write_unpoisoned(&self.parent_map);
+        if child > 0 {
+            map.remove(&child);
+            if child <= u32::MAX as u64 {
+                let slot = &self.fast_parents[Self::fast_slot_idx(child)];
+                let cur = slot.load(Ordering::Relaxed);
+                if fast_slot_should_clear(cur, child) {
+                    slot.store(0, Ordering::Release);
+                }
+            }
+        }
+        self.mutation_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn record_observed(&self, child: u64, parent: u64, obs_epoch: u64) {
+        use std::sync::atomic::Ordering;
+        if child == 0 {
+            return;
+        }
+        // Wait-free fast path: slot already holds this exact `(child, parent)` pair.
+        if let Some(packed) = pack_parent_pair(child, parent)
+            && self.fast_parents[Self::fast_slot_idx(child)].load(Ordering::Acquire) == packed
+            && should_commit_observed_epoch(self.mutation_epoch.load(Ordering::Acquire), obs_epoch)
+        {
+            return;
+        }
+        // Shared read-lock bypass: avoid write lock when a slot collision fell back to `parent_map`.
+        if should_commit_observed_epoch(self.mutation_epoch.load(Ordering::Acquire), obs_epoch)
+            && crate::read_unpoisoned(&self.parent_map)
+                .get(&child)
+                .copied()
+                == Some(parent)
+        {
+            return;
+        }
+        let mut map = crate::write_unpoisoned(&self.parent_map);
+        if !should_commit_observed_epoch(self.mutation_epoch.load(Ordering::Acquire), obs_epoch) {
+            return;
+        }
+        map.insert(child, parent);
+        if let Some(packed) = pack_parent_pair(child, parent) {
+            self.fast_parents[Self::fast_slot_idx(child)].store(packed, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn parent_of(&self, inode_id: u64) -> u64 {
+        use std::sync::atomic::Ordering;
+        if inode_id == 0 {
+            return 0;
+        }
+        if inode_id <= u32::MAX as u64 {
+            let packed = self.fast_parents[Self::fast_slot_idx(inode_id)].load(Ordering::Acquire);
+            if let Some(parent) = fast_slot_parent_if_match(packed, inode_id) {
+                return parent;
+            }
+        }
+        crate::read_unpoisoned(&self.parent_map)
+            .get(&inode_id)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -847,5 +1019,115 @@ mod kani_proofs {
         let _ = hash_filename_bytes(&b4);
         let b9: [u8; 9] = kani::any();
         let _ = hash_filename_bytes(&b9);
+    }
+
+    /// Proves `ParentIndex` fast-slot packing/matching, owner-checked deletion without clobbering
+    /// slot-colliding sibling directories, fallback preservation, and epoch-gated stale-observation rejection.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn proof_parent_index_collision_and_stale_epoch_safety() {
+        let child: u64 = kani::any();
+        let parent: u64 = kani::any();
+        assert_eq!(pack_parent_pair(0, parent), None);
+        if child > 0 && child <= u32::MAX as u64 && parent <= u32::MAX as u64 {
+            let packed = pack_parent_pair(child, parent).expect("32-bit ids must pack");
+            assert_eq!(packed >> 32, child);
+            assert_eq!(packed & 0xFFFF_FFFF, parent);
+            assert_eq!(fast_slot_parent_if_match(packed, child), Some(parent));
+            assert!(fast_slot_should_clear(packed, child));
+            let other: u64 = kani::any();
+            kani::assume(other != child);
+            assert_eq!(fast_slot_parent_if_match(packed, other), None);
+            assert!(!fast_slot_should_clear(packed, other));
+        } else if child > u32::MAX as u64 || parent > u32::MAX as u64 {
+            assert_eq!(pack_parent_pair(child, parent), None);
+        }
+
+        // State-machine model over pure scalars (`fast_slot` + two fallback slots + `epoch`).
+        let c1: u64 = 1;
+        let c2: u64 = 5; // collides with c1 in a power-of-two slot table (1 & 3 == 5 & 3)
+        let p1: u64 = kani::any();
+        let p2: u64 = kani::any();
+        let new_p1: u64 = kani::any();
+        let stale_p1: u64 = kani::any();
+        kani::assume(p1 <= u32::MAX as u64 && p2 <= u32::MAX as u64 && new_p1 <= u32::MAX as u64);
+
+        let mut fast_slot: u64 = 0;
+        let mut map_p1: Option<u64> = None;
+        let mut map_p2: Option<u64> = None;
+        let mut epoch: u64 = 0;
+
+        let lookup = |fast: u64, m1: Option<u64>, m2: Option<u64>, id: u64| -> u64 {
+            if let Some(p) = fast_slot_parent_if_match(fast, id) {
+                p
+            } else if id == c1 {
+                m1.unwrap_or(0)
+            } else if id == c2 {
+                m2.unwrap_or(0)
+            } else {
+                0
+            }
+        };
+
+        // 1. Authoritative record c1 then c2 (c2 overwrites fast_slot).
+        map_p1 = Some(p1);
+        fast_slot = pack_parent_pair(c1, p1).unwrap();
+        epoch = epoch.wrapping_add(1);
+
+        map_p2 = Some(p2);
+        fast_slot = pack_parent_pair(c2, p2).unwrap();
+        epoch = epoch.wrapping_add(1);
+
+        // Forgetting c1 must NOT clobber c2's fast_slot.
+        map_p1 = None;
+        if fast_slot_should_clear(fast_slot, c1) {
+            fast_slot = 0;
+        }
+        epoch = epoch.wrapping_add(1);
+        assert_eq!(lookup(fast_slot, map_p1, map_p2, c2), p2);
+        assert_eq!(lookup(fast_slot, map_p1, map_p2, c1), 0);
+
+        // Re-record c1, overwrite slot with c2, then forget c2: c1 still resolves via fallback.
+        map_p1 = Some(p1);
+        fast_slot = pack_parent_pair(c1, p1).unwrap();
+        epoch = epoch.wrapping_add(1);
+        map_p2 = Some(p2);
+        fast_slot = pack_parent_pair(c2, p2).unwrap();
+        epoch = epoch.wrapping_add(1);
+        map_p2 = None;
+        if fast_slot_should_clear(fast_slot, c2) {
+            fast_slot = 0;
+        }
+        epoch = epoch.wrapping_add(1);
+        assert_eq!(lookup(fast_slot, map_p1, map_p2, c1), p1);
+
+        // 2. Stale observation captured before begin_mutation + record_authoritative/forget is rejected.
+        let obs_epoch = epoch;
+        epoch = epoch.wrapping_add(1); // begin_mutation
+        map_p1 = Some(new_p1);
+        fast_slot = pack_parent_pair(c1, new_p1).unwrap();
+        epoch = epoch.wrapping_add(1);
+        if should_commit_observed_epoch(epoch, obs_epoch) {
+            map_p1 = Some(stale_p1);
+            if let Some(p) = pack_parent_pair(c1, stale_p1) {
+                fast_slot = p;
+            }
+        }
+        assert_eq!(lookup(fast_slot, map_p1, map_p2, c1), new_p1);
+
+        let obs_epoch2 = epoch;
+        epoch = epoch.wrapping_add(1); // begin_mutation
+        map_p1 = None;
+        if fast_slot_should_clear(fast_slot, c1) {
+            fast_slot = 0;
+        }
+        epoch = epoch.wrapping_add(1);
+        if should_commit_observed_epoch(epoch, obs_epoch2) {
+            map_p1 = Some(stale_p1);
+            if let Some(p) = pack_parent_pair(c1, stale_p1) {
+                fast_slot = p;
+            }
+        }
+        assert_eq!(lookup(fast_slot, map_p1, map_p2, c1), 0);
     }
 }

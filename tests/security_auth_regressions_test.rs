@@ -3,7 +3,9 @@
 
 use oifs::OifsSession;
 use oifs::disk::{CompressionMode, DiskManager, DiskManagerError};
-use oifs::fuse::{FuseMountOptions, OifsFuseState, inode_to_nodeid};
+use oifs::fuse::{
+    FUSE_RENAME_NOREPLACE, FUSE_ROOT_ID, FuseMountOptions, OifsFuseState, inode_to_nodeid,
+};
 use oifs::nfs::{
     MNT3_OK, MNT3ERR_ACCES, MNTPROC3_EXPORT, MNTPROC3_MNT, MOUNT_PROGRAM, MOUNT_VERSION_3,
     NFS_FILE_HANDLE_LEN, NFS_PROGRAM, NFS_VERSION_3, NFS3_OK, NFS3ERR_ACCES, NFS3ERR_STALE,
@@ -683,4 +685,545 @@ fn test_nfs_enforces_auth_sys_uid_seal_mount_and_csprng_handles() {
         &shared_ga_args.into_bytes(),
     ));
     assert_eq!(nfs_reply_status(&shared_ga), NFS3_OK);
+}
+
+fn encode_sattr3_size(size: Option<u64>) -> Vec<u8> {
+    let mut w = XdrWriter::with_capacity(32);
+    w.write_bool(false); // mode
+    w.write_bool(false); // uid
+    w.write_bool(false); // gid
+    if let Some(sz) = size {
+        w.write_bool(true);
+        w.write_u64(sz);
+    } else {
+        w.write_bool(false);
+    }
+    w.write_u32(0); // atime DONT_CHANGE
+    w.write_u32(0); // mtime DONT_CHANGE
+    w.into_bytes()
+}
+
+fn build_nfs_create_args(
+    dir_fh: &[u8; NFS_FILE_HANDLE_LEN],
+    name: &str,
+    create_mode: u32,
+    size: Option<u64>,
+) -> Vec<u8> {
+    let mut w = XdrWriter::with_capacity(96 + name.len());
+    w.write_opaque(dir_fh);
+    w.write_string(name);
+    w.write_u32(create_mode);
+    if create_mode == oifs::nfs::CREATE_EXCLUSIVE {
+        w.write_fixed_opaque(&[1u8; 8]);
+    } else {
+        let sattr = encode_sattr3_size(size);
+        let mut out = w.into_bytes();
+        out.extend_from_slice(&sattr);
+        return out;
+    }
+    w.into_bytes()
+}
+
+fn parse_nfs_create_reply(reply: &[u8]) -> (u32, Option<u64>) {
+    let mut r = XdrReader::new(reply);
+    let _xid = r.read_u32().unwrap();
+    let _msg_type = r.read_u32().unwrap();
+    let _reply_stat = r.read_u32().unwrap();
+    let _verf_flavor = r.read_u32().unwrap();
+    let _ = r.read_opaque(64).unwrap();
+    let accept_stat = r.read_u32().unwrap();
+    assert_eq!(accept_stat, RPC_ACCEPT_SUCCESS);
+    let status = r.read_u32().unwrap();
+    if status != NFS3_OK {
+        return (status, None);
+    }
+    let fh_follows = r.read_bool().unwrap();
+    assert!(fh_follows);
+    let fh_bytes = r.read_opaque(64).unwrap();
+    let fh = NfsFileHandle::from_bytes(fh_bytes).unwrap();
+    (status, Some(fh.inode_id))
+}
+
+fn parse_nfs_lookup_inode(reply: &[u8]) -> Result<u64, u32> {
+    let mut r = XdrReader::new(reply);
+    let _xid = r.read_u32().unwrap();
+    let _msg_type = r.read_u32().unwrap();
+    let _reply_stat = r.read_u32().unwrap();
+    let _verf_flavor = r.read_u32().unwrap();
+    let _ = r.read_opaque(64).unwrap();
+    let accept_stat = r.read_u32().unwrap();
+    assert_eq!(accept_stat, RPC_ACCEPT_SUCCESS);
+    let status = r.read_u32().unwrap();
+    if status != NFS3_OK {
+        return Err(status);
+    }
+    let fh_bytes = r.read_opaque(64).unwrap();
+    Ok(NfsFileHandle::from_bytes(fh_bytes).unwrap().inode_id)
+}
+
+#[test]
+fn test_nfs_create_unchecked_rejects_existing_directory_and_encrypted_set_size() {
+    use oifs::nfs::{
+        CREATE_EXCLUSIVE, CREATE_GUARDED, CREATE_UNCHECKED, NFS3ERR_EXIST, NFS3ERR_ISDIR,
+        NFSPROC3_CREATE,
+    };
+
+    let tmp = tempdir().unwrap();
+
+    // 1. Plain image: CREATE_UNCHECKED on existing directory must return NFS3ERR_ISDIR (both None & Some(sz)).
+    let plain_img = tmp.path().join("nfs_create_dir_plain.img");
+    let dm = Arc::new(DiskManager::open(&plain_img, 4 * 1024 * 1024).unwrap());
+    let root = dm.superblock().root_inode;
+    let dir_id = dm.create_directory(root, "existing_dir").unwrap();
+    let nfs = OifsNfsFs::from_arc(Arc::clone(&dm), NfsMountOptions::default());
+    let root_fh = nfs.root_handle().to_bytes();
+
+    for size_opt in [None, Some(4096u64)] {
+        let args = build_nfs_create_args(&root_fh, "existing_dir", CREATE_UNCHECKED, size_opt);
+        let reply = nfs.dispatch_rpc(&build_rpc_call(
+            1,
+            NFS_PROGRAM,
+            NFS_VERSION_3,
+            NFSPROC3_CREATE,
+            &args,
+        ));
+        let (status, opt_id) = parse_nfs_create_reply(&reply);
+        assert_eq!(status, NFS3ERR_ISDIR, "size_opt={size_opt:?}");
+        assert!(opt_id.is_none());
+    }
+    assert_eq!(
+        dm.read_allocated_inode(dir_id).unwrap().mode,
+        oifs::inode::FileType::Directory
+    );
+
+    // 2. Encrypted journaled image: CREATE_UNCHECKED with set_size > 0 encrypts zero-extended payload.
+    let enc_img = tmp.path().join("nfs_create_enc.img");
+    let enc_dm = Arc::new(
+        DiskManager::create_encrypted_journaled(&enc_img, 8 * 1024 * 1024, "secret-pass").unwrap(),
+    );
+    let enc_nfs = OifsNfsFs::from_arc(Arc::clone(&enc_dm), NfsMountOptions::default());
+    let enc_root_fh = enc_nfs.root_handle().to_bytes();
+
+    let args_new =
+        build_nfs_create_args(&enc_root_fh, "zero_ext.bin", CREATE_UNCHECKED, Some(4096));
+    let reply_new = enc_nfs.dispatch_rpc(&build_rpc_call(
+        2,
+        NFS_PROGRAM,
+        NFS_VERSION_3,
+        NFSPROC3_CREATE,
+        &args_new,
+    ));
+    let (status_new, fid_opt) = parse_nfs_create_reply(&reply_new);
+    assert_eq!(status_new, NFS3_OK);
+    let fid = fid_opt.unwrap();
+    let f_ino = enc_dm.read_allocated_inode(fid).unwrap();
+    assert!(f_ino.encrypted, "extended zero file must be encrypted");
+    assert_eq!(f_ino.size, 4096 + 16);
+    assert_eq!(enc_dm.read_data(fid).unwrap(), vec![0u8; 4096]);
+
+    // Guarded & Exclusive must reject existing entry with NFS3ERR_EXIST.
+    for mode in [CREATE_GUARDED, CREATE_EXCLUSIVE] {
+        let dup_args = build_nfs_create_args(&enc_root_fh, "zero_ext.bin", mode, Some(0));
+        let dup_reply = enc_nfs.dispatch_rpc(&build_rpc_call(
+            3,
+            NFS_PROGRAM,
+            NFS_VERSION_3,
+            NFSPROC3_CREATE,
+            &dup_args,
+        ));
+        let (st, _) = parse_nfs_create_reply(&dup_reply);
+        assert_eq!(st, NFS3ERR_EXIST);
+    }
+
+    // CREATE_UNCHECKED with smaller size truncates cleanly while remaining encrypted & readable.
+    let trunc_args =
+        build_nfs_create_args(&enc_root_fh, "zero_ext.bin", CREATE_UNCHECKED, Some(128));
+    let trunc_reply = enc_nfs.dispatch_rpc(&build_rpc_call(
+        4,
+        NFS_PROGRAM,
+        NFS_VERSION_3,
+        NFSPROC3_CREATE,
+        &trunc_args,
+    ));
+    let (trunc_st, trunc_fid) = parse_nfs_create_reply(&trunc_reply);
+    assert_eq!(trunc_st, NFS3_OK);
+    assert_eq!(trunc_fid, Some(fid));
+    assert_eq!(enc_dm.read_data(fid).unwrap(), vec![0u8; 128]);
+    assert!(enc_dm.verify_integrity().unwrap().is_clean);
+}
+
+#[test]
+fn test_parent_index_collision_and_concurrent_lookup_rename_rmdir() {
+    const DEFAULT_FAST_PARENT_SLOTS: usize = 1024;
+    use oifs::nfs::{NFSPROC3_LOOKUP, NFSPROC3_READDIRPLUS};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let tmp = tempdir().unwrap();
+    let img = tmp.path().join("parent_index_race.img");
+    let dm = Arc::new(DiskManager::open_journaled(&img, 16 * 1024 * 1024).unwrap());
+    let root = dm.superblock().root_inode;
+
+    // Create directories p1, p2 and colliding child dirs d_low / d_high (same slot mod 1024).
+    let fs = Arc::new(OifsFuseState::new(FuseMountOptions::default()));
+    let nfs = Arc::new(OifsNfsFs::from_arc(
+        Arc::clone(&dm),
+        NfsMountOptions::default(),
+    ));
+
+    let p1 = fs.mkdir(&dm, FUSE_ROOT_ID, "p1", 0o755).unwrap().nodeid;
+    let p2 = fs.mkdir(&dm, FUSE_ROOT_ID, "p2", 0o755).unwrap().nodeid;
+    let p1_ino = p1 - 1;
+    let p2_ino = p2 - 1;
+
+    let d_low_ent = fs.mkdir(&dm, p1, "d_low", 0o755).unwrap();
+    let d_low_ino = d_low_ent.nodeid - 1;
+    let target_slot = (d_low_ino as usize) & (DEFAULT_FAST_PARENT_SLOTS - 1);
+
+    // Advance inode allocator with temporary files until the next created directory hits the same slot.
+    let junk_dir = dm.create_directory(root, "junk").unwrap();
+    for i in 0..(DEFAULT_FAST_PARENT_SLOTS + 8) {
+        let j = dm.create_file(junk_dir, &format!("j_{i}")).unwrap();
+        if (((j + 1) as usize) & (DEFAULT_FAST_PARENT_SLOTS - 1)) == target_slot {
+            break;
+        }
+    }
+    let d_high_ent = fs.mkdir(&dm, p2, "d_high", 0o755).unwrap();
+    let d_high_ino = d_high_ent.nodeid - 1;
+    if ((d_high_ino as usize) & (DEFAULT_FAST_PARENT_SLOTS - 1)) == target_slot {
+        // Removing d_high must not clobber d_low's parent entry.
+        fs.rmdir(&dm, p2, "d_high").unwrap();
+        let dotdot = fs
+            .readdir(&dm, d_low_ent.nodeid, 0, 0, 4096)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.name == "..")
+            .unwrap();
+        assert_eq!(dotdot.ino, p1);
+    }
+
+    // Populate p1 and p2 with mover_fuse and mover_nfs to race concurrent rename vs lookup/readdir.
+    let mover_fuse = fs.mkdir(&dm, p1, "mover_fuse", 0o755).unwrap().nodeid;
+    let mover_nfs = dm.create_directory(p1_ino, "mover_nfs").unwrap();
+    let mover_nfs_fh = NfsFileHandle::new(nfs.fs_generation(), mover_nfs).to_bytes();
+
+    // Prime NFS cache initially.
+    let p1_fh = NfsFileHandle::new(nfs.fs_generation(), p1_ino).to_bytes();
+    let mut lk_prime = XdrWriter::with_capacity(64);
+    lk_prime.write_opaque(&p1_fh);
+    lk_prime.write_string("mover_nfs");
+    let prime_rep = nfs.dispatch_rpc(&build_rpc_call(
+        1,
+        NFS_PROGRAM,
+        NFS_VERSION_3,
+        NFSPROC3_LOOKUP,
+        &lk_prime.into_bytes(),
+    ));
+    assert_eq!(parse_nfs_lookup_inode(&prime_rep), Ok(mover_nfs));
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut readers = Vec::new();
+    for tid in 0..2 {
+        let dm_r = Arc::clone(&dm);
+        let fs_r = Arc::clone(&fs);
+        let nfs_r = Arc::clone(&nfs);
+        let stop_r = Arc::clone(&stop);
+        readers.push(std::thread::spawn(move || {
+            let mut xid = 100u32 + tid * 10_000;
+            while !stop_r.load(Ordering::Relaxed) {
+                let _ = fs_r.lookup(&dm_r, p1, "mover_fuse");
+                let _ = fs_r.lookup(&dm_r, p2, "mover_fuse");
+                let _ = fs_r.readdir(&dm_r, mover_fuse, 0, 0, 4096);
+
+                let mut args_lk = XdrWriter::with_capacity(64);
+                args_lk.write_opaque(&p1_fh);
+                args_lk.write_string("mover_nfs");
+                xid += 1;
+                let _ = nfs_r.dispatch_rpc(&build_rpc_call(
+                    xid,
+                    NFS_PROGRAM,
+                    NFS_VERSION_3,
+                    NFSPROC3_LOOKUP,
+                    &args_lk.into_bytes(),
+                ));
+
+                let mut args_rdp = XdrWriter::with_capacity(48);
+                args_rdp.write_opaque(&p1_fh);
+                args_rdp.write_u64(0);
+                args_rdp.write_fixed_opaque(&[0u8; 8]);
+                args_rdp.write_u32(4096);
+                args_rdp.write_u32(8192);
+                xid += 1;
+                let _ = nfs_r.dispatch_rpc(&build_rpc_call(
+                    xid,
+                    NFS_PROGRAM,
+                    NFS_VERSION_3,
+                    NFSPROC3_READDIRPLUS,
+                    &args_rdp.into_bytes(),
+                ));
+            }
+        }));
+    }
+
+    let p2_fh = NfsFileHandle::new(nfs.fs_generation(), p2_ino).to_bytes();
+    let mut mover_in_p2 = false;
+    for round in 0..60 {
+        let (from_node, to_node, from_fh, to_fh) = if mover_in_p2 {
+            (p2, p1, &p2_fh, &p1_fh)
+        } else {
+            (p1, p2, &p1_fh, &p2_fh)
+        };
+        fs.rename(&dm, from_node, "mover_fuse", to_node, "mover_fuse", 0)
+            .unwrap();
+
+        let mut rn_args = XdrWriter::with_capacity(128);
+        rn_args.write_opaque(from_fh);
+        rn_args.write_string("mover_nfs");
+        rn_args.write_opaque(to_fh);
+        rn_args.write_string("mover_nfs");
+        let rn_rep = nfs.dispatch_rpc(&build_rpc_call(
+            1000 + round,
+            NFS_PROGRAM,
+            NFS_VERSION_3,
+            oifs::nfs::NFSPROC3_RENAME,
+            &rn_args.into_bytes(),
+        ));
+        assert_eq!(nfs_reply_status(&rn_rep), NFS3_OK);
+        mover_in_p2 = !mover_in_p2;
+    }
+
+    stop.store(true, Ordering::Release);
+    for r in readers {
+        r.join().unwrap();
+    }
+
+    let (expected_fuse_parent, expected_nfs_parent) = if mover_in_p2 {
+        (p2, p2_ino)
+    } else {
+        (p1, p1_ino)
+    };
+    let fuse_dotdot = fs
+        .readdir(&dm, mover_fuse, 0, 0, 4096)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.name == "..")
+        .unwrap();
+    assert_eq!(fuse_dotdot.ino, expected_fuse_parent);
+
+    let mut dotdot_args = XdrWriter::with_capacity(48);
+    dotdot_args.write_opaque(&mover_nfs_fh);
+    dotdot_args.write_string("..");
+    let dotdot_rep = nfs.dispatch_rpc(&build_rpc_call(
+        9999,
+        NFS_PROGRAM,
+        NFS_VERSION_3,
+        NFSPROC3_LOOKUP,
+        &dotdot_args.into_bytes(),
+    ));
+    assert_eq!(parse_nfs_lookup_inode(&dotdot_rep), Ok(expected_nfs_parent));
+    assert!(dm.verify_integrity().unwrap().is_clean);
+}
+
+#[test]
+fn test_fuse_and_nfs_atomic_rename_noreplace_unlink_rmdir_toctou_races() {
+    use oifs::nfs::{
+        NFS3ERR_ISDIR, NFS3ERR_NOENT, NFS3ERR_NOTDIR, NFS3ERR_NOTEMPTY, NFSPROC3_REMOVE,
+        NFSPROC3_RMDIR,
+    };
+
+    let tmp = tempdir().unwrap();
+
+    for (tag, journaled, password) in [
+        ("plain", false, None),
+        ("journaled", true, None),
+        ("encrypted_journaled", true, Some("race-pw")),
+    ] {
+        let img = tmp.path().join(format!("toctou_{tag}.img"));
+        let dm = match (journaled, password) {
+            (false, None) => Arc::new(DiskManager::open(&img, 8 * 1024 * 1024).unwrap()),
+            (true, None) => Arc::new(DiskManager::open_journaled(&img, 8 * 1024 * 1024).unwrap()),
+            (true, Some(pw)) => Arc::new(
+                DiskManager::create_encrypted_journaled(&img, 8 * 1024 * 1024, pw).unwrap(),
+            ),
+            _ => unreachable!(),
+        };
+        let root = dm.superblock().root_inode;
+        let fs = Arc::new(OifsFuseState::new(FuseMountOptions::default()));
+        let nfs = Arc::new(OifsNfsFs::from_arc(
+            Arc::clone(&dm),
+            NfsMountOptions::default(),
+        ));
+        let root_fh = nfs.root_handle().to_bytes();
+
+        // 1. Race FUSE RENAME_NOREPLACE against concurrent destination creation.
+        for i in 0..40usize {
+            let src_name = format!("src_{i}");
+            let dst_name = format!("dst_{i}");
+            let src_payload = format!("SRC-{tag}-{i}").into_bytes();
+            let src_id = dm
+                .create_file_with_data(root, &src_name, &src_payload, CompressionMode::Never)
+                .unwrap();
+
+            let dm1 = Arc::clone(&dm);
+            let fs1 = Arc::clone(&fs);
+            let s1 = src_name.clone();
+            let d1 = dst_name.clone();
+            let t_rename = std::thread::spawn(move || {
+                fs1.rename(
+                    &dm1,
+                    FUSE_ROOT_ID,
+                    &s1,
+                    FUSE_ROOT_ID,
+                    &d1,
+                    FUSE_RENAME_NOREPLACE,
+                )
+            });
+
+            let dm2 = Arc::clone(&dm);
+            let d2 = dst_name.clone();
+            let t_create = std::thread::spawn(move || {
+                dm2.create_file_with_data(root, &d2, b"DST-WINNER", CompressionMode::Never)
+            });
+
+            let rn_res = t_rename.join().unwrap();
+            let cr_res = t_create.join().unwrap();
+
+            match (rn_res, cr_res) {
+                (Ok(()), Err(DiskManagerError::Io(ref e)))
+                    if e.kind() == std::io::ErrorKind::AlreadyExists =>
+                {
+                    assert_eq!(dm.lookup(root, &dst_name).unwrap(), src_id);
+                    assert_eq!(dm.read_data(src_id).unwrap(), src_payload);
+                    assert!(dm.lookup(root, &src_name).is_err());
+                }
+                (Err(code), Ok(dst_id)) if code == -libc::EEXIST => {
+                    assert_eq!(dm.lookup(root, &dst_name).unwrap(), dst_id);
+                    assert_eq!(dm.read_data(dst_id).unwrap(), b"DST-WINNER");
+                    assert_eq!(dm.read_data(src_id).unwrap(), src_payload);
+                }
+                other => panic!("{tag} iter={i}: unexpected NOREPLACE race outcome: {other:?}"),
+            }
+        }
+
+        // 2. Race unlink / NFS REMOVE against type swaps (file <-> non-empty dir):
+        // unlink/REMOVE must NEVER delete a directory.
+        let mut t1_handles = Vec::new();
+        for _ in 0..2 {
+            let dm_t = Arc::clone(&dm);
+            let fs_t = Arc::clone(&fs);
+            let nfs_t = Arc::clone(&nfs);
+            t1_handles.push(std::thread::spawn(move || {
+                for i in 0..40u32 {
+                    if i % 2 == 0 {
+                        let res = fs_t.unlink(&dm_t, FUSE_ROOT_ID, "swap_unlink");
+                        assert!(
+                            matches!(res, Ok(()))
+                                || matches!(res, Err(c) if c == -libc::ENOENT || c == -libc::EISDIR),
+                            "{tag}: unexpected FUSE unlink result: {res:?}"
+                        );
+                    } else {
+                        let mut args = XdrWriter::with_capacity(48);
+                        args.write_opaque(&root_fh);
+                        args.write_string("swap_unlink");
+                        let rep = nfs_t.dispatch_rpc(&build_rpc_call(
+                            2000 + i,
+                            NFS_PROGRAM,
+                            NFS_VERSION_3,
+                            NFSPROC3_REMOVE,
+                            &args.into_bytes(),
+                        ));
+                        let st = nfs_reply_status(&rep);
+                        assert!(
+                            matches!(st, NFS3_OK | NFS3ERR_NOENT | NFS3ERR_ISDIR),
+                            "{tag}: unexpected NFS REMOVE status: {st}"
+                        );
+                    }
+                }
+            }));
+        }
+        for round in 0..40 {
+            if let Ok(d) = dm.create_directory(root, "swap_unlink") {
+                let _ = dm.create_file_with_data(d, "child.txt", b"child", CompressionMode::Never);
+                let _ = dm.delete_file(d, "child.txt");
+                let _ = dm.rmdir_empty(root, "swap_unlink");
+            } else if let Ok(f) =
+                dm.create_file_with_data(root, "swap_unlink", b"f", CompressionMode::Never)
+            {
+                let _ = f;
+                let _ = dm.unlink_file(root, "swap_unlink");
+            }
+            if round % 5 == 0 {
+                std::thread::yield_now();
+            }
+        }
+        for h in t1_handles {
+            h.join().unwrap();
+        }
+
+        // 3. Race rmdir / NFS RMDIR against type swaps (dir <-> regular file):
+        // rmdir/RMDIR must NEVER delete a regular file.
+        let keep_file_wins = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let dm_r = Arc::clone(&dm);
+        let fs_r = Arc::clone(&fs);
+        let nfs_r = Arc::clone(&nfs);
+        let t_rmdir = std::thread::spawn(move || {
+            for i in 0..40u32 {
+                if i % 2 == 0 {
+                    let res = fs_r.rmdir(&dm_r, FUSE_ROOT_ID, "swap_rmdir");
+                    assert!(
+                        matches!(res, Ok(()))
+                            || matches!(
+                                res,
+                                Err(c) if c == -libc::ENOENT
+                                    || c == -libc::ENOTDIR
+                                    || c == -libc::ENOTEMPTY
+                            ),
+                        "{tag}: unexpected FUSE rmdir result: {res:?}"
+                    );
+                } else {
+                    let mut args = XdrWriter::with_capacity(48);
+                    args.write_opaque(&root_fh);
+                    args.write_string("swap_rmdir");
+                    let rep = nfs_r.dispatch_rpc(&build_rpc_call(
+                        3000 + i,
+                        NFS_PROGRAM,
+                        NFS_VERSION_3,
+                        NFSPROC3_RMDIR,
+                        &args.into_bytes(),
+                    ));
+                    let st = nfs_reply_status(&rep);
+                    assert!(
+                        matches!(
+                            st,
+                            NFS3_OK | NFS3ERR_NOENT | NFS3ERR_NOTDIR | NFS3ERR_NOTEMPTY
+                        ),
+                        "{tag}: unexpected NFS RMDIR status: {st}"
+                    );
+                }
+            }
+        });
+        for i in 0..40 {
+            if i % 2 == 0 {
+                if dm.create_directory(root, "swap_rmdir").is_ok() {
+                    let _ = dm.rmdir_empty(root, "swap_rmdir");
+                }
+            } else if let Ok(fid) = dm.create_file_with_data(
+                root,
+                "swap_rmdir",
+                b"regular-keep",
+                CompressionMode::Never,
+            ) {
+                keep_file_wins.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                // rmdir race must NOT have deleted this regular file!
+                assert_eq!(dm.read_data(fid).unwrap(), b"regular-keep");
+                dm.unlink_file(root, "swap_rmdir").unwrap();
+            }
+        }
+        t_rmdir.join().unwrap();
+        let _ = keep_file_wins;
+
+        assert!(
+            dm.verify_integrity().unwrap().is_clean,
+            "{tag}: fsck failed"
+        );
+    }
 }

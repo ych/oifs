@@ -24,7 +24,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -33,7 +33,6 @@ use crate::BLOCK_SIZE;
 use crate::directory::DirectoryEntry;
 use crate::disk::{CompressionMode, DiskManager, DiskManagerError};
 use crate::fuse::{is_macos_metadata_filename, normalize_filename_nfc};
-use crate::fx_hash::FxHashMap;
 use crate::inode::{FileType, Inode};
 
 // ---------------------------------------------------------------------------
@@ -689,9 +688,15 @@ fn disk_error_to_nfs3(err: &DiskManagerError) -> u32 {
             io::ErrorKind::PermissionDenied => NFS3ERR_ACCES,
             io::ErrorKind::InvalidInput => {
                 let msg = io_err.to_string();
-                if msg.contains("Is a directory") {
+                if msg.contains("Is a directory")
+                    || msg.contains("non-file inode")
+                    || msg.contains("Cannot truncate")
+                {
                     NFS3ERR_ISDIR
-                } else if msg.contains("Not a directory") || msg.contains("not a directory") {
+                } else if msg.contains("Not a directory")
+                    || msg.contains("not a directory")
+                    || msg.contains("Not dir")
+                {
                     NFS3ERR_NOTDIR
                 } else if msg.contains("not empty") || msg.contains("Not empty") {
                     NFS3ERR_NOTEMPTY
@@ -703,15 +708,24 @@ fn disk_error_to_nfs3(err: &DiskManagerError) -> u32 {
             }
             _ => {
                 let msg = io_err.to_string();
-                if msg.contains("not found") || msg.contains("Not found") {
+                if msg.contains("not found")
+                    || msg.contains("Not found")
+                    || msg.contains("not allocated")
+                {
                     NFS3ERR_NOENT
                 } else if msg.contains("already exists") {
                     NFS3ERR_EXIST
                 } else if msg.contains("not empty") || msg.contains("Not empty") {
                     NFS3ERR_NOTEMPTY
-                } else if msg.contains("Is a directory") {
+                } else if msg.contains("Is a directory")
+                    || msg.contains("non-file inode")
+                    || msg.contains("Cannot truncate")
+                {
                     NFS3ERR_ISDIR
-                } else if msg.contains("Not a directory") || msg.contains("not a directory") {
+                } else if msg.contains("Not a directory")
+                    || msg.contains("not a directory")
+                    || msg.contains("Not dir")
+                {
                     NFS3ERR_NOTDIR
                 } else if msg.contains("No space") || msg.contains("Out of space") {
                     NFS3ERR_NOSPC
@@ -790,7 +804,6 @@ fn generate_session_generation() -> u64 {
     }
 }
 
-const NFS_FAST_PARENT_SLOTS: usize = 256;
 const NFS_DIR_SNAPSHOT_CAP: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -803,15 +816,6 @@ struct NfsDirSnapshotKey {
 
 type NfsSortedDirEntries = Arc<[(String, u64)]>;
 
-#[inline]
-fn pack_parent_pair(child: u64, parent: u64) -> Option<u64> {
-    if child > 0 && child <= u32::MAX as u64 && parent <= u32::MAX as u64 {
-        Some((child << 32) | parent)
-    } else {
-        None
-    }
-}
-
 /// Pure-Rust NFSv3 + MOUNT v3 protocol dispatcher backed by a shared [`DiskManager`].
 pub struct OifsNfsFs {
     dm: Arc<DiskManager>,
@@ -819,8 +823,7 @@ pub struct OifsNfsFs {
     fs_generation: u64,
     write_verf: [u8; 8],
     mount_sealed: AtomicBool,
-    parent_map: RwLock<FxHashMap<u64, u64>>,
-    fast_parents: Box<[AtomicU64; NFS_FAST_PARENT_SLOTS]>,
+    parents: crate::directory::ParentIndex<{ crate::directory::DEFAULT_FAST_PARENT_SLOTS }>,
     dir_snapshots: RwLock<VecDeque<(NfsDirSnapshotKey, NfsSortedDirEntries)>>,
 }
 
@@ -832,22 +835,13 @@ impl OifsNfsFs {
         }
         let fs_generation = generate_session_generation();
         let write_verf = fs_generation.to_be_bytes();
-        let mut parents = FxHashMap::default();
-        parents.insert(0, 0);
-        let fast_vec: Vec<AtomicU64> = (0..NFS_FAST_PARENT_SLOTS)
-            .map(|_| AtomicU64::new(0))
-            .collect();
-        let fast_parents: Box<[AtomicU64; NFS_FAST_PARENT_SLOTS]> = fast_vec
-            .try_into()
-            .unwrap_or_else(|_| unreachable!("fixed parent slot count"));
         Self {
             dm,
             options,
             fs_generation,
             write_verf,
             mount_sealed: AtomicBool::new(false),
-            parent_map: RwLock::new(parents),
-            fast_parents,
+            parents: crate::directory::ParentIndex::new(),
             dir_snapshots: RwLock::new(VecDeque::with_capacity(NFS_DIR_SNAPSHOT_CAP)),
         }
     }
@@ -868,7 +862,7 @@ impl OifsNfsFs {
 
     #[inline]
     pub fn is_read_only(&self) -> bool {
-        self.options.read_only || self.dm.is_read_only()
+        self.options.read_only
     }
 
     #[inline]
@@ -891,44 +885,28 @@ impl OifsNfsFs {
         NfsFileHandle::new(self.fs_generation, inode_id)
     }
 
-    fn record_parent(&self, child: u64, parent: u64) {
-        if child == 0 {
-            return;
-        }
-        if let Some(packed) = pack_parent_pair(child, parent) {
-            self.fast_parents[(child as usize) & (NFS_FAST_PARENT_SLOTS - 1)]
-                .store(packed, Ordering::Release);
-        }
-        let mut guard = crate::write_unpoisoned(&self.parent_map);
-        guard.insert(child, parent);
-    }
-
-    fn forget_parent(&self, child: u64) {
-        if child == 0 {
-            return;
-        }
-        let slot = &self.fast_parents[(child as usize) & (NFS_FAST_PARENT_SLOTS - 1)];
-        let cur = slot.load(Ordering::Relaxed);
-        if cur != 0 && (cur >> 32) == child {
-            slot.store(0, Ordering::Release);
-        }
-        let mut guard = crate::write_unpoisoned(&self.parent_map);
-        guard.remove(&child);
-    }
-
+    #[inline]
     fn parent_of(&self, inode_id: u64) -> u64 {
         if inode_id == 0 {
             return 0;
         }
-        if inode_id <= u32::MAX as u64 {
-            let packed = self.fast_parents[(inode_id as usize) & (NFS_FAST_PARENT_SLOTS - 1)]
-                .load(Ordering::Acquire);
-            if (packed >> 32) == inode_id {
-                return packed & 0xFFFF_FFFF;
-            }
+        let parent_id = self.parents.parent_of(inode_id);
+        if parent_id == 0 || !self.dm.is_inode_allocated(parent_id) {
+            return 0;
         }
-        let guard = crate::read_unpoisoned(&self.parent_map);
-        guard.get(&inode_id).copied().unwrap_or(0)
+        parent_id
+    }
+
+    #[inline]
+    fn parent_of_in_session(&self, sess: &crate::disk::ReadSession<'_>, inode_id: u64) -> u64 {
+        if inode_id == 0 {
+            return 0;
+        }
+        let parent_id = self.parents.parent_of(inode_id);
+        if parent_id == 0 || !sess.is_inode_allocated(parent_id) {
+            return 0;
+        }
+        parent_id
     }
 
     fn decode_handle(&self, r: &mut XdrReader<'_>) -> Result<u64, u32> {
@@ -1360,10 +1338,15 @@ impl OifsNfsFs {
             return w.into_bytes();
         }
 
+        let obs_epoch = self.parents.current_epoch();
         match self.dm.lookup(dir_id, &name) {
             Ok(child_id) => {
-                self.record_parent(child_id, dir_id);
                 let child_ino = self.read_inode_opt(child_id);
+                if let Some(ref ino) = child_ino
+                    && ino.mode == FileType::Directory
+                {
+                    self.parents.record_observed(child_id, dir_id, obs_epoch);
+                }
                 w.write_u32(NFS3_OK);
                 let fh = self.handle_for(child_id).to_bytes();
                 w.write_opaque(&fh);
@@ -1601,52 +1584,26 @@ impl OifsNfsFs {
             return w.into_bytes();
         }
 
-        let created_id = match self.dm.lookup(dir_id, &name) {
-            Ok(existing_id) => {
-                if create_mode == CREATE_GUARDED || create_mode == CREATE_EXCLUSIVE {
-                    w.write_u32(NFS3ERR_EXIST);
-                    self.write_wcc_data(&mut w, dir_id, pre_dir.as_ref(), pre_dir.as_ref());
-                    return w.into_bytes();
-                }
-                if let Some(new_size) = sattr.set_size
-                    && let Err(e) = self.dm.truncate(existing_id, new_size)
-                {
-                    let post_dir = self.read_inode_opt(dir_id);
-                    w.write_u32(disk_error_to_nfs3(&e));
-                    self.write_wcc_data(&mut w, dir_id, pre_dir.as_ref(), post_dir.as_ref());
-                    return w.into_bytes();
-                }
-                existing_id
-            }
-            Err(_) => match self.dm.create_file(dir_id, &name) {
-                Ok(new_id) => {
-                    if let Some(new_size) = sattr.set_size
-                        && new_size > 0
-                        && let Err(e) = self.dm.truncate(new_id, new_size)
-                    {
-                        let post_dir = self.read_inode_opt(dir_id);
-                        w.write_u32(disk_error_to_nfs3(&e));
-                        self.write_wcc_data(&mut w, dir_id, pre_dir.as_ref(), post_dir.as_ref());
-                        return w.into_bytes();
-                    }
-                    new_id
-                }
+        let exclusive = create_mode == CREATE_GUARDED || create_mode == CREATE_EXCLUSIVE;
+        let outcome =
+            match self
+                .dm
+                .create_or_open_regular_file(dir_id, &name, exclusive, sattr.set_size)
+            {
+                Ok(out) => out,
                 Err(e) => {
                     let post_dir = self.read_inode_opt(dir_id);
                     w.write_u32(disk_error_to_nfs3(&e));
                     self.write_wcc_data(&mut w, dir_id, pre_dir.as_ref(), post_dir.as_ref());
                     return w.into_bytes();
                 }
-            },
-        };
+            };
 
-        self.record_parent(created_id, dir_id);
-        let obj_ino = self.read_inode_opt(created_id);
         let post_dir = self.read_inode_opt(dir_id);
 
         w.write_u32(NFS3_OK);
-        self.write_post_op_fh(&mut w, Some(created_id));
-        self.write_post_op_attr(&mut w, created_id, obj_ino.as_ref());
+        self.write_post_op_fh(&mut w, Some(outcome.inode_id));
+        self.write_post_op_attr(&mut w, outcome.inode_id, Some(&outcome.inode));
         self.write_wcc_data(&mut w, dir_id, pre_dir.as_ref(), post_dir.as_ref());
         w.into_bytes()
     }
@@ -1682,9 +1639,10 @@ impl OifsNfsFs {
             return w.into_bytes();
         }
 
+        self.parents.begin_mutation();
         match self.dm.create_directory(dir_id, &name) {
             Ok(new_id) => {
-                self.record_parent(new_id, dir_id);
+                self.parents.record_authoritative(new_id, dir_id);
                 let obj_ino = self.read_inode_opt(new_id);
                 let post_dir = self.read_inode_opt(dir_id);
                 w.write_u32(NFS3_OK);
@@ -1723,29 +1681,8 @@ impl OifsNfsFs {
         }
 
         let name = normalize_filename_nfc(raw_name);
-        let child_id = match self.dm.lookup(dir_id, &name) {
-            Ok(id) => {
-                if let Ok(ino) = self.dm.read_inode(id)
-                    && ino.mode == FileType::Directory
-                {
-                    w.write_u32(NFS3ERR_ISDIR);
-                    self.write_wcc_data(&mut w, dir_id, pre_dir.as_ref(), pre_dir.as_ref());
-                    return w.into_bytes();
-                }
-                id
-            }
-            Err(e) => {
-                w.write_u32(disk_error_to_nfs3(&e));
-                self.write_wcc_data(&mut w, dir_id, pre_dir.as_ref(), pre_dir.as_ref());
-                return w.into_bytes();
-            }
-        };
-
-        let status = match self.dm.delete_file(dir_id, &name) {
-            Ok(()) => {
-                self.forget_parent(child_id);
-                NFS3_OK
-            }
+        let status = match self.dm.unlink_file(dir_id, &name) {
+            Ok(_) => NFS3_OK,
             Err(e) => disk_error_to_nfs3(&e),
         };
         let post_dir = self.read_inode_opt(dir_id);
@@ -1776,33 +1713,10 @@ impl OifsNfsFs {
         }
 
         let name = normalize_filename_nfc(raw_name);
-        let child_id = match self.dm.lookup(dir_id, &name) {
-            Ok(id) => id,
-            Err(e) => {
-                w.write_u32(disk_error_to_nfs3(&e));
-                self.write_wcc_data(&mut w, dir_id, pre_dir.as_ref(), pre_dir.as_ref());
-                return w.into_bytes();
-            }
-        };
-
-        if let Ok(ino) = self.dm.read_inode(child_id)
-            && ino.mode != FileType::Directory
-        {
-            w.write_u32(NFS3ERR_NOTDIR);
-            self.write_wcc_data(&mut w, dir_id, pre_dir.as_ref(), pre_dir.as_ref());
-            return w.into_bytes();
-        }
-        if let Ok(entries) = self.dm.list_dir(child_id)
-            && !entries.is_empty()
-        {
-            w.write_u32(NFS3ERR_NOTEMPTY);
-            self.write_wcc_data(&mut w, dir_id, pre_dir.as_ref(), pre_dir.as_ref());
-            return w.into_bytes();
-        }
-
-        let status = match self.dm.delete_file(dir_id, &name) {
-            Ok(()) => {
-                self.forget_parent(child_id);
+        self.parents.begin_mutation();
+        let status = match self.dm.rmdir_empty(dir_id, &name) {
+            Ok(deleted_id) => {
+                self.parents.forget_authoritative(deleted_id);
                 NFS3_OK
             }
             Err(e) => disk_error_to_nfs3(&e),
@@ -1852,21 +1766,22 @@ impl OifsNfsFs {
 
         let from_name = normalize_filename_nfc(raw_from);
         let to_name = normalize_filename_nfc(raw_to);
-        let moved_id = self.dm.lookup(from_dir, &from_name).ok();
-        let overwritten_id = self.dm.lookup(to_dir, &to_name).ok();
 
-        let status = match self.dm.rename(from_dir, &from_name, to_dir, &to_name) {
-            Ok(()) => {
-                if let (Some(dst_id), Some(src_id)) = (overwritten_id, moved_id)
-                    && dst_id != src_id
+        self.parents.begin_mutation();
+        let status = match self
+            .dm
+            .rename_detailed(from_dir, &from_name, to_dir, &to_name, false)
+        {
+            Ok(outcome) => {
+                if let Some((dst_id, dst_mode)) = outcome.overwritten
+                    && dst_id != outcome.moved_inode_id
+                    && dst_mode == FileType::Directory
                 {
-                    self.forget_parent(dst_id);
+                    self.parents.forget_authoritative(dst_id);
                 }
-                if let Some(id) = moved_id
-                    && let Ok(ino) = self.dm.read_inode(id)
-                    && ino.mode == FileType::Directory
-                {
-                    self.record_parent(id, to_dir);
+                if outcome.moved_file_type == FileType::Directory {
+                    self.parents
+                        .record_authoritative(outcome.moved_inode_id, to_dir);
                 }
                 NFS3_OK
             }
@@ -1958,7 +1873,7 @@ impl OifsNfsFs {
         self.write_post_op_attr(&mut w, dir_id, dir_ino.as_ref());
         w.write_fixed_opaque(&self.write_verf); // cookieverf3
 
-        let parent_id = self.parent_of(dir_id);
+        let parent_id = self.parent_of_in_session(&sess, dir_id);
         let mut eof = true;
         let mut emitted = 0usize;
 
@@ -2026,6 +1941,7 @@ impl OifsNfsFs {
         };
 
         let sess = self.dm.begin_read();
+        let obs_epoch = self.parents.current_epoch();
         let dir_ino = sess.read_allocated_inode(dir_id).ok();
         let entries = match self.sorted_dir_entries(&sess, dir_id, dir_ino.as_ref()) {
             Ok(list) => list,
@@ -2044,7 +1960,7 @@ impl OifsNfsFs {
         self.write_post_op_attr(&mut w, dir_id, dir_ino.as_ref());
         w.write_fixed_opaque(&self.write_verf); // cookieverf3
 
-        let parent_id = self.parent_of(dir_id);
+        let parent_id = self.parent_of_in_session(&sess, dir_id);
         let mut eof = true;
         let mut emitted = 0usize;
         let mut dir_bytes_used = 0usize;
@@ -2103,7 +2019,7 @@ impl OifsNfsFs {
             if let Some(ref ino) = child_ino
                 && ino.mode == FileType::Directory
             {
-                self.record_parent(*ino_id, dir_id);
+                self.parents.record_observed(*ino_id, dir_id, obs_epoch);
             }
             w.write_bool(true);
             w.write_u64(ino_id.saturating_add(1));

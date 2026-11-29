@@ -2628,7 +2628,7 @@ pub fn disk_error_to_errno(err: &DiskManagerError) -> i32 {
                     let msg = e.to_string();
                     if msg.contains("Directory is not empty") || msg.contains("not empty") {
                         -libc::ENOTEMPTY
-                    } else if msg.contains("Not a directory") {
+                    } else if msg.contains("Not a directory") || msg.contains("Not dir") {
                         -libc::ENOTDIR
                     } else if msg.contains("Cannot read non-file")
                         || msg.contains("non-file inode")
@@ -2773,7 +2773,6 @@ fn count_allocated_inodes(dm: &DiskManager) -> u64 {
 // Stateful FUSE session (decoupled from DiskManager ownership for FFI reuse)
 // ---------------------------------------------------------------------------
 
-const FUSE_FAST_PARENT_SLOTS: usize = 256;
 const DIR_SNAPSHOT_CACHE_CAP: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2786,15 +2785,6 @@ struct DirSnapshotKey {
 
 type SortedDirEntries = Arc<[(String, u64)]>;
 
-#[inline]
-fn pack_parent_pair(child: u64, parent: u64) -> Option<u64> {
-    if child > 0 && child <= u32::MAX as u64 && parent <= u32::MAX as u64 {
-        Some((child << 32) | parent)
-    } else {
-        None
-    }
-}
-
 /// Stateful FUSE v7.28 protocol session that can be driven against any `&DiskManager`.
 ///
 /// This type holds the mount options, open-handle table (`fh -> FuseFileHandle`), wait-free
@@ -2803,8 +2793,7 @@ fn pack_parent_pair(child: u64, parent: u64) -> Option<u64> {
 pub struct OifsFuseState {
     options: FuseMountOptions,
     handles: FuseHandleTable,
-    parent_map: RwLock<FxHashMap<u64, u64>>,
-    fast_parents: Box<[AtomicU64; FUSE_FAST_PARENT_SLOTS]>,
+    parents: crate::directory::ParentIndex<{ crate::directory::DEFAULT_FAST_PARENT_SLOTS }>,
     dir_snapshots: RwLock<VecDeque<(DirSnapshotKey, SortedDirEntries)>>,
     append_lock: Mutex<()>,
     initialized: AtomicBool,
@@ -2815,19 +2804,10 @@ pub struct OifsFuseState {
 impl OifsFuseState {
     /// Creates a fresh FUSE protocol state with the given [`FuseMountOptions`].
     pub fn new(options: FuseMountOptions) -> Self {
-        let mut parents = FxHashMap::default();
-        parents.insert(0, 0);
-        let fast_vec: Vec<AtomicU64> = (0..FUSE_FAST_PARENT_SLOTS)
-            .map(|_| AtomicU64::new(0))
-            .collect();
-        let fast_parents: Box<[AtomicU64; FUSE_FAST_PARENT_SLOTS]> = fast_vec
-            .try_into()
-            .unwrap_or_else(|_| unreachable!("fixed parent slot count"));
         Self {
             options,
             handles: FuseHandleTable::new(),
-            parent_map: RwLock::new(parents),
-            fast_parents,
+            parents: crate::directory::ParentIndex::new(),
             dir_snapshots: RwLock::new(VecDeque::with_capacity(DIR_SNAPSHOT_CACHE_CAP)),
             append_lock: Mutex::new(()),
             initialized: AtomicBool::new(false),
@@ -2884,42 +2864,14 @@ impl OifsFuseState {
     }
 
     #[inline]
-    fn record_parent(&self, child_inode: u64, parent_inode: u64) {
-        if let Some(packed) = pack_parent_pair(child_inode, parent_inode) {
-            self.fast_parents[(child_inode as usize) & (FUSE_FAST_PARENT_SLOTS - 1)]
-                .store(packed, Ordering::Release);
-        }
-        crate::write_unpoisoned(&self.parent_map).insert(child_inode, parent_inode);
-    }
-
-    #[inline]
-    fn forget_parent(&self, child_inode: u64) {
-        if child_inode > 0 {
-            let slot = &self.fast_parents[(child_inode as usize) & (FUSE_FAST_PARENT_SLOTS - 1)];
-            let cur = slot.load(Ordering::Relaxed);
-            if cur != 0 && (cur >> 32) == child_inode {
-                slot.store(0, Ordering::Release);
-            }
-        }
-        crate::write_unpoisoned(&self.parent_map).remove(&child_inode);
-    }
-
-    #[inline]
-    fn parent_nodeid_of(&self, inode_id: u64) -> u64 {
+    fn parent_nodeid_of(&self, sess: &crate::disk::ReadSession<'_>, inode_id: u64) -> u64 {
         if inode_id == 0 {
             return FUSE_ROOT_ID;
         }
-        if inode_id <= u32::MAX as u64 {
-            let packed = self.fast_parents[(inode_id as usize) & (FUSE_FAST_PARENT_SLOTS - 1)]
-                .load(Ordering::Acquire);
-            if (packed >> 32) == inode_id {
-                return inode_to_nodeid(packed & 0xFFFF_FFFF).unwrap_or(FUSE_ROOT_ID);
-            }
+        let parent_inode = self.parents.parent_of(inode_id);
+        if parent_inode == 0 || !sess.is_inode_allocated(parent_inode) {
+            return FUSE_ROOT_ID;
         }
-        let parent_inode = crate::read_unpoisoned(&self.parent_map)
-            .get(&inode_id)
-            .copied()
-            .unwrap_or(0);
         inode_to_nodeid(parent_inode).unwrap_or(FUSE_ROOT_ID)
     }
 
@@ -2970,6 +2922,7 @@ impl OifsFuseState {
         let name = self.normalize_name(name);
         self.reject_if_macos_metadata(name.as_ref())?;
         let parent_inode = nodeid_to_inode(parent).ok_or(-libc::ENOENT)?;
+        let obs_epoch = self.parents.current_epoch();
         let child_inode = dm
             .lookup(parent_inode, name.as_ref())
             .map_err(|e| disk_error_to_errno(&e))?;
@@ -2977,7 +2930,8 @@ impl OifsFuseState {
             .read_allocated_inode(child_inode)
             .map_err(|e| disk_error_to_stale_errno(&e))?;
         if inode.mode == FileType::Directory {
-            self.record_parent(child_inode, parent_inode);
+            self.parents
+                .record_observed(child_inode, parent_inode, obs_epoch);
         }
         self.build_entry_out(dm, child_inode, &inode)
     }
@@ -3001,10 +2955,10 @@ impl OifsFuseState {
             return Err(-libc::EISDIR);
         }
         dm.truncate(inode_id, new_size)
-            .map_err(|e| disk_error_to_errno(&e))?;
+            .map_err(|e| disk_error_to_stale_errno(&e))?;
         let updated = dm
-            .read_inode(inode_id)
-            .map_err(|e| disk_error_to_errno(&e))?;
+            .read_allocated_inode(inode_id)
+            .map_err(|e| disk_error_to_stale_errno(&e))?;
         self.build_attr_out(dm, inode_id, &updated)
     }
 
@@ -3021,13 +2975,14 @@ impl OifsFuseState {
         let name = self.normalize_name(name);
         self.reject_if_macos_metadata(name.as_ref())?;
         let parent_inode = nodeid_to_inode(parent).ok_or(-libc::ENOENT)?;
+        self.parents.begin_mutation();
         let child_inode = dm
             .create_directory(parent_inode, name.as_ref())
             .map_err(|e| disk_error_to_errno(&e))?;
-        self.record_parent(child_inode, parent_inode);
+        self.parents.record_authoritative(child_inode, parent_inode);
         let inode = dm
-            .read_inode(child_inode)
-            .map_err(|e| disk_error_to_errno(&e))?;
+            .read_allocated_inode(child_inode)
+            .map_err(|e| disk_error_to_stale_errno(&e))?;
         self.build_entry_out(dm, child_inode, &inode)
     }
 
@@ -3038,19 +2993,10 @@ impl OifsFuseState {
         let name = self.normalize_name(name);
         self.reject_if_macos_metadata(name.as_ref())?;
         let parent_inode = nodeid_to_inode(parent).ok_or(-libc::ENOENT)?;
-        let target_inode_id = dm
-            .lookup(parent_inode, name.as_ref())
+        let deleted_inode_id = dm
+            .unlink_file(parent_inode, name.as_ref())
             .map_err(|e| disk_error_to_errno(&e))?;
-        let target_inode = dm
-            .read_inode(target_inode_id)
-            .map_err(|e| disk_error_to_errno(&e))?;
-        if target_inode.mode == FileType::Directory {
-            return Err(-libc::EISDIR);
-        }
-        dm.delete_file(parent_inode, name.as_ref())
-            .map_err(|e| disk_error_to_errno(&e))?;
-        self.handles.invalidate_inode(target_inode_id);
-        self.forget_parent(target_inode_id);
+        self.handles.invalidate_inode(deleted_inode_id);
         Ok(())
     }
 
@@ -3061,19 +3007,12 @@ impl OifsFuseState {
         let name = self.normalize_name(name);
         self.reject_if_macos_metadata(name.as_ref())?;
         let parent_inode = nodeid_to_inode(parent).ok_or(-libc::ENOENT)?;
-        let target_inode_id = dm
-            .lookup(parent_inode, name.as_ref())
+        self.parents.begin_mutation();
+        let deleted_inode_id = dm
+            .rmdir_empty(parent_inode, name.as_ref())
             .map_err(|e| disk_error_to_errno(&e))?;
-        let target_inode = dm
-            .read_allocated_inode(target_inode_id)
-            .map_err(|e| disk_error_to_stale_errno(&e))?;
-        if target_inode.mode != FileType::Directory {
-            return Err(-libc::ENOTDIR);
-        }
-        dm.delete_file(parent_inode, name.as_ref())
-            .map_err(|e| disk_error_to_errno(&e))?;
-        self.handles.invalidate_inode(target_inode_id);
-        self.forget_parent(target_inode_id);
+        self.handles.invalidate_inode(deleted_inode_id);
+        self.parents.forget_authoritative(deleted_inode_id);
         Ok(())
     }
 
@@ -3098,30 +3037,27 @@ impl OifsFuseState {
         self.reject_if_macos_metadata(newname.as_ref())?;
         let old_parent_inode = nodeid_to_inode(parent).ok_or(-libc::ENOENT)?;
         let new_parent_inode = nodeid_to_inode(newparent).ok_or(-libc::ENOENT)?;
-        if flags == FUSE_RENAME_NOREPLACE && dm.lookup(new_parent_inode, newname.as_ref()).is_ok() {
-            return Err(-libc::EEXIST);
-        }
-        let moved_inode_id = dm
-            .lookup(old_parent_inode, name.as_ref())
+        self.parents.begin_mutation();
+        let outcome = dm
+            .rename_detailed(
+                old_parent_inode,
+                name.as_ref(),
+                new_parent_inode,
+                newname.as_ref(),
+                flags == FUSE_RENAME_NOREPLACE,
+            )
             .map_err(|e| disk_error_to_errno(&e))?;
-        let overwritten_inode_id = dm.lookup(new_parent_inode, newname.as_ref()).ok();
-        dm.rename(
-            old_parent_inode,
-            name.as_ref(),
-            new_parent_inode,
-            newname.as_ref(),
-        )
-        .map_err(|e| disk_error_to_errno(&e))?;
-        if let Some(dst_id) = overwritten_inode_id
-            && dst_id != moved_inode_id
+        if let Some((dst_id, dst_mode)) = outcome.overwritten
+            && dst_id != outcome.moved_inode_id
         {
             self.handles.invalidate_inode(dst_id);
-            self.forget_parent(dst_id);
+            if dst_mode == FileType::Directory {
+                self.parents.forget_authoritative(dst_id);
+            }
         }
-        if let Ok(inode) = dm.read_inode(moved_inode_id)
-            && inode.mode == FileType::Directory
-        {
-            self.record_parent(moved_inode_id, new_parent_inode);
+        if outcome.moved_file_type == FileType::Directory {
+            self.parents
+                .record_authoritative(outcome.moved_inode_id, new_parent_inode);
         }
         Ok(())
     }
@@ -3136,7 +3072,7 @@ impl OifsFuseState {
         }
         if ((flags as libc::c_int) & libc::O_TRUNC) != 0 {
             dm.truncate(inode_id, 0)
-                .map_err(|e| disk_error_to_errno(&e))?;
+                .map_err(|e| disk_error_to_stale_errno(&e))?;
         }
         let fh = self.handles.insert(FuseFileHandle {
             inode_id,
@@ -3167,32 +3103,15 @@ impl OifsFuseState {
         let excl = ((flags as libc::c_int) & libc::O_EXCL) != 0;
         let trunc = ((flags as libc::c_int) & libc::O_TRUNC) != 0;
 
-        let inode_id = if excl {
-            dm.create_file(parent_inode, name.as_ref())
-                .map_err(|e| disk_error_to_errno(&e))?
-        } else {
-            dm.create_or_open_file(parent_inode, name.as_ref())
-                .map_err(|e| disk_error_to_errno(&e))?
-        };
-        let mut inode = dm
-            .read_inode(inode_id)
+        let outcome = dm
+            .create_or_open_regular_file(parent_inode, name.as_ref(), excl, trunc.then_some(0))
             .map_err(|e| disk_error_to_errno(&e))?;
-        if inode.mode == FileType::Directory {
-            return Err(-libc::EISDIR);
-        }
-        if trunc && inode.size > 0 {
-            dm.truncate(inode_id, 0)
-                .map_err(|e| disk_error_to_errno(&e))?;
-            inode = dm
-                .read_inode(inode_id)
-                .map_err(|e| disk_error_to_errno(&e))?;
-        }
         let fh = self.handles.insert(FuseFileHandle {
-            inode_id,
+            inode_id: outcome.inode_id,
             flags,
             is_dir: false,
         });
-        let entry = self.build_entry_out(dm, inode_id, &inode)?;
+        let entry = self.build_entry_out(dm, outcome.inode_id, &outcome.inode)?;
         let open_out = FuseOpenOut {
             fh,
             open_flags: 0,
@@ -3403,6 +3322,7 @@ impl OifsFuseState {
             nodeid_to_inode(nodeid).ok_or(-libc::ENOENT)?
         };
         let sess = dm.begin_read();
+        let obs_epoch = self.parents.current_epoch();
         let inode = sess
             .read_allocated_inode(inode_id)
             .map_err(|e| disk_error_to_stale_errno(&e))?;
@@ -3410,7 +3330,7 @@ impl OifsFuseState {
             return Err(-libc::ENOTDIR);
         }
         let dir_nodeid = inode_to_nodeid(inode_id).ok_or(-libc::EOVERFLOW)?;
-        let parent_nodeid = self.parent_nodeid_of(inode_id);
+        let parent_nodeid = self.parent_nodeid_of(&sess, inode_id);
 
         let dir_entries = self.sorted_dir_snapshot(&sess, inode_id, &inode)?;
 
@@ -3460,9 +3380,9 @@ impl OifsFuseState {
                 break;
             }
             let child_nodeid = inode_to_nodeid(*child_id).ok_or(-libc::EOVERFLOW)?;
-            let file_type = match sess.read_inode(*child_id) {
+            let file_type = match sess.read_allocated_inode(*child_id) {
                 Ok(child_inode) if child_inode.mode == FileType::Directory => {
-                    self.record_parent(*child_id, inode_id);
+                    self.parents.record_observed(*child_id, inode_id, obs_epoch);
                     FUSE_DT_DIR
                 }
                 _ => FUSE_DT_REG,

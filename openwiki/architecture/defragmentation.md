@@ -5,7 +5,7 @@ description: How OIFS analyzes filesystem fragmentation using 64-bit bitmap scan
 tags: [defragmentation, fragmentation, atomic-rename, wal, chunkentry, auto-defrag, contiguous-allocation, filters, shift-table-collapse]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-466dba2e8868026185b26560
     resource: repo://src/auto_defrag.rs

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:74182f41935bc634f5cf57e00b549b394b1c26bd692d17790d07ed85a8646109",
+  "pageVersion": "sha256:6c9e635c1f63bfa08ff4af185f3271d5c5f631750e6f2fb3bd7a13ad688cc470",
   "claims": [
     {
       "id": "claim_f44a3380e74f4b1499fced3f31fed940",
@@ -13,22 +13,12 @@
       ]
     },
     {
-      "id": "claim_229b4a09a9c54cd6a215a5c10ca2534c",
-      "statement": "The FFI C/C++ test (tests/ffi_c_cpp_test.rs) compiles include/oifs.h with zero warnings under -Wall -Wextra -Wpedantic -Werror in both C11 and C++17, and exercises full lifecycle including version handshake, I/O backend switching, encrypted images, RAII handles, lambda callbacks, and 8-thread concurrent access through a shared handle.",
-      "evidence": [
-        {
-          "resource": "repo://tests/ffi_c_cpp_test.rs",
-          "version": "repo-file-v1:sha256:e9fe01c7188d3f4a47d04a5e0967d73c3e2c264e5e601c812a49ec0d5c67f3c9"
-        }
-      ]
-    },
-    {
       "id": "claim_d953ba90436e4a6083cbbceb4d43d0ce",
       "statement": "The MCP server test (tests/mcp_server_test.rs) validates JSON-RPC 2.0 over stdio, tool schema advertisement during initialize, and robust JSON escaping by asserting every server output line and nested tool payload parses as valid JSON even with hostile file names containing quotes, backslashes, and control characters.",
       "evidence": [
         {
           "resource": "repo://tests/mcp_server_test.rs",
-          "version": "repo-file-v1:sha256:f19c29493fd0c1b019e02bcb45c20d64a0b0890f92b3f665bbad58dca0ad27b5"
+          "version": "repo-file-v1:sha256:cd960e23203221cfac92843987651e27c77d054be89877eee1662166dcc825fa"
         }
       ]
     },
@@ -82,17 +72,147 @@
         },
         {
           "resource": "repo://tests/ffi_c_cpp_test.rs",
-          "version": "repo-file-v1:sha256:e9fe01c7188d3f4a47d04a5e0967d73c3e2c264e5e601c812a49ec0d5c67f3c9"
+          "version": "repo-file-v1:sha256:9dc84c86682eaf2327a14d9041325f6ec24c548cd63b95f531daa37eab6e113d"
         },
         {
           "resource": "repo://tests/network_single_file_sync_test.rs",
           "version": "repo-file-v1:sha256:1cea01a7c2d037cf559581fe579d0f1ba9a8e198f30422c10a05441e8fd73c30"
         }
       ]
+    },
+    {
+      "id": "claim_f99592cacf7346fb9f9fa4857b6eff19",
+      "statement": "The FFI C/C++ test (tests/ffi_c_cpp_test.rs) compiles include/oifs.h with zero warnings under -Wall -Wextra -Wpedantic -Werror in both C11 and C++17, and exercises full lifecycle including version handshake (major=1, minor=7, patch=0, string=\"1.7.0\"), I/O backend switching, encrypted images, RAII handles, lambda callbacks, and 8-thread concurrent access through a shared handle.",
+      "evidence": [
+        {
+          "resource": "repo://tests/ffi_c_cpp_test.rs",
+          "version": "repo-file-v1:sha256:9dc84c86682eaf2327a14d9041325f6ec24c548cd63b95f531daa37eab6e113d"
+        }
+      ]
+    },
+    {
+      "id": "claim_d63a2261581143ba93123050b7031b08",
+      "statement": "The FFI extended test (tests/ffi_extended_test.rs) exercises batch operations, encryption cipher selection (AES-256-GCM, XChaCha20-Poly1305), auto-grow configuration, resize/vacuum with headroom policies, zstd dictionary registration/training, and write policy selection (raw, seekable, default).",
+      "evidence": [
+        {
+          "resource": "repo://tests/ffi_extended_test.rs",
+          "version": "repo-file-v1:sha256:55bc5f73d7f0c32eb7bc1f1de78dc1c2ccc8a21b597cde2ad95aacae6b6aec34"
+        }
+      ]
+    },
+    {
+      "id": "claim_a1cbfb45856945e6bc767e43f34525c9",
+      "statement": "The C++ API test (tests/cpp_api_test.rs) validates the modern C++17/20 header-only API (include/oifs.hpp) including PinnableSlice zero-copy on Mmap, out-of-order destruction UAF safety, scatter-gather read_at_batch, async futures with group commit, read-only mode with F_RDLCK/PROT_READ/0444 enforcement, and multi-process × multi-thread stress with 16 concurrent threads.",
+      "evidence": [
+        {
+          "resource": "repo://tests/cpp_api_test.rs",
+          "version": "repo-file-v1:sha256:2ec321e23204f8fcf84c115c655adfde555d7739d79f62a8c4f54c7b190088e7"
+        }
+      ]
+    },
+    {
+      "id": "claim_0886fcbf2a44492f9fa9f536fbc1ddcd",
+      "statement": "The FUSE live mount test (tests/fuse_live_mount_test.rs) mounts real OIFS images via macFUSE/Linux FUSE kernel stack and exercises full POSIX lifecycle (create, write, read, append, seek-write, truncate, mkdir, readdir, rename, unlink, stat, chmod, chown, utimens, xattr, sync, readlink, symlink, hardlink, mmap coherence) plus read-only immutability, encrypted image mounts, and 100-thread concurrent mixed workloads.",
+      "evidence": [
+        {
+          "resource": "repo://tests/fuse_live_mount_test.rs",
+          "version": "repo-file-v1:sha256:2f45c5cf3fbf061d831f0830f573e4d1810b8136ed2cea8fa5d9ac3d9cd6eb05"
+        }
+      ]
+    },
+    {
+      "id": "claim_2fae8053243c4485b8e10ad056d27d6c",
+      "statement": "The NFS live mount test (tests/nfs_live_mount_test.rs) uses OS mount_nfs against the pure-Rust NFSv3 server (OifsNfsServer) to verify full POSIX lifecycle, READDIRPLUS attributes, and fsck on mounted images, with post-mount MNT probe sealed via MNT3ERR_ACCES.",
+      "evidence": [
+        {
+          "resource": "repo://tests/nfs_live_mount_test.rs",
+          "version": "repo-file-v1:sha256:e5090b279889c4c5f8dc073e7675c1a7323ff9105cd5d4c8dfbfbe0cce3220e1"
+        }
+      ]
+    },
+    {
+      "id": "claim_c7dc8161a10340f781df569eb134dd2b",
+      "statement": "The encryption test (tests/encryption_test.rs) covers AES-256-GCM v3 and XChaCha20-Poly1305 cipher selection, password-based key derivation with per-image salt and per-inode nonce, wrong-password rejection at mount via header MAC verification (DecryptionFailed), and context binding including inode number, offset, and generation in ciphertext authentication.",
+      "evidence": [
+        {
+          "resource": "repo://tests/encryption_test.rs",
+          "version": "repo-file-v1:sha256:d5f6f681bbd71d17d37949e1e89d9f2a499aa9d7631563af664a1c639e048541"
+        }
+      ]
+    },
+    {
+      "id": "claim_8a20fba5b12049b39ecb585d1939ead4",
+      "statement": "The resize/vacuum/autogrow test (tests/resize_vacuum_autogrow_test.rs) validates in-place grow/shrink within 128 MiB bitmap boundary, copy-on-write fallback when data exists beyond shrink target, vacuum with headroom parameters (min_headroom_bytes, headroom_percent, min_image_bytes), autogrow with max_size_bytes and grow_increment_percent, and zstd dictionary training/activation via FFI.",
+      "evidence": [
+        {
+          "resource": "repo://tests/resize_vacuum_autogrow_test.rs",
+          "version": "repo-file-v1:sha256:26f50080f0c3c5bb040060ef04ea0a1cf85fdef7eef4464b40b77727382fc2da"
+        }
+      ]
+    },
+    {
+      "id": "claim_229db1c4b6ef4cbcbb6105c1c3280d0c",
+      "statement": "The transfer/splice test (tests/transfer_test.rs) covers whole-image CoW clone (reflink/copyfile), 3-tier cross-image fast file transfer (reflink whole file, reflink per-extent, read/write copy), and sub-range splice/move with logical run planning, chunk table rebase, and trim modes.",
+      "evidence": [
+        {
+          "resource": "repo://tests/transfer_test.rs",
+          "version": "repo-file-v1:sha256:61c27149802c3bb969aca327d432e9a741ef2790648d15433189e95c7bac196a"
+        }
+      ]
+    },
+    {
+      "id": "claim_f3f09b3819934881963174b64c0e20bc",
+      "statement": "The seekable chunked test (tests/seekable_chunked_test.rs) validates 64 KiB chunked compression with INODE_FLAG_SEEKABLE_64K flag propagation, read_at across chunk boundaries, multi-threaded concurrent writes, defrag with SeekableRecompress preserving seekable flag, and compatibility with encryption.",
+      "evidence": [
+        {
+          "resource": "repo://tests/seekable_chunked_test.rs",
+          "version": "repo-file-v1:sha256:4314aca12647a2efb6c6bb38bb81fe3c92ffe6c9c6ab393ee59e5ccb8572a62f"
+        }
+      ]
+    },
+    {
+      "id": "claim_12e9b4c8e869408e9bb722cbcd5bc3d7",
+      "statement": "The session edge cases test (tests/session_edge_cases_test.rs) covers zero-byte files across IPC, deep nested directory trees (5 levels), corrupted rendezvous self-healing, 32-thread high concurrency, remote fsck/defrag via IPC, and read-only/read-write mode interleaving on the same image.",
+      "evidence": [
+        {
+          "resource": "repo://tests/session_edge_cases_test.rs",
+          "version": "repo-file-v1:sha256:4edd13244fe5d8bce87446fedd19c162188499bdcd2835f933312cf6e0ea89b1"
+        }
+      ]
+    },
+    {
+      "id": "claim_8867c67abd5746ecb3e4b4ae021b4043",
+      "statement": "The signal storm test (tests/signal_storm_test.rs) installs non-restarting POSIX signal handlers (SIGALRM, SIGPROF, SIGVTALRM, SIGUSR1, SIGUSR2) with interval timers and background thread to generate high-frequency EINTR on interruptible syscalls (poll, accept, connect, msync, fdatasync, fsync, fcntl, fstat, recvmsg, sendmsg, pread, pwrite, clonefile/FICLONE, copy_file_range), exercising FUSE, NFS, IPC, disk I/O, and transfer/splice under storm conditions.",
+      "evidence": [
+        {
+          "resource": "repo://tests/signal_storm_test.rs",
+          "version": "repo-file-v1:sha256:d5ef3d62300cf2681f99b2f9112b4cec290afbc0d02cd020f8c47fc671b488d5"
+        }
+      ]
+    },
+    {
+      "id": "claim_3ab4c2a7eac14afc9f145028f71fd49e",
+      "statement": "The read-only mode test (tests/read_only_mode_test.rs) enforces immutability via 0444 file permissions, F_RDLCK advisory locks, PROT_READ mmap, and encrypted read-only opens, with exhaustive mutation gate rejecting create_file, mkdir, write_file, delete_file, rename, truncate, set_auto_grow, resize, vacuum, and zstd dictionary operations with ReadOnly error.",
+      "evidence": [
+        {
+          "resource": "repo://tests/read_only_mode_test.rs",
+          "version": "repo-file-v1:sha256:b98400087a99a242f6e112bc874145a000111d9aff8bd6ca32d5b979ecf9a7bc"
+        }
+      ]
+    },
+    {
+      "id": "claim_7da81554845b476bbcb159093f1fb9db",
+      "statement": "The protocol/FFI stability test (tests/protocol_ffi_stability_regressions_test.rs) validates IPC pre-auth frame size limits (PRE_AUTH_MAX_FRAME_BYTES), NFS RPC record parsing rejecting zero-length non-final fragments and >64 fragments, FUSE error mapping from DiskManagerError to errno, and SuperBlock CRC/format version/root inode validation.",
+      "evidence": [
+        {
+          "resource": "repo://tests/protocol_ffi_stability_regressions_test.rs",
+          "version": "repo-file-v1:sha256:5f04565e53975009cfa1ecda88492fb0270e3e749eb806486057eebb991c2ee3"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-26T17:56:01.542Z"
+    "at": "2026-11-28T16:26:56.661Z"
   }
 }

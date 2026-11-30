@@ -5,7 +5,7 @@ description: "Guide for compression usage: filter analysis, mode selection (auto
 tags: ["compression", "zstd", "filters", "blosc2", "entropy", "seekable-64k", "cli", "performance", "numerical-data", "workflow"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -21,7 +21,7 @@ sources:
     resource: repo://tests/compression_modes_test.rs
   - id: openwiki-source-403ff6f20e4743988c888cbe
     resource: repo://tests/seekable_chunked_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
 
 # Compression Workflows
@@ -75,7 +75,9 @@ flowchart TD
 
 The 8 KiB threshold is evaluated **after** filters run. If the filtered payload is < 8 KiB, or if zstd does not shrink it, the file is stored as `FLAG_RAW` (uncompressed). This avoids negative compression overhead on small or incompressible data.
 
-**Source**: [`src/disk.rs` lines 881–1057](repo://src/disk.rs#L881-L1057) — `plan_write_prepared` evaluates `CompressionMode::Auto` with the 8 KiB post-filter check.
+When a Zstd dictionary is registered, the threshold is lowered to 1 byte (since dictionary compression can benefit even tiny payloads).
+
+**Source**: [`src/disk.rs` lines 6397–6405](repo://src/disk.rs#L6397-L6405) — `should_compress_payload` evaluates `CompressionMode::Auto` with the 8 KiB post-filter check (or 1 byte with dictionary).
 
 ---
 
@@ -120,6 +122,8 @@ Read:   [Compressed] → zstd → TruncPrecision(identity) → BitShuffle⁻¹ �
 
 The `typesize` parameter must match the logical element width of your data (e.g., 4 for `f32`/`u32`, 8 for `f64`/`u64`). Mismatched `typesize` corrupts filter output.
 
+**Source**: [`src/filters.rs` lines 1–80](repo://src/filters.rs#L1-L80) — `FilterType`, `FilterPipeline` definitions; [`src/filters.rs` lines 300–400](repo://src/filters.rs#L300-L400) — in-place Delta/ByteShuffle/BitShuffle implementations; [`src/filters.rs` lines 1400–1500](repo://src/filters.rs#L1400-L1500) — `TruncPrecision` implementation.
+
 ---
 
 ## Filter Analysis & Auto-selection
@@ -163,7 +167,7 @@ Command to import with recommended filter:
 3. **Parallel simulation**: Each candidate runs on the persistent worker pool with pooled Zstd contexts (zero allocation churn)
 4. **Selection criterion**: Minimum estimated compressed size (scaled from sample if sampled)
 
-**Source**: [`src/filters.rs` lines 897–1098](repo://src/filters.rs#L897-L1098) — `recommend_filters()` and `FilterRecommendation` struct.
+**Source**: [`src/filters.rs` lines 897–1098](repo://src/filters.rs#L897-L1098) — `recommend_filters()` and `FilterRecommendation` struct; [`src/bin/oifs.rs` lines 678–780](repo://src/bin/oifs.rs#L678-L780) — CLI handler printing the report.
 
 ### Using Recommended Filters with `put`
 
@@ -219,6 +223,7 @@ oifs -i disk.img put telemetry.bin --chunked --filter both --typesize 8
 - **Chunk metadata**: Stored as packed `ChunkEntry` in inode's block pointer array
 - **COW on overwrite**: `write_data()` at arbitrary offset reads affected chunks, modifies in memory, recompresses, writes new blocks, atomically swaps extent pointers
 - **Anti-inflation fallback**: If a compressed chunk is ≥ original 64 KB, it is stored uncompressed (`FLAG_RAW`)
+- **Truncation**: `truncate_chunked_64k` handles both expansion (sparse zero-fill) and contraction (freeing tail chunks), updating chunk metadata and invalidating read caches
 
 **Source**: [`src/disk/chunked.rs`](repo://src/disk/chunked.rs) — `write_chunked_64k`, `write_chunked_64k_pipeline`, `read_at_chunked_64k`, `truncate_chunked_64k`.
 
@@ -253,18 +258,21 @@ oifs -i disk.img put telemetry.bin --chunked --filter both --typesize 8
 
 The persistent scoped worker pool (`zstd_pool::par_for_index`) uses:
 - **Thread-local Zstd contexts**: One compressor per level + one decompressor per thread (avoids `ZSTD_createCCtx`/`DCtx` churn)
-- **Global context pools**: Up to 32 pooled compressors per level, 32 pooled decompressors
+- **Global context pools** (in `ZstdDictRegistry`): Up to 32 pooled `CDict`s per (dict_id, level), 64 pooled `DDict`s per dict_id, 128 raw dictionaries
 - **Worker count**: `workers_to_wake(total_chunks, num_pool_threads)` — calling thread always participates inline
 
 **Tuning knobs** (compile-time constants in `src/zstd_pool.rs`):
 ```rust
-const MAX_GLOBAL_DECOMPRESSORS: usize = 32;
-const MAX_GLOBAL_COMPRESSORS_PER_LEVEL: usize = 32;
+const MAX_CACHED_CDICTS: usize = 32;      // per (dict_id, level)
+const MAX_CACHED_DDICTS: usize = 64;      // per dict_id
+const MAX_CACHED_DICTS: usize = 128;      // raw dictionaries
 ```
 
 Increase if:
 - Many concurrent multi-chunk operations
 - High core count machines (> 32 cores)
+
+**Source**: [`src/zstd_pool.rs` lines 281–380](repo://src/zstd_pool.rs#L281-L380) — `ZstdDictRegistry` pool sizes; [`src/zstd_pool.rs` lines 580–900](repo://src/zstd_pool.rs#L580-L900) — `par_for_index`, `workers_to_wake`, worker pool implementation.
 
 ### Performance Measurement
 
@@ -306,17 +314,19 @@ ls -lh nofilter.img withfilter.img
 For repeated data patterns across files, train and register a Zstd dictionary:
 
 ```bash
-# Train from sample files
-oifs dict train samples/*.bin --max-size 112640 --output dict.zst
+# Train from files inside an OIFS directory
+oifs -i disk.img dict train --dir /logs --max-size 112640 --output logs.dict
 
-# Register as default for new writes
-oifs -i disk.img dict register dict.zst
+# Register as default for new writes (first dict becomes default)
+oifs -i disk.img dict register logs.dict
 
 # Subsequent writes use dictionary automatically
 oifs -i disk.img put data.bin --chunked
 ```
 
 **API**: `ZstdDictRegistry::register()`, `ZstdDictRegistry::set_default()`, `compress_frame_with_cdict()`.
+
+**Source**: [`src/zstd_pool.rs` lines 210–280](repo://src/zstd_pool.rs#L210-L280) — `train_dictionary`; [`src/disk.rs` lines 1821–1860](repo://src/disk.rs#L1821-L1860) — `train_zstd_dict_from_dir`.
 
 ---
 
@@ -374,19 +384,29 @@ let compressed = pipeline.apply(&data);
 
 ### DecodedBlobCache (Stream Files)
 
-- Caches fully decompressed frames for stream-compressed files
-- Keyed by inode ID + frame offset
+- Caches fully decompressed frames for **stream-compressed files** (non-seekable)
+- Keyed by `(inode_id, size, compressed_size, first_block, nonce)`
 - Used by `read_at` for sequential or repeated access patterns
 - Configurable via `DiskManager::set_decoded_cache_capacity(bytes)`
+- **Limits**: 2 entries per shard, 16 MiB per entry, 32 MiB total across 16 shards
 
 ### ChunkReadCache (Seekable Chunked Files)
 
-- Caches decompressed 64 KiB chunks
-- Keyed by inode ID + chunk index
+- Caches decompressed 64 KiB chunks for **seekable chunked files**
+- Keyed by `(inode_id, chunk_idx, raw_entry, valid_len)`
 - Enables fast `read_at` for random access within chunked files
 - Configurable via `DiskManager::set_chunk_cache_capacity(bytes)`
+- **Limits**: 4 entries per shard across 16 shards
 
-Both caches are **per-`DiskManager` instance** and participate in the Master's memory budget.
+### Cache Invalidation
+
+Both caches are **per-`DiskManager` instance** and participate in the Master's memory budget. They are invalidated on:
+- **Writes** (`write_data_with_filters`, `write_chunked_64k`)
+- **Truncation** (`truncate`, `truncate_chunked_64k`)
+- **Defragmentation** (extent moves)
+- **Metadata mutations** affecting encryption/compression state
+
+**Source**: [`src/disk/caches.rs` lines 1–350](repo://src/disk/caches.rs#L1-L350) — `ChunkReadCache`, `DecodedBlobCache` implementations; [`src/disk.rs` line 751](repo://src/disk.rs#L751) — `invalidate_payload_caches` invalidates both.
 
 ---
 
@@ -399,14 +419,12 @@ Both caches are **per-`DiskManager` instance** and participate in the Master's m
 | Small file (< 8 KB) or latency-critical write? | `--no-compress` or default Auto |
 | Numerical time series / sensor data? | `--filter both --typesize {4,8}` |
 | Boolean bitmasks / sparse bits? | `--filter bitshuffle --typesize 1` |
-| Unknown data profile? | Run `filter-analyze` first |
-| Maximum compression ratio (offline)? | `--compress` (Always) or Stream API level 10+ |
-| Repeated patterns across files? | Train + register Zstd dictionary |
+| Repeated patterns across many files? | `oifs dict train` + `--dict` |
 
 ---
 
 ## Related Pages
 
-- [CLI Reference](../operations/cli_reference.md) — Full `oifs` command documentation
-- [Basic Operations](../workflows/basic_operations.md) — Session modes and core workflows
-- [Compression & Filters Architecture](../architecture/compression_and_filters.md) — Internal design details
+- [Compression and Filters Architecture](../architecture/compression_and_filters.md) — Deep dive into filter pipeline and zstd integration
+- [CLI Reference](../operations/cli_reference.md) — Full command reference
+- [Basic Operations](../workflows/basic_operations.md) — Getting started with put/get/cat

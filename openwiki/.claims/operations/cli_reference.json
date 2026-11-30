@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:46e625f3b9dcd23a2e29b1a936318f416d8b2244f825eb8f38322ce6eae63722",
+  "pageVersion": "sha256:a44a351bfa688767ef1e4bfb1beb786e53ed1b26e8f53ab550db8fca79d9eb85",
   "claims": [
     {
       "id": "claim_91dfdb5298504357ab467646a21bf58d",
       "statement": "Creating an encrypted image requires password confirmation in interactive mode and warns when the passphrase is shorter than 8 characters.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L819-L832",
+          "resource": "repo://src/bin/oifs.rs#L830-L843",
           "version": "repo-lines-v1:sha256:3150159ef3e8d322d01e54e0ac93e1edc6cb51a20beb0c987a86116803cfa65d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJiZjlhMTZhN2FmM2YwYWI4OWI3ZmU1N2ZhOTVhYTYwN2JhYjk1OTNiOGZhMTlmYjM3NWZjOTcxNDc2N2Q2MTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjNjQ3OWNjMjMwNDQwZmQ0MWU4MjI0MjE4Njc5Njk4NTU5ZDI4OTNiZDY3YjQzODBhZmFiODExYjM4YTU1YWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFjZDViZjRiZWNiYmQ4NmY4MzYzZGY1NjVjODMyYTRiYTFkYTE5YzM3NjBjNDRlZTdhMWNjYjQ0ZmRlZGU2NmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI2MzQ4ZWU3NWU1NmRlNWY4YmIzM2EyNWMzOTIwZTViYWVjOTU5MzcwZDZmY2FjZmM4OGU0NGJhMmM2ZTE1ZTgifQ"
         }
       ]
@@ -17,7 +17,7 @@
       "statement": "The --network and --bind options configure SessionMode::Network, allowing multiple host processes to coordinate over NFS or a multi-node cluster via the master-proxy session.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L665-L673",
+          "resource": "repo://src/bin/oifs.rs#L668-L676",
           "version": "repo-lines-v1:sha256:ebe49a3c0b3eded31c5b923b04cb56fc892731362afef06aaeb2dd2c044228ea:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjIxY2FmMGIyMTEzOTAwMjQ1ZjYwZTAxY2MyNjJiZTIwMjFkMTQ3NzgwN2UwZjMyMzg0YjNkNTQzZjgxYWNhYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYWQ5ZTEyNTQ2NDI1NTc2ZDNkZWFlOGM5YjlkYmYxMjhkNWQ2ZGRhZjVkN2ZlODU3OTM0OTI3ZGVmZmEzYjlkZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODc1MmY1MDI4YjEzMGEwZDc0NmIzNTZlYTYyZjU5MjgzMGU4NDUxYTdhNWQxMmFlZDYxNDMwYTU1NTZkNjJjOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNWNjZDg4MWEzYTYyYzFhY2QyYzkyY2I5ZDczOTIyZGE1NGVjN2FhZTQ3OTM4MGY4NDI2Y2NkNWRiMDg5MGNjZSJ9"
         }
       ]
@@ -27,7 +27,7 @@
       "statement": "The filter-analyze subcommand operates directly on host files without an image, measuring Shannon entropy across candidate blosc2-style filter pipelines to recommend the best compression configuration.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L675-L680",
+          "resource": "repo://src/bin/oifs.rs#L678-L683",
           "version": "repo-lines-v1:sha256:bf1972502d72313793de12d15c2ff6c20d45bcdb88c64d462fadeacc02de7609:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmM2YzhiZDU4Y2ViMzU1NjllZGQzZmY5MDdhZDM0ZTc0ZTY0YThiMTVkODA5OTljYmZhYjNjNDU1MjYxMmVjNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMTZhOGIzMDlkODEwZDU2NTQ3MGQ4ZmJiZWRjNmJmNGQ1NTA5NWE3MmMzNzMwZWQ0M2Q5NTAyN2M4M2Y3ZTNmMiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNjljODQ4OTQ5MzcxNTY4OTEyMjk3MWQ5NDc2MjIwNDk5ZmFmYjdiMGVkYTA1NjhmMDZiZGI2YjU4MjJmODVmMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTQzYTU5NDBhM2VjODRjZjAxZGVlMDkyOWI1YTUxYjdiMmRmZWQyNWE2ZWEwMjkxNWZjMjFkNjRhN2ViMGMxNiJ9"
         }
       ]
@@ -37,22 +37,30 @@
       "statement": "Password resolution follows a 3-tier hierarchy: --password flag takes highest precedence, followed by the OIFS_PASSWORD environment variable, then an interactive masked prompt that is suppressed in --json mode.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L516-L598",
+          "resource": "repo://src/bin/oifs.rs#L519-L601",
           "version": "repo-lines-v1:sha256:aed92c53f536e18b11d891dfca70f245d18e980759345a1e9a7999411654b607:eyJzZWxlY3RlZExpbmVDb3VudCI6ODMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkNWY3NDA3YzU5NTk5ZTNkMDMxNzcwYzM5MzNjZmQ2NmIyN2U0YTA1YTdiYzUzY2I3OTRhOTlkYzM0MDk2MzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRlYmJiYjQzYTJmNDExNzFkZTJmMzVlMTJlOTM4MTNlM2UwNGJlNjEzOThhZTI5MTEyZGJiZjQ0MGQ5YWNiMDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY1ZDlhNTBlOGU3NTU2MTkxYzc1N2Y4M2JlYWU2MTA5ZDRiYzM1ZjQ2YzJlYmExODI3NzlkNDYxYjdiOGU2NWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgwMzkyNTAyNzQ3MTM2OTZmMjJjYWMxMTFkZGE2MDRmYWM1ZDViMTdjZTU5NzlhYWEyMDJhMTUwYzg0MzhjNmIifQ"
         }
       ]
     },
     {
       "id": "claim_c548bb64b6004c728506b26a6b532ab3",
-      "statement": "The oifs_mcp binary is an MCP server exposing 8 tools (write_file, read_file, list_dir, mkdir, delete_file, truncate_file, append_file, status) over stdio for AI agents, with configurable image path, size, and encryption via OIFS_PASSWORD environment variable.",
+      "statement": "The oifs_mcp binary is an MCP server exposing 19 tools (write_file, read_file, list_dir, mkdir, delete_file, truncate_file, append_file, rename_path, stat_path, write_batch, resize_image, vacuum_image, configure_auto_grow, train_zstd_dict, load_zstd_dict, set_default_zstd_dict, verify_integrity, status, and the batch operations create_file/mkdir/delete/rename) over stdio for AI agents, with configurable image path, size, encryption via OIFS_PASSWORD environment variable, journaling, auto-grow, read-only mode, mmap toggle, custom Zstd dictionary, and cipher selection.",
       "evidence": [
         {
           "resource": "repo://src/bin/oifs_mcp.rs#L1-L100",
-          "version": "repo-lines-v1:sha256:261c295a3ee2ced0c77a5ac5ad35ba9010f05c7e99e7b8a668cd7b5ffc63be89:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwZjQyYzRkZDdiYWU1ZDRmYTExNWRiNDI0OGJkZjRlZjFmZWQwZWY0NDQ0ZWM0ZTA3MmM5ZWUxMWJhM2VjZjFjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1MTFhYmZhNTQ3YjkyMTJkOTQyN2FjOTc4OTBkMDY2NTkzYWU1M2NmN2Y4ZmEyNTk3YzkwMzIxMTJkZmFkYjExIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwNmFhNzFhYzYwMDMzZDcyMzk4NjJlMDIwMTYwNDFiNDM0OTI5Y2EwMTQ0OTg2YWQ1ZGIyMDljYmViM2NlZGZkIn0"
+          "version": "repo-lines-v1:sha256:661d2d5c5a934f238a942cb08b7319da4dd4507d642f6ca61ff2ae86eb6de161:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwZjQyYzRkZDdiYWU1ZDRmYTExNWRiNDI0OGJkZjRlZjFmZWQwZWY0NDQ0ZWM0ZTA3MmM5ZWUxMWJhM2VjZjFjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzNGJjYTRlMTQ5ZGRjM2JjOGRhNTYzOTU1ZjdiY2YzMTM0NGJiMGM0OThmYzVjODQwNTczM2IwMzhhZmU3OTUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2NjMzNWE0ZTk0NzE2MzIwMDViZTU2N2RhM2E4NzY3NTNlMTg1MWRlMmY4MDM0ZmY1NGYzNzI2YjRiMzk2YjExIn0"
         },
         {
           "resource": "repo://src/bin/oifs_mcp.rs#L101-L446",
-          "version": "repo-lines-v1:sha256:be03ab4b4676ff73e7a9b5844e55b5fe9911e097b40c6b359f4be68fba626ae9:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQ2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwZDBjMDM4NzgxYzg3OWVmZDY1MDRhYjhjOTkzNzQyMTg1YzUwODVhMjAyMmI3ZTFmNGJlMWI1M2QzNTk4ZDFmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+          "version": "repo-lines-v1:sha256:52dd6684457849f6f35ee95b8040188b9b52e7b57cd2536bc1efd3f265f24391:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQ2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI1NzFjOWYwOWNjZGUxNWJhMzEzZTFjZGJjYzZmMDI0ZTVjOTA3ZGVkZTFiY2NhMWY5MDkxODUyYWExMGExMTc0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0YTNkNmNlMmQ3ZTgzNWQxYWQwYmIxYzlkYTVmYTQ4OTY1ZmQ3ZTQ3NDZiNmJhNTNjNTMxNWFhYzFjN2E5OGNmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkZWQ4MjJjZGY2YTIxZTE1YzRjMzFhNjFhMzQ0MjQ4Y2M5OTdhNzAyYTc4YTk2OWJhNzUyMjk3MDRkMGUwOTcwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1ODkxNGMzMGZlNGU4ZDkzYTNlMGZjOGE2ZDQyZWU3NWRkYjFkYzU0NDFmNDBhYzJjMzE0ZDdkZjVkODJhMjg4In0"
+        },
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L447-L900",
+          "version": "repo-lines-v1:sha256:17dfc014a988a0a6d3c107165325c2e254238570cc42aeb43cd167641e0c5e32:eyJzZWxlY3RlZExpbmVDb3VudCI6NDU0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2ZDA2MjJjZjljYzAxZTQ3NmU4M2E0Y2ZlNzMyZTgzN2I1NDEzMTk4YjNhYTg1NjViNWMyOWU2YmQ1ZjEyNTlhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2YjQwMmExYzdkZWFlYmQyYzMzOTQzNTQ0YWY0YzJjN2VmNDA3NTRhODY4YjVlYTQ5NzI1NDBiN2Y1ZTcwN2VlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4YzliNzI3ZTJlMjIxMzJiODM0ZjY2Y2M1MTIyZWVhZjE4MGRlNTk0YTY1ODQwMTk1NTFmZDQxMWJjZDBhYmYxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwY2QyOTBjNDBkMDYyZmQ3YTAzNjAzMmI0NmViYzNmNmQwZGRkYzZlYTNiZDY1MTQyYTAxOTkxYTY3YjdhMDUzIn0"
+        },
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L901-L1226",
+          "version": "repo-lines-v1:sha256:99e48378da14cf2814c71f4c6fb64b28a4037ad81c295325b5ab3a167c43a9f6:eyJzZWxlY3RlZExpbmVDb3VudCI6MzI2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4ODNhMmJmMDFiOTYwZGI3NTg5NGE2N2UwMWE3NzhjNDU0NzFiNzU2Yjc4NDU1ZDkzNGMzZjdlNGM4NTk3NTY5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxNmRmM2E5NGIwNWQ5OWVlYTJkZTYwMThjMGE2MzBmNGE4NTEwNjIzMjdkMWVmNTM1ZGU5ZGU2ZDM1YzYzYTNiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
         }
       ]
     },
@@ -81,11 +89,11 @@
       "statement": "The oifs CLI uses a 3-tier password resolution hierarchy: CLI --password flag (highest), OIFS_PASSWORD environment variable, then interactive masked prompt (disabled in --json mode).",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L218-L256",
-          "version": "repo-lines-v1:sha256:07199fbac69254d3ab077e091ec513f49aa21e689924ddf3da07444020ef7784:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJkMDAzN2RhYzc2NjU2NjVlNTUxNWNiOGU3OWRiNmVhODE3ZTFiZTEwOTE4YTQxMWIwYjc1OGU3ZjI5ZDdlZGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjViN2Y0YThjMmE5NmU1MDc2OTk5ODZiMTg4MjNlZjRiZDAwMDgzZDRlMDc2MDExMTQyNWYzN2M3ZjMwNDQyZTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkOWMyNjYzNDZlM2JlZjBiNjExMjFjMGY1ZTA0YmJhNDQ1YTI1YTQ0OGIxMGE5Mzc0NzkwZTdkN2E2MzZmZDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFlODEwY2M1ZTFiYzU2OTk2ZDBmMTYzMTc2MzY4MDM2MjVjYjZhZGFmYjJhMmY1OWFhOWJiZDZlYmI0Y2EwNWMifQ"
+          "resource": "repo://src/bin/oifs.rs#L218-L259",
+          "version": "repo-lines-v1:sha256:46314fc587ccc2f80764b2256db8a9155f959789a0033ef74bc793967ad48609:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJkMDAzN2RhYzc2NjU2NjVlNTUxNWNiOGU3OWRiNmVhODE3ZTFiZTEwOTE4YTQxMWIwYjc1OGU3ZjI5ZDdlZGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjViN2Y0YThjMmE5NmU1MDc2OTk5ODZiMTg4MjNlZjRiZDAwMDgzZDRlMDc2MDExMTQyNWYzN2M3ZjMwNDQyZTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkOWMyNjYzNDZlM2JlZjBiNjExMjFjMGY1ZTA0YmJhNDQ1YTI1YTQ0OGIxMGE5Mzc0NzkwZTdkN2E2MzZmZDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFlODEwY2M1ZTFiYzU2OTk2ZDBmMTYzMTc2MzY4MDM2MjVjYjZhZGFmYjJhMmY1OWFhOWJiZDZlYmI0Y2EwNWMifQ"
         },
         {
-          "resource": "repo://src/bin/oifs.rs#L307-L342",
+          "resource": "repo://src/bin/oifs.rs#L310-L345",
           "version": "repo-lines-v1:sha256:8a1e9b398d43cd1ff5aa14e4b4fa747024693dc89ca0411ffe6a3b457eb66618:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlODAwNzk3OTJiYjcwNWI1ZGRlN2JlNjZlMjViMmVmMTBjZTBmNmM4YmIzYWQxN2YyY2YwNGMxM2NiOTk3YTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNkMjcwZDZjNGUyM2M5YTlhMmYzYjYzZjgwOGNjN2E5OTMwMmQ0YzZlOTQyYjNkMjk1Y2ZkNzhiN2E4NmE1Y2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY4MTAxY2IzNTlkZDg0OGJmOGIzNzA1OTYxODM1OTc2ZmE2YjkxODliOTdmZTVhYWU4N2U3OTY1NWM2NzkzYWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcxYWNmOTI1YWVmZDc3Mzc3MDZkNzczMmNiMmNmM2NhMTUzN2JlMzE2MGJjYzAwMjczNDdmMWI5MTAyYTMzYjEifQ"
         }
       ]
@@ -95,28 +103,36 @@
       "statement": "The oifs CLI --json mode outputs structured JSON for all subcommands with consistent schemas (ok/error fields), and exits with code 1 on errors.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L358-L364",
+          "resource": "repo://src/bin/oifs.rs#L361-L367",
           "version": "repo-lines-v1:sha256:826d5df02d192aad7ed2230e3147aca06dd6b09c83797053fc26994974e8a5e4:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDk2NzUzMzE1ODM1M2VhZDJkNWI2YzBkYjk4M2I4OWVkMGEzYTdjNjc2NWQ4NTZiMTVjNmFiMWQ4ZjU2ZjliZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTgzYjZmN2IyNjU2MzBlODQ4ZjdjNjQ0NjllOWU5OWNlNWUxNGNmYzU4ZTZiMGUzMjMyOGQ3ZTU0N2NmMGQ0NyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzhlZjk2NTZhMjNlMThlZTNiZmNiMmNiODBkZmNkODA1NjQ3MDE1Njc4YjBmMThkMDVhY2YyOTA2NWM4M2YzOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGNhYTMyNDBlOWViYTI2NjIyZWYyODBlYTU5Njk1NzdmNjE0MmViYWI0YjA5YjBhZWQ0N2Q4MWY2NTliMTlmYSJ9"
         }
       ]
     },
     {
       "id": "claim_6db1190733dd485d8af06290b45b7d0b",
-      "statement": "The oifs_mcp binary runs as an MCP server over stdio, exposing 8 tools (write_file, read_file, list_dir, mkdir, delete_file, truncate_file, append_file, status) with JSON response format.",
+      "statement": "The oifs_mcp binary runs as an MCP server over stdio, exposing 19 tools (write_file, read_file, list_dir, mkdir, delete_file, truncate_file, append_file, rename_path, stat_path, write_batch, resize_image, vacuum_image, configure_auto_grow, train_zstd_dict, load_zstd_dict, set_default_zstd_dict, verify_integrity, status) with JSON response format, anti-token-drain pagination (read_file default 256 KiB/max 4 MiB, list_dir default 500/max 5000), and atomic write_batch support.",
       "evidence": [
         {
           "resource": "repo://src/bin/oifs_mcp.rs#L1-L100",
-          "version": "repo-lines-v1:sha256:261c295a3ee2ced0c77a5ac5ad35ba9010f05c7e99e7b8a668cd7b5ffc63be89:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwZjQyYzRkZDdiYWU1ZDRmYTExNWRiNDI0OGJkZjRlZjFmZWQwZWY0NDQ0ZWM0ZTA3MmM5ZWUxMWJhM2VjZjFjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1MTFhYmZhNTQ3YjkyMTJkOTQyN2FjOTc4OTBkMDY2NTkzYWU1M2NmN2Y4ZmEyNTk3YzkwMzIxMTJkZmFkYjExIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwNmFhNzFhYzYwMDMzZDcyMzk4NjJlMDIwMTYwNDFiNDM0OTI5Y2EwMTQ0OTg2YWQ1ZGIyMDljYmViM2NlZGZkIn0"
+          "version": "repo-lines-v1:sha256:661d2d5c5a934f238a942cb08b7319da4dd4507d642f6ca61ff2ae86eb6de161:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwZjQyYzRkZDdiYWU1ZDRmYTExNWRiNDI0OGJkZjRlZjFmZWQwZWY0NDQ0ZWM0ZTA3MmM5ZWUxMWJhM2VjZjFjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzNGJjYTRlMTQ5ZGRjM2JjOGRhNTYzOTU1ZjdiY2YzMTM0NGJiMGM0OThmYzVjODQwNTczM2IwMzhhZmU3OTUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2NjMzNWE0ZTk0NzE2MzIwMDViZTU2N2RhM2E4NzY3NTNlMTg1MWRlMmY4MDM0ZmY1NGYzNzI2YjRiMzk2YjExIn0"
         },
         {
           "resource": "repo://src/bin/oifs_mcp.rs#L101-L446",
-          "version": "repo-lines-v1:sha256:be03ab4b4676ff73e7a9b5844e55b5fe9911e097b40c6b359f4be68fba626ae9:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQ2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwZDBjMDM4NzgxYzg3OWVmZDY1MDRhYjhjOTkzNzQyMTg1YzUwODVhMjAyMmI3ZTFmNGJlMWI1M2QzNTk4ZDFmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+          "version": "repo-lines-v1:sha256:52dd6684457849f6f35ee95b8040188b9b52e7b57cd2536bc1efd3f265f24391:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQ2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI1NzFjOWYwOWNjZGUxNWJhMzEzZTFjZGJjYzZmMDI0ZTVjOTA3ZGVkZTFiY2NhMWY5MDkxODUyYWExMGExMTc0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0YTNkNmNlMmQ3ZTgzNWQxYWQwYmIxYzlkYTVmYTQ4OTY1ZmQ3ZTQ3NDZiNmJhNTNjNTMxNWFhYzFjN2E5OGNmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkZWQ4MjJjZGY2YTIxZTE1YzRjMzFhNjFhMzQ0MjQ4Y2M5OTdhNzAyYTc4YTk2OWJhNzUyMjk3MDRkMGUwOTcwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1ODkxNGMzMGZlNGU4ZDkzYTNlMGZjOGE2ZDQyZWU3NWRkYjFkYzU0NDFmNDBhYzJjMzE0ZDdkZjVkODJhMjg4In0"
+        },
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L447-L900",
+          "version": "repo-lines-v1:sha256:17dfc014a988a0a6d3c107165325c2e254238570cc42aeb43cd167641e0c5e32:eyJzZWxlY3RlZExpbmVDb3VudCI6NDU0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2ZDA2MjJjZjljYzAxZTQ3NmU4M2E0Y2ZlNzMyZTgzN2I1NDEzMTk4YjNhYTg1NjViNWMyOWU2YmQ1ZjEyNTlhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2YjQwMmExYzdkZWFlYmQyYzMzOTQzNTQ0YWY0YzJjN2VmNDA3NTRhODY4YjVlYTQ5NzI1NDBiN2Y1ZTcwN2VlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4YzliNzI3ZTJlMjIxMzJiODM0ZjY2Y2M1MTIyZWVhZjE4MGRlNTk0YTY1ODQwMTk1NTFmZDQxMWJjZDBhYmYxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwY2QyOTBjNDBkMDYyZmQ3YTAzNjAzMmI0NmViYzNmNmQwZGRkYzZlYTNiZDY1MTQyYTAxOTkxYTY3YjdhMDUzIn0"
+        },
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L901-L1226",
+          "version": "repo-lines-v1:sha256:99e48378da14cf2814c71f4c6fb64b28a4037ad81c295325b5ab3a167c43a9f6:eyJzZWxlY3RlZExpbmVDb3VudCI6MzI2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4ODNhMmJmMDFiOTYwZGI3NTg5NGE2N2UwMWE3NzhjNDU0NzFiNzU2Yjc4NDU1ZDkzNGMzZjdlNGM4NTk3NTY5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxNmRmM2E5NGIwNWQ5OWVlYTJkZTYwMThjMGE2MzBmNGE4NTEwNjIzMjdkMWVmNTM1ZGU5ZGU2ZDM1YzYzYTNiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-26T17:56:01.542Z"
+    "at": "2026-11-28T16:26:56.661Z"
   }
 }

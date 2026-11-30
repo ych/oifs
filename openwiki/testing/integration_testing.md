@@ -5,23 +5,47 @@ description: "Documents end-to-end integration tests for OIFS: FUSE live mount, 
 tags: ["integration-testing", "fuse", "nfs", "ffi", "ipc", "async", "testing"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-e0c73e47d42a2fa215e6ce2a
     resource: repo://tests/backward_compatibility_test.rs
   - id: openwiki-source-c7b570b88a7253380c45b32b
     resource: repo://tests/cli_concurrent_process_test.rs
+  - id: openwiki-source-47988a98cde0cc94b958f663
+    resource: repo://tests/cpp_api_test.rs
+  - id: openwiki-source-eef8257b6cec597b28315ce1
+    resource: repo://tests/encryption_test.rs
   - id: openwiki-source-bbb9785c826d2923a01e6e09
     resource: repo://tests/ffi_c_cpp_test.rs
+  - id: openwiki-source-7fe669ead60779a7c563d1ad
+    resource: repo://tests/ffi_extended_test.rs
   - id: openwiki-source-ca0472ea7f5780d5442c7c15
     resource: repo://tests/format_migration_test.rs
+  - id: openwiki-source-8f155826ca43aa661bad202e
+    resource: repo://tests/fuse_live_mount_test.rs
   - id: openwiki-source-0b8862607b7dc9346dfa4a03
     resource: repo://tests/large_image_bitmap_test.rs
   - id: openwiki-source-b0f9117e3c34930435de9b17
     resource: repo://tests/mcp_server_test.rs
   - id: openwiki-source-cb9a877a2a968da6a562a2e9
     resource: repo://tests/network_single_file_sync_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+  - id: openwiki-source-55b6a85605e444554876b719
+    resource: repo://tests/nfs_live_mount_test.rs
+  - id: openwiki-source-2debce5c958aa531a23e7cf0
+    resource: repo://tests/protocol_ffi_stability_regressions_test.rs
+  - id: openwiki-source-062b39959ca0fdbd6e68e96b
+    resource: repo://tests/read_only_mode_test.rs
+  - id: openwiki-source-56a94f4f108fa17aad65e17d
+    resource: repo://tests/resize_vacuum_autogrow_test.rs
+  - id: openwiki-source-403ff6f20e4743988c888cbe
+    resource: repo://tests/seekable_chunked_test.rs
+  - id: openwiki-source-22317959343cdea93ba97182
+    resource: repo://tests/session_edge_cases_test.rs
+  - id: openwiki-source-b5b5312a7c6e6c03463068e6
+    resource: repo://tests/signal_storm_test.rs
+  - id: openwiki-source-7e83af15c06c419dab8a9232
+    resource: repo://tests/transfer_test.rs
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
 
 # Integration Testing
@@ -33,7 +57,10 @@ This guide describes the end-to-end integration tests that validate the OIFS fil
 | Test File | Category | Focus Area |
 |-----------|----------|------------|
 | `tests/ffi_c_cpp_test.rs` | FFI/C++ Interop | Native C (C11) and C++ (C++17/20) compiler integration against `liboifs` |
-| `tests/fuse_live_mount_test.rs` | FUSE Live Mount | Real kernel FUSE mount (macFUSE/Linux) with full POSIX lifecycle, read-only immutability, encryption, benchmarks |
+| `tests/ffi_extended_test.rs` | FFI Extended | Batch API, encryption ciphers, auto-grow, resize, vacuum, zstd dictionary via FFI |
+| `tests/ffi_version_test.rs` | FFI Version | Version handshake policy (`OIFS_CHECK_VERSION`, `oifs_check_version`) |
+| `tests/cpp_api_test.rs` | C++ API | Modern C++17/20 `include/oifs.hpp` API: `PinnableSlice`, `ReadSession`, async futures |
+| `tests/fuse_live_mount_test.rs` | FUSE Live Mount | Real kernel FUSE mount (macFUSE/Linux) with POSIX lifecycle, read-only, encryption, benchmarks |
 | `tests/nfs_live_mount_test.rs` | NFS Live Mount | OS `mount_nfs` against pure-Rust NFSv3 server (zero kext/third-party drivers) |
 | `tests/ipc_security_test.rs` | IPC Security | Challenge-response authentication, socket/secret permissions, bounds on unauthenticated peers |
 | `tests/async_and_ffi_test.rs` | Async & FFI | Zero-copy mmap slices, async read fast/slow paths, group commit, C FFI session lifecycle, UAF safety |
@@ -45,6 +72,14 @@ This guide describes the end-to-end integration tests that validate the OIFS fil
 | `tests/backward_compatibility_test.rs` | Backward Compat | Opening pre-format-bump v1 images (bincode inodes, no format_version) |
 | `tests/format_migration_test.rs` | Format Migration | Synthesized v1 → v2 inode format migration, detection, in-place upgrade, fsck |
 | `tests/large_image_bitmap_test.rs` | Large Images | Multi-block data bitmaps beyond 128 MiB, allocator/fsck/defrag consistency |
+| `tests/encryption_test.rs` | Encryption | AES-256-GCM v3 / XChaCha20-Poly1305, password-based key derivation, wrong-password rejection |
+| `tests/resize_vacuum_autogrow_test.rs` | Resize/Vacuum/Autogrow | In-place grow/shrink, copy-on-write fallback, vacuum with headroom, auto-grow policies |
+| `tests/transfer_test.rs` | Transfer/Splice | Whole-image CoW clone, 3-tier cross-image transfer, sub-range splice/move |
+| `tests/seekable_chunked_test.rs` | Seekable Chunked | 64 KiB chunked compression, `read_at` across chunk boundaries, flag propagation |
+| `tests/session_and_cache_test.rs` | Session & Cache | `create_file_with_data` matrix, filter configs, durability modes, storage modes |
+| `tests/signal_storm_test.rs` | Signal Storm | High-frequency POSIX signals without `SA_RESTART`, `EINTR` resilience on syscalls |
+| `tests/read_only_mode_test.rs` | Read-Only Mode | `F_RDLCK`, `PROT_READ`, 0444 images, encrypted read-only, mutation gate rejection |
+| `tests/protocol_ffi_stability_regressions_test.rs` | Protocol/FFI Stability | IPC pre-auth frame limits, NFS record parsing, FUSE error mapping, superblock checks |
 
 ---
 
@@ -67,7 +102,7 @@ Platform-specific library load paths are set at execution time:
 
 **C Workflow Verified**:
 
-1. **Version handshake**: `OIFS_CHECK_VERSION()` macro and `oifs_version_*` functions (major=1, minor=6, patch=1, string="1.6.1").
+1. **Version handshake**: `OIFS_CHECK_VERSION()` macro and `oifs_version_*` functions (major=1, minor=7, patch=0, string="1.7.0").
 2. **Loaded library path**: `oifs_loaded_path()` returns non-empty absolute path to the dynamic library.
 3. **I/O backend API**: `oifs_get_io_backend`, `oifs_set_io_backend` roundtrip (Mmap ↔ Pread).
 4. **Directory & file CRUD**: `oifs_mkdir`, `oifs_create_file`, `oifs_write_file`, `oifs_read_file`.
@@ -99,334 +134,314 @@ Platform-specific library load paths are set at execution time:
 
 The `OIFS_CHECK_VERSION()` macro and `oifs_check_version()` implement a **"block older, allow newer"** policy:
 
-| Return Code | Constant | Meaning |
-|-------------|----------|---------|
-| 0 | `OIFS_VERSION_COMPAT_OK` | Exact version match (clean) |
-| 1 | `OIFS_VERSION_COMPAT_WARN` | Newer runtime version loaded (warning, proceed) |
-| -1 | `OIFS_VERSION_COMPAT_ERR` | Older runtime version loaded (error, abort) |
+- **OK (0)**: Exact version match — clean proceed.
+- **WARN (1)**: Loaded library is newer than header — allowed, warning emitted.
+- **ERR (-1)**: Loaded library is older than header — blocked, abort.
 
-This allows applications compiled against an older header to run safely on a newer `liboifs`, while blocking known-incompatible older libraries.
+This is exercised in `tests/ffi_version_test.rs` which checks exact, older-minor, older-major, and older-patch scenarios.
 
 ---
 
-## FUSE Live Mount Tests
+## FFI Extended Test
+
+**File**: `tests/ffi_extended_test.rs`
+
+**Purpose**: Exercises additional FFI APIs not covered by the C/C++ compiler tests: batch operations, encryption cipher selection, auto-grow configuration, resize/vacuum, zstd dictionary registration.
+
+**Verified APIs**:
+- `oifs_batch_begin`, `oifs_batch_create_file_with_data`, `oifs_batch_mkdir`, `oifs_batch_rename`, `oifs_batch_delete`, `oifs_batch_commit`, `oifs_batch_free`
+- `oifs_open_with_cipher` with `OIFS_CIPHER_AES256_GCM`, `OIFS_CIPHER_XCHACHA20_POLY1305`, `OIFS_CIPHER_DEFAULT`
+- `oifs_set_auto_grow` / `oifs_get_auto_grow` with `OIFSAutoGrowConfig`
+- `oifs_grow` / `oifs_resize` with `OIFS_RESIZE_METHOD_IN_PLACE`
+- `oifs_vacuum` with `OIFSVacuumOptions` / `OIFSVacuumStats`
+- `oifs_register_zstd_dict`, `oifs_registered_zstd_dict_ids`, `oifs_set_default_zstd_dict`, `oifs_clear_zstd_dicts`, `oifs_train_zstd_dict`, `oifs_train_zstd_dict_from_dir`
+- `oifs_write_file` with `OIFS_WRITE_POLICY_RAW`, `OIFS_WRITE_POLICY_SEEKABLE_64K`, `OIFS_WRITE_POLICY_DEFAULT`
+- `oifs_read_at_batch` for vectored I/O
+
+---
+
+## C++ API Test (`include/oifs.hpp`)
+
+**File**: `tests/cpp_api_test.rs`
+
+**Purpose**: Validates the modern C++17/20 header-only API (`include/oifs.hpp`) compiles and runs under both `-std=c++17` and `-std=c++20`.
+
+**Key Capabilities Tested**:
+
+1. **`oifs::PinnableSlice` true zero-copy** on `StorageMode::Mmap` (`slice.is_pinned() == true`, pointer stability across repeated reads, zero memcpy) and automatic 1-copy fallback (`slice.is_pinned() == false`) on `StorageMode::FileIo`, compressed (Stream/Seekable64K), and encrypted files.
+2. **Out-of-order destruction safety**: destroying `oifs::ReadSession` before `oifs::FileReadHandle` and before a pinned `oifs::PinnableSlice` without use-after-free.
+3. **Scatter-gather & async**: `read_at_batch`, `oifs::AsyncFuture` (inline fast-path & cold path for `read_at_async`, `create_file_with_data_async` Group Commit, `write_file_async`, `flush_async`, early destruction drop-barrier UAF safety), C++ template lambda callback helpers (`read_at_async_cb`, `create_file_with_data_async_cb`).
+4. **Read-Only Mode**: `F_RDLCK`, `PROT_READ`, 0444 images, encrypted read-only, exhaustive mutation gate (`create_file`, `mkdir`, `write_file`, `delete_file`, `rename`, `truncate`, `set_auto_grow` all return `oifs::Error`).
+5. **RAII move semantics**: move-construction/assignment of `FileReadHandle`, `ReadSession`, `PinnableSlice` reuse across pinned and fallback reads.
+6. **Boundary/error cases**: 0-byte, exact-EOF, past-EOF, misaligned `as_span`, wrong password, `truncate_file`, `mkdir`, `delete_file`, `ls`.
+7. **Multi-process × multi-thread stress**: 4 OS child processes × 4 threads (16 threads total) concurrent `open_read_only` (`F_RDLCK`) across Mmap/FileIo on plain + encrypted journaled images; RW `F_WRLCK` contention fails with `oifs::Error` while `F_RDLCK` held. 4 reader + 4 writer threads (sync + Async Group Commit under `DurabilityMode::Strict` + callback creates) concurrently on Mmap+WAL and FileIo+WAL, verified after read-only reopen.
+8. **Micro-benchmark**: Legacy C `oifs_read_at` vs C++ `FileReadHandle::read_at` vs C++ zero-copy `PinnableSlice`.
+
+---
+
+## FUSE Live Mount
 
 **File**: `tests/fuse_live_mount_test.rs`
 
 **Purpose**: Mounts real OIFS `.img` files onto temporary mountpoints through the host OS kernel FUSE stack (`macFUSE` on macOS, `fusermount3`/FUSE on Linux) and exercises genuine POSIX syscalls via `std::fs`.
 
-Tests are marked `#[ignore]` so headless CI environments without FUSE installed remain green. Run explicitly on a FUSE-capable host:
-
+**Marked `#[ignore]`** so headless CI environments without FUSE remain green. Run explicitly:
 ```bash
 cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
 ```
 
-### Test Infrastructure: `LiveMountGuard`
+**Requirements**: macFUSE/osxfuse on macOS, `/dev/fuse` on Linux.
 
-RAII guard that:
-- Mounts `OifsFuseFs` on a background thread
-- Polls `st_dev` (device ID) until it differs from parent directory (confirms kernel mount active)
-- Guarantees unmount + thread join on `Drop` even if test panics
-- Provides `force_unmount()` fallback using `diskutil unmount force` (macOS) or `fusermount3 -uz` (Linux)
+**Key Tests**:
+- `test_live_fuse_mount_full_posix_lifecycle_and_benchmarks`: Create, write, read, append, seek-write, truncate, mkdir, readdir, rename, unlink, stat, chmod, chown, utimens, xattr, sync, readlink, symlink, hardlink, mmap coherence, 100-thread concurrent mixed workload.
+- `test_live_fuse_read_only_mount_immutability`: `--read-only` mount rejects all mutations at kernel level (`EROFS`/`EPERM`).
+- `test_live_fuse_encrypted_image_mount`: AES-256-GCM encrypted image mounts and serves decrypted data.
+- `test_live_fuse_concurrent_readers_writers`: Stress test with multiple threads.
 
-### Test: `test_live_fuse_mount_rw_lifecycle_large_file_dirs_and_macos_unicode`
-
-**Full POSIX Lifecycle**:
-
-1. **Create, read, overwrite, append, truncate, extend**: `std::fs::write`, `OpenOptions::append`, `set_len`.
-2. **Large file (1.5 MiB)**: Exercises multi-packet `FUSE_WRITE` / `FUSE_READ`; pattern-verified readback.
-3. **Nested directories + 210 files**: Exercises kernel `READDIR` pagination; verifies all entries present.
-4. **Atomic POSIX rename**: Same-dir, cross-dir, and overwrite rename scenarios via live kernel FUSE.
-5. **UTF-8 Unicode filenames**: NFC creation (`café_測試.txt`) + NFD lookup on macOS (NFD normalization by macFUSE).
-6. **macOS Finder noise rejection**: `.DS_Store` lookup returns `ENOENT`; never pollutes `.img`.
-
-**Persistence Verification**:
-- Clean unmount via `guard.unmount_now()`
-- Reopen image directly via `DiskManager::open`
-- Verify all file contents byte-for-byte identical
-- Run `verify_integrity()` (fsck) and assert `report.is_clean`
-
-### Test: `test_live_fuse_mount_read_only_immutability`
-
-**Read-Only Mount Guarantees**:
-
-- Seeds image, snapshots exact bytes before mount
-- Opens via `DiskManager::open_read_only` + `FuseMountOptions { read_only: true }`
-- **Reads succeed**: `fs::read`, directory traversal
-- **All mutations fail**: `write`, `open O_WRONLY`, `create_dir`, `remove_file` → all return errors
-- Post-unmount byte-for-byte comparison: `bytes_before == bytes_after` (100% identical)
-
-### Test: `test_live_fuse_mount_encrypted_file_io`
-
-**Encrypted Filesystem via FUSE**:
-
-- Creates encrypted image with `DiskManager::open_with_options(..., Some(password), true, StorageMode::FileIo)`
-- Mounts via FUSE, writes/reads secret data
-- Verifies ciphertext never exposed: reopens encrypted image directly, confirms plaintext via `read_data`
-- Runs `verify_integrity()` on encrypted image post-mount
-
-### Benchmark: `bench_live_fuse_mount_performance`
-
-**Comparative Performance** (run with `--nocapture --test-threads=1`):
-
-| Configuration | Storage Mode | `max_write` | Notes |
-|---------------|--------------|-------------|-------|
-| APFS (native) | — | — | Host filesystem baseline (3 rounds) |
-| Mmap+WAL | `StorageMode::Mmap` | 128 KiB / 1 MiB | FUSE `max_write` tuning |
-| FileIo+WAL | `StorageMode::FileIo` | 128 KiB / 1 MiB | Pure pread/pwrite path |
-
-**Workload**:
-- 500 × 4 KiB small file write/read/delete (ops/sec)
-- 16 MiB sequential write + read (MB/s)
-- 2,000 random 4 KiB reads (ops/sec)
-
-Outputs formatted table with checksum verification (`[chk=sum]`) to ensure data integrity.
+**RAII Guard**: `LiveMountGuard` spawns mount on background thread, waits for `st_dev` change to confirm kernel mount active, guarantees unmount + thread join on `Drop` even if test panics.
 
 ---
 
-## NFS Live Mount Tests
+## NFS Live Mount
 
 **File**: `tests/nfs_live_mount_test.rs`
 
-**Purpose**: OS `mount_nfs` against OIFS's pure-Rust NFSv3 server (`OifsNfsServer`). Zero third-party drivers, zero kext, zero reboot required on macOS.
+**Purpose**: Live OS kernel `mount_nfs` end-to-end tests for OIFS pure-Rust local NFSv3 server. Zero third-party drivers / zero kext / zero reboot required on macOS.
 
-Tests are marked `#[ignore]`; run directly via:
-```bash
-cargo test --test nfs_live_mount_test -- --ignored --nocapture
-```
+**Marked `#[ignore]`** for CI runners without mount privileges.
 
-### Test Infrastructure: `LiveNfsMountGuard`
+**Key Test**: `test_live_nfs_mount_full_posix_lifecycle_and_fsck`:
+- Post-mount MNT probe on loopback port fails with `MNT3ERR_ACCES` once sealed.
+- Full POSIX lifecycle: create, write, read, append, seek-write, truncate.
+- Readdir with `stat` on each entry.
+- NFSv3 `READDIRPLUS` returns attributes with entries.
+- `fsck` on mounted image (via server) reports clean.
+- Unmount + server stop cleans up.
 
-RAII guard that:
-- Binds `OifsNfsServer` on ephemeral port via `OifsNfsServer::bind`
-- Calls `mount_os_nfs(server.port(), mountpoint, read_only)` (platform `mount_nfs` wrapper)
-- Verifies `is_mounted(mountpoint)` via `mount`/`findmnt` output parsing
-- On `Drop`: unmounts + stops server
-
-### Test: `test_live_nfs_mount_full_posix_lifecycle_and_fsck`
-
-**Full POSIX Lifecycle via NFSv3**:
-
-1. **Create, write, read, append, seek-write, truncate**: Standard `std::fs` operations.
-2. **Large 2 MiB file**: Pattern-verified write + random 4 KiB read at offset 1 MiB.
-3. **Nested directories**: `alpha/beta`, `gamma`; Unicode NFC/NFD filename (`café.txt`) with cross-directory atomic rename.
-4. **`readdir`**: Verifies directory entries including unicode names.
-5. **Delete + rmdir**: File and empty directory removal.
-
-**Post-Unmount Verification**:
-- `dm.flush()` + `dm.verify_integrity()` → `report.is_clean`
-
-### Test: `test_live_nfs_read_only_mount_immutability`
-
-**Read-Only NFS Mount Guarantees**:
-
-- Seeds image, snapshots bytes before mount
-- Opens via `DiskManager::open_read_only`, mounts with `read_only: true`
-- Reads succeed; `fs::write` fails
-- Post-unmount byte-for-byte comparison: `before == after`
-
-### NFS Server Architecture Notes
-
-`OifsNfsServer` implements:
-- **ONC RPC v2** + **XDR** encoding/decoding
-- **MOUNT v3** (MOUNTPROC3_MNT, MNT3ERR_* errors)
-- **All 18 NFSv3 procedures**: NULL, GETATTR, SETATTR, LOOKUP, ACCESS, READLINK, READ, WRITE, CREATE, MKDIR, SYMLINK, MKNOD, REMOVE, RMDIR, RENAME, LINK, READDIR, READDIRPLUS, FSSTAT, FSINFO, PATHCONF, COMMIT
-- **Attribute caching**: `OIFS_ATTR_TIMEOUT` (default 1s) controls kernel attribute cache TTL; `setattr` invalidates cache
-- **Pure Rust**: No external NFS libraries; runs in-process as TCP server on loopback
+**Server**: `OifsNfsServer::bind` with `NfsMountOptions` (`read_only`, `require_auth_sys`). `mount_os_nfs` helper invokes platform `mount_nfs` (macOS `mount -t nfs`, Linux `mount -t nfs`).
 
 ---
 
-## IPC Security & Multi-Process Session Tests
+## MCP Server Test
 
-**File**: `tests/ipc_security_test.rs`
+**File**: `tests/mcp_server_test.rs`
 
-**Purpose**: Validates the IPC transport hardening: challenge-response authentication, socket/secret permissions, and bounds on unauthenticated peers.
+**Purpose**: Validates the `oifs_mcp` binary (Model Context Protocol server) implementing JSON-RPC 2.0 over stdio with tool schema advertisement.
 
-### Test: `test_socket_and_token_are_owner_only`
+### Verified Behaviors
 
-- Opens IPC master session (`OifsSession::open_ipc`)
-- Verifies UDS socket file permissions: `0o600` (owner read/write only)
-- Verifies session token file permissions: `0o600`
-- Verifies socket parent directory permissions: `0o700` (private, not world-writable `/tmp`)
+1. **CLI Help & Arguments**: `--help` output lists all flags (`--size`, `--journal`, `--no-mmap`, `--read-only`, `--auto-grow`, `--dict`). Invalid `--size` values rejected.
 
-### Test: `test_rendezvous_file_is_owner_only`
+2. **MCP Initialize & Tools List**:
+   - JSON-RPC 2.0 `initialize` with `protocolVersion: "2024-11-05"`.
+   - Server responds with capabilities including `tools` list.
+   - `notifications/initialized` notification acknowledged.
+   - `tools/list` returns advertised tool schemas.
 
-- Opens network master session (`OifsSession::open_network`)
-- Verifies rendezvous file (`.oifs_master_<hash>.json`) permissions: `0o600`
-- Verifies content is `MasterInfo` JSON with 64-char `auth_token` (not bare address)
+3. **Hostile Name JSON Escaping** (`test_mcp_tool_response_escapes_hostile_names`):
+   - File names containing quotes (`"`), backslashes (`\`), and control characters.
+   - Every server output line must parse as valid JSON.
+   - Nested tool payload JSON (inside `result.content[0].text`) must also parse as valid JSON.
+   - Test creates file `inject\"},\"evil\":1,\"x.json` and verifies listing embeds it correctly escaped.
 
-### Test: `test_client_rejects_a_master_that_cannot_prove_its_key`
+4. **Batch Operations & Advanced Tools** (`test_mcp_v161_tools_batch_resize_vacuum_dict_and_read_only`):
+   - `write_batch` atomic rollback: first failing op rolls back entire batch.
+   - `rename_path`, `stat_path`, `configure_auto_grow`, `resize_image` (grow_only).
+   - `train_zstd_dict` from corpus dir with activation.
+   - `load_zstd_dict`, `set_default_zstd_dict`.
+   - `vacuum_image` with headroom parameters.
+   - `verify_integrity` returns `is_clean`, `corrupted_inodes`.
+   - `status` exposes read_only, encrypted, encryption_version, cipher, auto_grow_enabled, default_zstd_dict_id.
+   - `--read-only --auto-grow` fails at CLI validation.
+   - Read-only session: reads succeed, mutations return `{"ok": false, ...}`.
 
-- Spawns fake master on UDS that answers challenge with wrong MAC
-- Client attempts authentication → fails with "failed to prove" error
-
-### Test: `test_unauthenticated_peer_cannot_read_data`
-
-- Master creates file with secret data
-- Rogue peer connects directly to UDS, sends `ReadData` without handshake
-- Server responds with `Error("Password required")`; no data leaked
-
-### Test: `test_client_authenticates_with_the_published_secret`
-
-- Second session opens as client (`OifsSession::open_ipc` with size 0)
-- Client successfully authenticates using token file secret
-- Client can resolve root inode (0)
-
-### Test: `test_master_and_client_agree_on_the_session_secret`
-
-- Client reads token file directly (32 bytes)
-- Connects via `bind_or_connect` as `MasterOrClient::Client`
-- Authenticates with `AuthCredential::Secret(secret)` → succeeds
-
-### Test: `test_non_loopback_bind_requires_an_explicit_opt_in`
-
-- `is_loopback_bind()` validates: `127.0.0.1`, `[::1]` → true; `0.0.0.0`, `192.168.x.x`, `:` → false
-- CLI `--network --bind 0.0.0.0:19050` refused without `--allow-remote-ipc`
-- Error message mentions `--allow-remote-ipc` opt-in flag
-
-### Test: `test_session_event_channel_is_bounded`
-
-- Master + client; client generates `MAX_PENDING_SESSION_EVENTS + 200` read operations without draining
-- Master's event receiver buffers at most `MAX_PENDING_SESSION_EVENTS` events (bounded channel)
-- Excess events dropped, not unbounded memory growth
+5. **Pagination & Anti-Token Drain** (`test_mcp_anti_token_drain_pagination_read_and_list`):
+   - `read_file` default cap trims at valid UTF-8 codepoint boundary, provides `offset=` continuation hint.
+   - Explicit `offset` + `max_bytes` returns exact slice without synthetic footer.
+   - `list_dir` with `offset`/`limit` returns paginated JSONL + footer (`has_more`, `returned`, `total_entries`, `next_offset`).
 
 ---
 
-## Async & FFI Deep Integration Tests
+## Encryption Test
 
-**File**: `tests/async_and_ffi_test.rs`
+**File**: `tests/encryption_test.rs`
 
-**Purpose**: Validates zero-copy mmap slices, async read fast/slow paths, group commit, C FFI session lifecycle, and UAF (use-after-free) safety.
+**Coverage**:
+- AES-256-GCM v3 (default) and XChaCha20-Poly1305 cipher selection.
+- Password-based key derivation with per-image salt and per-inode nonce.
+- `create_encrypted` → superblock `encrypted=true`, non-zero salt, correct version.
+- Write/read roundtrip with compression modes.
+- Wrong password fails at mount with `DiskManagerError::DecryptionFailed` (header MAC verification rejects immediately).
+- Reopen with correct password succeeds, data decrypts correctly.
+- Inode `encrypted` flag and non-zero `encryption_nonce` set.
+- Partial writes to encrypted files maintain integrity.
+- Context binding: ciphertext authentication includes inode number, offset, generation.
 
-### Test: `test_file_read_handle_mmap_slice_zero_copy_and_fallbacks`
+---
 
-**Zero-Copy `mmap_slice` Conditions** (returns `Some(&[u8])`):
-- `StorageMode::Mmap`
-- Uncompressed raw file (contiguous blocks)
-- Not encrypted
+## Resize / Vacuum / Autogrow Test
 
-**Fallback to `None` (caller must use `read_at`)**:
-- `StorageMode::FileIo` (even for raw files)
-- Stream-compressed files
-- Seekable 64K chunked compression
-- Sparse files with unallocated holes
-- Encrypted files (never exposes ciphertext)
+**File**: `tests/resize_vacuum_autogrow_test.rs`
 
-**Verified Scenarios**:
-- Single-block file (3 KiB)
-- Multi-block 1 MiB file (direct + single-indirect blocks)
-- Sub-slice clamping past EOF → empty slice
-- Encrypted filesystem on Mmap → `None`, fallback `read_all` works
+**Coverage**:
+- **In-place grow/shrink matrix**: Across `StorageMode::Mmap`/`FileIo`, journaled/non-journaled, encrypted/plain.
+- Grow within same 128 MiB bitmap boundary → `ResizeMethod::InPlace` O(1).
+- Shrink after deleting tail data → `InPlace` when no data beyond new size.
+- **Copy-on-write fallback**: When data exists beyond shrink target, data is copied to lower blocks before truncate (`ResizeMethod::CopyOnWrite`).
+- **Vacuum**: `VacuumOptions` with `min_headroom_bytes`, `headroom_percent`, `min_image_bytes`. Compacts sparse images, returns `VacuumStats` (`bytes_before`, `bytes_after`, `blocks_freed`, `method`).
+- **Autogrow**: `AutoGrowConfig` with `enabled`, `max_size_bytes`, `grow_increment_percent`, `headroom_percent`. Triggered on write past EOF, respects `max_size_bytes`.
+- **Zstd dictionary training**: `train_dictionary` from corpus samples, saved to file, loaded and activated via `load_zstd_dict`/`set_default_zstd_dict`.
 
-### Test: `test_async_read_inline_fast_path_and_background_slow_path`
+---
 
-**Inline Fast-Path** (`is_ready() == true` immediately):
-- `StorageMode::Mmap` raw file: `read_at_async`, `read_data_async`
-- Warm `ChunkReadCache` (seekable 64K): second read in same chunk
-- Warm `DecodedBlobCache` (stream-compressed): subsequent reads
-- Warm `DataPageCache` (FileIo): after cold read populates cache
+## Transfer / Splice Test
 
-**Background Slow-Path** (dispatched to persistent pool):
-- Cold seekable 64K read (first chunk)
-- Cold stream-compressed read (first decode)
-- Cold FileIo read (first page load)
+**File**: `tests/transfer_test.rs`
 
-**Cache Warming Verification**: Each storage mode demonstrates cold → warm transition with `is_ready()` flipping from false to true.
+**Coverage**:
+- **Whole-image CoW clone** (`clone_image`): `CloneMethod::Reflink` (Linux `FICLONE`, macOS `clonefile`), `CloneMethod::Copy` fallback.
+- **3-tier cross-image fast file transfer** (`transfer_file_to`):
+  1. Reflink whole file (preserves chunk table).
+  2. Reflink per-extent + sparse write for holes.
+  3. Regular read/write copy.
+  Returns `TransferMethod` enum + `bytes_copied`.
+- **Sub-range splice/move** (`splice_range_to`):
+  - `SpliceOptions` with `trim_mode` (`None`, `TrimSource`, `TrimDest`, `TrimBoth`).
+  - Logical run planning with `plan_splice_partition` (coalesces contiguous logical blocks).
+  - Chunk table rebase with `rebase_chunk_entry`, `shift_table_collapse`.
+  - Zero-copy on reflink-supported devices, copy fallback otherwise.
+- **Helper unit tests**: `should_use_raw_fast_path`, `classify_reflink_errno` + device pair cache, `combine_transfer_tier` lattice, `canonical_file_id`, `can_splice_fast_path`, `coalesce_logical_runs`, `push_logical_block_run`, `punch_table_slot`, `slot_reads_as_zero`.
 
-### Test: `test_group_commit_strict_durability_mmap_and_file_io_wal`
+---
 
-**Group Commit Under `DurabilityMode::Strict`**:
+## Seekable Chunked Test
 
-- 40 concurrent `create_file_with_data_async` tasks synchronized via `Barrier`
-- All writes share **single physical sync barrier** per batch (group commit)
-- Runs for both `StorageMode::Mmap` and `StorageMode::FileIo` (WAL)
-- Post-commit: `verify_integrity()` → clean
-- Reopen image: all 40 files present with exact payloads
+**File**: `tests/seekable_chunked_test.rs`
 
-### Test: `test_c_ffi_session_zero_copy_out_of_order_drop_and_async_uaf_safety`
+**Coverage**:
+- 64 KiB chunk size (`CHUNK_SIZE_64K`) with `CompressionMode::Seekable { chunk_size, level }`.
+- `INODE_FLAG_SEEKABLE_64K` flag propagated on inode.
+- Compressed size < uncompressed size verified.
+- `read_at` across chunk boundaries: chunk 0 head, cross boundary (offset 65530, len 20), chunk 2 start.
+- Multi-threaded concurrent writes with seekable compression (8 threads, 8 KiB each).
+- Defrag with `DefragMode::SeekableRecompress` preserves seekable flag and reduces compressed size.
+- Compatibility with encryption (AES-256-GCM + seekable).
 
-**C FFI Full Lifecycle**:
+---
 
-1. **Open with options**: `oifs_open_with_options` (Mmap + WAL), `oifs_set_durability_mode`, `oifs_set_file_io_cache_bytes`
-2. **Direct inode I/O**: `oifs_create_file_with_data`, `oifs_resolve_path`, `oifs_read_at_inode`
-3. **Batch read**: `oifs_read_at_batch` across two files (raw + compressed)
-4. **Shared read session + zero-copy**:
-   - `oifs_begin_read` → `OIFSReadSession*`
-   - `oifs_session_open_file` / `oifs_session_open_inode` → `OIFSFileHandle*`
-   - **Out-of-order drop**: `oifs_end_read(session)` **before** `oifs_file_close(fh1/fh2)` — must not UAF (file handles hold `Arc<FfiSharedSession>`)
-   - `oifs_file_mmap_slice` on raw file → returns 0, valid pointer+len, zero-copy verified
-   - `oifs_file_mmap_slice` on compressed file → returns 1 (fallback), `oifs_file_read_at` works
-5. **Async FFI UAF Safety**:
-   - Hot mmap read: `oifs_read_at_async` → `oifs_async_poll` = 1 (inline) → `oifs_async_wait` → `oifs_async_free`
-   - **Cold compressed read + immediate drop**: 16 rounds of 128 KiB stream-compressed files; `oifs_read_at_async` dispatches to background; **immediately** `oifs_async_free(fut)` **without** `oifs_async_wait`; buffer poisoned (`fill(0xAA)`) and dropped right after → `oifs_async_free` waits for background write to complete before returning (wait-on-drop barrier)
-6. **Async create/write/flush**: `oifs_create_file_with_data_async`, `oifs_write_file_async`, `oifs_flush_async`
-7. **Callback APIs**: `oifs_create_file_with_data_async_cb` + `oifs_read_at_async_cb` with C-compatible callbacks (`extern "C" fn`), synchronized via `Mutex<CbState>` + `Condvar`
+## Session & Cache Test
+
+**File**: `tests/session_and_cache_test.rs`
+
+**Coverage**:
+- `create_file_with_data` matrix: empty, sub-block, exact 4 KiB, 4 KiB+1, exact 8 KiB, 128 KiB.
+- Duplicate filename → `AlreadyExists` error without overwriting.
+- Compression modes: `Always` (zstd), `Auto`, `Seekable`, `Never`.
+- Filter configs: delta + shuffle (typesize 4), bitshuffle.
+- Durability modes: `Lazy`, `Strict` (WAL + group commit).
+- Storage modes: `Mmap`, `FileIo`.
+- Journaled vs non-journaled combinations.
+
+---
+
+## Session Edge Cases Test
+
+**File**: `tests/session_edge_cases_test.rs`
+
+**Coverage**:
+- **Empty/zero-byte files across IPC**: Create, read, write empty slice, verify via master.
+- **Deep nested directory tree**: 5-level hierarchy (`lvl1/lvl2/lvl3/lvl4/lvl5`) with file at leaf, path resolution across IPC.
+- **Corrupted rendezvous self-healing**: Malformed `~/.oifs/rendezvous` file triggers fresh master election.
+- **High concurrency**: 32 threads concurrent operations on shared session.
+- **Remote fsck/defrag**: Client triggers server-side `fsck` and `defrag` via IPC.
+- **Mode interleaving**: Mixed read-only and read-write sessions on same image.
+
+---
+
+## Signal Storm Test
+
+**File**: `tests/signal_storm_test.rs`
+
+**Purpose**: High-frequency POSIX signal storm & `EINTR` resilience. Simulates OIFS inside a host process subject to frequent asynchronous signals (`SIGALRM`, `SIGPROF`, `SIGVTALRM`, `SIGUSR1`, `SIGUSR2`) installed **without** `SA_RESTART`, so interruptible kernel syscalls (`poll`, `accept`, `connect`, `msync`, `fdatasync`, `fsync`, `fcntl`, `fstat`, `recvmsg`, `sendmsg`, `pread`, `pwrite`, `clonefile`/`FICLONE`, `copy_file_range`) actually observe `EINTR`.
+
+**Mechanism**:
+- Process-wide serialization lock for signal dispositions and `setitimer` timers.
+- Interval timers (`ITIMER_REAL`, `ITIMER_PROF`, `ITIMER_VIRTUAL`) + background thread firing `SIGUSR1`/`SIGUSR2`.
+- RAII harness installs non-restarting handlers (`sa_flags = 0`).
+- Tests cover: FUSE mount/unmount under storm, NFS server under storm, IPC client/server under storm, disk I/O (mmap, file_io, journaled) under storm, transfer/splice under storm.
+
+---
+
+## Read-Only Mode Test
+
+**File**: `tests/read_only_mode_test.rs`
+
+**Coverage**:
+- **File permission 0444**: `open_read_only` succeeds, mutations rejected.
+- **`F_RDLCK` advisory lock**: Read-only open acquires shared lock; concurrent RW open (`F_WRLCK`) fails with `Error`.
+- **`PROT_READ` mmap**: Mmap storage with read-only mapping.
+- **Encrypted read-only**: Password-protected image opened read-only.
+- **Exhaustive mutation gate**: `create_file`, `mkdir`, `write_file`, `delete_file`, `rename`, `truncate_file`, `set_auto_grow`, `resize`, `vacuum`, `train_zstd_dict`, `load_zstd_dict`, `set_default_zstd_dict`, `clear_zstd_dicts` all return `DiskManagerError::ReadOnly` / `oifs::Error`.
+- **CLI `--read-only`**: `oifs` CLI and `oifs_mcp` enforce read-only at process level.
+- **Durability mode**: Read-only forces `DurabilityMode::Lazy` (no WAL writes).
+
+---
+
+## Protocol / FFI Stability Regressions
+
+**File**: `tests/protocol_ffi_stability_regressions_test.rs`
+
+**Coverage**:
+- **IPC pre-auth frame limit**: `PRE_AUTH_MAX_FRAME_BYTES` rejects oversized frames before allocation (`InvalidData` error).
+- **NFS RPC record parsing**: Rejects zero-length non-final fragments and >64 fragments (`InvalidData`).
+- **FUSE error mapping**: `disk_error_to_errno` maps `DiskManagerError` variants to correct `errno` (`EISDIR`, `ENOENT`, `EINVAL`, `EPERM`, `EROFS`, `ENOSPC`, `EIO`).
+- **macOS RENAME2 flags**: `FUSE_RENAME_NOREPLACE`, `FUSE_RENAME2`, `MACOS_RENAME_EXCL` constants.
+- **SuperBlock validation**: CRC check, format version bounds, root inode validity.
 
 ---
 
 ## Cross-Platform Test Considerations
 
-The test suite handles platform differences explicitly:
+The test suite handles cross-platform differences:
 
-| Aspect | macOS | Linux | Windows |
-|--------|-------|-------|---------|
-| Dynamic library name | `liboifs.dylib` | `liboifs.so` | `oifs.dll` |
-| Library load path env | `DYLD_LIBRARY_PATH` | `LD_LIBRARY_PATH` | `PATH` |
-| Compiler detection | `clang`/`gcc` | `clang`/`gcc` | `clang`/`gcc` (MSVC not tested) |
-| Temp directories | `tempfile` crate | `tempfile` crate | `tempfile` crate |
-| Path encoding | UTF-8 assumption | UTF-8 assumption | UTF-8 assumption |
-| TCP bind | Loopback only | Loopback only | Loopback only |
-| Unix Domain Sockets | Yes (0600/0700 perms) | Yes (0600/0700 perms) | No (skipped) |
-| On-disk endianness | Little-endian | Little-endian | Little-endian |
-| FUSE helper | macFUSE / osxfuse | `/dev/fuse` + `fusermount3` | N/A |
-| NFS mount | `mount_nfs` (built-in) | `mount.nfs` (nfs-common) | N/A |
-
-**Key Invariants**:
-- Little-endian on-disk format enforced via `OIFS_LITTLE_ENDIAN` macros in `include/oifs.h`
-- IPC socket + token directory permissions: `0700` dir, `0600` files (owner-only)
-- Network mode binds loopback only unless `--allow-remote-ipc` explicitly passed
-- All C/C++ compilation uses `-std=c11` / `-std=c++17` / `-std=c++20` with `-Wall -Wextra -Wpedantic -Werror`
+| Concern | Implementation |
+|---------|----------------|
+| **Dynamic library naming** | `liboifs.so` (Linux), `liboifs.dylib` (macOS), `oifs.dll` (Windows) via `cfg!` |
+| **Library load path env vars** | `DYLD_LIBRARY_PATH` (macOS), `LD_LIBRARY_PATH` (Linux), `PATH` (Windows) set at exec |
+| **Compiler detection** | `clang`/`gcc` and `clang++`/`g++` probed via `--version`; test skipped if none found |
+| **Temp directories** | `tempfile::tempdir()` for isolated per-test paths |
+| **UTF-8 paths** | Assumed; `std::path::Path` uses OS encoding (UTF-8 on Linux/macOS, WTF-8 on Windows) |
+| **Loopback TCP** | NFS server binds `127.0.0.1:0` (ephemeral port) |
+| **Unix Domain Sockets** | IPC rendezvous at `~/.oifs/rendezvous` (mode 0600), socket at `~/.oifs/socket.<pid>` (0700 dir) |
+| **Little-endian on-disk** | All on-disk integers serialized little-endian (`to_le_bytes`/`from_le_bytes`) |
+| **Signal handling** | POSIX signals (`signal_storm_test`) skipped on Windows |
+| **FUSE/NFS mounts** | `#[ignore]` on platforms without kernel support; macFUSE on macOS, FUSE on Linux |
 
 ---
 
 ## Running Integration Tests
 
-### Prerequisites
-
-| Test Category | Requirements |
-|---------------|--------------|
-| FFI C/C++ | `clang`/`gcc` and `clang++`/`g++` in PATH |
-| FUSE Live Mount | macFUSE (macOS) or `/dev/fuse` + `fusermount3` (Linux) |
-| NFS Live Mount | `mount_nfs` (macOS) or `mount.nfs` from `nfs-common` (Linux); root/sudo for privileged ports if needed |
-| All Tests | `cargo build --release --lib` to produce `liboifs` |
-
-### Commands
-
 ```bash
-# FFI C/C++ (runs by default in CI if compilers present)
-cargo test --test ffi_c_cpp_test --release
-
-# FUSE Live Mount (explicit opt-in)
-cargo test --test fuse_live_mount_test --release -- --ignored --nocapture --test-threads=1
-
-# NFS Live Mount (explicit opt-in)
-cargo test --test nfs_live_mount_test --release -- --ignored --nocapture
-
-# IPC Security
-cargo test --test ipc_security_test --release
-
-# Async & FFI
-cargo test --test async_and_ffi_test --release
-
-# Full suite (excluding ignored)
-cargo test --release
+# All integration tests (some require --ignored for live mounts)
+cargo test --test ffi_c_cpp_test
+cargo test --test ffi_extended_test
+cargo test --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
+cargo test --test nfs_live_mount_test -- --ignored --nocapture
+cargo test --test mcp_server_test
+cargo test --test encryption_test
+cargo test --test resize_vacuum_autogrow_test
+cargo test --test transfer_test
+cargo test --test seekable_chunked_test
+cargo test --test session_and_cache_test
+cargo test --test session_edge_cases_test
+cargo test --test signal_storm_test
+cargo test --test read_only_mode_test
+cargo test --test protocol_ffi_stability_regressions_test
+cargo test --test cpp_api_test  # requires C++ compiler (clang++/g++)
 ```
 
----
-
-## Related Pages
-
-- [FUSE Engine](../architecture/fuse_engine.md) — FUSE kernel protocol implementation
-- [NFS Server](../architecture/nfs_server.md) — Pure-Rust NFSv3 server architecture
-- [Testing & Verification](../operations/testing_and_verification.md) — Test strategy, CI integration, property testing
-- [Crash Safety Testing](./crash_safety_testing.md) — Power-loss simulation, journal replay, fsck verification
+**CI Notes**:
+- FUSE live mount tests require macFUSE (macOS) or FUSE kernel module (Linux) in CI runners.
+- NFS live mount tests require `mount_nfs` privilege (typically root or `sudo` in CI).
+- C++ API tests require `clang++` or `g++` in PATH.
+- Signal storm tests are Linux/macOS only (POSIX signals).

@@ -5,13 +5,13 @@ description: "Complete reference for the oifs and oifs_mcp CLI commands: global 
 tags: ["cli", "reference", "operations", "oifs", "oifs_mcp"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-1d8ff572dc201d9ae2619645
     resource: repo://src/bin/oifs_mcp.rs
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
 
 ## Overview
@@ -92,300 +92,379 @@ The `--json` flag guarantees machine-readable outputs for automation, AI agent t
 
 | Subcommand | Success Schema | Notes |
 | :--- | :--- | :--- |
-| `create` | `{"ok": true, "message": "Filesystem created", "journal": boolean}` | `journal` true if `--journal` was specified |
+| `create` | `{"ok": true, "message": "Filesystem created", "journal": boolean, "cipher": "string", "encryption_version": number}` | `journal` true if `--journal` specified; `cipher` and `encryption_version` only for encrypted images |
 | `put` | `{"ok": true, "inode": <u64>, "bytes": <usize>}` | |
 | `get` | `{"ok": true, "bytes": <usize>, "dest": "<path>"}` | |
 | `cat` | `{"ok": true, "path": "<name>", "bytes": <usize>, "content": "<utf8_lossy>"}` | |
 | `append` | `{"ok": true, "inode": <u64>, "total_bytes": <usize>}` | |
 | `mkdir` | `{"ok": true, "inode": <u64>}` | |
 | `rm` | `{"ok": true, "removed": "<path>", "inode": <u64>, "recursive": boolean}` | |
-| `ls` | `[{"name": "...", "kind": "f\|d", "size": <u64>, "comp_size": <u64\|null>, "modified": "YYYY-MM-DD HH:MM:SS"}, ...]` | Array of entries |
-| `stat` | `{"ok": true, "path": "...", "inode": <u64>, "kind": "file\|directory", "size": <u64>, "compressed_size": <u64>, "encrypted": <bool>, "seekable_64k": <bool>, "created": "YYYY-MM-DD HH:MM:SS", "modified": "YYYY-MM-DD HH:MM:SS"}` | |
-| `info` | `{"ok": true, "image": "...", "block_size": <u32>, "block_count": <u64>, "total_bytes": <u64>, "inode_count": <u64>, "data_block_start": <u64>, "format_version": <u32>, "encrypted": <bool>, "journaled": <bool>, "read_only": <bool>}` | |
+| `stat` | `{"ok": true, "path": "<path>", "inode": <u64>, "kind": "file\|directory", "size": <u64>, "compressed_size": <u64>, "encrypted": boolean, "seekable_64k": boolean, "created": "<timestamp>", "modified": "<timestamp>"}` | |
+| `ls` | `[{"name": "<path>", "kind": "f\|d", "size": <u64>, "comp_size": <u64|null>, "modified": "<timestamp>"}]` | JSON array of entries |
 | `analyze` | `{"ok": true, "total_blocks": <u64>, "used_blocks": <u64>, "free_blocks": <u64>, "free_runs": <u64>, "largest_free_run": <u64>, "avg_gap_size": <f64>, "fragmentation_ratio": <f64>}` | |
 | `defrag` | `{"ok": true, "files_processed": <u64>, "bytes_moved": <u64>, "frag_before": <f64>, "frag_after": <f64>}` | |
-| `fsck` | Full `IntegrityReport` (see [fsck workflow](../workflows/fsck_workflow.md)) | |
 | `migrate` | `{"ok": true, "from_version": <u32>, "to_version": <u32>, "inodes_rewritten": <u64>, "already_current": boolean}` | |
+| `fsck` | Full `VerifyIntegrityReport` (pretty-printed) | |
 | `truncate` | `{"ok": true, "path": "<path>", "size": <u64>}` | |
-| `mount` | `{"ok": true, "backend": "nfs\|fuse", "mountpoint": "...", "read_only": <bool>, "foreground": <bool>, "allow_other": <bool>}` | |
-| `clone` | `{"ok": true, "src": "...", "dst": "...", "method": "..."}` | Method reflects OS CoW reflink type |
-| `transfer` | See [Transfer JSON](#transfer-json-schemas) below | |
-| `filter-analyze` | Pretty-printed `FilterRecommendation` (see below) | |
-| `dict train` | `{"ok": true, "dict_id": <u32>, "bytes": <usize>, "output": "..."}` | |
-| `resize` | `{"ok": true, "bytes_before": <u64>, "bytes_after": <u64>, "blocks_before": <u64>, "blocks_after": <u64>, "inodes_before": <u64>, "inodes_after": <u64>, "method": "..."}` | |
-| `vacuum` | `{"ok": true, "bytes_before": <u64>, "bytes_after": <u64>, "bytes_reclaimed": <u64>, "blocks_before": <u64>, "blocks_after": <u64>, "blocks_relocated": <u64>, "method": "..."}` | |
-| Error (any) | `{"ok": false, "error": "<message>"}` | Exit code 1 |
+| `info` | `{"ok": true, "image": "<path>", "block_size": <u32>, "block_count": <u64>, "total_bytes": <u64>, "inode_count": <u64>, "data_block_start": <u64>, "format_version": <u32>, "encrypted": boolean, "encryption_version": <u32>, "cipher": "<string|null>", "journaled": boolean, "read_only": boolean}` | |
+| `mount` | `{"ok": true, "backend": "nfs\|fuse", "mountpoint": "<path>", "read_only": boolean, "foreground": boolean, "allow_other": boolean}` | |
+| `clone` | `{"ok": true, "src": "<path>", "dst": "<path>", "method": "<CloneMethod>"}` | |
+| `transfer` | `{"ok": true, "src_inode": <u64>, "dst_inode": <u64>, "logical_bytes": <u64>, "physical_bytes": <u64>, "extents_transferred": <usize>, "method": "<TransferMethod>", "moved": boolean}` | Non-splice mode |
+| `transfer` (splice) | `{"ok": true, "src_inode": <u64>, "dst_inode": <u64>, "bytes_spliced": <u64>, "logical_rmw_bytes": <u64>, "body_fast_path_bytes": <u64>, "physical_bytes": <u64>, "extents_transferred": <usize>, "src_blocks_freed": <u64>, "method": "<TransferMethod>", "trim_mode": "<string>"}` | Splice mode |
+| `dict train` | `{"ok": true, "dict_id": <u32>, "bytes": <usize>, "output": "<path>"}` | |
+| `resize` | `{"ok": true, "bytes_before": <u64>, "bytes_after": <u64>, "blocks_before": <u64>, "blocks_after": <u64>, "inodes_before": <u64>, "inodes_after": <u64>, "method": "<ResizeMethod>"}` | |
+| `vacuum` | `{"ok": true, "bytes_before": <u64>, "bytes_after": <u64>, "bytes_reclaimed": <u64>, "blocks_before": <u64>, "blocks_after": <u64>, "blocks_relocated": <u64>, "method": "<ResizeMethod>"}` | |
 
 ---
 
-### Subcommands
+### Subcommands Reference
+
+All subcommands are invoked as `oifs [GLOBAL_OPTS] <SUBCOMMAND> [ARGS]`.
 
 #### `create` — Create a new OIFS image
 
-```bash
-oifs -i <image.img> create [--size <MB>] [--encrypt] [--journal]
+```
+oifs -i <image.img> create [--size <MB>] [--encrypt] [--cipher <NAME>] [--journal]
 ```
 
-| Option | Description |
+| Argument | Description |
 | :--- | :--- |
-| `--size <MB>` | Size in megabytes (default: 10). |
-| `--encrypt` | Enable encryption (will prompt for password via 3-tier hierarchy). |
-| `--journal` | Enable the metadata WAL (journaling) for crash-safe metadata updates. Reserves 33 blocks (1 header + 128 KB ring) between the data bitmap and the inode table. Uncommitted transactions are replayed automatically on the next mount, so `oifs fsck` is no longer needed after a power loss. |
+| `--size <MB>` | Size in MiB (default: 10). |
+| `--encrypt` | Enable encryption (prompts for password). |
+| `--cipher <NAME>` | Encryption cipher when `--encrypt` is set: `aes256-gcm` (default, XAES-256-GCM + AES-256-GCM-SIV) or `xchacha20-poly1305`. |
+| `--journal` | Enable metadata WAL (journaling) for crash-safe metadata updates. Reserves 33 blocks (1 header + 128 KB ring) between the data bitmap and inode table. |
 
-**JSON success**: `{"ok": true, "message": "Filesystem created", "journal": true}`
+**Examples:**
+```bash
+# Create 100 MB plain image
+oifs -i data.img create --size 100
+
+# Create encrypted image with journaling
+oifs -i secret.img create --size 50 --encrypt --journal
+
+# Create with specific cipher (non-interactive)
+OIFS_PASSWORD=secret oifs -i data.img create --size 20 --encrypt --cipher aes256-gcm --json
+```
 
 ---
 
 #### `put` — Import a file into the image
 
-```bash
-oifs -i <image.img> put <host_path> [remote_name] [--compress] [--no-compress] [--chunked] [--filter <mode>] [--typesize <N>]
+```
+oifs -i <image.img> put <host_path> [remote_name] [--compress] [--no-compress] [--chunked] [--filter <MODE>] [--typesize <N>]
 ```
 
-| Argument / Option | Description |
+| Argument | Description |
 | :--- | :--- |
-| `host_path` | File path on host (required). |
+| `host_path` | File path on host to import. |
 | `remote_name` | Destination filename in OIFS (optional, defaults to host filename). |
 | `--compress` | Always compress the file regardless of size. |
 | `--no-compress` | Never compress the file. |
-| `--chunked` / `--seekable` / `--chunked-64k` | Seekable 64KB chunked compression (sets `INODE_FLAG_SEEKABLE_64K`). |
-| `--filter <mode>` | Pre-compression filter: `none`, `delta`, `shuffle`, `bitshuffle`, `both` (alias `numeric`), or `auto`. Default: `none`. |
-| `--typesize <N>` | Element size in bytes for filter (1, 2, 4, 8). Default: 0 (auto = 4). |
+| `--chunked` / `--seekable` / `--chunked-64k` | Seekable 64KB chunked compression. |
+| `--filter <MODE>` | Pre-compression filter: `none`, `delta`, `shuffle`, `bitshuffle`, `both` (numeric), `auto`. Default: `none`. |
+| `--typesize <N>` | Element size in bytes for filter (1, 2, 4, 8). Default: auto (4 for numeric filters). |
 
-**Compression mode precedence**: `--chunked` > `--compress` > `--no-compress` > `Auto`.
+**Examples:**
+```bash
+# Import with auto-selected compression filter
+oifs -i data.img put ./log.txt --filter auto
 
-**Filter modes**:
-- `none` — No pre-filter.
-- `delta` — First-order delta (good for time-series, linear data).
-- `shuffle` — Byte shuffle (good for AoS struct arrays).
-- `bitshuffle` — Bit-level transpose (good for boolean masks, sparse bits).
-- `both` / `numeric` — Delta + byte shuffle (good for numeric arrays).
-- `auto` — Analyze file content and recommend optimal filter.
+# Import with seekable chunked compression
+oifs -i data.img put ./big.bin --chunked
 
-**JSON success**: `{"ok": true, "inode": <u64>, "bytes": <usize>}`
+# Import without compression
+oifs -i data.img put ./already_compressed.gz --no-compress
+```
 
 ---
 
 #### `filter-analyze` — Analyze a file and recommend optimal compression filters
 
-```bash
-oifs filter-analyze <host_path> [--json]
+```
+oifs filter-analyze <host_path>
 ```
 
-Analyzes a host file (no image required) and prints a detailed filter recommendation report including entropy measurements, compression ratios, and the exact `oifs put` command to use.
+| Argument | Description |
+| :--- | :--- |
+| `host_path` | File path on host to analyze (does not require an image). |
 
-**JSON output**: Pretty-printed `FilterRecommendation` struct with fields:
-- `original_size`, `baseline_compressed_size`, `baseline_entropy`
-- `candidates[]` with `label`, `entropy`, `compressed_size`, `compression_ratio`, `space_savings_percent`
-- `best_config` — the recommended `FilterConfig`
+**Output:** Human-readable report or JSON with entropy, Zstd size, compression ratio, and savings for each filter candidate, plus a recommended Blosc2 filter chain.
+
+**Examples:**
+```bash
+oifs filter-analyze ./dataset.bin
+oifs filter-analyze ./data.csv --json
+```
 
 ---
 
 #### `get` — Export a file from the image
 
-```bash
+```
 oifs -i <image.img> get <remote_name> [host_path]
 ```
 
 | Argument | Description |
 | :--- | :--- |
-| `remote_name` | Filename in OIFS (required). |
-| `host_path` | Destination path on host (optional, defaults to remote filename). If host_path is a directory or ends with `/`, the remote filename is appended. |
+| `remote_name` | Filename in OIFS. |
+| `host_path` | Destination path on host (optional, defaults to remote filename). If host_path is a directory, file is saved there with remote filename. |
 
-**JSON success**: `{"ok": true, "bytes": <usize>, "dest": "<resolved_path>"}`
+**Examples:**
+```bash
+oifs -i data.img get notes.txt
+oifs -i data.img get notes.txt ./backup/notes.txt
+```
 
 ---
 
 #### `cat` — Print file contents to stdout
 
-```bash
+```
 oifs -i <image.img> cat <remote_name>
 ```
 
 | Argument | Description |
 | :--- | :--- |
-| `remote_name` | Filename in OIFS (required). |
+| `remote_name` | Filename in OIFS. |
 
-**Behavior**: Writes raw bytes to stdout (no newline added). In `--json` mode, returns a JSON object with the content as UTF-8 lossy string.
-
-**JSON success**: `{"ok": true, "path": "...", "bytes": <usize>, "content": "<utf8_lossy>"}`
+**Examples:**
+```bash
+oifs -i data.img cat config.json
+oifs -i data.img cat notes.txt --json
+```
 
 ---
 
 #### `info` — Display filesystem superblock and configuration
 
-```bash
+```
 oifs -i <image.img> info
 ```
 
-Shows block size, total blocks/bytes, inode capacity, format version, encryption status, journaling status, and read-only state.
+Shows block size, total blocks/bytes, inode capacity, format version, encryption status, cipher, journaling status, and read-only state.
+
+**Examples:**
+```bash
+oifs -i data.img info
+oifs -i data.img info --json
+```
 
 ---
 
 #### `stat` — Display inode metadata for a file or directory
 
-```bash
+```
 oifs -i <image.img> stat <path>
 ```
 
 | Argument | Description |
 | :--- | :--- |
-| `path` | Path in OIFS (required). Use `/` for root directory. |
+| `path` | Path in OIFS (use `/` or empty for root). |
 
-Shows inode number, type (file/directory), size, compressed size, encryption flag, seekable-64k flag, created/modified timestamps.
+**Output:** Path, inode, type, size, compressed size, encryption status, seekable-64k flag, created/modified timestamps.
+
+**Examples:**
+```bash
+oifs -i data.img stat /notes.txt
+oifs -i data.img stat / --json
+```
 
 ---
 
 #### `append` — Append content to a file in the image
 
-```bash
+```
 oifs -i <image.img> append <remote_name> <content> [--no-newline]
 ```
 
-| Argument / Option | Description |
+| Argument | Description |
 | :--- | :--- |
-| `remote_name` | Destination filename in OIFS (creates if not exists). |
-| `content` | Content to append (required). |
-| `--no-newline` | Do not append a newline automatically if content doesn't end with one. |
+| `remote_name` | Destination filename in OIFS (created if missing). |
+| `content` | Content to append. |
+| `--no-newline` | Do not append a newline automatically. |
 
-**JSON success**: `{"ok": true, "inode": <u64>, "total_bytes": <usize>}`
+**Examples:**
+```bash
+oifs -i data.img append log.txt "New log entry"
+oifs -i data.img append log.txt "No newline" --no-newline
+```
 
 ---
 
 #### `mkdir` — Create a directory
 
-```bash
+```
 oifs -i <image.img> mkdir <dir_name>
 ```
 
 | Argument | Description |
 | :--- | :--- |
-| `dir_name` | Directory name/path (parent must exist). |
+| `dir_name` | Directory name (path segments created, parent must exist). |
 
-**JSON success**: `{"ok": true, "inode": <u64>}`
+**Examples:**
+```bash
+oifs -i data.img mkdir docs
+oifs -i data.img mkdir docs/drafts
+```
 
 ---
 
 #### `rm` — Delete a file or directory
 
-```bash
+```
 oifs -i <image.img> rm <path> [-r|--recursive]
 ```
 
-| Argument / Option | Description |
+| Argument | Description |
 | :--- | :--- |
 | `path` | Path of the file or directory to delete. |
 | `-r`, `--recursive` | Allow deleting a directory that still has contents. |
 
-**Safety**: Never allows deleting the filesystem root. Non-empty directories require `--recursive`.
-
-**JSON success**: `{"ok": true, "removed": "<path>", "inode": <u64>, "recursive": <bool>}`
+**Examples:**
+```bash
+oifs -i data.img rm old.txt
+oifs -i data.img rm docs/drafts --recursive
+```
 
 ---
 
 #### `ls` — List files in the root directory or specified path
 
-```bash
+```
 oifs -i <image.img> ls [path] [-r|--recursive]
 ```
 
-| Argument / Option | Description |
+| Argument | Description |
 | :--- | :--- |
 | `path` | Path to list (optional, defaults to root). |
 | `-r`, `--recursive` | List recursively. |
 
-**Output columns** (non-JSON): `Type`, `Name`, `Size`, `CompSize`, `Modified`. Type: `d` = directory, `-` = file.
+**Output:** Table with name, size, compressed size, modified time. With `-r`, full paths from the specified root.
 
-**JSON success**: Array of entry objects (see [JSON schemas](#common-json-success-schemas)).
+**Examples:**
+```bash
+oifs -i data.img ls
+oifs -i data.img ls docs --recursive
+oifs -i data.img ls --json
+```
 
 ---
 
 #### `analyze` — Analyze disk fragmentation
 
-```bash
+```
 oifs -i <image.img> analyze
 ```
 
-Reports total/used/free blocks, free runs (gaps), largest free run, average gap size, and fragmentation ratio.
+Shows total/used/free blocks, free runs (gaps), largest free run, average gap size, and fragmentation ratio.
+
+**Examples:**
+```bash
+oifs -i data.img analyze
+oifs -i data.img analyze --json
+```
 
 ---
 
 #### `defrag` — Defragment the filesystem
 
-```bash
+```
 oifs -i <image.img> defrag [--mode <safe|inplace>]
 ```
 
-| Option | Description |
+| Argument | Description |
 | :--- | :--- |
-| `--mode <safe|inplace>` | Defragmentation mode (default: `safe`). `safe` uses copy-on-write; `inplace` modifies the image directly (⚠️ data loss risk if interrupted). |
+| `--mode <safe|inplace>` | Defragmentation mode (default: `safe`). `safe` creates a new image; `inplace` modifies directly (⚠️ data loss risk if interrupted). |
 
-**JSON success**: `{"ok": true, "files_processed": <u64>, "bytes_moved": <u64>, "frag_before": <f64>, "frag_after": <f64>}`
+**Examples:**
+```bash
+oifs -i data.img defrag
+oifs -i data.img defrag --mode inplace
+```
 
 ---
 
 #### `fsck` — Check filesystem structural consistency
 
-```bash
+```
 oifs -i <image.img> fsck
 ```
 
-Performs a full structural integrity check: orphan inodes, leaked blocks, missing blocks, cross-linked blocks. Returns non-zero exit code if corruption is found.
+Runs `verify_integrity()` checking for orphan inodes, leaked/missing/cross-linked blocks, and corrupted inodes. Exits with code 1 if corrupted.
 
-**JSON output**: Full `IntegrityReport` object with `is_clean` boolean and arrays of issue IDs.
+**Examples:**
+```bash
+oifs -i data.img fsck
+oifs -i data.img fsck --json
+```
 
 ---
 
-#### `migrate` — Upgrade a legacy image to current inode format
+#### `migrate` — Upgrade legacy image to current inode format
 
-```bash
+```
 oifs -i <image.img> migrate
 ```
 
-Upgrades legacy v1 inode format to current fixed-width format. Resumes interrupted migrations automatically.
+Upgrades from v1 inode format to current fixed-width format. Safe to run on already-current images (no-op).
 
-**JSON success**: `{"ok": true, "from_version": <u32>, "to_version": <u32>, "inodes_rewritten": <u64>, "already_current": <bool>}`
+**Examples:**
+```bash
+oifs -i data.img migrate
+```
 
 ---
 
 #### `truncate` — Truncate or extend a file to specified size
 
-```bash
-oifs -i <image.img> truncate <path> --size <bytes>
+```
+oifs -i <image.img> truncate <path> -s|--size <bytes>
 ```
 
-| Argument / Option | Description |
+| Argument | Description |
 | :--- | :--- |
 | `path` | Remote path in OIFS. |
-| `-s`, `--size <bytes>` | New size in bytes (required). |
+| `-s`, `--size <bytes>` | New size in bytes. |
 
-**JSON success**: `{"ok": true, "path": "<path>", "size": <u64>}`
+**Examples:**
+```bash
+oifs -i data.img truncate log.txt --size 0
+oifs -i data.img truncate sparse.bin --size 1048576
+```
 
 ---
 
 #### `mount` — Mount the OIFS image as a FUSE/NFS filesystem
 
-```bash
+```
 oifs -i <image.img> mount <mountpoint> [--backend <auto|nfs|fuse>] [--port <N>] [--foreground] [--allow-other]
 ```
 
-| Argument / Option | Description |
+| Argument | Description |
 | :--- | :--- |
-| `mountpoint` | Directory where the filesystem will be mounted (required). |
+| `mountpoint` | Directory where the filesystem will be mounted. |
 | `--backend` | Mount backend: `auto` (macOS: nfs, Linux: fuse), `nfs` (built-in local NFSv3, zero kext), or `fuse`. Default: `auto`. |
 | `--port` | Loopback TCP port for NFSv3 backend (0 = OS-assigned ephemeral port). Default: 0. |
 | `--foreground` | Run attached in the foreground and log mount details to stderr. |
-| `--allow-other` | Allow other users to access the mounted filesystem (`allow_other`, FUSE backend only). |
+| `--allow-other` | Allow other users to access the mounted filesystem (`allow_other`, FUSE backend). |
 
-**Read-only behavior**: If the image was opened with `--read-only` or the filesystem is read-only, the mount is read-only regardless of backend options.
+**Examples:**
+```bash
+# Foreground mount on macOS (uses NFSv3 by default)
+oifs -i data.img mount /mnt/data --foreground
 
-**JSON success**: `{"ok": true, "backend": "nfs\|fuse", "mountpoint": "...", "read_only": <bool>, "foreground": <bool>, "allow_other": <bool>}`
+# Background FUSE mount on Linux
+oifs -i data.img mount /mnt/data --backend fuse
+
+# Read-only NFS mount with custom port
+oifs -i data.img mount /mnt/data --backend nfs --port 9050 --read-only
+```
 
 ---
 
 #### `clone` — Clone an entire OIFS image using OS CoW reflink
 
-```bash
+```
 oifs clone <src> <dst>
 ```
 
@@ -394,230 +473,236 @@ oifs clone <src> <dst>
 | `src` | Source OIFS image path (defaults to `--image` if omitted). |
 | `dst` | Destination OIFS image path (must not already exist). |
 
-Uses `APFS clonefile` (macOS) or `FICLONE` (Linux) for instant copy-on-write clones.
+Uses `APFS clonefile` (macOS) or `FICLONE` (Linux) for instant copy-on-write cloning.
 
-**JSON success**: `{"ok": true, "src": "...", "dst": "...", "method": "..."}`
+**Examples:**
+```bash
+oifs -i data.img clone backup.img
+oifs clone source.img dest.img
+```
 
 ---
 
 #### `transfer` — Fast cross-image file copy or move
 
-```bash
+```
 oifs -i <src.img> transfer --to <dst.img> <src_path> [--dest <dst_path>] [--move] [--overwrite] [--to-password <pwd>] [--offset <N>] [--len <N>] [--dst-offset <N>] [--trim-mode <keep|punch-hole|collapse>]
 ```
 
-**Three-tier transfer mechanism** (Direct sessions only):
-1. **FICLONERANGE** — OS reflink for aligned extents (zero-copy).
-2. **copy_file_range** — Kernel copy without user-space roundtrip.
-3. **Raw block copy** — Direct block-level copy (bypasses decompression/recompression).
-
-Falls back to logical re-encode (read + write) if either session is a Remote IPC proxy.
-
-| Argument / Option | Description |
+| Argument | Description |
 | :--- | :--- |
-| `--to <PATH>` | Destination OIFS image path (required). |
-| `src_path` | Source file path inside the source image (required). |
-| `--dest <PATH>` | Destination file path inside `--to` image (defaults to `src_path`). |
+| `--to <dst.img>` | Destination OIFS image path. |
+| `src_path` | Source file path inside the source image. |
+| `--dest <dst_path>` | Destination file path inside destination image (defaults to src_path). |
 | `--move` | Remove source file after destination commits and flushes. |
 | `--overwrite` | Overwrite existing file at destination. |
-| `--to-password <PWD>` | Password for encrypted destination image (optional). |
+| `--to-password <pwd>` | Password for encrypted destination image. |
 | `--offset <N>` | Sub-range byte offset in source file (enables `splice_range_to`). |
 | `--len <N>` | Sub-range byte length to splice (defaults to remaining source bytes from `--offset`). |
 | `--dst-offset <N>` | Sub-range byte offset in destination file (defaults to `--offset` or 0). |
-| `--trim-mode <MODE>` | Source trim mode for sub-range splice: `keep` (default), `punch-hole`, `collapse`. |
+| `--trim-mode <keep|punch-hole|collapse>` | Source trim mode for sub-range splice. Default: `keep`. |
 
-##### Transfer JSON Schemas
+Uses 3-tier optimization: `FICLONERANGE` → `copy_file_range` → raw block copy for direct session-to-session transfers.
 
-**Full file transfer**:
-```json
-{
-  "ok": true,
-  "src_inode": <u64>,
-  "dst_inode": <u64>,
-  "logical_bytes": <u64>,
-  "physical_bytes": <u64>,
-  "extents_transferred": <usize>,
-  "method": "Ficlonerange|CopyFileRange|RawBlockCopy|LogicalReencode",
-  "moved": <bool>
-}
-```
+**Examples:**
+```bash
+# Copy file between images
+oifs -i src.img transfer --to dst.img notes.txt
 
-**Sub-range splice transfer**:
-```json
-{
-  "ok": true,
-  "src_inode": <u64>,
-  "dst_inode": <u64>,
-  "bytes_spliced": <u64>,
-  "logical_rmw_bytes": <u64>,
-  "body_fast_path_bytes": <u64>,
-  "physical_bytes": <u64>,
-  "extents_transferred": <u64>,
-  "src_blocks_freed": <u64>,
-  "method": "Ficlonerange|CopyFileRange|RawBlockCopy|LogicalReencode",
-  "trim_mode": "keep|punch-hole|collapse"
-}
+# Move file (removes source after copy)
+oifs -i src.img transfer --to dst.img notes.txt --move
+
+# Splice a range (e.g., first 1MB) with punch-hole trim
+oifs -i src.img transfer --to dst.img big.bin --offset 0 --len 1048576 --trim-mode punch-hole
 ```
 
 ---
 
 #### `dict` — Zstd dictionary utilities
 
-```bash
-oifs -i <image.img> dict train [--dir <path>] --output <dict_path> [--max-size <bytes>] [--max-samples <N>]
+```
+oifs -i <image.img> dict train [--dir <path>] --output <host_path> [--max-size <bytes>] [--max-samples <N>]
 ```
 
 | Subcommand | Description |
 | :--- | :--- |
-| `train` | Train a Zstd dictionary from sample files stored inside an OIFS directory. |
+| `train` | Train a Zstd dictionary from sample files inside an OIFS directory. |
 
-**`train` options**:
-| Option | Description |
+| Argument | Description |
 | :--- | :--- |
-| `--dir <path>` | Directory path inside the image (e.g. "/" or "/logs"). Default: `/`. |
-| `-o`, `--output <PATH>` | Host output path for the trained Zstd dictionary (required). |
+| `--dir <path>` | Directory path inside the image (e.g., `/` or `/logs`). Default: `/`. |
+| `--output <host_path>` | Host output path for the trained Zstd dictionary. |
 | `--max-size <bytes>` | Target dictionary size in bytes (256..=16777216). Default: 112640. |
 | `--max-samples <N>` | Maximum number of regular files sampled from `--dir`. Default: 256. |
 
-**JSON success**: `{"ok": true, "dict_id": <u32>, "bytes": <usize>, "output": "..."}`
+**Examples:**
+```bash
+oifs -i data.img dict train --dir /logs --output ./dict.zst --max-size 65536
+```
 
 ---
 
 #### `resize` — Resize (grow or shrink) an OIFS image container
 
-```bash
-oifs -i <image.img> resize [--size <MiB> | --bytes <N>]
+```
+oifs -i <image.img> resize [--size <MiB>] [--bytes <N>]
 ```
 
-| Option | Description |
+| Argument | Description |
 | :--- | :--- |
 | `--size <MiB>` | New target image size in MiB. |
 | `--bytes <N>` | New target image size in exact bytes (rounded up to 4 KiB blocks). |
 
-**Mutually exclusive**: `--size` and `--bytes` cannot be used together. One is required.
+Exactly one of `--size` or `--bytes` must be specified. Supports in-place grow, in-place shrink, and cross-boundary atomic relayout.
 
-**JSON success**: `{"ok": true, "bytes_before": <u64>, "bytes_after": <u64>, "blocks_before": <u64>, "blocks_after": <u64>, "inodes_before": <u64>, "inodes_after": <u64>, "method": "..."}`
+**Examples:**
+```bash
+oifs -i data.img resize --size 200
+oifs -i data.img resize --bytes 1073741824
+```
 
 ---
 
 #### `vacuum` — Compact used blocks and shrink the image to reclaim unused space
 
-```bash
+```
 oifs -i <image.img> vacuum [--headroom-mb <N>] [--headroom-pct <N>] [--min-size-mb <N>] [--no-relayout]
 ```
 
-| Option | Description |
+| Argument | Description |
 | :--- | :--- |
-| `--headroom-mb <N>` | Minimum free headroom to retain in MiB (default: 1). |
-| `--headroom-pct <N>` | Free headroom percentage relative to used data blocks 0..=100 (default: 15). |
-| `--min-size-mb <N>` | Minimum image size floor in MiB (0 = no floor, default: 0). |
+| `--headroom-mb <N>` | Minimum free headroom to retain in MiB. Default: 1. |
+| `--headroom-pct <N>` | Free headroom percentage relative to used data blocks (0..=100). Default: 15. |
+| `--min-size-mb <N>` | Minimum image size floor in MiB (0 = no floor). Default: 0. |
 | `--no-relayout` | Disallow atomic cross-boundary re-layout (in-place shrink only). |
 
-**JSON success**: `{"ok": true, "bytes_before": <u64>, "bytes_after": <u64>, "bytes_reclaimed": <u64>, "blocks_before": <u64>, "blocks_after": <u64>, "blocks_relocated": <u64>, "method": "..."}`
-
----
-
-### Exit Codes
-
-| Code | Meaning |
-| :--- | :--- |
-| `0` | Success. |
-| `1` | General error (invalid arguments, I/O error, filesystem corruption, etc.). In `--json` mode, error details are printed to stdout as `{"ok": false, "error": "..."}`. |
-
----
-
-### Error Message Conventions
-
-- **Human mode** (default): Errors printed to `stderr` with `Error: ` prefix. Warnings/notes printed to `stderr` without prefix (e.g., `⚠️ Warning: ...`, `✅ Created...`).
-- **JSON mode** (`--json`): All output to `stdout` as JSON. Errors are `{"ok": false, "error": "<message>"}`. Interactive prompts are **suppressed**; missing passwords for encrypted images cause immediate abort with JSON error.
-- **Panic handling**: `main` wraps `run_cli` and catches any error, ensuring JSON error format in `--json` mode.
+**Examples:**
+```bash
+oifs -i data.img vacuum
+oifs -i data.img vacuum --headroom-mb 10 --no-relayout
+```
 
 ---
 
 ## `oifs_mcp` — MCP Server Reference
 
-The `oifs_mcp` binary runs as an MCP (Model Context Protocol) server over stdio, exposing OIFS filesystem operations as tools for AI agents (Cursor, Claude Desktop, etc.).
+### Purpose
 
-### Usage
+`oifs_mcp` is an MCP (Model Context Protocol) server that exposes OIFS filesystem operations as tools for AI agents via stdio. It runs as a long-lived process communicating JSON-RPC over stdin/stdout.
 
-```bash
-oifs_mcp [--size <MB>] [IMAGE_PATH]
+### Launch Arguments
+
+```
+oifs_mcp [IMAGE_PATH] [--size <MB>] [--journal] [--encrypt] [--auto-grow[=MAX_MB]] [--password <STR>] [--read-only] [--no-mmap] [--dict <PATH>] [--cipher <NAME>]
 ```
 
-| Option / Argument | Description |
+| Argument | Description |
 | :--- | :--- |
+| `IMAGE_PATH` | Path to the OIFS image file (positional, optional, default: `agent_memory.img`). |
 | `--size <MB>` | Initial size when creating a new image (default: 10 MB). |
-| `IMAGE_PATH` | Path to the OIFS image file (default: `agent_memory.img`). |
-| `-h`, `--help` | Show usage. |
+| `--journal` | Enable metadata WAL journaling when creating a new image. |
+| `--encrypt` | Create/opens the image as encrypted. Requires `OIFS_PASSWORD` environment variable to be set. |
+| `--auto-grow[=MAX_MB]` | Enable transparent auto-grow on capacity exhaustion (optional hard cap in MB). |
+| `--password <STR>` | Deprecated: passphrase for encrypted images (use `OIFS_PASSWORD` env instead). |
+| `--read-only` | Open existing image in strict read-only mode (`F_RDLCK`). |
+| `--no-mmap` | Use pure positional `pread`/`pwrite` I/O instead of `mmap`. |
+| `--dict <PATH>` | Load a trained Zstd dictionary file from host at startup. |
+| `--cipher <NAME>` | Encryption cipher for new encrypted images: `aes256-gcm` (default) or `xchacha20-poly1305`. |
+| `-h`, `--help` | Show help. |
 
-### Environment
+**Examples:**
+```bash
+# Start MCP server with new 50 MB image
+oifs_mcp memory.img --size 50 --journal
+
+# Start with encryption (requires OIFS_PASSWORD env)
+OIFS_PASSWORD=secret oifs_mcp secure.img --size 20 --encrypt --cipher aes256-gcm
+
+# Start read-only with auto-grow cap
+oifs_mcp data.img --read-only --auto-grow=100
+
+# Start with custom Zstd dictionary
+oifs_mcp data.img --dict ./custom_dict.zst
+```
+
+### Exposed MCP Tools
+
+The server registers the following tools (all return JSON responses):
+
+| Tool | Description | Parameters |
+| :--- | :--- | :--- |
+| `write_file` | Write (create or overwrite) a file inside the OIFS sandbox image. Parent directories must already exist. | `path: string`, `content: string` |
+| `read_file` | Read UTF-8 file contents with anti-token-drain pagination (default 256 KiB cap; pass `offset` and `max_bytes` up to 4 MiB for large files). | `path: string`, `offset?: number`, `max_bytes?: number` |
+| `list_dir` | List files and directories as JSONL with anti-token-drain pagination (default 500 entries, max 5000 via `offset` and `limit`). | `path: string`, `offset?: number`, `limit?: number` |
+| `mkdir` | Create a directory inside the OIFS sandbox image. Parent directories must exist. | `path: string` |
+| `delete_file` | Delete a file from the OIFS sandbox image. | `path: string` |
+| `truncate_file` | Truncate or extend a file to the specified size in bytes. | `path: string`, `size: number` |
+| `append_file` | Append a line to a file (creates if not exists). Ideal for JSONL memory logs. Auto-adds newline if missing. | `path: string`, `content: string` |
+| `rename_path` | Atomically rename or move a file or directory (POSIX overwrite semantics). | `old_path: string`, `new_path: string` |
+| `stat_path` | Inspect metadata of a file or directory. | `path: string` |
+| `write_batch` | Execute multiple create_file, mkdir, delete, and rename operations atomically via WriteBatch. | `ops: array` (each: `create_file`\|`mkdir`\|`delete`\|`rename`) |
+| `resize_image` | Online grow or resize the OIFS container image (supports in-place and cross-boundary relayout). | `size_bytes: number`, `grow_only?: boolean` |
+| `vacuum_image` | Reclaim trailing free blocks and compact sparse space. | `min_headroom_bytes?: number`, `headroom_percent?: number`, `min_image_bytes?: number`, `allow_relayout?: boolean` |
+| `configure_auto_grow` | Configure dynamic Auto-Grow policy (rejected on read-only mounts). | `enabled: boolean`, `growth_factor?: number`, `min_increment_bytes?: number`, `max_size_bytes?: number`, `allow_relayout?: boolean` |
+| `train_zstd_dict` | Train a custom Zstd dictionary from sample files inside a directory, optionally save it inside the image, and register/activate it. | `dir_path: string`, `save_path?: string`, `max_dict_bytes?: number`, `max_samples?: number`, `activate?: boolean` |
+| `load_zstd_dict` | Load and register a trained Zstd dictionary stored inside the OIFS image. | `path: string`, `activate?: boolean` |
+| `set_default_zstd_dict` | Set or clear (omit/null) the active default Zstd compression dictionary ID on this mount. | `dict_id?: number` |
+| `verify_integrity` | Run online structural consistency check (fsck) on the OIFS image. | (none) |
+| `status` | Show filesystem status: image path, byte size, read-only/auto-grow state, Zstd dictionaries, total/used/free blocks, and fragmentation ratio. | (none) |
+
+### Environment Variables
 
 | Variable | Description |
 | :--- | :--- |
 | `OIFS_PASSWORD` | If set, opens (or creates) the image as encrypted. Required to open an existing encrypted image. |
 
-### Exposed MCP Tools
+### Response Format
 
-The server exposes **8 tools** over stdio ([`src/bin/oifs_mcp.rs`](../../src/bin/oifs_mcp.rs)):
-
-| Tool | Description | Parameters |
-| :--- | :--- | :--- |
-| `write_file` | Write (create or overwrite) a file inside the OIFS sandbox image. Parent directories must already exist. | `path: string`, `content: string` |
-| `read_file` | Read the contents of a file inside the OIFS sandbox image. Returns UTF-8 text content. | `path: string` |
-| `list_dir` | List files and directories at a given path. Returns JSONL (one JSON object per line). | `path: string` |
-| `mkdir` | Create a directory inside the OIFS sandbox image. Parent directories must exist. | `path: string` |
-| `delete_file` | Delete a file from the OIFS sandbox image. | `path: string` |
-| `truncate_file` | Truncate or extend a file to the specified size in bytes. | `path: string`, `size: number` |
-| `append_file` | Append a line to a file (creates if not exists). Ideal for JSONL memory logs. Auto-adds newline if missing. | `path: string`, `content: string` |
-| `status` | Show filesystem status: image path, total/used/free blocks, and fragmentation ratio. | (none) |
-
-### MCP Tool Response Format
-
-All tools return JSON strings. Successful responses include `"ok": true` plus tool-specific fields. Errors return `{"ok": false, "error": "..."}`. Responses are built with `serde_json` to ensure proper escaping.
-
-#### Examples
-
-**write_file success**:
+All tools return JSON objects. Success responses include `"ok": true` plus tool-specific fields. Errors return:
 ```json
-{"ok": true, "inode": 123, "bytes": 42}
+{"ok": false, "error": "<message>"}
 ```
 
-**read_file success**: Returns raw UTF-8 string content (not JSON-wrapped).
+### Anti-Token-Drain Pagination
 
-**list_dir success** (JSONL):
-```json
-{"name": "notes", "kind": "dir", "size": 0}
-{"name": "todo.txt", "kind": "file", "size": 128}
-```
+- `read_file`: Default 256 KiB per call, max 4 MiB. Returns truncation notice with next `offset` if file continues.
+- `list_dir`: Default 500 entries per call, max 5000. Returns `has_more`, `next_offset`, `total_entries` for pagination.
 
-**status success**:
-```json
-{"image": "agent_memory.img", "total_blocks": 2560, "used_blocks": 100, "free_blocks": 2460, "fragmentation": 0.02}
-```
+### Exit Codes
 
-**Error (any tool)**:
-```json
-{"ok": false, "error": "File not found: notes/missing.txt"}
-```
+| Code | Meaning |
+| :--- | :--- |
+| 0 | Success (server ran until client disconnected) |
+| 1 | Startup error (invalid args, cannot open image, password required but not provided) |
 
 ---
 
-## Network Mode and Master-Proxy Coordination
+## Exit Codes (oifs)
 
-By default, OIFS runs in **Standalone** mode (no IPC). With `--ipc`, it runs in **Local** mode, creating a Unix domain socket under `/tmp/oifs_<name>_<hash>.sock`.
+| Code | Meaning |
+| :--- | :--- |
+| 0 | Success |
+| 1 | General error (invalid arguments, I/O error, operation failed) |
+| 1 | `--json` mode: encrypted image opened without `--password` or `OIFS_PASSWORD` |
 
-When operating over networked shared storage (NFS, Lustre, AWS EFS, or multi-node clusters):
-- Adding `-n` / `--network` or specifying `--bind` switches to `SessionMode::Network`.
-- The master binds to the specified address (default `127.0.0.1:0` for random ephemeral port).
-- Proxies connect to the master via TCP.
-- **Security**: The IPC transport is plain TCP without TLS. Binding to non-loopback addresses requires `--allow-remote-ipc` and should only be done inside a secure tunnel (WireGuard, IPsec, SSH).
+---
+
+## Concurrency & IPC Modes
+
+| Mode | Flags | Use Case |
+| :--- | :--- | :--- |
+| Standalone | (none) | Single process, direct file access. |
+| Local IPC | `--ipc` | Multiple processes on same machine share a Master via Unix Domain Sockets. |
+| Network | `--network` or `--bind` | Cross-machine via TCP (NFS, Lustre, multi-node). Use `--allow-remote-ipc` for non-loopback binds (only over WireGuard/IPsec/SSH tunnel). |
+
+The `OifsSession` abstraction routes commands automatically based on mode.
 
 ---
 
 ## Related Pages
 
-- [Configuration](../concepts/configuration.md) — Configuration file and environment variables
-- [Quickstart](../quickstart.md) — Getting started with OIFS
-- [Basic Operations](../workflows/basic_operations.md) — Common workflow examples
-- [FSCK Workflow](../workflows/fsck_workflow.md) — Filesystem consistency checking
-- [Architecture](../architecture/overview.md) — System architecture and Session modes
+- [Quickstart](../quickstart.md)
+- [Basic Operations](../workflows/basic_operations.md)
+- [Encrypted Workflows](../workflows/encrypted_workflows.md)
+- [MCP Workflow](../workflows/mcp_workflow.md)
+- [Testing & Verification](../operations/testing_and_verification.md)

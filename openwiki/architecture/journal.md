@@ -1,18 +1,18 @@
 ---
 type: "Reference"
 title: "Metadata WAL / Journaling"
-openwiki_generated: true
+description: "Write-ahead log for metadata mutations: ring buffer layout, CRC32C frames, idempotent redo replay, recovery, checkpointing, and durability modes."
+tags: ["architecture", "journaling", "wal", "recovery", "metadata", "durability"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
   - id: openwiki-source-813113339610c0170804687f
     resource: repo://src/journal.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
-
 
 # Metadata WAL / Journaling
 
@@ -69,6 +69,25 @@ Each transaction is stored as a contiguous frame inside the ring buffer:
 
 The CRC covers everything except the leading magic and the marker itself, allowing the checksum to be stored inline while still detecting torn writes that corrupt any part of the protected region.
 
+```mermaid
+flowchart LR
+    subgraph "Journal Region"
+        H["Block 3: Header (40B)"]
+        R["Blocks 4–35: Ring Buffer (128 KiB)"]
+        H --> R
+    end
+    subgraph "Frame"
+        M["magic: WALT"]
+        S["tx_seq"]
+        L["payload_len"]
+        C["crc32c"]
+        P["payload"]
+        K["commit_marker: 0xDEAD_BEEF"]
+    end
+    R -->|contains| M
+    M --> S --> L --> C --> P --> K
+```
+
 ## Core Abstractions
 
 ### `JournalState`
@@ -84,11 +103,13 @@ Persisted in the journal header, tracks the ring buffer pointers and hygiene fla
 
 Represents a single idempotent metadata mutation. Variants:
 
-* `SetInodeBitmap` – allocate/free an inode
-* `SetDataBitmap` – allocate/free a data block
-* `SetDataBitmapRange` – allocate/free a contiguous range of data blocks
-* `WriteInode` – overwrite a full 256-byte inode record (post-image)
-* `WriteBlockSlice` – overwrite a byte range inside a data block (used for directory entry updates)
+| Variant | Purpose | Idempotency Guarantee |
+|---------|---------|----------------------|
+| `SetInodeBitmap { inode_id, allocated }` | Allocate/free an inode | Absolute bit set/clear |
+| `SetDataBitmap { block_id, allocated }` | Allocate/free a data block | Absolute bit set/clear |
+| `SetDataBitmapRange { start_block, count, allocated }` | Allocate/free a contiguous range | Absolute range bit set/clear |
+| `WriteInode { inode_id, inode_bytes }` | Overwrite full 256-byte inode record | Full post-image overwrite |
+| `WriteBlockSlice { block_id, offset, data }` | Overwrite byte range in data block | Exact byte-range post-image |
 
 All encoding is little-endian, self-delimiting via a leading tag byte, and bounded in size (`encoded_size`).
 
@@ -98,123 +119,128 @@ A mutable view over the journal region of a memory-mapped image. Provides the ma
 
 * `open` – attach to an existing journal region, validating the header
 * `create` – format a fresh empty journal
-* `append` – write a transaction frame, wrapping the ring cursor and optionally overwriting the oldest uncheckpointed transactions
-* `try_append_without_overwrite` – append only if it would not overwrite uncheckpointed entries; used by `Strict` durability
-* `persist` – flush the updated `JournalState` to the header block
-* `recover` – replay all valid frames from `tail` to `head`, stopping at the first invalid frame
-* `checkpoint` / `checkpoint_to` – advance `tail` to discard transactions already applied in place
-* `mark_clean_shutdown` – reset ring and set `cleanly_unmounted`
+* `append` – write a transaction frame, wrapping contiguously, advancing `head`
+* `try_append_without_overwrite` – strict-mode variant that refuses to overwrite un-checkpointed entries
+* `recover` – replay every valid frame between `tail` and `head` in order, stopping at first invalid frame
+* `checkpoint` / `checkpoint_to` – advance `tail` to discard already-applied transactions
+* `mark_clean_shutdown` – zero `head`/`tail`, set `cleanly_unmounted = true`
+* `persist` – flush updated `JournalState` into the header block
 
-## CRC32C (Castagnoli) Protection
+## Recovery Flow
 
-The CRC32C implementation uses a compile-time generated 256-entry lookup table with the Castagnoli polynomial (`0x82F6_3B78`). Hardware acceleration is used when available:
+The crash-recovery path is strictly ordered and side-effect-free until the final header reset:
 
-* **AArch64**: `crc32c` instruction via `__crc32cb` / `__crc32cd`
-* **x86_64**: SSE4.2 `crc32` instruction via `_mm_crc32_u8` / `_mm_crc32_u64`
-* **Software fallback**: pure-Rust table-driven implementation
+```mermaid
+sequenceDiagram
+    participant M as Mount
+    participant R as JournalRing::recover
+    participant I as ImageBacking
+    participant H as Header
 
-The checksum is computed over the concatenation of `tx_seq` (8 bytes LE), `payload_len` (4 bytes LE), and the payload bytes. The frame magic and the CRC field itself are excluded so the checksum can be stored inline.
+    M->>R: snapshot journal region
+    R->>R: decode frames from tail to head
+    alt frame valid (CRC + marker)
+        R->>I: apply_op_in_place(op)
+    else frame invalid (torn/corrupt)
+        R->>R: stop replay
+    end
+    R->>I: flush() all replayed metadata
+    R->>H: write clean state (head=0, tail=0, cleanly_unmounted=1)
+    R-->>M: return tx_count
+```
 
-`decode_frame` validates:
-1. Frame magic equals `TX_MAGIC`
-2. Declared payload length does not overrun the buffer
-3. CRC32C matches the computed value
-4. Trailing commit marker equals `TX_COMMIT_MARKER`
+1. **Snapshot** – `recover_journal` copies the journal region into a local buffer, releasing the mutable borrow on the image.
+2. **Validate & Decode** – `JournalRing::recover` walks the ring from `tail` to `head`, calling `decode_frame` on each candidate. A frame passes only if:
+   * magic == `TX_MAGIC`
+   * `payload_len` does not overrun the buffer
+   * CRC32C over `tx_seq || payload_len || payload` matches stored value
+   * trailing commit marker == `TX_COMMIT_MARKER`
+3. **Redo Replay** – For each valid frame, invoke the caller's `apply` closure with every `MetadataOp` in order. `apply_op_in_place` performs absolute post-image writes (bitmap bit sets, full inode overwrites, block slice overwrites).
+4. **Flush** – If any ops were replayed, `backing.flush()` forces all replayed metadata to stable storage **before** the WAL header is reset. This ordering ensures a crash immediately after recovery never drops replayed transactions.
+5. **Clean Marker** – Write a fresh `JournalState` with `head = 0`, `tail = 0`, `cleanly_unmounted = true` into the header block and flush it.
 
-Any failure rejects the frame, making torn writes impossible to replay.
+Recovery stops at the first frame that fails validation. Everything before that frame is considered durable and is applied. This handles:
+* Torn writes mid-frame (CRC mismatch)
+* Truncated frames (length check fails)
+* Frames missing the commit marker
+* Zero-padding after a wrap (skipped gracefully)
 
-## Write Path: Staging, Commit, Apply, Checkpoint
+## Idempotent Redo Semantics
 
-The journaled mutation protocol follows five phases:
+`apply_op_in_place` is the redo primitive. Every variant performs an **absolute post-image write**:
 
-1. **Stage metadata ops** – Callers (e.g., `create_entry_journaled`, `delete_file_journaled`, `write_data_journaled`) build a vector of `MetadataOp` using `AllocSim` to simulate allocations against copied bitmaps. This produces deterministic post-images before any on-disk modification.
-2. **Encode transaction frame** – `encode_frame` coalesces adjacent operations (`SetDataBitmap` → `SetDataBitmapRange`, contiguous `WriteBlockSlice` merges, duplicate `WriteInode` dedup), computes CRC32C, and appends the commit marker.
-3. **Append to ring and persist header+frame** – `JournalRing::append` (or `try_append_without_overwrite` under `Strict`) writes the frame contiguously, wraps the cursor with zero-padding if needed, updates `head` and `tx_seq`, persists the header, and flushes the written range plus header to stable storage. Under `Strict` durability, if the ring is full, the caller flushes all prior in-place metadata and checkpoints before retrying.
-4. **Apply ops in place** – `apply_journal_ops` iterates the ops and calls `apply_op_in_place` for each, which performs the absolute post-image write (bitmap bit set/clear, inode slot overwrite, block slice copy). Caches for affected inodes are invalidated and generations bumped.
-5. **Checkpoint** – `maybe_checkpoint` advances `tail` to `head` once the in-place writes are durable. Under `Strict` mode this happens eagerly when the ring reaches 50% capacity (JBD2-style deferred checkpointing). Under async modes the ring is retained for mount-time recovery.
+| Op | Action | Why Idempotent |
+|----|--------|----------------|
+| `SetInodeBitmap` | `bitmap[byte] |= mask` / `&= !mask` | Setting a bit twice = setting it once |
+| `SetDataBitmap` | Same on data bitmap | Same |
+| `SetDataBitmapRange` | Loop calling `Bitmap::set_range` / `clear_range` | Range bit ops are absolute |
+| `WriteInode` | `image[base..end].copy_from_slice(post_image)` | Full 256-byte overwrite |
+| `WriteBlockSlice` | `block[offset..offset+len].copy_from_slice(data)` | Exact byte-range overwrite |
 
-## Crash Recovery Flow
+Replaying any transaction *N* times produces the same filesystem state as replaying it once. This property is proven via Kani model-checking for every variant.
 
-On mount, `DiskManager::open` invokes `recover_journal`:
+## Allocation Simulation (`AllocSim`)
 
-1. **Snapshot the journal region** – Read the entire journal region (header + ring) into a local buffer to avoid holding the write lock during decode.
-2. **Decode and validate frames** – `JournalRing::recover` walks from `tail` to `head`, calling `decode_frame` on each. Decoding stops at the first frame that fails validation (bad magic, length overflow, CRC mismatch, or missing commit marker). All frames before the failure are valid and durable.
-3. **Redo phase** – Collected ops are replayed against the live image via `ImageBacking::apply_journal_op`, which mirrors `apply_op_in_place` but operates on the actual memory mapping.
-4. **Flush replayed metadata** – If any transactions were replayed, a full `flush()` ensures the redone metadata reaches stable storage **before** the WAL header is reset.
-5. **Reset ring** – Write a clean `JournalState` (`head=0, tail=0, cleanly_unmounted=true`) to the header block and flush it. Subsequent mounts see a clean journal.
+The journaled write paths must know every allocated block/inode ID *before* they touch the image, so the entire operation can be expressed as post-images and committed to the WAL first. `AllocSim` provides a local simulation of `SimpleBlockAllocator` against copied bitmaps:
 
-Recovery is idempotent: replaying a transaction twice is indistinguishable from once because every op is an absolute post-image.
+* Mirrors `SimpleBlockAllocator` semantics exactly (same hint handling, same "first free bit at or after hint" rule).
+* Tracks `fresh_blocks` (ids allocated in this transaction) separately from pre-existing allocations.
+* `free_contiguous` only recycles **fresh** blocks within the same uncommitted transaction; pre-existing committed blocks stay pinned (`1` in the bitmap) until after WAL commit, preventing subsequent allocations in the same transaction from overwriting live pre-commit data.
+* `new_data_only` variant avoids copying the inode bitmap and defers the data bitmap copy until the first allocation/free, eliminating heap allocations on pure in-place overwrites.
 
-## Durability Modes and Group Commit
+`sim_get_or_alloc_block` (and its coalesced variant) builds indirect pointer tables (single/double/triple) against the simulation, recording the equivalent `MetadataOp`s (`SetDataBitmap` for new pointer blocks, `WriteBlockSlice` for pointer writes) so the resulting structure is captured in the WAL transaction exactly as the legacy path would have written it.
 
-`DurabilityMode` controls the persistence guarantees:
+## Checkpointing
 
-| Mode | Journal Flush | In-Place Flush | Checkpointing |
-|------|---------------|----------------|---------------|
-| `Strict` | Synchronous `msync` per transaction (or batched via drainer) | Deferred; batched at 50% ring watermark or explicit `flush` | Eager at 50% ring usage |
-| `Lazy` | No per-transaction barrier; relies on OS writeback | No explicit flush; relies on OS writeback | Deferred to mount-time recovery |
-| `RangeAsync` | Batched async `msync` of mutation ranges | Batched async with journal | Deferred to mount-time recovery |
-| `LegacyWholeMmapAsync` | Whole-file async `msync` | Whole-file async `msync` | Deferred to mount-time recovery |
+A checkpoint discards transactions that have already been applied in place, freeing ring space. It is only safe once those in-place bytes are durable—otherwise a crash could leave a half-applied transaction with no WAL record left to replay.
 
-### Group Commit under `Strict`
+<!-- openwiki: mermaid parse failed and this diagram was converted to a text fence so it does not break rendering. Fix the diagram source and restore the mermaid fence. Parser error: Parse error on line 5: ...one| E[checkpoint_to(head_before_apply)] Expecting 'SQE', 'DOUBLECIRCLEEND', 'PE', '-)', 'STADIUMEND', 'SUBROUTINEEND', 'PIPE', 'CYLINDEREND', 'DIAMOND_STOP', 'TAGEND', 'TRAPEND', 'INVTRAPEND', 'UNICODE_TEXT', 'TEXT', 'TAGSTART', got 'PS' -->
+```text
+flowchart TD
+    A[Transaction appended] --> B{WAL flushed?}
+    B -->|yes| C[In-place apply]
+    C --> D{In-place durable?}
+    D -->|Strict: msync done| E[checkpoint_to(head_before_apply)]
+    D -->|Lazy/Async: pending| F[Keep in ring]
+    F --> G[Next mount recovers]
+    E --> H[Ring space reclaimed]
+```
 
-When `is_strict_sync_deferred()` returns true (configured drainer thread active), individual `commit_journal_tx` calls skip the final `flush_range` for their frame. Instead, a background drainer collects pending futures and performs a single unified `flush()` barrier before completing the batch. This amortizes the `msync` cost across multiple transactions while preserving the WAL-before-data ordering.
+* **Strict mode** – `sync_mutation_ranges` has already `msync`ed every mutated range, so `maybe_checkpoint` reclaims the ring once usage reaches 50% of capacity, or on explicit `flush()` / `Drop`.
+* **Lazy / RangeAsync / LegacyWholeMmapAsync** – the image may still live only in the page cache, so the ring is kept and mount-time recovery will replay it. This is safe because the ring overwrites oldest-first, so a long-running mount never grows the journal without bound.
 
-## Deferred Checkpointing (JBD2-Style)
+`checkpoint_to(cursor)` advances `tail` to a previously recorded `head` snapshot (taken before a flush began), discarding everything before it. Anything committed after that snapshot stays pending, because the flush that made `cursor` durable did not cover it. The tail only moves forward and never past `head`.
 
-Under `Strict` durability, the WAL ring acts as the durability frontier. In-place metadata blocks (inodes, bitmaps, directory blocks) stay in the OS page cache after `apply_journal_ops` and are flushed in one batch when:
+## Durability Modes
 
-* The ring reaches 50% capacity (`used() >= ring_bytes() / 2`), or
-* The user calls `flush()` / `flush_async()`, or
-* The filesystem is unmounted cleanly.
+| Mode | WAL Ordering | In-Place Metadata | Checkpoint Behavior |
+|------|-------------|-------------------|---------------------|
+| `Strict` | Synchronous `flush_range` of frame + header before return | Batched `msync` at 50% ring usage or `flush()` | Immediate after in-place `msync` |
+| `Lazy` | Frame written, header updated; no forced flush | Page cache only | Never (recovery replays on mount) |
+| `RangeAsync` | Batched by background drainer | Page cache only | Never |
+| `LegacyWholeMmapAsync` | Batched by background drainer | Page cache only | Never |
 
-The checkpoint operation (`checkpoint_journal`) performs:
-1. Full `flush()` of the backing store (ensures all in-place metadata since last checkpoint is durable)
-2. `JournalRing::checkpoint()` which sets `tail = head`
-3. Header flush to persist the new `tail`
+The key invariant: **the WAL frame and its header cursor update must reach stable storage before the metadata it describes**. In `Strict` mode this is enforced per-transaction; in async modes the background drainer performs a unified `flush()` barrier before completing any future in the batch.
 
-This is safe because the WAL still contains every transaction since the last checkpoint; if a crash occurs after step 1 but before step 3, mount-time recovery will replay from the old `tail` and re-apply the already-durable in-place writes (idempotent). The ring never grows without bound because `append` overwrites oldest entries when full, and checkpointing reclaims space.
+## Journaling Invariant (Mandatory)
 
-## Allocation Staging with `AllocSim`
+> **Every metadata mutation must go through the journal.**
 
-Journaled create/delete/write paths must know every allocated block/inode **before** committing to the WAL. `AllocSim` provides a local simulation of the block and inode bitmaps:
+Bypassing the journal leaves stale transactions in the ring. On recovery, those stale transactions would replay their old post-images over newer changes, silently rolling them back. This was observed in practice when a `create_file`'s zeroed inode post-image overwrote the size and block pointers a later `write_data` had set, leaving files that read back empty.
 
-* Copies the inode bitmap and (lazily) the data bitmap from the live image
-* Mirrors `SimpleBlockAllocator` semantics exactly (same hint handling, same first-free-bit rule)
-* Tracks `fresh_blocks` allocated during the transaction for later zeroing and sync ranges
-* Supports `alloc_inode`, `free_inode`, `alloc_block`, `alloc_contiguous`, and pointer simulation for indirect blocks
+All journaled write paths (`create_file`, `mkdir`, `delete_file`, `write_data`, `truncate`, `create_entry_journaled`, etc.) stage through `AllocSim`, build a `Vec<MetadataOp>`, and commit via `commit_journal_ops` → `JournalRing::append` → durability barrier → `apply_journal_ops` → `checkpoint` (when safe). Any future path that mutates metadata must do the same, or drain the ring first.
 
-`AllocSim::new_data_only` avoids the inode bitmap copy for operations that only allocate/free data blocks (`write_data`, `truncate`, etc.).
+## Verification & Testing
 
-## Integration with DiskManager
+* **Kani proofs** cover: CRC32C single-bit-flip detection, ring cursor arithmetic invariants, `checkpoint`/`checkpoint_to` monotonicity, `apply_op_in_place` idempotence for all variants, `coalesce_ops` equivalence to sequential replay, `push_data_bitmap_op`/`push_block_slice_op` coalescing correctness.
+* **Integration tests** (`log_conformance_tests`): monotonic dense sequence numbers, frame round-trip exactness, replay order preservation, capacity bound enforcement with oldest-first dropping, wrap-around recovery, CRC rejection of every single-bit flip, truncated frame rejection.
+* **Crash-safety tests** (`repro_bug*`): simulated power loss after WAL append, after in-place apply, during wrap-around; verifies recovery replays exactly the durable frames and resets header only after flushed replay.
+* **AllocSim tests**: exhaustion handling, fresh-block tracking, pre-existing block pinning until commit, `new_data_only` zero-copy on overwrite.
 
-* **`DiskManagerInner::commit_journal_tx`** – central commit point; handles `Strict` overwrite logic, header persistence, and flush ordering.
-* **`DiskManagerInner::apply_journal_ops`** – redo path used by both commit-time apply and mount-time recovery.
-* **`DiskManagerInner::recover_journal`** – invoked during `DiskManager::open` before publishing the manager.
-* **`DiskManagerInner::maybe_checkpoint`** – called after each journaled mutation under `Strict`; drives deferred checkpointing.
-* **`DiskManager::checkpoint_journal_now`** – public API to force a checkpoint and return the number of discarded transactions.
-* **`sync_journal_region`** – writes the entire journal region (header + ring) in order, used by `flush`/`flush_async` to preserve WAL-before-data ordering for transactions that skipped their own barrier.
+## Related Pages
 
-## Invariants and Failure Semantics
-
-* **Ring cursor arithmetic** – `head` and `tail` are always modulo `ring_bytes`; `used() = (head + ring - tail) % ring` is strictly less than `ring_bytes`.
-* **Frame contiguity** – Frames are never split across the wrap point; `append` zero-pads the tail and wraps `head` to 0.
-* **Checkpoint monotonicity** – `checkpoint_to` only advances `tail` forward toward `head` (measured by ring distance), never backwards.
-* **Recovery atomicity** – Header reset occurs **after** replayed metadata flush, so a crash during recovery never loses replayed transactions.
-* **Stale transaction hazard** – Any unjournaled metadata mutation on a journaled image invalidates the WAL; the next recovery would replay stale post-images over newer state. All metadata paths must use the journal or drain it first.
-
-## Testing and Formal Verification
-
-The journal subsystem includes extensive Kani proofs covering:
-
-* CRC32C detects every single-bit flip
-* Frame length overflow is rejected before out-of-bounds reads
-* `apply_op_in_place` is strictly idempotent for all `MetadataOp` variants
-* `JournalState` encode/decode round-trip and corruption rejection
-* `MetadataOp` encode/decode round-trip and size agreement
-* Ring cursor arithmetic invariants (no overflow, wrap correctness)
-* `checkpoint`/`checkpoint_to` monotonicity and ring-emptying
-* `push_data_bitmap_op` and `push_block_slice_op` coalescing correctness
-* Coalesced `SetDataBitmapRange` equivalence to individual `SetDataBitmap` ops
-
-Property-based tests exercise wrap-around survival, torn-frame detection, checkpoint/recovery interactions, and frame ordering guarantees.
+* [Block Allocation](../architecture/block_allocation.md) – bitmap allocator used by `AllocSim`
+* [Disk Manager and Persistence](../architecture/disk_manager_and_persistence.md) – durability modes, flush paths, `commit_journal_ops`
+* [Superblock and Layout](../architecture/superblock_and_layout.md) – journaled vs. legacy geometry
+* [Crash Safety Testing](../testing/crash_safety_testing.md) – systematic fault injection
+* [FSCK Workflow](../workflows/fsck_workflow.md) – recovery vs. full scan

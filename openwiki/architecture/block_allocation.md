@@ -5,7 +5,7 @@ description: Documents the bitmap-based block allocator (SimpleBlockAllocator), 
 tags: [allocation, bitmap, indirect-blocks, hint, alloc-sim, contiguous, journaling, v3-layout]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-23T20:55:55.458Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-57692e9ab78d05d0aeba3e7c
     resource: repo://src/allocator.rs
@@ -25,7 +25,7 @@ sources:
     resource: repo://src/storage.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-23T20:55:55.458Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
 
 ## Responsibility and ownership
@@ -107,9 +107,9 @@ pub(crate) struct BitmapSliceMut<'a> {
 
 Journaled images must never mutate on-disk metadata before the transaction is logged. `AllocSim` (`src/journal.rs`) provides a copy-on-write simulator:
 
-- It clones the inode and data bitmap slices on first use (`ensure_data_bitmap` is lazy for data-only transactions).
+- It clones the inode and data bitmap slices on first use (`ensure_data_bitmap` is lazy for data-only transactions via `new_data_only`).
 - It wraps `SimpleBlockAllocator` to perform `alloc_block`, `alloc_contiguous`, `free_contiguous` against the copies.
-- It tracks `fresh_blocks` (blocks allocated during the transaction) and `pointers` (simulated indirect pointer updates).
+- It tracks `fresh_blocks` (blocks allocated during the transaction), `fresh_set`/`unzeroed_fresh` for zeroing optimization, and `pointers` (simulated indirect pointer updates).
 - On commit, the simulator's `free_block_hint` and `free_inode_hint` are copied back to `DiskManagerInner`, so subsequent allocations resume from the predicted state.
 
 This design ensures that the WAL can roll back a failed transaction by simply discarding the simulator; no on-disk state is touched until `apply_journal_ops` runs.

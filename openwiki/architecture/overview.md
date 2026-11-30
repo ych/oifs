@@ -5,16 +5,10 @@ description: High-level system map showing owned subsystems, runtime domains, an
 tags: [architecture, overview, storage-engine, wal, encryption, compression, reflink, fuse, nfs, ffi, mcp, cli]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-11-28T16:26:56.661Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
-  - id: openwiki-source-23775c3de52f3ab95a13cb8b
-    resource: repo://README.md
-  - id: openwiki-source-1d8ff572dc201d9ae2619645
-    resource: repo://src/bin/oifs_mcp.rs
-  - id: openwiki-source-c4c0d1a8305275c15968c047
-    resource: repo://src/bin/oifs.rs
   - id: openwiki-source-115024023ade9f243c6b4ec3
     resource: repo://src/disk/maintenance.rs
   - id: openwiki-source-88657ea41344918d5e874716
@@ -31,7 +25,7 @@ sources:
     resource: repo://src/session.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 ---
 
 # Architecture Overview
@@ -61,10 +55,11 @@ flowchart TB
 
     subgraph Engine["Storage Engine (DiskManager)"]
         Cache["Inode & Dir Caches<br/>32-shard Fibonacci Hash"]
-        Pipeline["Out-of-Lock Pipeline<br/>Delta/Shuffle/BitShuffle → Zstd → XChaCha20-Poly1305"]
+        Pipeline["Out-of-Lock Pipeline<br/>Delta/Shuffle/BitShuffle → Zstd → XChaCha20-Poly1305 / XAES-256-GCM"]
         Transfer["3-Tier Cross-Image Transfer<br/>Reflink → copy_file_range → Raw Blocks"]
         WAL["Metadata WAL Journal<br/>CRC32C, 128 KiB Ring, Ordered Mode"]
         Defrag["Auto Defrag Coordinator<br/>WAL-atomic In-Place Defrag"]
+        IoEngine["Pluggable I/O Engine<br/>Mmap / Pread / io_uring"]
     end
 
     subgraph Storage["Dual Storage Engine (Single .img Container)"]
@@ -81,13 +76,15 @@ flowchart TB
     Cache --> Pipeline
     Cache --> Transfer
     Pipeline --> WAL
+    Pipeline --> IoEngine
     WAL --> Storage
     Transfer --> Storage
     Defrag -.-> WAL
     Defrag -.-> Engine
+    IoEngine --> Storage
 ```
 
-*Diagram: OIFS system context showing client interfaces, coordination layer, storage engine pipeline, and dual storage backends.*
+*Diagram: OIFS system context showing client interfaces, coordination layer, storage engine pipeline, pluggable I/O engine, and dual storage backends.*
 
 ---
 
@@ -98,266 +95,211 @@ flowchart TB
 | **Single-Image Container** | All filesystem metadata (superblock, inodes, directories, bitmaps, WAL journal) and file data stored contiguously in one host file. |
 | **Block-Oriented Layout** | Fixed 4 KiB block size with extent-based indexing (direct, single/double/triple indirect) supports files up to 513 GB. |
 | **Pluggable I/O Engine** | Decouples payload block access from memory mapping via configurable backends: `Mmap` (default), `Pread`, Linux `io_uring`. |
-| **Dual Storage Backend** | `StorageMode::Mmap` for zero-copy mmap access; `StorageMode::FileIo` for 100% `mmap`-free `pread`/`pwrite` with user-space caches — same on-disk format. |
-| **Out-of-Lock Pipeline** | Compression (Zstd + SIMD Delta/Shuffle/BitShuffle) and encryption (XChaCha20-Poly1305) execute outside the inode cache lock. |
-| **Ordered WAL Journal** | Metadata mutations are check-summed, appended to a 128 KiB ring, fsynced, then applied in place; crash recovery replays Redo only. |
-| **Domain-Separated KDF** | Argon2id (m=64MiB, t=3, p=4) derives master key; BLAKE2b-512 derives isolated subkeys for payload AEAD, filename SIV, filename AEAD, and IPC auth — all `ZeroizeOnDrop`. |
-| **Fast Cross-Image Path** | Three-tier `FICLONERANGE` → `copy_file_range` → raw-block fallback for zero-copy `clone`, `splice`, and `transfer`. |
+| **Out-of-Lock Pipeline** | Compression → encryption executes outside metadata locks for parallelism. |
+| **Multi-Process Coordination** | Master/Proxy IPC with fcntl locking, UDS (Local) or TCP + rendezvous file (Network), challenge-response auth. |
+| **Zero-Unsafe FUSE/NFS** | Pure-Rust kernel protocol implementations with zero C dependencies and zero kernel extensions. |
 
 ---
 
-## Subsystem Map (Module Ownership)
+## Crate Structure & Public API Surface
 
-| Subsystem | Source Module | Purpose |
-|-----------|---------------|---------|
-| **Allocator** | `allocator.rs` | Extent-based block allocation with bitmap + free-list cache |
-| **Auto Defrag** | `auto_defrag.rs` | Background/on-demand WAL-atomic in-place defragmentation |
-| **Bitmap** | `bitmap.rs` | Bit-packed allocation bitmaps with SIMD find-first-free |
-| **Directory** | `directory.rs` | Directory entry encoding, linear + hash-indexed lookup |
-| **DiskManager** | `disk.rs` | Main filesystem API: CRUD, batch, transfer, defrag, fsck |
-| **Encryption** | `encryption.rs` | Argon2id KDF, BLAKE2b domain-separated subkeys, XChaCha20-Poly1305, `ZeroizeOnDrop` |
-| **FFI** | `ffi.rs` | C ABI (`oifs.h`) + Modern C++17/20 (`oifs.hpp`, `co_await`), thread-local error slots |
-| **Filters** | `filters.rs` | SIMD Delta, ByteShuffle, BitShuffle, TruncPrecision pipelines |
-| **FUSE** | `fuse.rs` | Pure-Rust FUSE ABI v7.28, Linux/macOS, zero external C deps |
-| **Inode** | `inode.rs` | In-memory inode with extent list, compression metadata |
-| **Inode Format** | `inode_format.rs` | Fixed 256-byte on-disk inode record (v2) |
-| **I/O Engine** | `io_engine.rs` | Pluggable backends: `Mmap` / `Pread` / `IoUring` |
-| **IPC** | `ipc.rs` | Master-Proxy over UDS (Local) or TCP + rendezvous (Network) |
-| **Journal** | `journal.rs` | Metadata WAL: CRC32C, 128 KiB ring, ordered mode, idempotent Redo |
-| **NFS** | `nfs.rs` | Pure-Rust NFSv3/MOUNTv3 over loopback TCP, stateless 16B handles |
-| **Session** | `session.rs` | Transparent Direct/Remote session registry with failover |
-| **Storage** | `storage.rs` | Dual backend: `Mmap` (memmap2) / `FileIo` (pread/pwrite + caches) |
-| **Superblock** | `superblock.rs` | v3 layout: multi-block bitmaps, journal region, format migration cursor |
-| **Zstd Pool** | `zstd_pool.rs` | Thread-local Zstd encoder/decoder pools with dict registry |
+`src/lib.rs` declares **19 core subsystems** and re-exports the public API:
 
-**Constant**: `BLOCK_SIZE = 4096` (defined in `lib.rs`)
+```rust
+pub mod allocator;        // Block allocation (bitmap + extent allocator)
+pub mod auto_defrag;      // Background automatic defragmentation coordinator
+pub mod bitmap;           // Zero-copy bitmap operations & analysis
+pub mod directory;        // Directory entry encoding / B-tree layout
+pub mod disk;             // DiskManager: main engine façade
+pub mod encryption;       // AEAD key hierarchy, KDF, domain-separated subkeys
+pub mod ffi;              // C/C++ FFI bindings (opaque handle, thread-local errors)
+pub mod filters;          // SIMD Delta / Shuffle / BitShuffle pre-compression
+pub mod fuse;             // Pure-Rust FUSE ABI v7.28 VFS engine
+pub mod inode;            // In-memory inode representation
+pub mod inode_format;     // On-disk v2 fixed 256-byte inode record format
+pub mod io_engine;        // Pluggable read engine (Mmap / Pread / io_uring)
+pub mod ipc;              // Master-Proxy IPC (UDS Local / TCP Network)
+pub mod journal;          // Metadata WAL (CRC32C, 128 KiB ring, ordered mode)
+pub mod nfs;              // Pure-Rust NFSv3 loopback server (ONC RPC / XDR)
+pub mod session;          // OifsSession: Direct/Remote transparent coordination
+pub mod storage;          // StorageMode::Mmap / MmapReadOnly / FileIo backends
+pub mod superblock;       // On-disk layout (v1/v2/v3, multi-block bitmaps, journal)
+pub mod zstd_pool;        // Thread-local Zstd compression context pool
 
----
-
-## Runtime Domains & Data Flow
-
-<!-- openwiki: mermaid parse failed and this diagram was converted to a text fence so it does not break rendering. Fix the diagram source and restore the mermaid fence. Parser error: Lexical error on line 25. Unrecognized text. ... Mmap["`Mmap` / `MmapReadOnly`<b -->
-```text
-flowchart LR
-    subgraph Client["Client Process"]
-        App["Application"]
-        FFI["C/C++ FFI"]
-        FUSE["FUSE Mount"]
-        NFS["NFS Mount"]
-        MCP["MCP stdio"]
-    end
-
-    subgraph IPC_Layer["IPC Transport (Optional)"]
-        UDS["Unix Domain Socket<br/>`/tmp/oifs_*.sock` (0600)"]
-        TCP["TCP + Rendezvous<br/>`.image.master`"]
-        Auth["Challenge-Response<br/>Nonce + BLAKE2b MAC"]
-    end
-
-    subgraph Master["Master Process (DiskManager)"]
-        Cache["32-Shard Inode Cache<br/>16-Shard Dir Cache"]
-        Pipe["Pipeline: Filter → Zstd → XChaCha20-Poly1305"]
-        WAL["WAL Journal<br/>CRC32C Ring Buffer"]
-        Xfer["Cross-Image Transfer<br/>Reflink / copy_file_range / Raw"]
-        Defrag["Auto Defrag<br/>WAL-atomic"]
-    end
-
-    subgraph Storage_Backend["Storage Backend"]
-        Mmap["`Mmap` / `MmapReadOnly`<br/>memmap2 MAP_SHARED"]
-        FileIo["`FileIo`<br/>pread/pwrite + PageCache"]
-    end
-
-    App -->|Rust API| Master
-    FFI -->|oifs_* calls| Master
-    FUSE -->|/dev/fuse| Master
-    NFS -->|TCP localhost| Master
-    MCP -->|stdio| Master
-
-    Master -.->|Local Mode| UDS
-    Master -.->|Network Mode| TCP
-    UDS --> Auth
-    TCP --> Auth
-    Auth --> Master
-
-    Cache --> Pipe
-    Cache --> Xfer
-    Pipe --> WAL
-    WAL --> Storage_Backend
-    Xfer --> Storage_Backend
-    Defrag -.-> WAL
-    Defrag -.-> Cache
+pub const BLOCK_SIZE: usize = 4096;
 ```
 
-### Write Path (Hot)
-
-1. **Client** calls `DiskManager::write_at` / `WriteBatch` / FUSE `WRITE` / NFS `WRITE`
-2. **Cache** acquires inode shard lock, appends to `WriteBatch` (out-of-lock)
-3. **Pipeline** (released lock):  
-   a. `FilterPipeline::apply` — SIMD Delta/Shuffle/BitShuffle  
-   b. `Zstd` — seekable 64 KiB chunks or streaming frame  
-   c. `XChaCha20-Poly1305` — encrypt with domain-separated payload key
-4. **WAL** stages metadata ops (inode size, extent list, bitmap) as `MetadataOp` transaction, CRC32C, fsyncs ring
-5. **Apply** in place: update inode, bitmaps, indirect blocks
-6. **Storage** `flush` / `msync` per `DurabilityMode` (Lazy / RangeAsync / Strict)
-
-### Read Path (Cold)
-
-1. **Client** calls `read_at` / `read_at_batch` / FUSE `READ` / NFS `READ`
-2. **Cache** resolves inode → extent list (decompresses indirect blocks if needed)
-3. **I/O Engine** picks backend:  
-   - `Mmap`: `memcpy` from shared mapping (zero-copy for resident pages)  
-   - `Pread`: coalesced `pread(2)` per contiguous extent  
-   - `IoUring`: batched submission, kernel services at queue depth > 1
-4. **Pipeline** (released lock):  
-   a. `XChaCha20-Poly1305` decrypt  
-   b. `Zstd` decompress (seekable chunk or stream)  
-   c. `FilterPipeline::unapply` — inverse SIMD filters
-5. **Return** plaintext bytes to caller
+**Key exported types**: `DiskManager`, `OifsSession`, `OifsAsyncTask`, `StorageMode`, `IoBackend`, `CompressionMode`, `EncryptionCipher`, `AutoDefragConfig`, `TransferOptions`, `SpliceOptions`, `FuseMountOptions`, `NfsMountOptions`, `JournalState`, `FragmentationStats`, `DefragStats`, `TransferStats`, `SpliceStats`, `FsckReport`, `MigrationStats`, `ResizeStats`, `VacuumStats`.
 
 ---
 
-## Client Interfaces
+## Runtime Domains
 
-| Interface | Binary / Entry Point | Transport | Key Properties |
-|-----------|---------------------|-----------|----------------|
-| **Rust API** | `DiskManager`, `OifsSession`, `OifsAsyncTask` | In-process (Direct) or IPC (Remote) | Async `read_at_batch`, `WriteBatch`, `splice`, `transfer`, `defrag` |
-| **C FFI** | `liboifs.so` / `liboifs.dylib` + `oifs.h` | In-process (Direct) | Opaque `OIFSHandle*`, thread-local error, `free`/`close` symmetry |
-| **C++17/20** | `oifs.hpp` | In-process (Direct) | RAII `oifs::DiskManager`, `co_await` `read_at_async`, `PinnableSlice` zero-copy |
-| **FUSE** | `oifs fuse <img> <mnt>` | Kernel `/dev/fuse` → userspace daemon | ABI v7.28, Linux + macOS (macFUSE), strict RO enforcement |
-| **NFSv3** | `oifs nfs <img> <mnt>` | Loopback TCP (no rpcbind) | Stateless 16B handles, MOUNTv3 + NFSv3 multiplexed |
-| **CLI** | `oifs` binary | In-process (Direct) | `create`, `put`/`get`, `mkdir`, `ls`, `defrag`, `fsck`, `clone`, `splice`, `bench` |
-| **MCP** | `oifs_mcp` binary | stdio (JSON-RPC) | Tools: `write_file`, `read_file`, `list_dir`, `mkdir` for AI agents |
+### 1. Client Interface Layer
+
+| Interface | Entry Point | Description |
+|-----------|-------------|-------------|
+| **Rust API** | `DiskManager::open*` / `OifsSession::get_or_open*` | Core engine façade; async batch API via `OifsAsyncTask` |
+| **C/C++ FFI** | `oifs_open`, `oifs_read_at`, `oifs_write_at`, `co_await` | Opaque `OIFSHandle`, thread-local error slots, zero-copy `PinnableSlice` |
+| **FUSE** | `OifsFuseFs::mount` / `oifs mount` CLI | ABI v7.28, Linux `/dev/fuse` + macOS `macFUSE`, NFD→NFC normalization |
+| **NFSv3** | `OifsNfsServer::start` / `oifs nfs` CLI | ONC RPC v2 / XDR, loopback TCP, 16-byte stateless handles |
+| **MCP** | `oifs_mcp` binary | JSON-RPC over stdio for AI agents (Claude Desktop, Cursor) |
+| **CLI** | `oifs` binary | Create, put, get, ls, tree, fsck, defrag, clone, transfer, mount |
+
+### 2. Coordination Layer (`session` + `ipc`)
+
+| Mode | Transport | Auth | Use Case |
+|------|-----------|------|----------|
+| **Standalone** | Direct mmap, zero IPC | N/A | Single-process, zero overhead (default) |
+| **Local** | Unix Domain Socket in `$XDG_RUNTIME_DIR/oifs-<uid>/oifs/` | Kernel peer credentials (`SO_PEERCRED` / `getpeereid`), owner-only 0700 dir | Multi-process on one machine |
+| **Network** | TCP + `.image.master` rendezvous file in image directory | Challenge-response with nonce + BLAKE2b-512 MAC (domain `oifs.kdf.v2.ipc.auth.blake2b`) | NFS/Lustre clusters, multi-node |
+
+**Session registry**: Process-wide `HashMap<PathBuf, OifsSession>` keyed by canonical path; `OifsSession::Direct` holds `Arc<DiskManager>` + optional `Arc<IpcServer>`, `OifsSession::Remote` holds `Arc<RwLock<Arc<IpcClient>>>` with auto-failover to local `DiskManager` fallback.
+
+### 3. Storage Engine (`DiskManager`)
+
+**In-Memory Caches**
+- **Inode cache**: 32 shards, Fibonacci hash (`INODE_CACHE_CAPACITY = 8192`), per-shard `RwLock`, generation counter for O(1) invalidation
+- **Directory cache**: 32 shards, same hash, stores `Vec<DirectoryEntry>`
+- **Payload caches**: Per-inode compressed extent map cache (seekable 64K) + indirect block cache
+
+**Out-of-Lock Pipeline** (applied to payload blocks on write, reversed on read):
+1. **SIMD Filters** (`filters`): Delta (1/2/4/8-byte), Shuffle (byte reorder), BitShuffle (bit transpose) — auto-selected per chunk
+2. **Zstd** (`zstd_pool`): Seekable 64 KiB frames (independent chunks) or stream mode; thread-local compression contexts
+3. **AEAD Encryption** (`encryption`): XChaCha20-Poly1305 (v1/v2) or XAES-256-GCM (v3, C2SP construction) with inode-bound AAD
+
+**Metadata WAL Journal** (`journal`):
+- CRC32C per record, 128 KiB ring buffer between data bitmap and inode table (v3 layout)
+- Ordered mode: payload flush → journal commit → metadata checkpoint
+- Deferred checkpointing with batched `WriteInode`/`AllocBlock`/`FreeBlock` records
+
+**Auto Defragmentation Coordinator** (`auto_defrag`):
+- Background daemon thread measuring fragmentation ratio `(free_runs - 1) / (free_blocks - 1)`
+- Triggers when ratio exceeds threshold (default 0.25), min free blocks guard, configurable interval (default 300s)
+- WAL-atomic in-place defrag: payload moves ordered before metadata, batched WAL commits
+- Runs on write lock, serializes against mutations
+
+**3-Tier Cross-Image Transfer** (`disk::transfer`):
+| Tier | Mechanism | Condition |
+|------|-----------|-----------|
+| 1. Reflink | Linux `ioctl(FICLONERANGE)` | Both images unencrypted, same filter layout, Btrfs/XFS/bcachefs/NFSv4.2/Lustre |
+| 2. CopyFileRange | Linux `copy_file_range(2)` | Both unencrypted, ext4, Lustre cross-OST |
+| 3. RawBlockCopy | Portable `pread`/`pwrite` of compressed extents | Both unencrypted, macOS APFS, fallback kernels |
+| Fallback | Logical Reencode | Either side encrypted, mismatched filters, stream-compressed |
+
+Also provides `splice_range_to` (sub-range copy/move with Sandwich Head/Body/Tail alignment), `punch_hole`, `collapse_range`, and whole-image `clone_image` (APFS `clonefile` / Linux `FICLONE` / standard copy).
+
+**Pluggable I/O Engine** (`io_engine`):
+- `IoBackend::Mmap` (default): `memcpy` from shared mapping
+- `IoBackend::Pread`: Coalesced positional `pread(2)` per extent
+- `IoBackend::IoUring` (Linux, `io_uring` feature): Batched async submission, concurrent kernel queue depth > 1
+- Auto-fallback: `IoUring` → `Pread` on unsupported kernel/seccomp/feature-disabled
+- Environment variable `OIFS_IO_BACKEND` (`mmap`/`pread`/`io_uring`) or per-open override
+
+### 4. Storage Backends (`storage`)
+
+| Mode | Mechanism | Properties |
+|------|-----------|------------|
+| `StorageMode::Mmap` | `memmap2::MmapMut` (MAP_SHARED) | Zero-copy, 40–58 GB/s on resident pages, SIGBUS on truncation |
+| `StorageMode::MmapReadOnly` | `memmap2::Mmap` (PROT_READ) | Read-only, safe on 0444 files, zero writes |
+| `StorageMode::FileIo` | `pread`/`pwrite` + 64-shard DataPageCache (32 MiB default, up to 4 GiB) + 16-shard MetadataCache | 100% mmap-free, eliminates SIGBUS/unsafe, all Safe Rust |
 
 ---
 
-## Session & Multi-Process Coordination
-
-`OifsSession` is the unified handle. It automatically becomes:
-
-| Mode | Trigger | Transport | Auth | Failover |
-|------|---------|-----------|------|----------|
-| **Standalone** | Default (`get_or_open`) | None (direct `mmap`) | N/A | N/A |
-| **Local** | `get_or_open_local` / `--ipc` | UDS in `$XDG_RUNTIME_DIR/oifs/` (0700 dir, 0600 sock) | Owner-only filesystem perms | Master exits → client reconnects to new master |
-| **Network** | `get_or_open_network` / `--network` | TCP + `.image.master` rendezvous file in image dir | Challenge-response: 32B nonce + BLAKE2b MAC over `oifs-ipc-auth-v1` | Active Ping Probe (500 ms) detects dead master; bounded retry |
-
-- **Master** = first process to open the image. Holds `DiskManager` + optional `IpcServer`.
-- **Client** = subsequent processes. Forward every request over single persistent connection.
-- **Registry**: process-wide `HashMap<PathBuf, OifsSession>` keyed by canonicalized path.
-
----
-
-## On-Disk Layout (v3)
+## On-Disk Layout (Superblock v3)
 
 ```
-Block 0:          SuperBlock (magic=0x4F494653, format_version=3)
-Block 1:          Inode Bitmap (grows: inode_bitmap_blocks)
-Block 2:          Data Bitmap (grows: data_bitmap_blocks)
-Block 3..J:       Journal Region (1 header + 32 ring blocks = 33 blocks)  ← only if journaled
-Block J+1..:      Inode Table (256-byte fixed slots, INODE_FORMAT_V2)
-Remaining:        Data Blocks (extent-indexed)
+Block 0:          SuperBlock (format_version=3, header_mac)
+Block 1:          Inode Bitmap (multi-block, spans inode_count / 32768)
+Block 1+N:        Data Bitmap (multi-block, spans data_blocks / 32768)
+Block 1+N+M:      Journal Region (128 KiB ring, CRC32C per record) — v3 only
+Block 1+N+M+J:    Inode Table (256-byte fixed slots, v2 format, up to 32,768 inodes)
+Block 1+N+M+J+T:  Data Blocks (4 KiB each, extent-indexed)
 ```
 
-- **SuperBlock** (`superblock.rs`): `format_version=3` introduces multi-block bitmaps and journal region between data bitmap and inode table.
-- **Journal** (`journal.rs`): 128 KiB ring (32 × 4 KiB), CRC32C per frame, ordered mode, idempotent Redo replay on mount.
-- **Inodes** (`inode_format.rs`): Fixed 256-byte records, little-endian explicit fields, `INODE_FORMAT_V2`.
-- **Extent indexing**: 12 direct + 1 single indirect + 1 double indirect + 1 triple indirect → 513 GB max file size.
+**Key constants**: `BLOCK_SIZE = 4096`, `BITMAP_BLOCK_BITS = 32768`, `INODE_SLOT_SIZE = 256`, `INODE_SLOTS_PER_BLOCK = 16`, `MAX_TRACKED_INODES = 32768`, `JOURNAL_RESERVED_BLOCKS = 32` (128 KiB).
+
+**Format versions**:
+- `v1` (legacy): bincode-packed inodes, single bitmap block
+- `v2`: Fixed 256-byte inode slots, single bitmap block
+- `v3`: Multi-block bitmaps + journal region between data bitmap and inode table
+
+**Encryption**: Argon2id KDF (m=64 MiB, t=3, p=4) → 256-bit master key → BLAKE2b-512 domain-separated subkeys for:
+- Payload: XChaCha20-Poly1305 (v1/v2) / XAES-256-GCM C2SP (v3)
+- Filename SIV: BLAKE2b-512 (v2)
+- Filename AEAD: XChaCha20-Poly1305 (v2) / AES-256-GCM-SIV (v3)
+- IPC auth: BLAKE2b-512 MAC
+- Superblock MAC: BLAKE2b-256 (v3)
+
+All keys implement `ZeroizeOnDrop`.
 
 ---
 
-## Encryption & Key Hierarchy
+## Cross-System Data Flows
 
+### Write Path (simplified)
 ```
-User Password
-      │
-      ▼
-Argon2id (m=65536 KiB, t=3, p=4, salt=16B)  ──▶  Master Key (256-bit)
-      │
-      ├─▶ BLAKE2b-512("oifs.kdf.v2.payload.xchacha20poly1305")      ──▶ Payload Key (XChaCha20-Poly1305)
-      ├─▶ BLAKE2b-512("oifs.kdf.v2.filename.siv.blake2b")           ──▶ Filename SIV Key (BLAKE2b-512 MAC)
-      ├─▶ BLAKE2b-512("oifs.kdf.v2.filename.aead.xchacha20poly1305")──▶ Filename AEAD Key (XChaCha20-Poly1305)
-      └─▶ BLAKE2b-512("oifs.kdf.v2.ipc.auth.blake2b")               ──▶ IPC Auth Key (BLAKE2b-512 MAC)
+Client (write_at)
+  → DiskManager::write_at
+  → Inode cache lookup / alloc
+  → Out-of-lock pipeline:
+      SIMD Filter → Zstd → AEAD (payload_key / aes_payload_key)
+  → Block allocator (extent-based)
+  → IoEngine::write (mmap / pwrite / io_uring not used for writes)
+  → Journal: WriteInode + AllocBlock records (ordered)
+  → Checkpoint (batched, configurable durability)
+  → Storage backend flush (msync / fsync / async)
 ```
 
-- All keys `ZeroizeOnDrop`.
-- Filename encryption: SIV (deterministic) for directory lookups + AEAD for confidentiality.
-- Payload encryption: seekable 64 KiB chunks (independent IV per chunk) or streaming.
-- Encrypted images store salt + version in SuperBlock; `--encrypt` flag at `create`.
+### Read Path (simplified)
+```
+Client (read_at / read_at_batch)
+  → DiskManager::read_at
+  → Inode cache lookup
+  → Build ExtentList (coalesce contiguous runs)
+  → IoEngine::read:
+      Mmap: memcpy from shared mapping
+      Pread: coalesced positional reads
+      IoUring: batched SQE submission
+  → Reverse pipeline:
+      AEAD decrypt → Zstd decompress → inverse SIMD filter
+  → Return bytes
+```
+
+### Cross-Image Transfer (`transfer_file_to` / `splice_range_to`)
+```
+Source DiskManager
+  → collect_inode_block_layout (LogicalRun[] with phys block IDs)
+  → can_splice_fast_path (filter metadata, encryption, alignment check)
+  → Tier selection:
+      Reflink → copy_file_range → RawBlockCopy → LogicalReencode
+  → Destination DiskManager
+  → Journal both sides (source: FreeBlock/PunchHole, dest: AllocBlock/WriteInode)
+  → Atomic commit: destination flush → source trim (PunchHole/CollapseRange)
+```
 
 ---
 
-## Compression Pipeline
+## Version & Compatibility
 
-```
-Input (element typesize: 1/2/4/8)
-      │
-      ├─▶ Delta (first-order difference)
-      ├─▶ ByteShuffle (transpose bytes within elements)
-      ├─▶ BitShuffle (transpose bits across elements)
-      ├─▶ TruncPrecision (zero LSBs of FP mantissa)
-      │
-      ▼
-Zstd (seekable 64 KiB chunks with dict registry OR streaming frame)
-      │
-      ▼
-XChaCha20-Poly1305 AEAD (24B nonce = 12B chunk_id || 12B random)
-```
-
-- **Filter selection**: CLI `filter-analyze` heuristics + `--filter auto`.
-- **Seekable chunks**: 64 KiB logical, independent Zstd frames, random `read_at` without full decompression.
-- **Dictionary registry**: `ZstdDictRegistry` trains per-chunk-type dictionaries for ML/scientific data.
-
----
-
-## Cross-Image Transfer (Zero-Copy Tiers)
-
-```mermaid
-flowchart TD
-    A[Transfer Request] --> B{FICLONERANGE<br/>Linux 4.5+ / macOS APFS}
-    B -->|Success| C[Done: CoW reflink]
-    B -->|ENOTSUP/EXDEV| D{copy_file_range<br/>Linux 4.5+}
-    D -->|Success| E[Done: Kernel copy]
-    D -->|ENOTSUP| F[Raw Block Read/Write]
-    F --> G[Alloc runs → Pipeline → WAL → Write]
-```
-
-- `clone`: single file, CoW reflink if same device.
-- `splice`: move byte range between files (same image), adjusts extent lists in-place.
-- `transfer`: copy file/dir tree across images, three-tier fallback, preserves sparsity.
-
----
-
-## Feature Flags & Build Variants
-
-| Feature | Dependencies | Binary | Purpose |
-|---------|--------------|--------|---------|
-| `default` = `cli` + `io_uring` | clap, io-uring (Linux) | `oifs` | Full CLI + async I/O |
-| `cli` | clap | `oifs` | CLI tool only |
-| `mcp` | rmcp, tokio, schemars | `oifs_mcp` | MCP server for AI agents (opt-in, keeps core lean) |
-| `io_uring` | io-uring (Linux) | — | `IoBackend::IoUring` payload reads |
-| `blosc2` | blosc2 (C lib) | — | C-Blosc2 filter interop |
-
-> The `mcp` feature is **optional**; the core library and CLI build without any async runtime dependencies.
-
----
-
-## Configuration & Environment
-
-| Variable | Values | Default | Effect |
-|----------|--------|---------|--------|
-| `OIFS_STORAGE_MODE` | `mmap` / `pread` / `file` | `mmap` | Selects `StorageMode` at open |
-| `OIFS_FILE_IO_CACHE_MB` | `0`–`4096` | `32` | `FileIo` data page cache budget |
-| `OIFS_IO_BACKEND` | `mmap` / `pread` / `io_uring` | `mmap` | Payload read backend |
-| `OIFS_DEFAULT_DURABILITY` | `lazy` / `range_async` / `strict` / `legacy` | `lazy` | `DurabilityMode` for mutations |
-| `XDG_RUNTIME_DIR` | path | `$TMPDIR/oifs-<uid>` | Base for Local IPC sockets/tokens |
+- **Crate version**: 1.7.0 (Cargo.toml)
+- **Rust edition**: 2024
+- **On-disk format**: v3 (multi-block bitmaps + journal region)
+- **FUSE ABI**: v7.28 (Linux + macOS)
+- **NFS**: v3 (RFC 1813, ONC RPC v2, XDR)
+- **MCP**: rmcp 0.16, JSON-RPC over stdio
 
 ---
 
 ## Related Architecture Pages
 
-- [Async I/O & Engines](async_io_and_engines.md) — `IoBackend` implementations, `io_uring` ring, batch submission
-- [Compression & Filters](compression_and_filters.md) — SIMD pipelines, Zstd seekable chunks, dictionary training
-- [Encryption](encryption.md) — Argon2id KDF, BLAKE2b domain separation, key zeroization, filename SIV/AEAD
-- [FUSE Engine](fuse_engine.md) — ABI v7.28 parser, VFS facade, macOS/Linux mount runners
-- [Journal](journal.md) — WAL ring, CRC32C, ordered mode, Redo recovery, transaction staging
-- [MCP Server](mcp_server.md) — `rmcp` tool router, stdio transport, AI agent sandbox use cases
-- [Storage Engines](storage_engines.md) — `Mmap` vs `FileIo`, page caches, `MmapReadOnly`, `SIGBUS` avoidance
-- [Superblock & Layout](superblock_and_layout.md) — v3 geometry, multi-block bitmaps, journal region, format migration cursor
+- [Compression and Filters](compression_and_filters.md) — SIMD filters, Zstd seekable frames, pipeline ordering
+- [Concurrency and Session](concurrency_and_session.md) — Cache sharding, session modes, IPC protocol, failover
+- [Disk Manager and Persistence](disk_manager_and_persistence.md) — DiskManager internals, durability modes, flush semantics
+- [Encryption](encryption.md) — KDF, subkey hierarchy, AEAD constructions, zeroization
+- [FFI Interface](ffi_interface.md) — C/C++ bindings, opaque handles, coroutine support
+- [FUSE Engine](fuse_engine.md) — VFS facade, ABI v7.28 wire codec, macOS/Linux differences
+- [Journal](journal.md) — WAL record types, ring buffer, checkpointing, recovery
+- [MCP Server](mcp_server.md) — Tool router, sandbox bounds, AI agent integration
+- [NFS Server](nfs_server.md) — ONC RPC/XDR codec, stateless handles, mount protocol
+- [Superblock and Layout](superblock_and_layout.md) — v1/v2/v3 geometry, bitmap math, migration cursor

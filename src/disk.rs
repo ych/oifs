@@ -753,19 +753,24 @@ impl DiskManagerInner {
                 if is_strict_sync_deferred() {
                     return Ok(());
                 }
-                if self.backing.as_mmap_slice().is_some() {
+                if self.backing.uses_ranged_flush() {
                     let coalesced = Self::coalesce_ranges_with_gap(
                         ranges,
                         self.backing.len(),
                         Self::STRICT_GAP_BRIDGE_BYTES,
                     );
-                    for (offset, actual_len) in coalesced {
-                        self.backing
-                            .flush_range(offset, actual_len)
-                            .map_err(DiskManagerError::Io)?;
+                    if self.backing.as_mmap_slice().is_some() || coalesced.len() <= 4 {
+                        for (offset, actual_len) in coalesced {
+                            self.backing
+                                .flush_range(offset, actual_len)
+                                .map_err(DiskManagerError::Io)?;
+                        }
+                    } else {
+                        self.backing.flush().map_err(DiskManagerError::Io)?;
                     }
                 } else {
-                    // Under FileIo, a single sync_data() flushes all dirty ranges at once.
+                    // Single sync_data() flushes all dirty ranges at once on platforms without
+                    // ranged sync or right after an image grow before full sync.
                     self.backing.flush().map_err(DiskManagerError::Io)?;
                 }
                 Ok(())
@@ -3029,23 +3034,44 @@ impl DiskManager {
         insert_offset: usize,
         entry: &crate::directory::DirectoryEntry,
     ) -> Result<(), DiskManagerError> {
-        if insert_offset + 20 + entry.name.len() > BLOCK_SIZE {
+        let needed = 20 + entry.name.len();
+        if insert_offset + needed > BLOCK_SIZE {
             return Err(DiskManagerError::Io(std::io::Error::other(
                 "Directory block is full",
             )));
         }
+        let abs_off = block_id
+            .checked_mul(BLOCK_SIZE as u64)
+            .and_then(|b| b.checked_add(insert_offset as u64))
+            .ok_or_else(|| DiskManagerError::Io(std::io::Error::other("Directory offset overflow")))?;
+        if abs_off + (needed as u64) > backing.len() as u64 {
+            return Err(DiskManagerError::Io(std::io::Error::other(
+                "Directory block not found",
+            )));
+        }
 
-        backing
-            .with_block_mut(block_id, |block_slice| {
-                let mut cursor = std::io::Cursor::new(&mut block_slice[..]);
-                cursor.set_position(insert_offset as u64);
-                entry
-                    .serialize_into(&mut cursor)
-                    .map_err(|e| DiskManagerError::Io(std::io::Error::other(e.to_string())))
-            })
-            .map_err(|_| {
-                DiskManagerError::Io(std::io::Error::other("Directory block not found"))
-            })??;
+        let mut stack_buf = [0u8; 280];
+        let mut heap_buf = Vec::new();
+        let written_len = if needed <= stack_buf.len() {
+            let mut cursor = std::io::Cursor::new(&mut stack_buf[..]);
+            entry
+                .serialize_into(&mut cursor)
+                .map_err(|e| DiskManagerError::Io(std::io::Error::other(e.to_string())))?;
+            cursor.position() as usize
+        } else {
+            heap_buf.resize(needed, 0);
+            let mut cursor = std::io::Cursor::new(&mut heap_buf[..]);
+            entry
+                .serialize_into(&mut cursor)
+                .map_err(|e| DiskManagerError::Io(std::io::Error::other(e.to_string())))?;
+            cursor.position() as usize
+        };
+        let encoded = if needed <= stack_buf.len() {
+            &stack_buf[..written_len]
+        } else {
+            &heap_buf[..written_len]
+        };
+        backing.write_all_at(abs_off, encoded)?;
         Ok(())
     }
 
@@ -3199,10 +3225,11 @@ impl DiskManager {
             .min(guard.backing.len());
         let header_len = bs_usize.min(crate::journal::JOURNAL_HEADER_LEN);
 
-        // If `append_inner` wrapped around the ring under `Mmap`, sync the zeroed tail
-        // `[old_head..ring_bytes]` BEFORE advancing the header past it; otherwise stale
-        // non-zero bytes from an earlier lap can survive power loss and truncate `recover()`.
-        if guard.backing.as_mmap_slice().is_some()
+        // If `append_inner` wrapped around the ring under ranged-flush mode (`Mmap` or Linux
+        // `FileIo`), sync the zeroed tail `[old_head..ring_bytes]` BEFORE advancing the header
+        // past it; otherwise stale non-zero bytes from an earlier lap can survive power loss and
+        // truncate `recover()`.
+        if guard.backing.uses_ranged_flush()
             && let Some(pad) = wrap_pad
         {
             let pad_off = ring_base.saturating_add(usize::try_from(pad).unwrap_or(0));
@@ -6334,14 +6361,21 @@ impl DiskManager {
                         .backing
                         .write_all_at(run_off, &data[run_start..run_start + run_len])?;
                 }
-                if is_fresh && guard.backing.as_mmap_slice().is_none() {
-                    let mut block_buf = [0u8; BLOCK_SIZE];
-                    block_buf[in_blk_off..in_blk_off + to_write]
-                        .copy_from_slice(&data[written..written + to_write]);
+                if guard.backing.as_mmap_slice().is_none() {
                     let off = blk_id.checked_mul(BLOCK_SIZE as u64).ok_or_else(|| {
                         DiskManagerError::Io(std::io::Error::other("block offset overflow"))
                     })?;
-                    guard.backing.write_all_at(off, &block_buf)?;
+                    if is_fresh {
+                        let mut block_buf = [0u8; BLOCK_SIZE];
+                        block_buf[in_blk_off..in_blk_off + to_write]
+                            .copy_from_slice(&data[written..written + to_write]);
+                        guard.backing.write_all_at(off, &block_buf)?;
+                    } else {
+                        guard.backing.write_all_at(
+                            off + in_blk_off as u64,
+                            &data[written..written + to_write],
+                        )?;
+                    }
                 } else {
                     guard.backing.with_block_mut(blk_id, |slice| {
                         // On a newly allocated block, only zero the untouched
@@ -9513,13 +9547,8 @@ impl DiskManager {
                             offset: slack_start as u32,
                             data: vec![0u8; slack_len],
                         });
-                    } else if guard
-                        .backing
-                        .with_block_mut(last_phys_blk, |slice| {
-                            slice[slack_start..].fill(0);
-                        })
-                        .is_ok()
-                    {
+                    } else {
+                        guard.backing.zero_block_tail(last_phys_blk, slack_start)?;
                         zeroed_last_blk = Some(last_phys_blk);
                     }
                 }
@@ -9579,9 +9608,7 @@ impl DiskManager {
                         data: vec![0u8; slack_len],
                     });
                 } else {
-                    let _ = guard.backing.with_block_mut(last_phys_blk, |slice| {
-                        slice[slack_start..BLOCK_SIZE].fill(0);
-                    });
+                    guard.backing.zero_block_tail(last_phys_blk, slack_start)?;
                 }
             }
         }

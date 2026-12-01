@@ -607,3 +607,76 @@ fn test_file_io_cached_inode_scan_allocated_count_and_batch_bitmap_free_persiste
     assert!(frag_after.free_blocks <= initial_free_blocks);
     assert!(initial_free_blocks - frag_after.free_blocks < 256);
 }
+
+#[test]
+fn test_file_io_partial_write_dir_append_and_truncate_avoid_4k_rmw() {
+    use oifs::storage::crash_sim::{FileIoTraceEvent, start_file_io_trace, take_file_io_trace};
+
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("file_io_zero_rmw.img");
+    let dm = DiskManager::open_file_io(&img, 8 * 1024 * 1024).unwrap();
+    let root = dm.superblock().root_inode;
+
+    // Seed an existing 4 KiB file so non-zero-offset partial overwrite takes the `!is_fresh` path.
+    let f_id = dm.create_file(root, "seed.bin").unwrap();
+    let initial = vec![0x11u8; 4096];
+    dm.write_data(f_id, 0, &initial, CompressionMode::Never)
+        .unwrap();
+
+    // 1. Directory entry append (`create_file`) must emit a compact entry write (< 280B), not 4 KiB RMW.
+    let _trace = start_file_io_trace(&img).unwrap();
+    let _f2 = dm.create_file(root, "compact_entry.txt").unwrap();
+    let dir_events = take_file_io_trace();
+    let dir_write_sizes: Vec<usize> = dir_events
+        .iter()
+        .filter_map(|e| match e {
+            FileIoTraceEvent::Write { data, .. } => Some(data.len()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        dir_write_sizes.iter().any(|&n| n > 0 && n <= 280),
+        "expected compact dir entry write (<=280B), got {dir_write_sizes:?}"
+    );
+    assert!(
+        !dir_write_sizes.contains(&4096),
+        "dir entry append should not perform a 4 KiB RMW write: {dir_write_sizes:?}"
+    );
+
+    // 2. Partial 16-byte overwrite at offset 512 must emit a 16-byte pwrite rather than 4096-byte RMW.
+    let _trace = start_file_io_trace(&img).unwrap();
+    let patch = [0x99u8; 16];
+    dm.write_data(f_id, 512, &patch, CompressionMode::Never)
+        .unwrap();
+    let partial_events = take_file_io_trace();
+    let partial_write_sizes: Vec<usize> = partial_events
+        .iter()
+        .filter_map(|e| match e {
+            FileIoTraceEvent::Write { data, .. } => Some(data.len()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        partial_write_sizes.contains(&16),
+        "expected direct 16-byte pwrite on partial block overwrite, got {partial_write_sizes:?}"
+    );
+    assert!(
+        !partial_write_sizes.contains(&4096),
+        "partial overwrite should not rewrite a full 4 KiB block: {partial_write_sizes:?}"
+    );
+
+    let mut expected = initial;
+    expected[512..528].copy_from_slice(&patch);
+    assert_eq!(dm.read_data(f_id).unwrap(), expected);
+
+    // 3. Truncate shrink & sparse extend slack zeroing must keep payload and fsck clean without full-block RMW.
+    dm.truncate(f_id, 1000).unwrap();
+    assert_eq!(dm.read_data(f_id).unwrap(), expected[..1000]);
+    dm.truncate(f_id, 3000).unwrap();
+    let extended = dm.read_data(f_id).unwrap();
+    assert_eq!(&extended[..1000], &expected[..1000]);
+    assert!(extended[1000..].iter().all(|&b| b == 0));
+
+    dm.flush().unwrap();
+    assert!(dm.verify_integrity().unwrap().is_clean);
+}

@@ -8,12 +8,12 @@
     "url": "https://github.com/ych/oifs",
     "source": "github"
   },
-  "version": "1.7.0",
+  "version": "1.8.0",
   "packages": [
     {
       "registryType": "crates.io",
       "identifier": "oifs",
-      "version": "1.7.0",
+      "version": "1.8.0",
       "runtimeHint": "cargo",
       "transport": {
         "type": "stdio"

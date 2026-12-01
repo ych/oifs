@@ -1,6 +1,6 @@
 # OIFS (O's Inode File System) — Full Technical Reference for AI Agents
 
-> Single-file, containerized POSIX inode filesystem engine in Rust (Edition 2024, Apache-2.0). Version: `1.7.0`. Repository: `https://github.com/ych/oifs`. Docs: `https://ych.github.io/oifs/`.
+> Single-file, containerized POSIX inode filesystem engine in Rust (Edition 2024, Apache-2.0). Version: `1.8.0`. Repository: `https://github.com/ych/oifs`. Docs: `https://ych.github.io/oifs/`.
 
 ## 1. Architecture Summary
 

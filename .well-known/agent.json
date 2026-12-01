@@ -3,7 +3,7 @@
   "description": "Local-first, model-agnostic single-file POSIX inode filesystem and MCP server in Rust for encrypted AI agent workspaces, CoW baton handoff, and numerical datasets.",
   "url": "https://ych.github.io/oifs/",
   "repository": "https://github.com/ych/oifs",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "license": "Apache-2.0",
   "protocolVersions": ["MCP 2024-11-05"],
   "defaultInputModes": ["application/json", "text/plain"],

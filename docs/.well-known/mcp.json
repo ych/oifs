@@ -1,7 +1,7 @@
 {
   "name": "oifs_mcp",
   "displayName": "OIFS Memory Sandbox",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "license": "Apache-2.0",
   "description": "Single-file containerized POSIX inode filesystem MCP server with optional XAES-256-GCM encryption, Zstd/SIMD compression, CRC32C WAL, atomic WriteBatch, and bounded pagination.",
   "repository": "https://github.com/ych/oifs",

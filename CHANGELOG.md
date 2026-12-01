@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-02
+
+### Added
+- **Zero-Copy Single-Block Pinning & C/C++ FFI (`src/storage.rs`, `src/disk.rs`, `src/ffi.rs`, `include/oifs.h`, `include/oifs.hpp`)**:
+  - Upgraded `DataPageCache` from `Box<[u8; 4096]>` to `Arc<[u8; 4096]>` with `Arc::make_mut` copy-on-write isolation on partial writes and heap-direct `alloc_zeroed_arc_block()` for `preadv` refills.
+  - Added `PinnedReadSlice` (`Mmap` / `CachedPage`) and `FileReadHandle::pinned_slice`, C FFI `oifs_file_pin_slice` / `oifs_pinned_block_free`, and wired `oifs::PinnableSlice` in Modern C++17/20 so single-block (`<= 4 KiB`) raw `StorageMode::FileIo` cached reads are zero-copy pinned (`is_pinned() == true`) while multi-block/cross-boundary reads fall back cleanly to 1-copy.
+- **On-Demand 4 KiB Paged Bitmaps for Large & Read-Only `FileIo` Images (`src/storage.rs`, `src/disk.rs`, `src/disk/maintenance.rs`)**:
+  - Added `LazyBitmapMirror` (`DEFAULT_LAZY_BITMAP_THRESHOLD_BYTES = 64 KiB` / `OIFS_FILE_IO_LAZY_BITMAP_KB`), non-materializing `is_inode_bit_set`, `count_allocated_inodes` (memoized on read-only mounts), streaming `FragmentationScanState` / `for_each_data_bitmap_chunk`, and `DiskManager::file_io_resident_bitmap_bytes()`, keeping full bitmap mirror RAM at `0` bytes across read-only FUSE `statfs`, NFSv3 `FSSTAT`, lookups, and fragmentation analysis.
+- **Kani Formal Verification Suite Expanded to 145 Harnesses (+10 since v1.7.0)**:
+  - Added `proof_bitmap_slice_mut_set_dirty_bits_coverage_and_bounds`, `proof_coalesce_dirty_byte_spans_invariants`, `proof_bitmap_count_ones_bounded_matches_naive`, `proof_journal_append_coalesce_bounds_and_safety`, `proof_file_io_range_sync_strategy_invariants`, `proof_paged_bitmap_policy_and_frag_scan_equivalence`, `proof_single_block_pin_range_bounds`, `proof_io_uring_cache_eligibility_bounds`, and `ParentIndex` / atomic VFS path proofs (`145` total `#[kani::proof]` harnesses in `src/`).
+
+### Performance
+- **`IoBackend::IoUring` + `DataPageCache` Batch Integration (`src/io_engine.rs`, `src/storage.rs`)**:
+  - Added `read_backing_cached_async` and `RingPool::read_ops`: cacheable targets (`<= 64 KiB`) now serve hits straight from `DataPageCache`, deduplicate cold aligned 4 KiB block misses per batch, submit them alongside `> 64 KiB` streaming extents on one `io_uring` ring, and only populate `DataPageCache` after `submit_ops` succeeds.
+- **`StorageMode::FileIo` Hot-Path Convergence (`src/storage.rs`, `src/disk.rs`, `src/journal.rs`, `src/fuse.rs`, `src/nfs.rs`)**:
+  - Upgraded `MetadataBlockCache` (16 shards, 4 MiB) to a `VecDeque` + `AtomicBool` Second-Chance Clock and routed aligned 256B `Inode` table reads through it (eliminating 16× `pread` amplification on `> 2,048`-file scans).
+  - Vectorized multi-block cold misses via `libc::preadv` (32 iovec batches, zero temporary buffer or second `memcpy`), taught `copy_block` to read directly from `MetadataBlockCache`/`DataPageCache`, eliminated 4 KiB RMW & cache pollution on `append_dir_entry_to_block` / partial `write_buffer_at_offset` / `zero_block_tail`, freed the 132 KiB `journal_buf` mirror on read-only `FileIo` mounts, coalesced WAL `apply_journal_ops` and `JournalWriteback::Append` (`frame_start == 0`) `pwrite` syscalls, and enabled Linux `sync_file_range(2)` for bounded `DurabilityMode::Strict` syncs.
+  - Optimized IPC RPC buffer handling in `src/ipc.rs` and `src/nfs.rs` and added `ParentIndex` reverse indexing across FUSE (`src/fuse.rs`) and NFSv3 (`src/nfs.rs`).
+
+### Security & Fixed
+- **Strict `FileIo` Error Propagation & Cache Coherence (`src/storage.rs`, `src/disk.rs`, `src/disk/batch.rs`)**: Propagated `write_block_ptr` I/O errors with newly allocated indirect block cleanup, replaced `Drop`-only `BitmapSliceMut` / `JournalRegionMut` writeback with explicit `.flush_writeback()?` and mirror rollback on `pwrite` failure, synced `MetadataBlockCache` on bitmap writes, and fixed `WriteBatch::free_blocks_in_place` dirty range tracking.
+- **Multi-User IPC Isolation, FUSE/NFSv3 `ParentIndex` & Atomic Path TOCTOU Hardening (`src/ipc.rs`, `src/fuse.rs`, `src/nfs.rs`, `src/disk.rs`)**: Enforced strict per-UID peer isolation in IPC rendezvous/socket handling, hardened `ParentIndex` against stale/cross-parent entries, and closed path-resolution TOCTOU races across atomic directory/rename/unlink operations.
+- **FUSE/NFS `statfs` & `Shuttle` Test Stability (`src/fuse.rs`, `src/nfs.rs`, `tests/shuttle_concurrency_test.rs`)**: Replaced FUSE `File::open` `statfs` workaround with zero-syscall `DiskManager::count_allocated_inodes()`, aligned NFSv3 `FSSTAT` `ffiles`/`afiles`, and raised Shuttle coroutine stack size to 1 MiB for debug builds.
+
+### Documentation
+- Updated `README.md`, `README_zh.md`, `docs/index.html`, `docs/formal_verification/README.md`, `docs/llms-full.txt`, `server.json`, `.well-known/*`, `CHANGELOG.md`, and `include/oifs.h` for `v1.8.0`.
+
 ## [1.7.0] - 2026-11-28
 
 ### Added

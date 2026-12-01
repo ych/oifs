@@ -689,4 +689,97 @@ fn test_c_ffi_session_zero_copy_out_of_order_drop_and_async_uaf_safety() {
 
     assert_eq!(oifs_flush(handle), 0);
     oifs_close(handle);
+
+    // 7. C FFI oifs_file_pin_slice + oifs_pinned_block_free on Mmap (out_pin == NULL) and FileIo
+    //    (single-block out_pin != NULL + COW isolation, multi-block fallback rc == 1).
+    let fio_path = dir.path().join("ffi_pin_file_io.img");
+    let c_fio = CString::new(fio_path.to_str().unwrap()).unwrap();
+    {
+        let multi: Vec<u8> = (0..10_000).map(|i| (i & 0xFF) as u8).collect();
+        let dm = DiskManager::open_file_io(&fio_path, 8 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+        dm.create_file_with_data(root, "pin.bin", &multi, CompressionMode::Never)
+            .unwrap();
+        dm.flush().unwrap();
+    }
+    let fio_h = oifs_open_with_options(
+        c_fio.as_ptr(),
+        0,
+        ptr::null(),
+        OIFS_STORAGE_MODE_FILE_IO,
+        0,
+    );
+    assert!(!fio_h.is_null());
+    let fio_sess = oifs_begin_read(fio_h);
+    let c_pin = CString::new("/pin.bin").unwrap();
+    let fio_fh = oifs_session_open_file(fio_sess, c_pin.as_ptr());
+    assert!(!fio_fh.is_null());
+
+    // Single-block slice on FileIo returns rc == 0 and non-null out_pin.
+    let mut p_ptr: *const u8 = ptr::null();
+    let mut p_len: u64 = 0;
+    let mut pin_tok: *mut OIFSPinnedBlock = ptr::null_mut();
+    assert_eq!(
+        oifs_file_pin_slice(fio_fh, 100, 512, &mut p_ptr, &mut p_len, &mut pin_tok),
+        0
+    );
+    assert!(!p_ptr.is_null());
+    assert_eq!(p_len, 512);
+    assert!(!pin_tok.is_null());
+    let pinned_bytes = unsafe { std::slice::from_raw_parts(p_ptr, p_len as usize) }.to_vec();
+    let expected_orig: Vec<u8> = (100..612).map(|i| (i & 0xFF) as u8).collect();
+    assert_eq!(pinned_bytes, expected_orig);
+
+    // Close FileReadHandle & ReadSession BEFORE freeing `pin_tok`: pointer stays alive via Arc!
+    oifs_file_close(fio_fh);
+    oifs_end_read(fio_sess);
+    assert_eq!(
+        unsafe { std::slice::from_raw_parts(p_ptr, p_len as usize) },
+        &expected_orig[..]
+    );
+
+    // Mutate file while `pin_tok` is held -> COW keeps `p_ptr` valid and unchanged!
+    let patch = vec![0x5Du8; 512];
+    assert_eq!(
+        oifs_write_file_with_policy(
+            fio_h,
+            c_pin.as_ptr(),
+            100,
+            patch.as_ptr(),
+            512,
+            OIFS_WRITE_POLICY_RAW,
+            0
+        ),
+        0
+    );
+    assert_eq!(
+        unsafe { std::slice::from_raw_parts(p_ptr, p_len as usize) },
+        &expected_orig[..]
+    );
+    oifs_pinned_block_free(pin_tok);
+    oifs_pinned_block_free(ptr::null_mut());
+
+    // Multi-block & cross-boundary return rc == 1 fallback signal on FileIo, and cache == 0 disables pin.
+    let fio_sess2 = oifs_begin_read(fio_h);
+    let fio_fh2 = oifs_session_open_file(fio_sess2, c_pin.as_ptr());
+    let mut fb_ptr: *const u8 = ptr::null();
+    let mut fb_len: u64 = 0;
+    let mut fb_pin: *mut OIFSPinnedBlock = ptr::null_mut();
+    assert_eq!(
+        oifs_file_pin_slice(fio_fh2, 0, 8192, &mut fb_ptr, &mut fb_len, &mut fb_pin),
+        1
+    );
+    assert!(fb_pin.is_null());
+    assert_eq!(
+        oifs_file_pin_slice(fio_fh2, 2048, 4096, &mut fb_ptr, &mut fb_len, &mut fb_pin),
+        1
+    );
+    assert_eq!(oifs_set_file_io_cache_bytes(fio_h, 0), 0);
+    assert_eq!(
+        oifs_file_pin_slice(fio_fh2, 100, 256, &mut fb_ptr, &mut fb_len, &mut fb_pin),
+        1
+    );
+    oifs_file_close(fio_fh2);
+    oifs_end_read(fio_sess2);
+    oifs_close(fio_h);
 }

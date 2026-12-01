@@ -680,3 +680,188 @@ fn test_file_io_partial_write_dir_append_and_truncate_avoid_4k_rmw() {
     dm.flush().unwrap();
     assert!(dm.verify_integrity().unwrap().is_clean);
 }
+
+#[test]
+fn test_file_io_read_only_paged_bitmap_and_single_block_pin_cow() {
+    use oifs::fuse::{FUSE_STATFS, FuseMountOptions, OifsFuseFs};
+    use oifs::nfs::{NfsMountOptions, OifsNfsFs};
+    use oifs::{PinnedReadSlice, StorageMode};
+
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("ro_paged_pin_cow.img");
+
+    let raw_multi: Vec<u8> = (0..(12 * 1024)).map(|i| (i & 0xFF) as u8).collect();
+    let comp_data = b"compressible_payload_for_pinned_slice_fallback_check_0000000000";
+    let (f_multi_id, f_comp_id, expected_frag, expected_inodes) = {
+        let dm = DiskManager::open_file_io_journaled(&img, 16 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+        let f_multi = dm
+            .create_file_with_data(root, "multi.bin", &raw_multi, CompressionMode::Never)
+            .unwrap();
+        let f_comp = dm
+            .create_file_with_data(root, "comp.zst", comp_data, CompressionMode::Always)
+            .unwrap();
+        dm.flush().unwrap();
+        (
+            f_multi,
+            f_comp,
+            dm.analyze_fragmentation().unwrap(),
+            dm.count_allocated_inodes(),
+        )
+    };
+
+    // 1. Read-only FileIo keeps both bitmaps completely unmaterialized across metadata & VFS ops.
+    let ro = DiskManager::open_read_only_with_storage_mode(&img, None, StorageMode::FileIo).unwrap();
+    assert_eq!(ro.file_io_resident_bitmap_bytes(), 0);
+
+    assert!(ro.is_inode_allocated(f_multi_id));
+    assert!(ro.is_inode_allocated(f_comp_id));
+    assert_eq!(ro.count_allocated_inodes(), expected_inodes);
+
+    let ro_frag = ro.analyze_fragmentation().unwrap();
+    assert_eq!(ro_frag.used_blocks, expected_frag.used_blocks);
+    assert_eq!(ro_frag.free_blocks, expected_frag.free_blocks);
+    assert_eq!(ro_frag.free_runs, expected_frag.free_runs);
+    assert_eq!(ro.read_data(f_multi_id).unwrap(), raw_multi);
+    assert_eq!(ro.read_data(f_comp_id).unwrap(), comp_data);
+
+    // FUSE statfs
+    let fuse = OifsFuseFs::new(
+        DiskManager::open_read_only_with_storage_mode(&img, None, StorageMode::FileIo).unwrap(),
+        FuseMountOptions::default(),
+    );
+    let mut req = [0u8; 40];
+    req[0..4].copy_from_slice(&40u32.to_le_bytes());
+    req[4..8].copy_from_slice(&FUSE_STATFS.to_le_bytes());
+    req[8..16].copy_from_slice(&1u64.to_le_bytes());
+    req[16..24].copy_from_slice(&1u64.to_le_bytes());
+    let resp = fuse.dispatch_frame(&req);
+    assert!(resp.len() >= 16);
+
+    // NFSv3 FSSTAT via dispatch_rpc
+    {
+        use oifs::nfs::{
+            MNTPROC3_MNT, MOUNT_PROGRAM, MOUNT_VERSION_3, NFS_FILE_HANDLE_LEN, NFS_PROGRAM,
+            NFS_VERSION_3, NFS3_OK, NFSPROC3_FSSTAT, RPC_AUTH_NONE, RPC_MSG_CALL, RPC_VERSION_2,
+            XdrReader, XdrWriter,
+        };
+        let nfs_ro = std::sync::Arc::new(
+            DiskManager::open_read_only_with_storage_mode(&img, None, StorageMode::FileIo).unwrap(),
+        );
+        let nfs = OifsNfsFs::from_arc(std::sync::Arc::clone(&nfs_ro), NfsMountOptions::default());
+
+        let encode_call = |xid: u32, prog: u32, vers: u32, proc_num: u32, args: &[u8]| {
+            let mut w = XdrWriter::with_capacity(48 + args.len());
+            w.write_u32(xid);
+            w.write_u32(RPC_MSG_CALL);
+            w.write_u32(RPC_VERSION_2);
+            w.write_u32(prog);
+            w.write_u32(vers);
+            w.write_u32(proc_num);
+            w.write_u32(RPC_AUTH_NONE);
+            w.write_u32(0);
+            w.write_u32(RPC_AUTH_NONE);
+            w.write_u32(0);
+            let mut bytes = w.into_bytes();
+            bytes.extend_from_slice(args);
+            bytes
+        };
+
+        let mut mnt_args = XdrWriter::new();
+        mnt_args.write_string("/");
+        let mnt_reply = nfs.dispatch_rpc(&encode_call(
+            1,
+            MOUNT_PROGRAM,
+            MOUNT_VERSION_3,
+            MNTPROC3_MNT,
+            &mnt_args.into_bytes(),
+        ));
+        let mut mr = XdrReader::new(&mnt_reply);
+        for _ in 0..6 {
+            let _ = mr.read_u32().unwrap();
+        }
+        assert_eq!(mr.read_u32(), Some(0));
+        let root_fh = mr.read_opaque(NFS_FILE_HANDLE_LEN).unwrap().to_vec();
+
+        let mut fs_args = XdrWriter::new();
+        fs_args.write_opaque(&root_fh);
+        let fs_reply = nfs.dispatch_rpc(&encode_call(
+            2,
+            NFS_PROGRAM,
+            NFS_VERSION_3,
+            NFSPROC3_FSSTAT,
+            &fs_args.into_bytes(),
+        ));
+        let mut fr = XdrReader::new(&fs_reply);
+        for _ in 0..6 {
+            let _ = fr.read_u32().unwrap();
+        }
+        assert_eq!(fr.read_u32(), Some(NFS3_OK));
+        assert_eq!(nfs_ro.file_io_resident_bitmap_bytes(), 0);
+    }
+
+    assert_eq!(
+        ro.file_io_resident_bitmap_bytes(),
+        0,
+        "Read-only FileIo must retain 0 bytes of full bitmap mirrors after metadata/VFS queries"
+    );
+
+    // 2. FileReadHandle::pinned_slice under FileIo: single-block 0-copy vs fallback cases.
+    {
+        let sess = ro.begin_read();
+        let fh_multi = sess.open_file(f_multi_id).unwrap();
+        let fh_comp = sess.open_file(f_comp_id).unwrap();
+
+        // Single-block aligned & unaligned slices pin CachedPage.
+        let p_blk0 = fh_multi.pinned_slice(0, 4096).unwrap().unwrap();
+        assert!(p_blk0.is_cached_page());
+        assert_eq!(&*p_blk0, &raw_multi[..4096]);
+
+        let p_sub = fh_multi.pinned_slice(4096 + 512, 1024).unwrap().unwrap();
+        assert!(p_sub.is_cached_page());
+        assert_eq!(&*p_sub, &raw_multi[4096 + 512..4096 + 1536]);
+
+        // Cross-block boundary, multi-block (> 4 KiB), and compressed file fall back to None.
+        assert!(fh_multi.pinned_slice(2048, 4096).unwrap().is_none());
+        assert!(fh_multi.pinned_slice(0, 8192).unwrap().is_none());
+        assert!(fh_comp.pinned_slice(0, 64).unwrap().is_none());
+        // mmap_slice continues returning None under FileIo.
+        assert!(fh_multi.mmap_slice(0, 4096).unwrap().is_none());
+    }
+    drop(fuse);
+    drop(ro);
+
+    // 3. COW isolation: overwriting a single-block FileIo file while PinnedReadSlice is held
+    //    must keep the held slice immutable while subsequent reads observe the new bytes.
+    let dm = DiskManager::open_file_io(&img, 16 * 1024 * 1024).unwrap();
+    let held_pin = {
+        let sess = dm.begin_read();
+        let fh = sess.open_file(f_multi_id).unwrap();
+        match fh.pinned_slice(128, 256).unwrap().unwrap() {
+            PinnedReadSlice::CachedPage { page, offset, len } => {
+                assert_eq!(&page[offset..offset + len], &raw_multi[128..384]);
+                PinnedReadSlice::CachedPage { page, offset, len }
+            }
+            PinnedReadSlice::Mmap(_) => panic!("expected CachedPage under FileIo"),
+        }
+    };
+    let overwrite = [0xE7u8; 256];
+    dm.write_data(f_multi_id, 128, &overwrite, CompressionMode::Never)
+        .unwrap();
+    assert_eq!(
+        held_pin.as_slice(),
+        &raw_multi[128..384],
+        "Held FileIo PinnedReadSlice must stay COW-isolated across later writes"
+    );
+    let sess2 = dm.begin_read();
+    let fh2 = sess2.open_file(f_multi_id).unwrap();
+    let fresh_pin = fh2.pinned_slice(128, 256).unwrap().unwrap();
+    assert_eq!(fresh_pin.as_slice(), &overwrite[..]);
+    drop(sess2);
+
+    // Disabling FileIo page cache disables single-block page pinning cleanly.
+    dm.set_file_io_cache_bytes(0);
+    let sess3 = dm.begin_read();
+    let fh3 = sess3.open_file(f_multi_id).unwrap();
+    assert!(fh3.pinned_slice(128, 256).unwrap().is_none());
+}

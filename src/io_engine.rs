@@ -24,9 +24,11 @@
 //! the engine falls back to `Pread`, and the effective backend is reported separately
 //! from the requested one.
 
+use crate::{BLOCK_SIZE, FxHashMap};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io;
+use std::sync::Arc;
 
 /// Environment variable consulted when a [`crate::DiskManager`] is opened.
 ///
@@ -422,45 +424,243 @@ impl IoEngine {
                 Ok(())
             }
             (IoBackend::Mmap, None) | (IoBackend::Pread, _) => {
-                if backing.has_data_page_cache() {
-                    for t in targets.iter_mut() {
-                        let target_bytes: usize = t.extents.iter().map(|e| e.len).sum();
-                        if target_bytes <= crate::storage::MAX_CACHED_EXTENT {
-                            for e in t.extents {
-                                backing.read_data_cached(
-                                    e.disk_offset,
-                                    &mut t.buf[e.buf_offset..e.buf_offset + e.len],
-                                )?;
-                            }
-                        } else {
-                            for e in t.extents {
-                                backing.read_exact_at(
-                                    e.disk_offset,
-                                    &mut t.buf[e.buf_offset..e.buf_offset + e.len],
-                                )?;
-                            }
-                        }
-                    }
-                    Ok(())
-                } else {
-                    read_pread(file, targets)
-                }
+                read_backing_cached_or_pread(file, backing, targets)
             }
             (IoBackend::IoUring, _) => {
                 #[cfg(all(target_os = "linux", feature = "io_uring"))]
                 {
                     match &self.rings {
-                        Some(pool) => pool.read(file, targets),
-                        None => read_pread(file, targets),
+                        Some(pool) => read_backing_cached_async(backing, targets, |ops| {
+                            pool.read_ops(file, ops)
+                        }),
+                        None => read_backing_cached_or_pread(file, backing, targets),
                     }
                 }
                 #[cfg(not(all(target_os = "linux", feature = "io_uring")))]
                 {
-                    read_pread(file, targets)
+                    read_backing_cached_or_pread(file, backing, targets)
                 }
             }
         }
     }
+}
+
+/// Largest single async/uring read transfer (1 MiB, keeping each SQE within `u32`).
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "io_uring")),
+    allow(dead_code)
+)]
+const MAX_OP_BYTES: usize = 1 << 20;
+
+/// Returns `true` when an async/`io_uring` target of `target_bytes` should consult and populate
+/// the `FileIo` user-space [`crate::storage::DataPageCache`] rather than streaming directly.
+#[inline]
+pub(crate) const fn is_uring_target_cacheable(has_cache: bool, target_bytes: usize) -> bool {
+    has_cache && target_bytes <= crate::storage::MAX_CACHED_EXTENT
+}
+
+/// One pending low-level positional read transfer. Advanced in place on short reads.
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "io_uring")),
+    allow(dead_code)
+)]
+pub(crate) struct RawReadOp {
+    pub(crate) ptr: *mut u8,
+    pub(crate) len: usize,
+    pub(crate) off: u64,
+}
+
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "io_uring")),
+    allow(dead_code)
+)]
+struct CachedFillCopy {
+    target_idx: usize,
+    buf_off: usize,
+    page_idx: usize,
+    in_blk: usize,
+    len: usize,
+}
+
+/// Executes positional/cached reads through [`crate::storage::ImageBacking::read_data_cached`]
+/// for cacheable small targets (`<= 64 KiB`) and direct `pread` otherwise.
+fn read_backing_cached_or_pread(
+    file: &File,
+    backing: &crate::storage::ImageBacking,
+    targets: &mut [ReadTarget<'_>],
+) -> io::Result<()> {
+    let has_cache = backing.has_data_page_cache();
+    if has_cache {
+        for t in targets.iter_mut() {
+            let target_bytes: usize = t.extents.iter().map(|e| e.len).sum();
+            if is_uring_target_cacheable(true, target_bytes) {
+                for e in t.extents {
+                    backing.read_data_cached(
+                        e.disk_offset,
+                        &mut t.buf[e.buf_offset..e.buf_offset + e.len],
+                    )?;
+                }
+            } else {
+                for e in t.extents {
+                    backing.read_exact_at(
+                        e.disk_offset,
+                        &mut t.buf[e.buf_offset..e.buf_offset + e.len],
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    } else {
+        read_pread(file, targets)
+    }
+}
+
+/// Batch async read pipeline integrating [`crate::storage::DataPageCache`] with async submission
+/// engines (`io_uring`):
+/// 1. Targets `<= MAX_CACHED_EXTENT` (64 KiB) probe `DataPageCache` per 4 KiB block first; hits are
+///    copied immediately with zero I/O submission.
+/// 2. Cold aligned 4 KiB blocks are deduplicated within the batch, allocated into unique
+///    `Arc<[u8; 4096]>` pages, and submitted together alongside `> 64 KiB` streaming extents.
+/// 3. Pages are copied into targets and inserted into `DataPageCache` only after `submit_ops`
+///    succeeds without error.
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "io_uring")),
+    allow(dead_code)
+)]
+pub(crate) fn read_backing_cached_async<F>(
+    backing: &crate::storage::ImageBacking,
+    targets: &mut [ReadTarget<'_>],
+    submit_ops: F,
+) -> io::Result<()>
+where
+    F: FnOnce(&mut [RawReadOp]) -> io::Result<()>,
+{
+    let backing_len = backing.len();
+    if !backing.has_data_page_cache() {
+        let mut ops = Vec::new();
+        for t in targets.iter_mut() {
+            let base = t.buf.as_mut_ptr();
+            for e in t.extents {
+                let mut done = 0usize;
+                while done < e.len {
+                    let len = (e.len - done).min(MAX_OP_BYTES);
+                    ops.push(RawReadOp {
+                        // SAFETY: caller validated `e.buf_offset + e.len <= t.buf.len()`.
+                        ptr: unsafe { base.add(e.buf_offset + done) },
+                        len,
+                        off: e.disk_offset + done as u64,
+                    });
+                    done += len;
+                }
+            }
+        }
+        if ops.is_empty() {
+            return Ok(());
+        }
+        return submit_ops(&mut ops);
+    }
+
+    let mut direct_spans: Vec<(usize, usize, usize, u64)> = Vec::new();
+    let mut missed_pages: Vec<(u64, Arc<[u8; BLOCK_SIZE]>)> = Vec::new();
+    let mut missed_idx: FxHashMap<u64, usize> = FxHashMap::default();
+    let mut copies: Vec<CachedFillCopy> = Vec::new();
+
+    // Pass 1: serve hot cache hits immediately and plan direct/cached cold reads.
+    for (t_idx, t) in targets.iter_mut().enumerate() {
+        let target_bytes: usize = t.extents.iter().map(|e| e.len).sum();
+        if !is_uring_target_cacheable(true, target_bytes) {
+            for e in t.extents {
+                let mut done = 0usize;
+                while done < e.len {
+                    let len = (e.len - done).min(MAX_OP_BYTES);
+                    direct_spans.push((t_idx, e.buf_offset + done, len, e.disk_offset + done as u64));
+                    done += len;
+                }
+            }
+            continue;
+        }
+
+        for e in t.extents {
+            let mut cur_off = e.disk_offset;
+            let mut done = 0usize;
+            while done < e.len {
+                let blk_id = cur_off / BLOCK_SIZE as u64;
+                let in_blk = (cur_off % BLOCK_SIZE as u64) as usize;
+                let take = (e.len - done).min(BLOCK_SIZE - in_blk);
+                let buf_off = e.buf_offset + done;
+                if backing.try_copy_data_page_into(
+                    blk_id,
+                    in_blk,
+                    &mut t.buf[buf_off..buf_off + take],
+                ) {
+                    done += take;
+                    cur_off += take as u64;
+                    continue;
+                }
+
+                let blk_byte_off = blk_id * BLOCK_SIZE as u64;
+                if usize::try_from(blk_byte_off)
+                    .ok()
+                    .and_then(|s| s.checked_add(BLOCK_SIZE))
+                    .is_some_and(|end| end <= backing_len)
+                {
+                    let page_idx = if let Some(&existing) = missed_idx.get(&blk_id) {
+                        existing
+                    } else {
+                        let idx = missed_pages.len();
+                        missed_pages.push((blk_id, crate::storage::alloc_zeroed_arc_block()));
+                        missed_idx.insert(blk_id, idx);
+                        idx
+                    };
+                    copies.push(CachedFillCopy {
+                        target_idx: t_idx,
+                        buf_off,
+                        page_idx,
+                        in_blk,
+                        len: take,
+                    });
+                } else {
+                    direct_spans.push((t_idx, buf_off, take, cur_off));
+                }
+                done += take;
+                cur_off += take as u64;
+            }
+        }
+    }
+
+    // Pass 2: build `RawReadOp` pointers AFTER `missed_pages` stops growing so every pointer stays
+    // valid until `submit_ops` completes.
+    if !direct_spans.is_empty() || !missed_pages.is_empty() {
+        let mut ops = Vec::with_capacity(direct_spans.len() + missed_pages.len());
+        for &(t_idx, buf_off, len, disk_off) in &direct_spans {
+            ops.push(RawReadOp {
+                // SAFETY: `t_idx` and `buf_off + len` are within `targets[t_idx].buf`.
+                ptr: unsafe { targets[t_idx].buf.as_mut_ptr().add(buf_off) },
+                len,
+                off: disk_off,
+            });
+        }
+        for (blk_id, page) in missed_pages.iter_mut() {
+            let buf = Arc::get_mut(page).expect("newly allocated async page Arc is unique");
+            ops.push(RawReadOp {
+                ptr: buf.as_mut_ptr(),
+                len: BLOCK_SIZE,
+                off: *blk_id * BLOCK_SIZE as u64,
+            });
+        }
+        submit_ops(&mut ops)?;
+    }
+
+    // Pass 3: scatter copied slices into target buffers and populate `DataPageCache`.
+    for c in copies {
+        let src_page = &missed_pages[c.page_idx].1;
+        targets[c.target_idx].buf[c.buf_off..c.buf_off + c.len]
+            .copy_from_slice(&src_page[c.in_blk..c.in_blk + c.len]);
+    }
+    for (blk_id, page) in missed_pages {
+        backing.insert_data_page(blk_id, page);
+    }
+    Ok(())
 }
 
 fn read_mmap(mmap: &[u8], targets: &mut [ReadTarget<'_>]) {
@@ -513,7 +713,7 @@ mod uring {
     //! `io_uring` backend. Rings are pooled per engine so concurrent readers holding the
     //! shared `DiskManager` read lock each get their own ring without contention.
 
-    use super::ReadTarget;
+    use super::{MAX_OP_BYTES, RawReadOp, ReadTarget};
     use io_uring::{IoUring, Probe, opcode, types};
     use std::collections::VecDeque;
     use std::fs::File;
@@ -523,9 +723,6 @@ mod uring {
 
     /// Submission queue depth (and cap on in-flight operations) per ring.
     const RING_ENTRIES: u32 = 64;
-    /// Largest single SQE transfer. Splitting long extents lets the kernel work on
-    /// several parts of one large extent concurrently and keeps `len` within `u32`.
-    const MAX_OP_BYTES: usize = 1 << 20;
     /// Idle rings kept for reuse; extra rings created under contention are dropped.
     const MAX_IDLE_RINGS: usize = 16;
 
@@ -549,13 +746,6 @@ mod uring {
 
     pub(super) struct RingPool {
         idle: Mutex<Vec<IoUring>>,
-    }
-
-    /// One pending transfer. Advanced in place on short reads.
-    struct Op {
-        ptr: *mut u8,
-        len: usize,
-        off: u64,
     }
 
     fn is_transient(err: &io::Error) -> bool {
@@ -587,6 +777,17 @@ mod uring {
             }
         }
 
+        /// Executes pre-built positional reads concurrently on a pooled ring.
+        pub fn read_ops(&self, file: &File, ops: &mut [RawReadOp]) -> io::Result<()> {
+            if ops.is_empty() {
+                return Ok(());
+            }
+            let mut ring = self.checkout()?;
+            let result = run(&mut ring, file, ops);
+            self.checkin(ring);
+            result
+        }
+
         /// Reads all extents. Targets must already be validated by the caller.
         pub fn read(&self, file: &File, targets: &mut [ReadTarget<'_>]) -> io::Result<()> {
             let mut ops = Vec::new();
@@ -596,7 +797,7 @@ mod uring {
                     let mut done = 0usize;
                     while done < e.len {
                         let len = (e.len - done).min(MAX_OP_BYTES);
-                        ops.push(Op {
+                        ops.push(RawReadOp {
                             // SAFETY: validate() guaranteed buf_offset + len <= buf.len().
                             ptr: unsafe { base.add(e.buf_offset + done) },
                             len,
@@ -606,14 +807,7 @@ mod uring {
                     }
                 }
             }
-            if ops.is_empty() {
-                return Ok(());
-            }
-
-            let mut ring = self.checkout()?;
-            let result = run(&mut ring, file, &mut ops);
-            self.checkin(ring);
-            result
+            self.read_ops(file, &mut ops)
         }
     }
 
@@ -622,7 +816,7 @@ mod uring {
     /// Invariant: this function never returns while any SQE is still in flight, because
     /// the kernel holds raw pointers into the caller's buffers. After the first hard
     /// error no new SQEs are submitted, but in-flight ones are still reaped.
-    fn run(ring: &mut IoUring, file: &File, ops: &mut [Op]) -> io::Result<()> {
+    fn run(ring: &mut IoUring, file: &File, ops: &mut [RawReadOp]) -> io::Result<()> {
         let fd = types::Fd(file.as_raw_fd());
         let depth = RING_ENTRIES as usize;
         let mut pending: VecDeque<usize> = (0..ops.len()).collect();
@@ -894,6 +1088,139 @@ mod tests {
         assert!(!is_kernel_version_supported("5.14.0-162.6.1.el9_1.x86_64"));
         assert!(!is_kernel_version_supported("5.14.0-284.11.1.el9_2.x86_64"));
     }
+
+    #[test]
+    fn uring_cached_async_hits_misses_dedup_bypass_and_error_safety() {
+        use crate::storage::{ImageBacking, StorageMode, file_read_exact_at};
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let path = std::env::temp_dir().join(format!(
+            "oifs_uring_cache_pipe_{}.img",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let img_len = 512 * 1024usize;
+        let image: Vec<u8> = (0..img_len).map(|i| ((i * 17 + 3) & 0xFF) as u8).collect();
+        File::create(&path).unwrap().write_all(&image).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let backing = ImageBacking::open(&file, StorageMode::FileIo).unwrap();
+        assert!(backing.has_data_page_cache());
+        assert_eq!(backing.data_cache_used_bytes(), 0);
+
+        // Simulated io_uring executor: fills each RawReadOp via positional pread and counts ops.
+        let run_mock_uring = |ops: &mut [RawReadOp], count: &AtomicUsize| -> io::Result<()> {
+            count.fetch_add(ops.len(), Ordering::Relaxed);
+            for op in ops {
+                let dst = unsafe { std::slice::from_raw_parts_mut(op.ptr, op.len) };
+                file_read_exact_at(&file, op.off, dst)?;
+            }
+            Ok(())
+        };
+
+        // 1. Two small targets overlapping the SAME block (block 3 = 12288..16384) must deduplicate
+        //    to a single 4 KiB op, populate DataPageCache, and return exact bytes.
+        let submitted = AtomicUsize::new(0);
+        let mut t1 = vec![0u8; 1024];
+        let mut t2 = vec![0u8; 2048];
+        let ext1 = [ReadExtent {
+            disk_offset: 3 * BLOCK_SIZE as u64 + 100,
+            buf_offset: 0,
+            len: 1024,
+        }];
+        let ext2 = [ReadExtent {
+            disk_offset: 3 * BLOCK_SIZE as u64 + 1500,
+            buf_offset: 0,
+            len: 2048,
+        }];
+        read_backing_cached_async(
+            &backing,
+            &mut [
+                ReadTarget {
+                    buf: &mut t1,
+                    extents: &ext1,
+                },
+                ReadTarget {
+                    buf: &mut t2,
+                    extents: &ext2,
+                },
+            ],
+            |ops| run_mock_uring(ops, &submitted),
+        )
+        .unwrap();
+        assert_eq!(submitted.load(Ordering::Relaxed), 1);
+        assert_eq!(t1, image[3 * BLOCK_SIZE + 100..3 * BLOCK_SIZE + 1124]);
+        assert_eq!(t2, image[3 * BLOCK_SIZE + 1500..3 * BLOCK_SIZE + 3548]);
+        assert_eq!(backing.data_cache_used_bytes(), BLOCK_SIZE);
+
+        // 2. Subsequent repeat of block 3 must submit 0 ops (pure DataPageCache hit).
+        let hit_ops = AtomicUsize::new(0);
+        let mut t_hit = vec![0u8; 512];
+        let ext_hit = [ReadExtent {
+            disk_offset: 3 * BLOCK_SIZE as u64 + 256,
+            buf_offset: 0,
+            len: 512,
+        }];
+        read_backing_cached_async(
+            &backing,
+            &mut [ReadTarget {
+                buf: &mut t_hit,
+                extents: &ext_hit,
+            }],
+            |ops| run_mock_uring(ops, &hit_ops),
+        )
+        .unwrap();
+        assert_eq!(hit_ops.load(Ordering::Relaxed), 0);
+        assert_eq!(t_hit, image[3 * BLOCK_SIZE + 256..3 * BLOCK_SIZE + 768]);
+
+        // 3. Large streaming target (> 64 KiB) bypasses DataPageCache (used bytes unchanged).
+        let stream_ops = AtomicUsize::new(0);
+        let stream_len = 80 * 1024usize;
+        let mut t_stream = vec![0u8; stream_len];
+        let ext_stream = [ReadExtent {
+            disk_offset: 10 * BLOCK_SIZE as u64,
+            buf_offset: 0,
+            len: stream_len,
+        }];
+        read_backing_cached_async(
+            &backing,
+            &mut [ReadTarget {
+                buf: &mut t_stream,
+                extents: &ext_stream,
+            }],
+            |ops| run_mock_uring(ops, &stream_ops),
+        )
+        .unwrap();
+        assert_eq!(stream_ops.load(Ordering::Relaxed), 1);
+        assert_eq!(t_stream, image[10 * BLOCK_SIZE..10 * BLOCK_SIZE + stream_len]);
+        assert_eq!(backing.data_cache_used_bytes(), BLOCK_SIZE);
+
+        // 4. Error safety: failed submit_ops must not poison DataPageCache with zero pages.
+        let mut t_err = vec![0u8; 256];
+        let ext_err = [ReadExtent {
+            disk_offset: 5 * BLOCK_SIZE as u64,
+            buf_offset: 0,
+            len: 256,
+        }];
+        let res = read_backing_cached_async(
+            &backing,
+            &mut [ReadTarget {
+                buf: &mut t_err,
+                extents: &ext_err,
+            }],
+            |_ops| Err(io::Error::other("injected ring error")),
+        );
+        assert!(res.is_err());
+        assert_eq!(
+            backing.data_cache_used_bytes(),
+            BLOCK_SIZE,
+            "failed async read must not insert zeroed page into DataPageCache"
+        );
+        let mut probe = [0u8; 4];
+        assert!(!backing.try_copy_data_page_into(5, 0, &mut probe));
+
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 #[cfg(kani)]
@@ -939,5 +1266,25 @@ mod verification {
         } else {
             assert_eq!(b, IoBackend::Mmap);
         }
+    }
+
+    /// Formally prove `is_uring_target_cacheable` preserves disabled-cache bypass and
+    /// strictly enforces `<= MAX_CACHED_EXTENT` scan-resistance bounds.
+    #[kani::proof]
+    fn proof_io_uring_cache_eligibility_bounds() {
+        let has_cache: bool = kani::any();
+        let target_bytes: usize = kani::any();
+        let cacheable = is_uring_target_cacheable(has_cache, target_bytes);
+        if !has_cache || target_bytes > crate::storage::MAX_CACHED_EXTENT {
+            assert!(!cacheable);
+        } else {
+            assert!(cacheable);
+            assert!(target_bytes <= crate::storage::MAX_CACHED_EXTENT);
+        }
+        kani::cover!(cacheable, "Eligible small async read uses DataPageCache");
+        kani::cover!(
+            has_cache && !cacheable,
+            "Large streaming async read bypasses DataPageCache"
+        );
     }
 }

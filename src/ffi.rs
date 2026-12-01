@@ -1769,6 +1769,79 @@ pub extern "C" fn oifs_file_mmap_slice(
     res.unwrap_or(-1)
 }
 
+/// Opaque ref-counted block pin token returned by [`oifs_file_pin_slice`] when pinning a
+/// cached 4 KiB page under [`crate::StorageMode::FileIo`]. Release with [`oifs_pinned_block_free`].
+#[repr(C)]
+pub struct OIFSPinnedBlock {
+    _private: [u8; 0],
+}
+
+/// True Zero-Copy view into either the memory-mapped image (`StorageMode::Mmap`) or a pinned
+/// `Arc<[u8; 4096]>` cache page (`StorageMode::FileIo` single-block raw reads).
+///
+/// - Returns `0` on zero-copy success, setting `*out_ptr` and `*out_len`.
+///   - When `*out_pin` is non-null (`FileIo` cached page), callers MUST eventually release it with
+///     [`oifs_pinned_block_free`].
+///   - When `*out_pin` is null (`Mmap` slice), `*out_ptr` remains valid while `file` or its
+///     parent `OIFSReadSession` stays open.
+/// - Returns `1` when zero-copy pinning does not apply (multi-block `FileIo`, cross-block
+///   boundary, disabled cache, compressed/encrypted/filtered file, or sparse hole), signaling
+///   callers to fall back to [`oifs_file_read_at`].
+/// - Returns `-1` on invalid arguments or I/O error.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_file_pin_slice(
+    file: *const OIFSFileHandle,
+    offset: u64,
+    max_len: u64,
+    out_ptr: *mut *const u8,
+    out_len: *mut u64,
+    out_pin: *mut *mut OIFSPinnedBlock,
+) -> i32 {
+    if file.is_null() || out_ptr.is_null() || out_len.is_null() || out_pin.is_null() {
+        return -1;
+    }
+    unsafe {
+        *out_ptr = ptr::null();
+        *out_len = 0;
+        *out_pin = ptr::null_mut();
+    }
+    let file_ref = unsafe { &(*file) };
+    let clamp_len = usize::try_from(max_len).unwrap_or(usize::MAX);
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match file_ref.file.pinned_slice(offset, clamp_len) {
+            Ok(Some(crate::disk::PinnedReadSlice::Mmap(slice))) => unsafe {
+                *out_ptr = slice.as_ptr();
+                *out_len = slice.len() as u64;
+                *out_pin = ptr::null_mut();
+                0
+            },
+            Ok(Some(crate::disk::PinnedReadSlice::CachedPage {
+                page,
+                offset: in_blk,
+                len,
+            })) => unsafe {
+                let ptr = page.as_ptr().add(in_blk);
+                *out_ptr = ptr;
+                *out_len = len as u64;
+                *out_pin = std::sync::Arc::into_raw(page) as *mut OIFSPinnedBlock;
+                0
+            },
+            Ok(None) => 1,
+            Err(_) => -1,
+        }
+    }));
+    res.unwrap_or(-1)
+}
+
+/// Releases a block pin token returned via `*out_pin` by [`oifs_file_pin_slice`].
+/// Safe to call with `NULL`.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_pinned_block_free(pin: *mut OIFSPinnedBlock) {
+    if !pin.is_null() {
+        drop(unsafe { std::sync::Arc::from_raw(pin as *const [u8; crate::BLOCK_SIZE]) });
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Async FFI: OIFSAsyncFuture (Inline Fast-Path + Drop Barrier + Group Commit)
 // ---------------------------------------------------------------------------

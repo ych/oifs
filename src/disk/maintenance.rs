@@ -165,118 +165,139 @@ impl DiskManager {
         let guard = inner.read().unwrap();
         Self::analyze_fragmentation_internal(&guard)
     }
+}
 
-    pub(crate) fn analyze_fragmentation_internal(
-        guard: &DiskManagerInner,
-    ) -> Result<FragmentationStats, DiskManagerError> {
-        let sb = &guard.superblock;
+/// Streaming 64-bit word scanner for computing [`FragmentationStats`] across either a single
+/// contiguous bitmap slice (`Mmap`) or 4 KiB bitmap pages (`FileIo` lazy/paged mode).
+pub(crate) struct FragmentationScanState {
+    used_blocks: usize,
+    free_runs: usize,
+    current_run_len: usize,
+    largest_free_run: usize,
+    total_gap_size: usize,
+    in_free_run: bool,
+}
 
-        // The data bitmap may span several blocks.
-        let bitmap_slice = guard
-            .data_bitmap_slice()
-            .ok_or_else(|| DiskManagerError::Io(std::io::Error::other("Bitmap not found")))?;
+impl FragmentationScanState {
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self {
+            used_blocks: 0,
+            free_runs: 0,
+            current_run_len: 0,
+            largest_free_run: 0,
+            total_gap_size: 0,
+            in_free_run: false,
+        }
+    }
 
-        // Zero-allocation BitmapRef analysis
-        let bitmap = crate::bitmap::BitmapRef::new(bitmap_slice);
-        let total_blocks = (sb.block_count - sb.data_block_start) as usize;
-
-        let mut used_blocks = 0;
-        let mut free_runs = 0;
-        let mut current_run_len = 0;
-        let mut largest_free_run = 0;
-        let mut total_gap_size = 0;
-
-        // Fast 64-bit word scanning
-        let mut in_free_run = false;
-        let num_words = total_blocks / 64;
-        let rem_bits = total_blocks % 64;
+    pub(crate) fn feed_slice(&mut self, bitmap_slice: &[u8], bits: usize) {
+        let bits = bits.min(bitmap_slice.len().saturating_mul(8));
+        if bits == 0 {
+            return;
+        }
+        let num_words = bits / 64;
+        let rem_bits = bits % 64;
         let (chunks, _) = bitmap_slice.as_chunks::<8>();
 
         for chunk in chunks.iter().take(num_words) {
             let word = u64::from_le_bytes(*chunk);
             if word == 0 {
-                // All 64 blocks are free
-                if !in_free_run {
-                    free_runs += 1;
-                    in_free_run = true;
+                if !self.in_free_run {
+                    self.free_runs += 1;
+                    self.in_free_run = true;
                 }
-                current_run_len += 64;
+                self.current_run_len += 64;
             } else if word == u64::MAX {
-                // All 64 blocks are used
-                used_blocks += 64;
-                if in_free_run {
-                    total_gap_size += current_run_len;
-                    largest_free_run = largest_free_run.max(current_run_len);
-                    in_free_run = false;
-                    current_run_len = 0;
+                self.used_blocks += 64;
+                if self.in_free_run {
+                    self.total_gap_size += self.current_run_len;
+                    self.largest_free_run = self.largest_free_run.max(self.current_run_len);
+                    self.in_free_run = false;
+                    self.current_run_len = 0;
                 }
             } else {
-                // Mixed bits: inspect bit by bit
-                used_blocks += word.count_ones() as usize;
+                self.used_blocks += word.count_ones() as usize;
                 for bit in 0..64 {
                     let is_free = (word & (1u64 << bit)) == 0;
                     if is_free {
-                        if !in_free_run {
-                            free_runs += 1;
-                            in_free_run = true;
+                        if !self.in_free_run {
+                            self.free_runs += 1;
+                            self.in_free_run = true;
                         }
-                        current_run_len += 1;
-                    } else if in_free_run {
-                        total_gap_size += current_run_len;
-                        largest_free_run = largest_free_run.max(current_run_len);
-                        in_free_run = false;
-                        current_run_len = 0;
+                        self.current_run_len += 1;
+                    } else if self.in_free_run {
+                        self.total_gap_size += self.current_run_len;
+                        self.largest_free_run = self.largest_free_run.max(self.current_run_len);
+                        self.in_free_run = false;
+                        self.current_run_len = 0;
                     }
                 }
             }
         }
 
-        // Remainder bits if total_blocks % 64 != 0
         if rem_bits > 0 {
+            let bitmap = crate::bitmap::BitmapRef::new(bitmap_slice);
             let base_idx = num_words * 64;
-            for i in base_idx..total_blocks {
+            for i in base_idx..bits {
                 let is_free = !bitmap.get(i);
                 if is_free {
-                    if !in_free_run {
-                        free_runs += 1;
-                        in_free_run = true;
+                    if !self.in_free_run {
+                        self.free_runs += 1;
+                        self.in_free_run = true;
                     }
-                    current_run_len += 1;
+                    self.current_run_len += 1;
                 } else {
-                    used_blocks += 1;
-                    if in_free_run {
-                        total_gap_size += current_run_len;
-                        largest_free_run = largest_free_run.max(current_run_len);
-                        in_free_run = false;
-                        current_run_len = 0;
+                    self.used_blocks += 1;
+                    if self.in_free_run {
+                        self.total_gap_size += self.current_run_len;
+                        self.largest_free_run = self.largest_free_run.max(self.current_run_len);
+                        self.in_free_run = false;
+                        self.current_run_len = 0;
                     }
                 }
             }
         }
+    }
 
-        // Handle final free run if exists
-        if in_free_run {
-            total_gap_size += current_run_len;
-            largest_free_run = largest_free_run.max(current_run_len);
+    /// Returns `(used_blocks, free_blocks, free_runs, largest_free_run, total_gap_size)`
+    /// without invoking floating-point arithmetic.
+    pub(crate) fn counts(&self, total_blocks: usize) -> (usize, usize, usize, usize, usize) {
+        let mut free_runs = self.free_runs;
+        let mut largest_free_run = self.largest_free_run;
+        let mut total_gap_size = self.total_gap_size;
+        if self.in_free_run {
+            total_gap_size += self.current_run_len;
+            largest_free_run = largest_free_run.max(self.current_run_len);
+            let _ = &mut free_runs;
         }
+        let free_blocks = total_blocks.saturating_sub(self.used_blocks);
+        (
+            self.used_blocks,
+            free_blocks,
+            free_runs,
+            largest_free_run,
+            total_gap_size,
+        )
+    }
 
-        let free_blocks = total_blocks - used_blocks;
+    pub(crate) fn finish(self, total_blocks: usize) -> FragmentationStats {
+        let (used_blocks, free_blocks, free_runs, largest_free_run, total_gap_size) =
+            self.counts(total_blocks);
+
         let avg_gap_size = if free_runs > 0 {
             total_gap_size as f64 / free_runs as f64
         } else {
             0.0
         };
 
-        // Calculate fragmentation ratio
-        // Ideal: all free space in one contiguous run (free_runs = 1 or 0)
-        // Worst: each free block is separate (free_runs = free_blocks)
         let fragmentation_ratio = if free_blocks > 0 && free_runs > 1 {
             (free_runs - 1) as f64 / (free_blocks - 1).max(1) as f64
         } else {
             0.0
         };
 
-        Ok(FragmentationStats {
+        FragmentationStats {
             total_blocks,
             used_blocks,
             free_blocks,
@@ -284,7 +305,30 @@ impl DiskManager {
             largest_free_run,
             avg_gap_size,
             fragmentation_ratio,
-        })
+        }
+    }
+}
+
+impl DiskManager {
+    pub(crate) fn analyze_fragmentation_internal(
+        guard: &DiskManagerInner,
+    ) -> Result<FragmentationStats, DiskManagerError> {
+        let sb = &guard.superblock;
+        let total_blocks = sb.block_count.saturating_sub(sb.data_block_start) as usize;
+        let mut rem = total_blocks;
+        let mut scanner = FragmentationScanState::new();
+        guard
+            .backing
+            .for_each_data_bitmap_chunk(sb, |chunk| {
+                if rem == 0 {
+                    return;
+                }
+                let take_bits = rem.min(chunk.len().saturating_mul(8));
+                scanner.feed_slice(chunk, take_bits);
+                rem -= take_bits;
+            })
+            .map_err(DiskManagerError::Io)?;
+        Ok(scanner.finish(total_blocks))
     }
 
     /// Reloads the underlying image backing and locks after an external or safe-mode file replacement.
@@ -1980,5 +2024,73 @@ mod maintenance_tests {
             assert!(dm.read_data(zf).unwrap().is_empty());
             assert_eq!(dm.read_data(tail).unwrap(), &[0xBBu8; 4096]);
         }
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// Formally prove that:
+    /// 1. `should_preload_bitmap_eagerly` never eagerly preloads read-only mounts and respects
+    ///    the `threshold_bytes` ceiling for read-write mounts.
+    /// 2. Splitting a data bitmap into smaller chunks fed sequentially through
+    ///    `FragmentationScanState` yields exact equivalence with scanning one contiguous bitmap
+    ///    across free runs spanning chunk boundaries (both sub-word tails and full 64-bit words).
+    #[kani::proof]
+    #[kani::unwind(66)]
+    fn proof_paged_bitmap_policy_and_frag_scan_equivalence() {
+        let read_only: bool = kani::any();
+        let bitmap_len: usize = kani::any();
+        let threshold_bytes: usize = kani::any();
+        let eager = crate::storage::should_preload_bitmap_eagerly(
+            read_only,
+            bitmap_len,
+            threshold_bytes,
+        );
+        if read_only || bitmap_len > threshold_bytes {
+            assert!(!eager);
+        } else {
+            assert!(eager);
+        }
+
+        // Case A: Sub-word cross-chunk equivalence over arbitrary 16-bit bitmaps split at byte 1.
+        let small: [u8; 2] = kani::any();
+        let small_bits: usize = kani::any();
+        kani::assume(small_bits > 0 && small_bits <= 16);
+
+        let mut single_small = FragmentationScanState::new();
+        single_small.feed_slice(&small, small_bits);
+        let full_small = single_small.counts(small_bits);
+
+        let first_bits = 8usize.min(small_bits);
+        let mut chunked_small = FragmentationScanState::new();
+        chunked_small.feed_slice(&small[..1], first_bits);
+        if small_bits > 8 {
+            chunked_small.feed_slice(&small[1..], small_bits - 8);
+        }
+        assert_eq!(chunked_small.counts(small_bits), full_small);
+
+        // Case B: Full 64-bit word + remainder cross-chunk equivalence (all-0 / all-1 / mixed).
+        let boundary_byte: u8 = kani::any();
+        let tail_byte: u8 = kani::any();
+        let mut word_buf = [0u8; 9];
+        word_buf[7] = boundary_byte;
+        word_buf[8] = tail_byte;
+        let total_word_bits = 72usize;
+
+        let mut single_word = FragmentationScanState::new();
+        single_word.feed_slice(&word_buf, total_word_bits);
+        let full_word = single_word.counts(total_word_bits);
+
+        let mut chunked_word = FragmentationScanState::new();
+        chunked_word.feed_slice(&word_buf[..8], 64);
+        chunked_word.feed_slice(&word_buf[8..], 8);
+        assert_eq!(chunked_word.counts(total_word_bits), full_word);
+
+        kani::cover!(
+            small_bits > 8 && full_small.2 >= 1,
+            "Cross-chunk free run conserved identically"
+        );
     }
 }

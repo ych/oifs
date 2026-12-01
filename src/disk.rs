@@ -324,6 +324,8 @@ mod chunked;
 mod maintenance;
 mod resize;
 pub use batch::{BatchCommitResult, BatchOp, WriteBatch};
+#[cfg(test)]
+pub(crate) use maintenance::FragmentationScanState;
 pub use resize::{AutoGrowConfig, ResizeMethod, ResizeStats, VacuumOptions, VacuumStats};
 mod transfer;
 
@@ -449,10 +451,7 @@ impl DiskManagerInner {
         if inode_id >= self.superblock.usable_inode_count() {
             return false;
         }
-        let Some(ib) = self.inode_bitmap_slice() else {
-            return false;
-        };
-        crate::bitmap::BitmapRef::new(ib).get(inode_id as usize)
+        self.backing.is_inode_bit_set(&self.superblock, inode_id)
     }
 
     /// The data bitmap as one contiguous slice.
@@ -1808,6 +1807,13 @@ impl DiskManager {
         self.inner.read().unwrap().backing.data_cache_used_bytes()
     }
 
+    /// Returns the number of bytes currently resident in in-memory bitmap mirrors under
+    /// [`StorageMode::FileIo`] (`0` under [`StorageMode::Mmap`] or while bitmaps remain in
+    /// on-demand 4 KiB paged mode).
+    pub fn file_io_resident_bitmap_bytes(&self) -> usize {
+        self.inner.read().unwrap().backing.resident_bitmap_bytes()
+    }
+
     /// Registers a trained Zstd dictionary on this mount and returns its 32-bit `dict_id`.
     ///
     /// Allowed in read-only mode so dictionary-compressed files can be decoded.
@@ -2332,15 +2338,11 @@ impl DiskManager {
         self.inner.read().unwrap().superblock
     }
 
-    /// Counts currently allocated inodes directly from the in-memory inode bitmap slice
-    /// without extra `open`/`pread`/`close` syscalls or heap allocations.
+    /// Counts currently allocated inodes from the inode bitmap without extra
+    /// `open`/`pread`/`close` syscalls or full-bitmap materialization under lazy `FileIo`.
     pub fn count_allocated_inodes(&self) -> u64 {
         let guard = self.inner.read().unwrap();
-        let total = guard.superblock.inode_count as usize;
-        guard
-            .inode_bitmap_slice()
-            .map(|slice| crate::bitmap::BitmapRef::new(slice).count_ones_bounded(total))
-            .unwrap_or(0)
+        guard.backing.count_allocated_inodes(&guard.superblock)
     }
 
     /// Returns the canonical path of the underlying image file on host disk.
@@ -10159,6 +10161,96 @@ impl<'a> ReadSession<'a> {
     }
 }
 
+/// Computes `(blk_idx, in_blk_off, len)` if `[file_offset..min(file_offset + max_len, file_size))`
+/// is non-empty and resides completely within a single `BLOCK_SIZE` (4 KiB) logical block.
+#[inline]
+pub(crate) fn single_block_pin_range(
+    file_offset: u64,
+    max_len: usize,
+    file_size: u64,
+) -> Option<(usize, usize, usize)> {
+    if file_offset >= file_size || max_len == 0 {
+        return None;
+    }
+    let avail = usize::try_from(file_size - file_offset).unwrap_or(usize::MAX);
+    let len = max_len.min(avail);
+    if len == 0 || len > BLOCK_SIZE {
+        return None;
+    }
+    let in_blk_off = (file_offset % BLOCK_SIZE as u64) as usize;
+    if in_blk_off.checked_add(len).is_none_or(|e| e > BLOCK_SIZE) {
+        return None;
+    }
+    let blk_idx = usize::try_from(file_offset / BLOCK_SIZE as u64).ok()?;
+    Some((blk_idx, in_blk_off, len))
+}
+
+/// Zero-copy pinned read slice returned by [`FileReadHandle::pinned_slice`].
+///
+/// - [`Self::Mmap`]: directly borrows the memory-mapped region across arbitrary contiguous
+///   extents under [`StorageMode::Mmap`].
+/// - [`Self::CachedPage`]: holds an `Arc`-pinned 4 KiB page from `FileIo`'s user-space
+///   [`crate::storage::DataPageCache`] for single-block raw reads (isolated via COW if written).
+#[derive(Debug, Clone)]
+pub enum PinnedReadSlice<'s> {
+    Mmap(&'s [u8]),
+    CachedPage {
+        page: Arc<[u8; BLOCK_SIZE]>,
+        offset: usize,
+        len: usize,
+    },
+}
+
+impl<'s> PinnedReadSlice<'s> {
+    /// Borrows the pinned byte slice without copying.
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Mmap(s) => s,
+            Self::CachedPage { page, offset, len } => &page[*offset..*offset + *len],
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Mmap(s) => s.len(),
+            Self::CachedPage { len, .. } => *len,
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[inline]
+    pub fn is_mmap(&self) -> bool {
+        matches!(self, Self::Mmap(_))
+    }
+
+    #[inline]
+    pub fn is_cached_page(&self) -> bool {
+        matches!(self, Self::CachedPage { .. })
+    }
+}
+
+impl std::ops::Deref for PinnedReadSlice<'_> {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for PinnedReadSlice<'_> {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
 /// A pinned read-only handle to a single regular file within a [`ReadSession`].
 ///
 /// Eliminates both per-call `RwLock` acquisition and `BoundedInodeCache` lookups, and uses a
@@ -10252,6 +10344,50 @@ impl<'s, 'a> FileReadHandle<'s, 'a> {
             return Ok(None);
         }
         Ok(Some(&mmap[start..end]))
+    }
+
+    /// Returns a zero-copy [`PinnedReadSlice`] when possible:
+    /// - Under [`StorageMode::Mmap`]: contiguous raw extents of any size (`Mmap`).
+    /// - Under [`StorageMode::FileIo`]: single-block (`<= 4 KiB`, non-cross-block-boundary)
+    ///   raw reads served directly via an `Arc<[u8; BLOCK_SIZE]>` pinned in [`DataPageCache`]
+    ///   (`CachedPage`, isolated by COW if overwritten while pinned).
+    ///
+    /// Returns `Ok(None)` when zero-copy pinning does not apply (multi-block `FileIo`,
+    /// cross-block boundaries, disabled `FileIo` page cache, compressed/encrypted/filtered files,
+    /// or sparse holes), signaling callers to fall back to [`Self::read_at`].
+    #[inline]
+    pub fn pinned_slice(
+        &self,
+        file_offset: u64,
+        max_len: usize,
+    ) -> Result<Option<PinnedReadSlice<'s>>, DiskManagerError> {
+        if !self.is_raw_fast {
+            return Ok(None);
+        }
+        let guard = &self.session.guard;
+        if guard.backing.as_mmap_slice().is_some() {
+            return Ok(self.mmap_slice(file_offset, max_len)?.map(PinnedReadSlice::Mmap));
+        }
+        if file_offset >= self.inode.size || max_len == 0 {
+            return Ok(Some(PinnedReadSlice::Mmap(&[])));
+        }
+        let Some((blk_idx, in_blk_off, len)) =
+            single_block_pin_range(file_offset, max_len, self.inode.size)
+        else {
+            return Ok(None);
+        };
+        let phys_blk = DiskManager::resolve_raw_block_id(guard, &self.inode, blk_idx);
+        if !guard.is_data_block(phys_blk) {
+            return Ok(None);
+        }
+        match guard.backing.pin_data_page(phys_blk)? {
+            Some(page) => Ok(Some(PinnedReadSlice::CachedPage {
+                page,
+                offset: in_blk_off,
+                len,
+            })),
+            None => Ok(None),
+        }
     }
 
     /// Reads up to `buf.len()` bytes starting at `file_offset`.
@@ -11642,6 +11778,47 @@ mod verification {
                 "Multi-block contiguous zero-copy slice"
             );
         }
+    }
+
+    /// Formally prove that `single_block_pin_range` never returns a cross-block-boundary range
+    /// (`in_blk_off + len <= BLOCK_SIZE`), enforces EOF clamping, and ensures exact offset
+    /// conservation for single-block `FileIo` `DataPageCache` zero-copy pinning.
+    #[kani::proof]
+    fn proof_single_block_pin_range_bounds() {
+        let file_offset: u64 = kani::any();
+        let max_len: usize = kani::any();
+        let file_size: u64 = kani::any();
+        kani::assume(file_size <= 64 * 1024 * 1024);
+
+        match single_block_pin_range(file_offset, max_len, file_size) {
+            Some((blk_idx, in_blk_off, len)) => {
+                assert!(file_offset < file_size);
+                assert!(max_len > 0);
+                assert_eq!(blk_idx as u64, file_offset / BLOCK_SIZE as u64);
+                assert_eq!(in_blk_off as u64, file_offset % BLOCK_SIZE as u64);
+                assert!(len >= 1 && len <= max_len);
+                assert!((len as u64) <= file_size - file_offset);
+                assert!(in_blk_off.checked_add(len).unwrap() <= BLOCK_SIZE);
+            }
+            None => {
+                if file_offset < file_size && max_len > 0 {
+                    let avail = usize::try_from(file_size - file_offset).unwrap_or(usize::MAX);
+                    let len = max_len.min(avail);
+                    let in_blk_off = (file_offset % BLOCK_SIZE as u64) as usize;
+                    assert!(len > BLOCK_SIZE || in_blk_off + len > BLOCK_SIZE);
+                }
+            }
+        }
+        kani::cover!(
+            single_block_pin_range(file_offset, max_len, file_size).is_some(),
+            "Single-block pin accepted"
+        );
+        kani::cover!(
+            file_offset < file_size
+                && max_len > 0
+                && single_block_pin_range(file_offset, max_len, file_size).is_none(),
+            "Cross-block or multi-block range rejected to 1-copy fallback"
+        );
     }
 
     /// Formally prove read-only mount, drop, and open-mode invariants:

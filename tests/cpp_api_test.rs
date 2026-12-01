@@ -333,7 +333,9 @@ static void test_pinnable_slice_zero_copy_and_fallbacks(
         OIFS_CHECK(comp_slice.as_string_view() == comp_text);
     }
 
-    // 2. FileIo StorageMode (no mmap): PinnableSlice automatically falls back to 1-Copy
+    // 2. FileIo StorageMode (no mmap): single-block (<= 4 KiB) raw cached reads pin Arc page
+    //    (is_pinned() == true with COW isolation), while multi-block / cross-boundary / cache-off
+    //    fall back automatically to 1-Copy (is_pinned() == false).
     {
         oifs::FileSystem fs = oifs::FileSystem::open_with_options(
             file_io_path, 16ULL * 1024 * 1024, "", oifs::StorageMode::FileIo, true);
@@ -343,14 +345,67 @@ static void test_pinnable_slice_zero_copy_and_fallbacks(
         uint64_t ino = fs.create_file_with_data(
             "fileio.bin", oifs::ByteView(payload), oifs::WritePolicy::Raw, 0);
 
+        std::vector<uint8_t> multi_payload(10 * 1024);
+        for (size_t i = 0; i < multi_payload.size(); ++i) {
+            multi_payload[i] = static_cast<uint8_t>((i * 7 + 3) & 0xFF);
+        }
+        uint64_t multi_ino = fs.create_file_with_data(
+            "fileio_multi.bin", oifs::ByteView(multi_payload), oifs::WritePolicy::Raw, 0);
+
         oifs::ReadSession sess = fs.begin_read();
         oifs::FileReadHandle fh = sess.open_inode(ino);
         OIFS_CHECK(!fh.try_mmap_view(0, payload.size()).has_value());
 
+        // Single-block raw FileIo read pins the DataPageCache Arc<[u8; 4096]> directly.
         oifs::PinnableSlice slice = fh.read_pinnable(0, payload.size());
-        OIFS_CHECK(!slice.is_pinned());
+        OIFS_CHECK(slice.is_pinned());
         OIFS_CHECK(slice.size() == payload.size());
         OIFS_CHECK(slice.as_string_view() == payload);
+
+        // Repeat single-block pin while cached yields identical backing address (0 copy, 0 realloc).
+        oifs::PinnableSlice slice2 = fh.read_pinnable(0, payload.size());
+        OIFS_CHECK(slice2.is_pinned());
+        OIFS_CHECK(slice2.data() == slice.data());
+
+        // Close ReadSession and FileReadHandle early; pinned Arc keeps slice valid, and later
+        // write COW-isolates slice from the new contents.
+        fh.close();
+        sess.close();
+        OIFS_CHECK(slice.as_string_view() == payload);
+
+        std::string updated = "Updated COW-isolated FileIo payload overwriting block in place!!";
+        fs.write_file("fileio.bin", 0, oifs::ByteView(updated), oifs::WritePolicy::Raw, 0);
+        OIFS_CHECK(slice.as_string_view() == payload);
+        {
+            oifs::ReadSession s_new = fs.begin_read();
+            oifs::FileReadHandle fh_new = s_new.open_inode(ino);
+            oifs::PinnableSlice slice_new = fh_new.read_pinnable(0, updated.size());
+            OIFS_CHECK(slice_new.is_pinned());
+            OIFS_CHECK(slice_new.data() != slice.data());
+            OIFS_CHECK(slice_new.as_string_view() == updated);
+
+            // Multi-block (> 4 KiB) & cross-block-boundary FileIo reads fall back to 1-copy.
+            oifs::FileReadHandle fh_multi = s_new.open_inode(multi_ino);
+            oifs::PinnableSlice multi_slice = fh_multi.read_pinnable(0, multi_payload.size());
+            OIFS_CHECK(!multi_slice.is_pinned());
+            OIFS_CHECK(multi_slice.size() == multi_payload.size());
+            OIFS_CHECK(std::memcmp(multi_slice.data(), multi_payload.data(), multi_payload.size()) == 0);
+
+            oifs::PinnableSlice cross_slice = fh_multi.read_pinnable(2048, 4096);
+            OIFS_CHECK(!cross_slice.is_pinned());
+            OIFS_CHECK(cross_slice.size() == 4096);
+            OIFS_CHECK(std::memcmp(cross_slice.data(), multi_payload.data() + 2048, 4096) == 0);
+        }
+
+        // Disabling FileIo page cache disables single-block pinning -> falls back to 1-copy.
+        fs.set_file_io_cache_bytes(0);
+        {
+            oifs::ReadSession s_nocache = fs.begin_read();
+            oifs::FileReadHandle fh_nc = s_nocache.open_inode(ino);
+            oifs::PinnableSlice nc_slice = fh_nc.read_pinnable(0, updated.size());
+            OIFS_CHECK(!nc_slice.is_pinned());
+            OIFS_CHECK(nc_slice.as_string_view() == updated);
+        }
     }
 
     // 3. Encrypted Image: PinnableSlice automatically falls back to 1-Copy decrypted buffer
@@ -969,9 +1024,9 @@ static void test_raii_moves_and_edge_cases(
             OIFS_CHECK(!reused.is_pinned());
             OIFS_CHECK(std::memcmp(reused.data(), seek_bytes.data() + 60000, 12000) == 0);
 
-            // 1-copy FileIo raw
+            // 0-copy FileIo single-block raw (DataPageCache Arc pin)
             OIFS_CHECK(fio_fh.read_pinnable(0, fio_payload.size(), reused) == fio_payload.size());
-            OIFS_CHECK(!reused.is_pinned());
+            OIFS_CHECK(reused.is_pinned());
             OIFS_CHECK(reused.as_string_view() == fio_payload);
 
             // Reset retains vector capacity and clears pin

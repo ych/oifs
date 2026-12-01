@@ -634,18 +634,22 @@ class FileReadHandle;
 /**
  * RocksDB-style zero-copy / 1-copy fallback read slice.
  *
- * - On `StorageMode::Mmap` raw contiguous extents (`oifs_file_mmap_slice == 0`),
+ * - On `StorageMode::Mmap` raw contiguous extents (`oifs_file_pin_slice == 0`, `pin == nullptr`),
  *   `PinnableSlice` pins the memory-mapped address directly (`is_pinned() == true`,
  *   0 memcpy, 0 heap allocation) while retaining a shared reference to the underlying
  *   `OIFSFileHandle` so the mapping remains valid for the lifetime of the slice.
- * - On `StorageMode::FileIo`, compressed, encrypted, sparse, or non-contiguous ranges
- *   (`oifs_file_mmap_slice == 1`), `PinnableSlice` automatically falls back to reading
- *   into its reusable internal `std::vector<uint8_t>` (`is_pinned() == false`).
+ * - On `StorageMode::FileIo` single-block (`<= 4 KiB`, non-cross-boundary) raw cached reads
+ *   (`oifs_file_pin_slice == 0`, `pin != nullptr`), `PinnableSlice` pins the 4 KiB user-space
+ *   page `Arc` directly (`is_pinned() == true`, 0 memcpy, COW-isolated across later writes).
+ * - On multi-block `FileIo`, cross-block boundaries, disabled page cache, compressed,
+ *   encrypted, sparse, or non-contiguous ranges (`oifs_file_pin_slice == 1`), `PinnableSlice`
+ *   automatically falls back to reading into its reusable internal `std::vector<uint8_t>`
+ *   (`is_pinned() == false`).
  */
 class PinnableSlice {
 public:
     PinnableSlice() noexcept = default;
-    ~PinnableSlice() noexcept = default;
+    ~PinnableSlice() noexcept { release_page_pin(); }
 
     PinnableSlice(const PinnableSlice&) = delete;
     PinnableSlice& operator=(const PinnableSlice&) = delete;
@@ -653,10 +657,12 @@ public:
     PinnableSlice(PinnableSlice&& other) noexcept
         : fallback_buf_(std::move(other.fallback_buf_)),
           pin_holder_(std::move(other.pin_holder_)),
+          page_pin_(other.page_pin_),
           data_(other.pinned_ ? other.data_
                               : (other.size_ > 0 ? fallback_buf_.data() : nullptr)),
           size_(other.size_),
           pinned_(other.pinned_) {
+        other.page_pin_ = nullptr;
         other.data_ = nullptr;
         other.size_ = 0;
         other.pinned_ = false;
@@ -667,13 +673,17 @@ public:
             bool was_pinned = other.pinned_;
             const uint8_t* ext_ptr = other.data_;
             std::size_t sz = other.size_;
+            OIFSPinnedBlock* ext_pin = other.page_pin_;
 
+            release_page_pin();
             fallback_buf_ = std::move(other.fallback_buf_);
             pin_holder_ = std::move(other.pin_holder_);
+            page_pin_ = ext_pin;
             data_ = was_pinned ? ext_ptr : (sz > 0 ? fallback_buf_.data() : nullptr);
             size_ = sz;
             pinned_ = was_pinned;
 
+            other.page_pin_ = nullptr;
             other.data_ = nullptr;
             other.size_ = 0;
             other.pinned_ = false;
@@ -686,8 +696,9 @@ public:
     bool empty() const noexcept { return size_ == 0; }
 
     /**
-     * Returns true when this slice points directly into the memory-mapped image
-     * with zero copies, or false when backed by the internal fallback buffer.
+     * Returns true when this slice points directly into a pinned memory-mapped image region or
+     * a pinned 4 KiB user-space `DataPageCache` block with zero copies, or false when backed
+     * by the internal fallback buffer.
      */
     bool is_pinned() const noexcept { return pinned_; }
     bool is_zero_copy() const noexcept { return pinned_; }
@@ -709,13 +720,14 @@ public:
     uint8_t operator[](std::size_t idx) const noexcept { return data_[idx]; }
 
     /**
-     * Releases any pinned handle reference and clears the slice view while retaining
+     * Releases any pinned handle/page reference and clears the slice view while retaining
      * internal vector capacity for future fallback reads.
      */
     void reset() noexcept {
         data_ = nullptr;
         size_ = 0;
         pinned_ = false;
+        release_page_pin();
         pin_holder_.reset();
     }
 
@@ -724,9 +736,17 @@ public:
 private:
     friend class FileReadHandle;
 
+    void release_page_pin() noexcept {
+        if (page_pin_ != nullptr) {
+            oifs_pinned_block_free(page_pin_);
+            page_pin_ = nullptr;
+        }
+    }
+
     void pin_mmap(const uint8_t* ptr,
                   std::size_t len,
                   const std::shared_ptr<OIFSFileHandle>& holder) noexcept {
+        release_page_pin();
         data_ = ptr;
         size_ = len;
         pinned_ = true;
@@ -735,7 +755,17 @@ private:
         }
     }
 
+    void pin_block(const uint8_t* ptr, std::size_t len, OIFSPinnedBlock* pin) noexcept {
+        release_page_pin();
+        pin_holder_.reset();
+        page_pin_ = pin;
+        data_ = ptr;
+        size_ = len;
+        pinned_ = true;
+    }
+
     uint8_t* prepare_fallback(std::size_t cap) {
+        release_page_pin();
         pin_holder_.reset();
         pinned_ = false;
         data_ = nullptr;
@@ -755,6 +785,7 @@ private:
 
     std::vector<uint8_t> fallback_buf_{};
     std::shared_ptr<OIFSFileHandle> pin_holder_{};
+    OIFSPinnedBlock* page_pin_ = nullptr;
     const uint8_t* data_ = nullptr;
     std::size_t size_ = 0;
     bool pinned_ = false;
@@ -837,8 +868,9 @@ public:
     }
 
     /**
-     * Populates `out` with either a pinned zero-copy mmap pointer (`out.is_pinned() == true`)
-     * or a 1-copy fallback read into `out`'s internal buffer (`out.is_pinned() == false`).
+     * Populates `out` with either a pinned zero-copy slice (`out.is_pinned() == true`, via
+     * `Mmap` direct slice or `FileIo` single-block `DataPageCache` Arc pin) or a 1-copy fallback
+     * read into `out`'s internal buffer (`out.is_pinned() == false`).
      * Returns the number of bytes available in `out`.
      */
     std::size_t read_pinnable(uint64_t offset, uint64_t max_len, PinnableSlice& out) const {
@@ -847,13 +879,18 @@ public:
         }
         const uint8_t* ptr = nullptr;
         uint64_t len = 0;
-        int32_t rc = oifs_file_mmap_slice(handle_.get(), offset, max_len, &ptr, &len);
+        OIFSPinnedBlock* pin = nullptr;
+        int32_t rc = oifs_file_pin_slice(handle_.get(), offset, max_len, &ptr, &len, &pin);
         if (rc == 0) {
-            out.pin_mmap(ptr, static_cast<std::size_t>(len), handle_);
+            if (pin != nullptr) {
+                out.pin_block(ptr, static_cast<std::size_t>(len), pin);
+            } else {
+                out.pin_mmap(ptr, static_cast<std::size_t>(len), handle_);
+            }
             return static_cast<std::size_t>(len);
         }
         if (rc < 0) {
-            throw Error("oifs_file_mmap_slice failed in read_pinnable");
+            throw Error("oifs_file_pin_slice failed in read_pinnable");
         }
 
         uint64_t fsize = size();

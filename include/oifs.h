@@ -57,6 +57,9 @@ typedef struct OIFSReadSession OIFSReadSession;
 /* Opaque handle representing a pinned file within an OIFSReadSession */
 typedef struct OIFSFileHandle OIFSFileHandle;
 
+/* Opaque block-pin token returned by oifs_file_pin_slice on FileIo cached pages */
+typedef struct OIFSPinnedBlock OIFSPinnedBlock;
+
 /* Opaque handle representing an in-flight or inline-completed asynchronous operation */
 typedef struct OIFSAsyncFuture OIFSAsyncFuture;
 
@@ -330,6 +333,29 @@ int32_t oifs_file_mmap_slice(
     const uint8_t **out_ptr,
     uint64_t *out_len
 );
+
+/**
+ * True Zero-Copy view supporting both StorageMode::Mmap (arbitrary contiguous extents) and
+ * StorageMode::FileIo (single-block <= 4 KiB raw reads backed by DataPageCache Arc pinning).
+ *
+ * Returns:
+ * -  0: Zero-copy succeeded; *out_ptr points to the data and *out_len is the clamped byte count.
+ *       If *out_pin is non-NULL (FileIo cached page), caller MUST release it with
+ *       oifs_pinned_block_free(). If *out_pin is NULL (Mmap), valid while file/session stays open.
+ * -  1: Zero-copy unavailable; caller should fall back to oifs_file_read_at.
+ * - -1: Error or null pointer argument.
+ */
+int32_t oifs_file_pin_slice(
+    const OIFSFileHandle *file,
+    uint64_t offset,
+    uint64_t max_len,
+    const uint8_t **out_ptr,
+    uint64_t *out_len,
+    OIFSPinnedBlock **out_pin
+);
+
+/** Releases a pin token returned by oifs_file_pin_slice (no-op if NULL). */
+void oifs_pinned_block_free(OIFSPinnedBlock *pin);
 
 /*
  * Asynchronous I/O & Group-Commit Write Engine (Future & Callback APIs)

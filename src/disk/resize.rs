@@ -304,10 +304,11 @@ fn quiesce_and_checkpoint_wal(guard: &mut DiskManagerInner) -> Result<(), DiskMa
         let bs = sb.block_size as u64;
         {
             let mut region = guard.backing.journal_region_mut(&sb)?;
-            region.mark_header_only();
             let mut ring = JournalRing::open(&mut region, bs)?;
             ring.checkpoint();
             ring.persist();
+            region.mark_header_only();
+            region.flush_writeback()?;
         }
         DiskManager::sync_journal_region(guard)?;
     }
@@ -903,6 +904,7 @@ impl DiskManager {
                 bm.clear_range(old_data_blocks, count);
             }
             bm_slice.set_dirty_bits(old_data_blocks, count);
+            bm_slice.flush_writeback()?;
         }
 
         guard.superblock.block_count = target_blocks;

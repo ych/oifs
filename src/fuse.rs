@@ -2701,74 +2701,6 @@ fn parse_fuse_two_names(bytes: &[u8]) -> Result<(&str, &str), i32> {
     Ok((old_name, new_name))
 }
 
-fn count_bitmap_bits_used(bitmap: &[u8], total_bits: usize) -> u64 {
-    let bits_to_scan = total_bits.min(bitmap.len() * 8);
-    let full_words = bits_to_scan / 64;
-    let rem_bits = bits_to_scan % 64;
-    let mut used = 0u64;
-    for w in 0..full_words {
-        let off = w * 8;
-        let word = u64::from_le_bytes([
-            bitmap[off],
-            bitmap[off + 1],
-            bitmap[off + 2],
-            bitmap[off + 3],
-            bitmap[off + 4],
-            bitmap[off + 5],
-            bitmap[off + 6],
-            bitmap[off + 7],
-        ]);
-        used += word.count_ones() as u64;
-    }
-    if rem_bits > 0 {
-        let bit_base = full_words * 64;
-        for b in 0..rem_bits {
-            let bit_idx = bit_base + b;
-            if (bitmap[bit_idx / 8] & (1u8 << (bit_idx % 8))) != 0 {
-                used += 1;
-            }
-        }
-    }
-    used
-}
-
-fn count_allocated_inodes(dm: &DiskManager) -> u64 {
-    let sb = dm.superblock();
-    let total_inodes = sb.inode_count as usize;
-    let bitmap_blocks = sb.inode_bitmap_blocks();
-
-    // Under `StorageMode::FileIo`, bitmap writes go directly through `BitmapSliceMut`
-    // to disk without invalidating `MetadataBlockCache` (used by `get_block_copy`),
-    // so read the write-through inode bitmap directly via positional `pread`.
-    if dm.storage_mode() == crate::storage::StorageMode::FileIo {
-        use std::os::unix::fs::FileExt;
-        let byte_len = (bitmap_blocks as usize).saturating_mul(BLOCK_SIZE);
-        let byte_off = sb.inode_bitmap_block.saturating_mul(BLOCK_SIZE as u64);
-        if let Ok(file) = std::fs::File::open(dm.backing_path()) {
-            let mut buf = vec![0u8; byte_len];
-            if file.read_exact_at(&mut buf, byte_off).is_ok() {
-                return count_bitmap_bits_used(&buf, total_inodes);
-            }
-        }
-    }
-
-    let mut used = 0u64;
-    let mut counted_bits = 0usize;
-    for blk_off in 0..bitmap_blocks {
-        if counted_bits >= total_inodes {
-            break;
-        }
-        let Some(block) = dm.get_block_copy(sb.inode_bitmap_block + blk_off) else {
-            break;
-        };
-        let remaining = total_inodes - counted_bits;
-        let bits_in_block = remaining.min(block.len() * 8);
-        used += count_bitmap_bits_used(&block, bits_in_block);
-        counted_bits += bits_in_block;
-    }
-    used
-}
-
 // ---------------------------------------------------------------------------
 // Stateful FUSE session (decoupled from DiskManager ownership for FFI reuse)
 // ---------------------------------------------------------------------------
@@ -3411,7 +3343,7 @@ impl OifsFuseState {
         let frag = dm
             .analyze_fragmentation()
             .map_err(|e| disk_error_to_errno(&e))?;
-        let used_inodes = count_allocated_inodes(dm);
+        let used_inodes = dm.count_allocated_inodes();
         let free_inodes = sb.inode_count.saturating_sub(used_inodes);
         let bfree = frag.free_blocks as u64;
         let bavail = if self.is_read_only(dm) { 0 } else { bfree };

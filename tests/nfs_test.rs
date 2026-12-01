@@ -1045,3 +1045,90 @@ fn test_nfs_file_io_and_encrypted_parity_plus_malformed_fuzzing() {
     server.stop();
     assert!(dm.verify_integrity().unwrap().is_clean);
 }
+
+#[test]
+fn test_nfs_fsstat_reports_accurate_inode_counts_across_modes() {
+    let dir = tempdir().unwrap();
+
+    for mode in [StorageMode::Mmap, StorageMode::FileIo] {
+        let img = dir.path().join(format!("nfs_fsstat_{mode:?}.img"));
+        let dm = Arc::new(DiskManager::open_with_storage_mode(&img, 8 * 1024 * 1024, mode).unwrap());
+        let mut server = OifsNfsServer::bind(Arc::clone(&dm), NfsMountOptions::default()).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        let root_fh = mount_root_via_tcp(&mut stream);
+
+        let query_fsstat = |stream: &mut TcpStream, xid: u32| -> (u64, u64, u64) {
+            let mut arg = XdrWriter::new();
+            arg.write_opaque(&root_fh);
+            let res = rpc_roundtrip(
+                stream,
+                xid,
+                NFS_PROGRAM,
+                NFS_VERSION_3,
+                NFSPROC3_FSSTAT,
+                &arg.into_bytes(),
+            );
+            let mut r = XdrReader::new(&res);
+            assert_eq!(r.read_u32(), Some(NFS3_OK));
+            skip_post_op_attr(&mut r);
+            let _tbytes = r.read_u64().unwrap();
+            let _fbytes = r.read_u64().unwrap();
+            let _abytes = r.read_u64().unwrap();
+            let tfiles = r.read_u64().unwrap();
+            let ffiles = r.read_u64().unwrap();
+            let afiles = r.read_u64().unwrap();
+            (tfiles, ffiles, afiles)
+        };
+
+        let (t0, f0, a0) = query_fsstat(&mut stream, 100);
+        assert_eq!(f0, t0 - 1);
+        assert_eq!(a0, f0);
+
+        let root = dm.superblock().root_inode;
+        dm.create_file(root, "alpha.txt").unwrap();
+        dm.create_file(root, "beta.txt").unwrap();
+        let (t1, f1, a1) = query_fsstat(&mut stream, 101);
+        assert_eq!(t1, t0);
+        assert_eq!(f1, f0 - 2);
+        assert_eq!(a1, f1);
+
+        dm.delete_file(root, "alpha.txt").unwrap();
+        let (_t2, f2, a2) = query_fsstat(&mut stream, 102);
+        assert_eq!(f2, f0 - 1);
+        assert_eq!(a2, f2);
+
+        drop(stream);
+        server.stop();
+        drop(dm);
+
+        // Read-only mount preserves accurate `ffiles` while advertising `afiles == 0`.
+        let ro_dm =
+            Arc::new(DiskManager::open_read_only_with_storage_mode(&img, None, mode).unwrap());
+        let mut ro_srv = OifsNfsServer::bind(ro_dm, NfsMountOptions::default()).unwrap();
+        let mut ro_stream = TcpStream::connect(("127.0.0.1", ro_srv.port())).unwrap();
+        let ro_fh = mount_root_via_tcp(&mut ro_stream);
+        let mut arg = XdrWriter::new();
+        arg.write_opaque(&ro_fh);
+        let res = rpc_roundtrip(
+            &mut ro_stream,
+            103,
+            NFS_PROGRAM,
+            NFS_VERSION_3,
+            NFSPROC3_FSSTAT,
+            &arg.into_bytes(),
+        );
+        let mut r = XdrReader::new(&res);
+        assert_eq!(r.read_u32(), Some(NFS3_OK));
+        skip_post_op_attr(&mut r);
+        let _ = (r.read_u64(), r.read_u64(), r.read_u64());
+        let rt = r.read_u64().unwrap();
+        let rf = r.read_u64().unwrap();
+        let ra = r.read_u64().unwrap();
+        assert_eq!(rt, t0);
+        assert_eq!(rf, f0 - 1);
+        assert_eq!(ra, 0);
+
+        drop(ro_stream);
+        ro_srv.stop();
+    }
+}

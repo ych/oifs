@@ -1436,6 +1436,78 @@ pub fn apply_op_in_place(
 // Circular ring buffer over the journal region
 // ---------------------------------------------------------------------------
 
+fn count_pending_frames(ring_slice: &[u8], state: JournalState, ring: u64) -> usize {
+    if ring == 0 {
+        return 0;
+    }
+    let head = state.head % ring;
+    let mut cursor = state.tail % ring;
+    let mut count = 0usize;
+    let mut bytes_traversed = 0u64;
+    while cursor != head && bytes_traversed < ring {
+        let off = usize::try_from(cursor).unwrap_or(0);
+        if off >= ring_slice.len() {
+            break;
+        }
+        match decode_frame(&ring_slice[off..]) {
+            Some((_, total)) => {
+                if total == 0 {
+                    break;
+                }
+                let total64 = total as u64;
+                cursor = (cursor + total64) % ring;
+                bytes_traversed = bytes_traversed.saturating_add(total64);
+                count += 1;
+            }
+            None => {
+                if cursor > head && ring_slice[off..].iter().all(|&b| b == 0) {
+                    bytes_traversed = bytes_traversed.saturating_add(ring - cursor);
+                    cursor = 0;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    count
+}
+
+/// Counts pending (uncheckpointed) valid WAL transactions inside an immutable journal
+/// region slice `[header block][record ring]`, performing zero allocations and zero writes.
+pub fn pending_transactions_in_region(
+    region: &[u8],
+    block_size: u64,
+) -> Result<usize, JournalError> {
+    let header_bytes = usize::try_from(block_size)
+        .ok()
+        .filter(|n| region.len() >= *n)
+        .ok_or(JournalError::RegionTooSmall {
+            needed: block_size,
+            available: region.len() as u64,
+        })?;
+    let state = JournalState::decode(&region[..header_bytes]).ok_or(JournalError::BadMagic)?;
+    let ring_bytes = journal_ring_bytes(block_size);
+    let needed = block_size
+        .checked_add(ring_bytes)
+        .ok_or(JournalError::RegionTooSmall {
+            needed: u64::MAX,
+            available: region.len() as u64,
+        })?;
+    if (region.len() as u64) < needed {
+        return Err(JournalError::RegionTooSmall {
+            needed,
+            available: region.len() as u64,
+        });
+    }
+    let start = header_bytes;
+    let len = usize::try_from(ring_bytes).unwrap_or(0);
+    Ok(count_pending_frames(
+        &region[start..start + len],
+        state,
+        ring_bytes,
+    ))
+}
+
 /// A view over the journal region of a memory-mapped image.
 ///
 /// The region layout is `[header block][record ring of JOURNAL_RING_BLOCKS blocks]`.
@@ -1577,41 +1649,7 @@ impl<'a> JournalRing<'a> {
     ///
     /// Stops at the first frame that fails validation, mirroring `recover`.
     pub fn pending_transactions(&self) -> usize {
-        let ring = self.ring_bytes;
-        if ring == 0 {
-            return 0;
-        }
-        let head = self.state.head % ring;
-        let mut cursor = self.state.tail % ring;
-        let buf = self.ring_ref();
-        let mut count = 0usize;
-        let mut bytes_traversed = 0u64;
-        while cursor != head && bytes_traversed < ring {
-            let off = usize::try_from(cursor).unwrap_or(0);
-            if off >= buf.len() {
-                break;
-            }
-            match decode_frame(&buf[off..]) {
-                Some((_, total)) => {
-                    if total == 0 {
-                        break;
-                    }
-                    let total64 = total as u64;
-                    cursor = (cursor + total64) % ring;
-                    bytes_traversed = bytes_traversed.saturating_add(total64);
-                    count += 1;
-                }
-                None => {
-                    if cursor > head && buf[off..].iter().all(|&b| b == 0) {
-                        bytes_traversed = bytes_traversed.saturating_add(ring - cursor);
-                        cursor = 0;
-                    } else {
-                        break;
-                    }
-                }
-            }
-        }
-        count
+        count_pending_frames(self.ring_ref(), self.state, self.ring_bytes)
     }
 
     /// Append one transaction and return its sequence number.

@@ -133,7 +133,7 @@ impl DiskManager {
                 Some(BlockPath::Single(i)) => {
                     let sib = inode.blocks[10];
                     if guard.is_data_block(sib) {
-                        guard.backing.write_block_ptr(sib, i, 0);
+                        guard.backing.write_block_ptr(sib, i, 0)?;
                         if let Some(ref mut o) = ops {
                             o.push(crate::journal::MetadataOp::WriteBlockSlice {
                                 block_id: sib,
@@ -148,7 +148,7 @@ impl DiskManager {
                     if guard.is_data_block(dib) {
                         let sib = guard.backing.read_block_ptr(dib, a);
                         if guard.is_data_block(sib) {
-                            guard.backing.write_block_ptr(sib, b, 0);
+                            guard.backing.write_block_ptr(sib, b, 0)?;
                             if let Some(ref mut o) = ops {
                                 o.push(crate::journal::MetadataOp::WriteBlockSlice {
                                     block_id: sib,
@@ -166,7 +166,7 @@ impl DiskManager {
                         if guard.is_data_block(dib) {
                             let sib = guard.backing.read_block_ptr(dib, b);
                             if guard.is_data_block(sib) {
-                                guard.backing.write_block_ptr(sib, c, 0);
+                                guard.backing.write_block_ptr(sib, c, 0)?;
                                 if let Some(ref mut o) = ops {
                                     o.push(crate::journal::MetadataOp::WriteBlockSlice {
                                         block_id: sib,
@@ -229,7 +229,10 @@ impl DiskManager {
             }
             if child == 0 {
                 child = DiskManager::alloc_and_zero_block(guard)?;
-                guard.backing.write_block_ptr(parent_id, entry_idx, child);
+                if let Err(err) = guard.backing.write_block_ptr(parent_id, entry_idx, child) {
+                    let _ = DiskManager::free_contiguous_blocks_internal(guard, child, 1);
+                    return Err(err.into());
+                }
                 if let Some(o) = ops {
                     o.push(crate::journal::MetadataOp::SetDataBitmap {
                         block_id: child,
@@ -252,7 +255,7 @@ impl DiskManager {
             }
             Some(BlockPath::Single(i)) => {
                 let sib = ensure_root(guard, &mut inode.blocks[10], &mut ops)?;
-                guard.backing.write_block_ptr(sib, i, entry.0);
+                guard.backing.write_block_ptr(sib, i, entry.0)?;
                 if let Some(o) = ops {
                     o.push(crate::journal::MetadataOp::WriteBlockSlice {
                         block_id: sib,
@@ -265,7 +268,7 @@ impl DiskManager {
             Some(BlockPath::Double(a, b)) => {
                 let dib = ensure_root(guard, &mut inode.blocks[11], &mut ops)?;
                 let sib = get_child(guard, dib, a, &mut ops)?;
-                guard.backing.write_block_ptr(sib, b, entry.0);
+                guard.backing.write_block_ptr(sib, b, entry.0)?;
                 if let Some(o) = ops {
                     o.push(crate::journal::MetadataOp::WriteBlockSlice {
                         block_id: sib,
@@ -279,7 +282,7 @@ impl DiskManager {
                 let tib = ensure_root(guard, &mut inode.triple_indirect, &mut ops)?;
                 let dib = get_child(guard, tib, a, &mut ops)?;
                 let sib = get_child(guard, dib, b, &mut ops)?;
-                guard.backing.write_block_ptr(sib, c, entry.0);
+                guard.backing.write_block_ptr(sib, c, entry.0)?;
                 if let Some(o) = ops {
                     o.push(crate::journal::MetadataOp::WriteBlockSlice {
                         block_id: sib,
@@ -2116,7 +2119,7 @@ impl DiskManager {
                                 next_indirect_idx += 1;
                             }
                             let sib = inode.blocks[10];
-                            guard.backing.write_block_ptr(sib, i, st.new_entry.0);
+                            guard.backing.write_block_ptr(sib, i, st.new_entry.0)?;
                             touched_indirect_blocks.insert(sib);
                         }
                         BlockPath::Double(a, b) => {
@@ -2129,10 +2132,10 @@ impl DiskManager {
                             if sib == 0 {
                                 sib = prealloc_indirects[next_indirect_idx];
                                 next_indirect_idx += 1;
-                                guard.backing.write_block_ptr(dib, a, sib);
+                                guard.backing.write_block_ptr(dib, a, sib)?;
                                 touched_indirect_blocks.insert(dib);
                             }
-                            guard.backing.write_block_ptr(sib, b, st.new_entry.0);
+                            guard.backing.write_block_ptr(sib, b, st.new_entry.0)?;
                             touched_indirect_blocks.insert(sib);
                         }
                         BlockPath::Triple(a, b, c) => {
@@ -2145,17 +2148,17 @@ impl DiskManager {
                             if dib == 0 {
                                 dib = prealloc_indirects[next_indirect_idx];
                                 next_indirect_idx += 1;
-                                guard.backing.write_block_ptr(tib, a, dib);
+                                guard.backing.write_block_ptr(tib, a, dib)?;
                                 touched_indirect_blocks.insert(tib);
                             }
                             let mut sib = guard.backing.read_block_ptr(dib, b);
                             if sib == 0 {
                                 sib = prealloc_indirects[next_indirect_idx];
                                 next_indirect_idx += 1;
-                                guard.backing.write_block_ptr(dib, b, sib);
+                                guard.backing.write_block_ptr(dib, b, sib)?;
                                 touched_indirect_blocks.insert(dib);
                             }
-                            guard.backing.write_block_ptr(sib, c, st.new_entry.0);
+                            guard.backing.write_block_ptr(sib, c, st.new_entry.0)?;
                             touched_indirect_blocks.insert(sib);
                         }
                     }
@@ -2495,7 +2498,7 @@ impl DiskManager {
                     new_chunks,
                     &mut freed_indirect_blocks,
                     &mut ops_opt,
-                );
+                )?;
             }
             for blk in freed_indirect_blocks {
                 sim.free_contiguous(&guard.backing, blk, 1)?;
@@ -2712,7 +2715,7 @@ impl DiskManager {
                 new_chunks,
                 &mut freed_indirect_blocks,
                 &mut ops_opt,
-            );
+            )?;
         }
         for blk in freed_indirect_blocks {
             Self::free_contiguous_blocks_internal(guard, blk, 1)?;

@@ -1964,6 +1964,7 @@ impl DiskManager {
                         let mut allocator = SimpleBlockAllocator::new(&mut bitmap_slice, 0);
                         let id = allocator.allocate_bounded(Some(hint), usable_inodes)?;
                         bitmap_slice.set_dirty_bits(id as usize, 1);
+                        bitmap_slice.flush_writeback()?;
                         id
                     };
                     dst_guard.free_inode_hint = if dst_ino + 1 >= usable_inodes {
@@ -2186,6 +2187,7 @@ impl DiskManager {
                                     } else {
                                         slice.set_dirty_bits(0, 0);
                                     }
+                                    slice.flush_writeback()?;
                                 }
                                 if min_b < dst_guard.free_block_hint {
                                     dst_guard.free_block_hint = min_b;
@@ -2195,6 +2197,7 @@ impl DiskManager {
                                 let mut ia = SimpleBlockAllocator::new(&mut ib, 0);
                                 ia.free(old_ino)?;
                                 ib.set_dirty_bits(old_ino as usize, 1);
+                                ib.flush_writeback()?;
                             }
                             if old_ino < dst_guard.free_inode_hint {
                                 dst_guard.free_inode_hint = old_ino;
@@ -3036,7 +3039,7 @@ impl DiskManager {
                                         &mut dst_guard,
                                         &mut cur_dst,
                                         dst_unit,
-                                    );
+                                    )?;
                                 }
 
                                 cur_dst.size = cur_dst
@@ -3293,7 +3296,7 @@ impl DiskManager {
                             Self::maybe_checkpoint(&mut guard)?;
                         } else {
                             for unit_idx in slots_to_clear {
-                                Self::clear_logical_slot_in_place(&mut guard, &mut inode, unit_idx);
+                                Self::clear_logical_slot_in_place(&mut guard, &mut inode, unit_idx)?;
                             }
                             Self::write_inode_internal(&mut guard, src_inode_id, &inode)?;
                             for &(s, c) in &spans {
@@ -3527,7 +3530,7 @@ impl DiskManager {
                 } else {
                     for (idx, &raw) in table.iter().enumerate().skip(start_unit) {
                         if raw == 0 {
-                            Self::clear_logical_slot_in_place(&mut guard, &mut inode, idx);
+                            Self::clear_logical_slot_in_place(&mut guard, &mut inode, idx)?;
                         } else if is_seekable {
                             Self::set_logical_chunk_entry(
                                 &mut guard,
@@ -3541,13 +3544,13 @@ impl DiskManager {
                         }
                     }
                     for idx in new_total_units..total_units {
-                        Self::clear_logical_slot_in_place(&mut guard, &mut inode, idx);
+                        Self::clear_logical_slot_in_place(&mut guard, &mut inode, idx)?;
                     }
                     let pruned_indirect = Self::prune_trailing_indirect_blocks_in_place(
                         &mut guard,
                         &mut inode,
                         new_total_units,
-                    );
+                    )?;
                     for blk in pruned_indirect {
                         spans.push((blk, 1));
                     }
@@ -3760,7 +3763,7 @@ impl DiskManager {
         guard: &mut DiskManagerInner,
         inode: &mut Inode,
         new_total_units: usize,
-    ) -> Vec<u64> {
+    ) -> Result<Vec<u64>, DiskManagerError> {
         use crate::inode::{DIRECT_BLOCKS, PTRS_PER_BLOCK};
 
         let mut freed = Vec::new();
@@ -3788,7 +3791,7 @@ impl DiskManager {
                 if guard.is_data_block(sib) {
                     freed.push(sib);
                     if keep_a > 0 {
-                        guard.backing.write_block_ptr(dib, a, 0);
+                        guard.backing.write_block_ptr(dib, a, 0)?;
                     }
                 }
             }
@@ -3821,7 +3824,7 @@ impl DiskManager {
                     }
                     freed.push(dib_blk);
                     if keep_a > 0 {
-                        guard.backing.write_block_ptr(tib, a, 0);
+                        guard.backing.write_block_ptr(tib, a, 0)?;
                     }
                 } else if a + 1 == keep_a {
                     let dib_base = triple_base + a * per_dib;
@@ -3833,7 +3836,7 @@ impl DiskManager {
                         let sib = guard.backing.read_block_ptr(dib_blk, b);
                         if guard.is_data_block(sib) {
                             freed.push(sib);
-                            guard.backing.write_block_ptr(dib_blk, b, 0);
+                            guard.backing.write_block_ptr(dib_blk, b, 0)?;
                         }
                     }
                 }
@@ -3844,7 +3847,7 @@ impl DiskManager {
             }
         }
 
-        freed
+        Ok(freed)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3999,7 +4002,7 @@ impl DiskManager {
         guard: &mut DiskManagerInner,
         inode: &mut Inode,
         logical_idx: usize,
-    ) {
+    ) -> Result<(), DiskManagerError> {
         use crate::inode::BlockPath;
         match BlockPath::from_logical(logical_idx) {
             Some(BlockPath::Direct(i)) => {
@@ -4008,7 +4011,7 @@ impl DiskManager {
             Some(BlockPath::Single(i)) => {
                 let sib = inode.blocks[10];
                 if guard.is_data_block(sib) {
-                    guard.backing.write_block_ptr(sib, i, 0);
+                    guard.backing.write_block_ptr(sib, i, 0)?;
                 }
             }
             Some(BlockPath::Double(a, b)) => {
@@ -4016,7 +4019,7 @@ impl DiskManager {
                 if guard.is_data_block(dib) {
                     let sib = guard.backing.read_block_ptr(dib, a);
                     if guard.is_data_block(sib) {
-                        guard.backing.write_block_ptr(sib, b, 0);
+                        guard.backing.write_block_ptr(sib, b, 0)?;
                     }
                 }
             }
@@ -4027,13 +4030,14 @@ impl DiskManager {
                     if guard.is_data_block(dib) {
                         let sib = guard.backing.read_block_ptr(dib, b);
                         if guard.is_data_block(sib) {
-                            guard.backing.write_block_ptr(sib, c, 0);
+                            guard.backing.write_block_ptr(sib, c, 0)?;
                         }
                     }
                 }
             }
             None => {}
         }
+        Ok(())
     }
 
     /// Writes a single physical block pointer into `inode`'s block tree in place,
@@ -4062,7 +4066,9 @@ impl DiskManager {
                 if inode.blocks[10] == 0 {
                     inode.blocks[10] = Self::alloc_and_zero_block(guard)?;
                 }
-                guard.backing.write_block_ptr(inode.blocks[10], i, phys_blk);
+                guard
+                    .backing
+                    .write_block_ptr(inode.blocks[10], i, phys_blk)?;
             }
             BlockPath::Double(a, b) => {
                 if inode.blocks[11] == 0 {
@@ -4071,9 +4077,9 @@ impl DiskManager {
                 let mut sib = guard.backing.read_block_ptr(inode.blocks[11], a);
                 if sib == 0 {
                     sib = Self::alloc_and_zero_block(guard)?;
-                    guard.backing.write_block_ptr(inode.blocks[11], a, sib);
+                    guard.backing.write_block_ptr(inode.blocks[11], a, sib)?;
                 }
-                guard.backing.write_block_ptr(sib, b, phys_blk);
+                guard.backing.write_block_ptr(sib, b, phys_blk)?;
             }
             BlockPath::Triple(a, b, c) => {
                 if inode.triple_indirect == 0 {
@@ -4082,14 +4088,16 @@ impl DiskManager {
                 let mut dib = guard.backing.read_block_ptr(inode.triple_indirect, a);
                 if dib == 0 {
                     dib = Self::alloc_and_zero_block(guard)?;
-                    guard.backing.write_block_ptr(inode.triple_indirect, a, dib);
+                    guard
+                        .backing
+                        .write_block_ptr(inode.triple_indirect, a, dib)?;
                 }
                 let mut sib = guard.backing.read_block_ptr(dib, b);
                 if sib == 0 {
                     sib = Self::alloc_and_zero_block(guard)?;
-                    guard.backing.write_block_ptr(dib, b, sib);
+                    guard.backing.write_block_ptr(dib, b, sib)?;
                 }
-                guard.backing.write_block_ptr(sib, c, phys_blk);
+                guard.backing.write_block_ptr(sib, c, phys_blk)?;
             }
         }
         Ok(())

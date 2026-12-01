@@ -2215,6 +2215,8 @@ impl DiskManager {
                         "Failed init root inode",
                     )));
                 }
+                bitmap_slice.set_dirty_bits(0, 1);
+                bitmap_slice.flush_writeback()?;
             }
 
             let data_start = guard.superblock.data_block_start;
@@ -2223,7 +2225,10 @@ impl DiskManager {
                     DiskManagerError::Io(std::io::Error::other("Failed to get data bitmap"))
                 })?;
                 let mut da = SimpleBlockAllocator::new(&mut data_slice, data_start);
-                da.allocate()?
+                let blk = da.allocate()?;
+                data_slice.set_dirty_bits((blk - data_start) as usize, 1);
+                data_slice.flush_writeback()?;
+                blk
             };
 
             let mut root_inode = Inode::new(crate::inode::FileType::Directory);
@@ -2305,9 +2310,10 @@ impl DiskManager {
             return Ok(());
         }
         let mut region = backing.journal_region_mut(sb)?;
-        region.mark_header_only();
         let bs = sb.block_size as u64;
         crate::journal::JournalRing::open(&mut region, bs)?.mark_clean_shutdown();
+        region.mark_header_only();
+        region.flush_writeback()?;
         Ok(())
     }
 
@@ -2319,6 +2325,17 @@ impl DiskManager {
     // Accessor for SuperBlock (Copy)
     pub fn superblock(&self) -> SuperBlock {
         self.inner.read().unwrap().superblock
+    }
+
+    /// Counts currently allocated inodes directly from the in-memory inode bitmap slice
+    /// without extra `open`/`pread`/`close` syscalls or heap allocations.
+    pub fn count_allocated_inodes(&self) -> u64 {
+        let guard = self.inner.read().unwrap();
+        let total = guard.superblock.inode_count as usize;
+        guard
+            .inode_bitmap_slice()
+            .map(|slice| crate::bitmap::BitmapRef::new(slice).count_ones_bounded(total))
+            .unwrap_or(0)
     }
 
     /// Returns the canonical path of the underlying image file on host disk.
@@ -2411,6 +2428,8 @@ impl DiskManager {
         let mut region = backing.journal_region_mut(sb)?;
         crate::journal::JournalRing::create(&mut region, sb.block_size as u64)
             .map_err(DiskManagerError::Journal)?;
+        region.mark_full();
+        region.flush_writeback()?;
         Ok(())
     }
 
@@ -2445,10 +2464,8 @@ impl DiskManager {
             (n, ring.state().tx_seq)
         };
 
-        // Phase 2: redo the ops directly against the image.
-        for op in &ops {
-            backing.apply_journal_op(sb, op)?;
-        }
+        // Phase 2: redo the ops directly against the image (coalesced under FileIo).
+        backing.apply_journal_ops(sb, &ops)?;
         if !ops.is_empty() {
             // Ensure replayed metadata is durable on disk BEFORE resetting the WAL header
             // so a crash immediately after recovery never drops replayed transactions.
@@ -2466,8 +2483,8 @@ impl DiskManager {
             .unwrap_or(0)
             .min(crate::journal::JOURNAL_HEADER_LEN);
         let mut region = backing.journal_region_mut(sb)?;
-        region.mark_header_only();
         region[..header_len].copy_from_slice(&state.encode()[..header_len]);
+        region.mark_header_only();
         region.flush_writeback()?;
 
         Ok(tx_count)
@@ -3236,8 +3253,8 @@ impl DiskManager {
         ops: &[crate::journal::MetadataOp],
     ) -> Result<(), DiskManagerError> {
         let sb = guard.superblock;
+        guard.backing.apply_journal_ops(&sb, ops)?;
         for op in ops {
-            guard.backing.apply_journal_op(&sb, op)?;
             match op {
                 crate::journal::MetadataOp::WriteInode { inode_id, .. }
                 | crate::journal::MetadataOp::SetInodeBitmap {
@@ -3415,8 +3432,9 @@ impl DiskManager {
             .min(crate::journal::JOURNAL_HEADER_LEN);
         {
             let mut region = backing.journal_region_mut(sb)?;
-            region.mark_header_only();
             crate::journal::JournalRing::open(&mut region, bs)?.checkpoint();
+            region.mark_header_only();
+            region.flush_writeback()?;
         }
         if header_len > 0 {
             backing.flush_range(start, header_len)?;
@@ -3450,12 +3468,19 @@ impl DiskManager {
         // one batch once the WAL ring reaches its 50% checkpoint watermark, or on
         // `flush()` / `Drop`.
         let bs = sb.block_size as u64;
-        let needs_ckpt = {
-            let mut region = guard.backing.journal_region_mut(&sb)?;
-            region.mark_clean();
-            let ring = crate::journal::JournalRing::open(&mut region, bs)?;
-            ring.used() >= ring.ring_bytes() / 2
+        let ring_bytes = crate::journal::journal_ring_bytes(bs);
+        let region = guard.backing.journal_region_ref(&sb)?;
+        let header_len = usize::try_from(bs)
+            .unwrap_or(0)
+            .min(crate::journal::JOURNAL_HEADER_LEN);
+        let state = crate::journal::JournalState::decode(&region[..header_len])
+            .ok_or(crate::journal::JournalError::BadMagic)?;
+        let used = if ring_bytes == 0 {
+            0
+        } else {
+            (state.head + ring_bytes - state.tail) % ring_bytes
         };
+        let needs_ckpt = used >= ring_bytes / 2;
         if needs_ckpt {
             guard.backing.flush()?;
             Self::checkpoint_journal(&mut guard.backing, &sb)?;
@@ -3478,10 +3503,11 @@ impl DiskManager {
         let bs = sb.block_size as u64;
         let discarded = {
             let mut region = guard.backing.journal_region_mut(&sb)?;
-            region.mark_header_only();
             let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
             let pending = ring.pending_transactions();
             ring.checkpoint();
+            region.mark_header_only();
+            region.flush_writeback()?;
             pending
         };
         let start = Self::journal_region_start(&sb).unwrap_or(0);
@@ -3777,6 +3803,7 @@ impl DiskManager {
             let mut allocator = SimpleBlockAllocator::new(&mut bitmap_slice, 0);
             let id = allocator.allocate_bounded(Some(hint), usable_inodes)?;
             bitmap_slice.set_dirty_bits(id as usize, 1);
+            bitmap_slice.flush_writeback()?;
             id
         };
         guard.free_inode_hint = if new_inode_id + 1 >= usable_inodes {
@@ -4137,6 +4164,7 @@ impl DiskManager {
             let mut allocator = SimpleBlockAllocator::new(&mut bitmap_slice, 0);
             let id = allocator.allocate_bounded(Some(hint), usable_inodes)?;
             bitmap_slice.set_dirty_bits(id as usize, 1);
+            bitmap_slice.flush_writeback()?;
             id
         };
         guard.free_inode_hint = if new_inode_id + 1 >= usable_inodes {
@@ -4299,6 +4327,7 @@ impl DiskManager {
                         (min_blk - db_start) as usize,
                         (max_blk - min_blk + 1) as usize,
                     );
+                    let _ = slice.flush_writeback();
                 }
             }
             if min_blk < guard.free_block_hint {
@@ -4309,6 +4338,7 @@ impl DiskManager {
             let mut ia = SimpleBlockAllocator::new(&mut ib, 0);
             let _ = ia.free(inode_id);
             ib.set_dirty_bits(inode_id as usize, 1);
+            let _ = ib.flush_writeback();
         }
         if inode_id < guard.free_inode_hint {
             guard.free_inode_hint = inode_id;
@@ -7105,7 +7135,10 @@ impl DiskManager {
                         (min_freed_blk - db_start) as usize,
                         (max_freed_blk - min_freed_blk + 1) as usize,
                     );
+                } else {
+                    slice.set_dirty_bits(0, 0);
                 }
+                slice.flush_writeback()?;
             }
             if min_freed_blk < guard.free_block_hint {
                 guard.free_block_hint = min_freed_blk;
@@ -7282,6 +7315,47 @@ impl DiskManager {
         Self::read_inode_internal(guard, inode_id)
     }
 
+    /// Decodes one on-disk inode slot `[offset..end)` from `backing`, routing `FileIo` reads
+    /// aligned within a full 4 KiB block through [`MetadataBlockCache`] so inode scans share
+    /// cached 4 KiB inode-table blocks instead of issuing 16x 256-byte `pread` syscalls.
+    #[inline]
+    fn decode_inode_from_backing(
+        backing: &ImageBacking,
+        offset: usize,
+        end: usize,
+        version: u32,
+    ) -> Result<Inode, DiskManagerError> {
+        let res = if let Some(mmap) = backing.as_mmap_slice() {
+            crate::inode_format::decode_for(&mmap[offset..end], version)
+        } else {
+            let slot_len = end - offset;
+            let blk_id = (offset / BLOCK_SIZE) as u64;
+            let in_blk = offset % BLOCK_SIZE;
+            if in_blk + slot_len <= BLOCK_SIZE
+                && (blk_id as usize)
+                    .checked_add(1)
+                    .and_then(|b| b.checked_mul(BLOCK_SIZE))
+                    .is_some_and(|blk_end| blk_end <= backing.len())
+            {
+                return backing
+                    .with_block(blk_id, |blk| {
+                        crate::inode_format::decode_for(&blk[in_blk..in_blk + slot_len], version)
+                    })?
+                    .map_err(|e| {
+                        DiskManagerError::Io(std::io::Error::other(format!(
+                            "Inode decode failed: {e}"
+                        )))
+                    });
+            }
+            let mut raw = [0u8; crate::inode_format::INODE_SLOT_SIZE];
+            backing.read_exact_at(offset as u64, &mut raw[..slot_len])?;
+            crate::inode_format::decode_for(&raw[..slot_len], version)
+        };
+        res.map_err(|e| {
+            DiskManagerError::Io(std::io::Error::other(format!("Inode decode failed: {e}")))
+        })
+    }
+
     fn read_inode_internal(
         guard: &DiskManagerInner,
         inode_id: u64,
@@ -7301,18 +7375,7 @@ impl DiskManager {
 
         let (offset, end) = Self::inode_slot_range(guard, inode_id)?;
         let version = guard.superblock.inode_record_version_for(inode_id);
-        let inode = if let Some(mmap) = guard.backing.as_mmap_slice() {
-            crate::inode_format::decode_for(&mmap[offset..end], version)
-        } else {
-            let mut raw = [0u8; crate::inode_format::INODE_SLOT_SIZE];
-            guard
-                .backing
-                .read_exact_at(offset as u64, &mut raw[..end - offset])?;
-            crate::inode_format::decode_for(&raw[..end - offset], version)
-        }
-        .map_err(|e| {
-            DiskManagerError::Io(std::io::Error::other(format!("Inode decode failed: {e}")))
-        })?;
+        let inode = Self::decode_inode_from_backing(&guard.backing, offset, end, version)?;
 
         // Eviction is handled inside the cache: inserting past capacity drops the
         // single oldest entry instead of wiping the whole cache.
@@ -7335,18 +7398,7 @@ impl DiskManager {
 
         let (offset, end) = Self::inode_slot_range(guard, inode_id)?;
         let version = guard.superblock.inode_record_version_for(inode_id);
-        let res = if let Some(mmap) = guard.backing.as_mmap_slice() {
-            crate::inode_format::decode_for(&mmap[offset..end], version)
-        } else {
-            let mut raw = [0u8; crate::inode_format::INODE_SLOT_SIZE];
-            guard
-                .backing
-                .read_exact_at(offset as u64, &mut raw[..end - offset])?;
-            crate::inode_format::decode_for(&raw[..end - offset], version)
-        };
-        res.map_err(|e| {
-            DiskManagerError::Io(std::io::Error::other(format!("Inode decode failed: {e}")))
-        })
+        Self::decode_inode_from_backing(&guard.backing, offset, end, version)
     }
 
     fn write_inode_internal(
@@ -7384,6 +7436,7 @@ impl DiskManager {
                 .allocate_bounded(Some(hint), block_count)
                 .map_err(DiskManagerError::Allocator)?;
             slice.set_dirty_bits((blk - db_start) as usize, 1);
+            slice.flush_writeback()?;
             blk
         };
         guard.free_block_hint = if blk + 1 >= block_count {
@@ -7424,6 +7477,7 @@ impl DiskManager {
                 .allocate_contiguous_bounded(count, Some(hint), block_count)
                 .map_err(DiskManagerError::Allocator)?;
             slice.set_dirty_bits((blk - db_start) as usize, count);
+            slice.flush_writeback()?;
             blk
         };
         guard.free_block_hint = if blk + count as u64 >= block_count {
@@ -7452,7 +7506,10 @@ impl DiskManager {
                 .map_err(DiskManagerError::Allocator)?;
             if start_blk >= db_start {
                 slice.set_dirty_bits((start_blk - db_start) as usize, count);
+            } else {
+                slice.set_dirty_bits(0, 0);
             }
+            slice.flush_writeback()?;
         }
         if start_blk < guard.free_block_hint {
             guard.free_block_hint = start_blk;
@@ -7493,9 +7550,13 @@ impl DiskManager {
             } else {
                 Self::allocate_block(guard)?
             };
-            guard
+            if let Err(err) = guard
                 .backing
-                .write_block_ptr(parent_block_id, entry_idx, child_id);
+                .write_block_ptr(parent_block_id, entry_idx, child_id)
+            {
+                let _ = Self::free_contiguous_blocks_internal(guard, child_id, 1);
+                return Err(err.into());
+            }
         }
         Ok(child_id)
     }
@@ -7547,9 +7608,13 @@ impl DiskManager {
                 return Ok((child_id, false));
             }
             let fresh = DiskManager::allocate_block_unzeroed(guard)?;
-            guard
+            if let Err(err) = guard
                 .backing
-                .write_block_ptr(parent_block_id, entry_idx, fresh);
+                .write_block_ptr(parent_block_id, entry_idx, fresh)
+            {
+                let _ = DiskManager::free_contiguous_blocks_internal(guard, fresh, 1);
+                return Err(err.into());
+            }
             Ok((fresh, true))
         }
 
@@ -7937,9 +8002,10 @@ impl DiskManager {
                     .min(crate::journal::JOURNAL_HEADER_LEN);
                 {
                     let mut region = guard.backing.journal_region_mut(&sb)?;
-                    region.mark_header_only();
                     let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
                     ring.checkpoint_to(head);
+                    region.mark_header_only();
+                    region.flush_writeback()?;
                 }
                 if header_len > 0 {
                     guard.backing.flush_range(start, header_len)?;
@@ -8377,6 +8443,7 @@ impl DiskManager {
             } else {
                 slice.set_dirty_bits(0, 0);
             }
+            slice.flush_writeback()?;
         }
         if min_freed_blk < guard.free_block_hint {
             guard.free_block_hint = min_freed_blk;
@@ -8390,6 +8457,7 @@ impl DiskManager {
             let mut ia = SimpleBlockAllocator::new(&mut slice, 0);
             ia.free(target_inode_id)?;
             slice.set_dirty_bits(target_inode_id as usize, 1);
+            slice.flush_writeback()?;
         }
         if target_inode_id < guard.free_inode_hint {
             guard.free_inode_hint = target_inode_id;
@@ -9047,6 +9115,7 @@ impl DiskManager {
                     } else {
                         slice.set_dirty_bits(0, 0);
                     }
+                    slice.flush_writeback()?;
                 }
                 if min_freed_blk < guard.free_block_hint {
                     guard.free_block_hint = min_freed_blk;
@@ -9058,6 +9127,7 @@ impl DiskManager {
                     let mut ia = SimpleBlockAllocator::new(&mut slice, 0);
                     ia.free(dst_inode_id)?;
                     slice.set_dirty_bits(dst_inode_id as usize, 1);
+                    slice.flush_writeback()?;
                 }
                 if dst_inode_id < guard.free_inode_hint {
                     guard.free_inode_hint = dst_inode_id;
@@ -9370,7 +9440,10 @@ impl DiskManager {
                             (min_freed_blk - db_start) as usize,
                             (max_freed_blk - min_freed_blk + 1) as usize,
                         );
+                    } else {
+                        slice.set_dirty_bits(0, 0);
                     }
+                    slice.flush_writeback()?;
                 }
                 if min_freed_blk < guard.free_block_hint {
                     guard.free_block_hint = min_freed_blk;
@@ -9526,10 +9599,10 @@ impl DiskManager {
             if guard.is_data_block(phys_blk) {
                 freed_blocks.push(phys_blk);
                 let mut journal_ops = if journaled { Some(&mut ops) } else { None };
-                Self::clear_logical_block_ptr(guard, &mut inode, blk_idx, &mut journal_ops);
+                Self::clear_logical_block_ptr(guard, &mut inode, blk_idx, &mut journal_ops)?;
             } else if phys_blk != 0 {
                 let mut journal_ops = if journaled { Some(&mut ops) } else { None };
-                Self::clear_logical_block_ptr(guard, &mut inode, blk_idx, &mut journal_ops);
+                Self::clear_logical_block_ptr(guard, &mut inode, blk_idx, &mut journal_ops)?;
             }
         }
 
@@ -9542,7 +9615,7 @@ impl DiskManager {
                 new_blocks_needed,
                 &mut freed_blocks,
                 &mut journal_ops,
-            );
+            )?;
         }
 
         inode.size = new_size;
@@ -9587,6 +9660,7 @@ impl DiskManager {
             Self::maybe_checkpoint(guard)?;
         } else {
             let mut min_freed_blk = u64::MAX;
+            let mut max_freed_blk = 0u64;
             {
                 let db_start = guard.superblock.data_block_start;
                 let mut slice = guard.data_bitmap_slice_mut().ok_or_else(|| {
@@ -9596,7 +9670,17 @@ impl DiskManager {
                 for blk in &freed_blocks {
                     let _ = da.free(*blk);
                     min_freed_blk = min_freed_blk.min(*blk);
+                    max_freed_blk = max_freed_blk.max(*blk);
                 }
+                if min_freed_blk <= max_freed_blk && min_freed_blk >= db_start {
+                    slice.set_dirty_bits(
+                        (min_freed_blk - db_start) as usize,
+                        (max_freed_blk - min_freed_blk + 1) as usize,
+                    );
+                } else {
+                    slice.set_dirty_bits(0, 0);
+                }
+                slice.flush_writeback()?;
             }
             if min_freed_blk < guard.free_block_hint {
                 guard.free_block_hint = min_freed_blk;
@@ -9622,7 +9706,7 @@ impl DiskManager {
         inode: &mut Inode,
         logical_block_idx: usize,
         ops: &mut Option<&mut Vec<crate::journal::MetadataOp>>,
-    ) {
+    ) -> Result<(), DiskManagerError> {
         use crate::inode::BlockPath;
         match BlockPath::from_logical(logical_block_idx) {
             Some(BlockPath::Direct(i)) => {
@@ -9631,7 +9715,7 @@ impl DiskManager {
             Some(BlockPath::Single(i)) => {
                 let sib = inode.blocks[10];
                 if guard.is_data_block(sib) {
-                    Self::zero_block_ptr(guard, sib, i, ops);
+                    Self::zero_block_ptr(guard, sib, i, ops)?;
                 }
             }
             Some(BlockPath::Double(a, b)) => {
@@ -9639,7 +9723,7 @@ impl DiskManager {
                 if guard.is_data_block(dib) {
                     let sib = guard.backing.read_block_ptr(dib, a);
                     if guard.is_data_block(sib) {
-                        Self::zero_block_ptr(guard, sib, b, ops);
+                        Self::zero_block_ptr(guard, sib, b, ops)?;
                     }
                 }
             }
@@ -9650,13 +9734,14 @@ impl DiskManager {
                     if guard.is_data_block(dib) {
                         let sib = guard.backing.read_block_ptr(dib, b);
                         if guard.is_data_block(sib) {
-                            Self::zero_block_ptr(guard, sib, c, ops);
+                            Self::zero_block_ptr(guard, sib, c, ops)?;
                         }
                     }
                 }
             }
             None => {}
         }
+        Ok(())
     }
 
     /// Clears one pointer slot of an indirect block.
@@ -9671,10 +9756,10 @@ impl DiskManager {
         block_id: u64,
         entry_idx: usize,
         ops: &mut Option<&mut Vec<crate::journal::MetadataOp>>,
-    ) {
+    ) -> Result<(), DiskManagerError> {
         // Never write into a block outside the data area.
         if !guard.is_data_block(block_id) {
-            return;
+            return Ok(());
         }
         match ops {
             Some(ops) => {
@@ -9686,9 +9771,10 @@ impl DiskManager {
                 );
             }
             None => {
-                guard.backing.write_block_ptr(block_id, entry_idx, 0);
+                guard.backing.write_block_ptr(block_id, entry_idx, 0)?;
             }
         }
+        Ok(())
     }
 
     pub(super) fn prune_unused_indirect_blocks(
@@ -9697,7 +9783,7 @@ impl DiskManager {
         new_blocks_needed: usize,
         freed_blocks: &mut Vec<u64>,
         ops: &mut Option<&mut Vec<crate::journal::MetadataOp>>,
-    ) {
+    ) -> Result<(), DiskManagerError> {
         if new_blocks_needed <= 10 && inode.blocks[10] != 0 {
             if guard.is_data_block(inode.blocks[10]) {
                 freed_blocks.push(inode.blocks[10]);
@@ -9768,7 +9854,7 @@ impl DiskManager {
                         );
                     }
                     None => {
-                        guard.backing.write_block_ptr(dib_id, a_idx, 0);
+                        guard.backing.write_block_ptr(dib_id, a_idx, 0)?;
                     }
                 }
             }
@@ -9866,7 +9952,7 @@ impl DiskManager {
                         );
                     }
                     None => {
-                        guard.backing.write_block_ptr(tib_id, t_idx, 0);
+                        guard.backing.write_block_ptr(tib_id, t_idx, 0)?;
                     }
                 }
             }
@@ -9908,12 +9994,13 @@ impl DiskManager {
                             );
                         }
                         None => {
-                            guard.backing.write_block_ptr(dib, d_idx, 0);
+                            guard.backing.write_block_ptr(dib, d_idx, 0)?;
                         }
                     }
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -12219,6 +12306,8 @@ mod bugfix_repro_tests {
                         allocated: true,
                     }])
                     .unwrap();
+                    reg.mark_full();
+                    reg.flush_writeback().unwrap();
                 }
                 backing.flush().unwrap();
             }
@@ -12245,5 +12334,87 @@ mod bugfix_repro_tests {
                 "recover_journal reset WAL header before flushing replayed ops ({mode:?}); events={events:?}"
             );
         }
+    }
+
+    #[test]
+    fn repro_file_io_write_block_ptr_and_bitmap_guard_errors_propagate() {
+        let path = std::env::temp_dir().join(format!(
+            "oifs_repro_write_ptr_bitmap_err_{}.img",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let dm = DiskManager::open_file_io(&path, 4 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+        let id = dm.create_file(root, "indirect.bin").unwrap();
+
+        // Populate direct + single indirect block so `inode.blocks[10]` exists on disk.
+        let initial = vec![0x5Au8; 11 * BLOCK_SIZE];
+        dm.write_data(id, 0, &initial, CompressionMode::Never)
+            .unwrap();
+
+        let (inode_allocated_before, data_allocated_before) = {
+            let guard = dm.inner.read().unwrap();
+            let ib_ones: usize = guard
+                .inode_bitmap_slice()
+                .unwrap()
+                .iter()
+                .map(|b| b.count_ones() as usize)
+                .sum();
+            let db_ones: usize = guard
+                .data_bitmap_slice()
+                .unwrap()
+                .iter()
+                .map(|b| b.count_ones() as usize)
+                .sum();
+            (ib_ones, db_ones)
+        };
+
+        // Swap FD with a read-only handle so every `pwrite` fails while `pread` works.
+        {
+            let ro = std::fs::OpenOptions::new().read(true).open(&path).unwrap();
+            let mut guard = dm.inner.write().unwrap();
+            guard.backing.replace_file_for_test(ro);
+        }
+
+        // 1. Direct `write_block_ptr` must return `Err` instead of silently succeeding.
+        {
+            let mut guard = dm.inner.write().unwrap();
+            let inode = DiskManager::read_inode_internal(&guard, id).unwrap();
+            let sib = inode.blocks[10];
+            assert!(guard.backing.write_block_ptr(sib, 5, sib).is_err());
+
+            // 2. Non-journaled `allocate_block_unzeroed` via BitmapSliceMut must return `Err`
+            //    and roll back the data_bitmap mirror.
+            assert!(DiskManager::allocate_block_unzeroed(&mut guard).is_err());
+            let db_after: usize = guard
+                .data_bitmap_slice()
+                .unwrap()
+                .iter()
+                .map(|b| b.count_ones() as usize)
+                .sum();
+            assert_eq!(
+                db_after, data_allocated_before,
+                "failed BitmapSliceMut flush must roll back data_bitmap mirror"
+            );
+        }
+
+        // 3. `create_file` failure under non-journaled FileIo must propagate and keep
+        //    inode_bitmap mirror rolled back.
+        assert!(dm.create_file(root, "fail_create.txt").is_err());
+        let inode_allocated_after: usize = {
+            let guard = dm.inner.read().unwrap();
+            guard
+                .inode_bitmap_slice()
+                .unwrap()
+                .iter()
+                .map(|b| b.count_ones() as usize)
+                .sum()
+        };
+        assert_eq!(
+            inode_allocated_after, inode_allocated_before,
+            "failed inode allocation must roll back inode_bitmap mirror"
+        );
+
+        let _ = std::fs::remove_file(&path);
     }
 }

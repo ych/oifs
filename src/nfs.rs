@@ -2064,8 +2064,8 @@ impl OifsNfsFs {
         let fbytes = (frag.free_blocks as u64).saturating_mul(block_size);
         let abytes = if self.is_read_only() { 0 } else { fbytes };
         let tfiles = sb.inode_count;
-        // Count allocated inodes conservatively (at least root = 1)
-        let ffiles = sb.inode_count.saturating_sub(1);
+        let used_inodes = self.dm.count_allocated_inodes();
+        let ffiles = sb.inode_count.saturating_sub(used_inodes);
         let afiles = if self.is_read_only() { 0 } else { ffiles };
 
         w.write_u32(NFS3_OK);

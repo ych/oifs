@@ -2154,6 +2154,7 @@ fn allocate_inode_in_place(guard: &mut DiskManagerInner) -> Result<u64, DiskMana
         let mut allocator = SimpleBlockAllocator::new(&mut bitmap_slice, 0);
         let id = allocator.allocate_bounded(Some(hint), usable_inodes)?;
         bitmap_slice.set_dirty_bits(id as usize, 1);
+        bitmap_slice.flush_writeback()?;
         id
     };
     guard.free_inode_hint = if new_inode_id + 1 >= usable_inodes {
@@ -2175,6 +2176,7 @@ fn free_inode_in_place(
         let mut allocator = SimpleBlockAllocator::new(&mut bitmap_slice, 0);
         allocator.free(inode_id)?;
         bitmap_slice.set_dirty_bits(inode_id as usize, 1);
+        bitmap_slice.flush_writeback()?;
     }
     if inode_id < guard.free_inode_hint {
         guard.free_inode_hint = inode_id;
@@ -2193,6 +2195,7 @@ fn allocate_single_block_in_place(guard: &mut DiskManagerInner) -> Result<u64, D
         let mut allocator = SimpleBlockAllocator::new(&mut slice, data_start);
         let blk = allocator.allocate_bounded(Some(hint), block_count)?;
         slice.set_dirty_bits((blk - data_start) as usize, 1);
+        slice.flush_writeback()?;
         blk
     };
     guard.free_block_hint = if blk + 1 >= block_count {
@@ -2207,8 +2210,12 @@ fn free_blocks_in_place(
     guard: &mut DiskManagerInner,
     blocks: &[u64],
 ) -> Result<(), DiskManagerError> {
+    if blocks.is_empty() {
+        return Ok(());
+    }
     let db_start = guard.superblock.data_block_start;
     let mut min_freed = u64::MAX;
+    let mut max_freed = 0u64;
     {
         let mut slice = guard
             .data_bitmap_slice_mut()
@@ -2218,11 +2225,18 @@ fn free_blocks_in_place(
             for &blk in blocks {
                 da.free(blk)?;
                 min_freed = min_freed.min(blk);
+                max_freed = max_freed.max(blk);
             }
         }
-        for &blk in blocks {
-            slice.set_dirty_bits((blk - db_start) as usize, 1);
+        if min_freed <= max_freed && min_freed >= db_start {
+            slice.set_dirty_bits(
+                (min_freed - db_start) as usize,
+                (max_freed - min_freed + 1) as usize,
+            );
+        } else {
+            slice.set_dirty_bits(0, 0);
         }
+        slice.flush_writeback()?;
     }
     if min_freed < guard.free_block_hint {
         guard.free_block_hint = min_freed;

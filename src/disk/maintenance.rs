@@ -630,6 +630,8 @@ impl DiskManager {
                         bitmap.set(bit_idx);
                     }
                 }
+                bitmap_slice.set_dirty_full();
+                bitmap_slice.flush_writeback()?;
             }
         }
 
@@ -758,10 +760,11 @@ impl DiskManager {
             guard.backing.flush()?;
             {
                 let mut region = guard.backing.journal_region_mut(&sb)?;
-                region.mark_header_only();
                 let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
                 ring.checkpoint();
                 ring.persist();
+                region.mark_header_only();
+                region.flush_writeback()?;
             }
             Self::sync_journal_region(&guard)?;
         }
@@ -1022,6 +1025,8 @@ impl DiskManager {
             bitmap_slice.fill(0);
             let mut bitmap = crate::bitmap::Bitmap::new(&mut bitmap_slice);
             bitmap.set_range(0, total_used);
+            bitmap_slice.set_dirty_full();
+            bitmap_slice.flush_writeback()?;
         }
 
         // 8. Update hints & remap cached directory block IDs in place
@@ -1348,10 +1353,9 @@ impl DiskManager {
             };
 
         let ring_bytes = {
-            let mut region = guard.backing.journal_region_mut(&sb)?;
-            region.mark_clean();
-            let ring = crate::journal::JournalRing::open(&mut region, bs)?;
-            ring.ring_bytes() as usize
+            let region = guard.backing.journal_region_ref(&sb)?;
+            crate::journal::pending_transactions_in_region(region, bs)?;
+            crate::journal::journal_ring_bytes(bs) as usize
         };
         let max_payload_per_tx = (ring_bytes.saturating_sub(128)) / 2;
 
@@ -1653,9 +1657,10 @@ impl DiskManager {
                 Self::checkpoint_journal(&mut guard.backing, &sb)?;
             } else {
                 let mut region = guard.backing.journal_region_mut(&sb)?;
-                region.mark_header_only();
                 let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
                 ring.checkpoint();
+                region.mark_header_only();
+                region.flush_writeback()?;
             }
         }
 

@@ -237,6 +237,35 @@ impl<'a> BitmapRef<'a> {
         }
     }
 
+    /// Fast 64-bit word population count over the first `total_bits` bits in the bitmap.
+    #[inline]
+    pub fn count_ones_bounded(&self, total_bits: usize) -> u64 {
+        let bits_to_scan = total_bits.min(self.data.len().saturating_mul(8));
+        if bits_to_scan == 0 {
+            return 0;
+        }
+        let full_words = bits_to_scan / 64;
+        let rem_bits = bits_to_scan % 64;
+        let (chunks, _) = self.data.as_chunks::<8>();
+        let mut used = 0u64;
+        for chunk in chunks.iter().take(full_words) {
+            used += u64::from_le_bytes(*chunk).count_ones() as u64;
+        }
+        if rem_bits > 0 {
+            let start_byte = full_words * 8;
+            let full_rem_bytes = rem_bits / 8;
+            for &b in &self.data[start_byte..start_byte + full_rem_bytes] {
+                used += b.count_ones() as u64;
+            }
+            let tail_bits = rem_bits % 8;
+            if tail_bits > 0 {
+                let mask = (1u8 << tail_bits) - 1;
+                used += (self.data[start_byte + full_rem_bytes] & mask).count_ones() as u64;
+            }
+        }
+        used
+    }
+
     /// Fast 64-bit word iterator over all set bits up to `max_bits`.
     /// Skips 64 zero bits in a single CPU operation.
     pub fn for_each_set_bit<F: FnMut(usize)>(&self, max_bits: usize, mut f: F) {
@@ -721,5 +750,42 @@ mod kani_proofs {
             // Exhausted: every single bit must be allocated.
             assert_eq!(word, u64::MAX, "All bits must be set if None returned");
         }
+    }
+
+    /// Formally prove that `BitmapRef::count_ones_bounded` exactly matches a byte-by-byte +
+    /// tail bit-loop reference across 64-bit word boundaries, remainder bytes, partial tail
+    /// bits, and out-of-range `total_bits`.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn proof_bitmap_count_ones_bounded_matches_naive() {
+        let mut buf = [0u8; 10];
+        for b in &mut buf {
+            *b = kani::any();
+        }
+        let len: usize = kani::any();
+        kani::assume(len <= buf.len());
+        let total_bits: usize = kani::any();
+        kani::assume(total_bits <= 84);
+
+        let bm = BitmapRef::new(&buf[..len]);
+        let fast = bm.count_ones_bounded(total_bits);
+
+        let limit = total_bits.min(len * 8);
+        let full_bytes = limit / 8;
+        let rem_bits = limit % 8;
+        let mut expected = 0u64;
+        for byte_idx in 0..full_bytes {
+            expected += buf[byte_idx].count_ones() as u64;
+        }
+        if rem_bits > 0 {
+            for bit in 0..rem_bits {
+                if (buf[full_bytes] & (1u8 << bit)) != 0 {
+                    expected += 1;
+                }
+            }
+        }
+        assert_eq!(fast, expected);
+        kani::cover!(limit > 64 && !limit.is_multiple_of(8), "Partial word and tail bits");
+        kani::cover!(total_bits > len * 8, "Clamped total_bits");
     }
 }

@@ -543,3 +543,67 @@ fn bench_mmap_vs_file_io() {
         );
     }
 }
+
+#[test]
+fn test_file_io_cached_inode_scan_allocated_count_and_batch_bitmap_free_persistence() {
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("file_io_inode_scan_batch.img");
+
+    // 1. Create > 2,048 files (exceeds BoundedInodeCache) via WriteBatch under non-journaled FileIo.
+    let initial_free_blocks = {
+        let dm = DiskManager::open_file_io(&img, 32 * 1024 * 1024).unwrap();
+        let frag0 = dm.analyze_fragmentation().unwrap();
+        let root = dm.superblock().root_inode;
+        assert_eq!(dm.count_allocated_inodes(), 1); // root only
+
+        let mut batch = dm.begin_write_batch();
+        for i in 0..2_200usize {
+            // Alternate 1-block payloads vs empty or different sizes so data blocks span >16 bitmap bytes.
+            let payload = format!("payload-{i:04}-block-data").into_bytes();
+            batch.create_file_with_data(root, format!("f_{i:04}.dat"), payload, CompressionMode::Never);
+        }
+        batch.commit().unwrap();
+        assert_eq!(dm.count_allocated_inodes(), 1 + 2_200);
+
+        // Read all 2,200 inodes (> BoundedInodeCache capacity 2048), exercising MetadataBlockCache
+        // inode-table caching + Second-Chance Clock eviction.
+        let ids: Vec<_> = (0..2_200usize)
+            .map(|i| dm.lookup(root, &format!("f_{i:04}.dat")).unwrap())
+            .collect();
+        for (i, &id) in ids.iter().enumerate() {
+            let meta = dm.read_inode(id).unwrap();
+            assert_eq!(meta.size, format!("payload-{i:04}-block-data").len() as u64);
+        }
+
+        // Verify non-adjacent batch delete frees ALL blocks persistently (regression check for
+        // `free_blocks_in_place` dirty bitmap range tracking).
+        let mut del = dm.begin_write_batch();
+        for i in (0..2_200usize).step_by(3) {
+            del.delete(root, format!("f_{i:04}.dat"));
+        }
+        del.commit().unwrap();
+        assert_eq!(dm.count_allocated_inodes(), 1 + 2_200 - 734);
+        assert!(dm.verify_integrity().unwrap().is_clean);
+
+        // Delete remaining files in one batch and confirm free block count + used inode count recover.
+        let mut del_rest = dm.begin_write_batch();
+        for i in 0..2_200usize {
+            if i % 3 != 0 {
+                del_rest.delete(root, format!("f_{i:04}.dat"));
+            }
+        }
+        del_rest.commit().unwrap();
+        assert_eq!(dm.count_allocated_inodes(), 1);
+        dm.flush().unwrap();
+        frag0.free_blocks
+    };
+
+    // Reopen and verify bitmaps and inode count match clean empty state modulo directory growth blocks.
+    let dm2 = DiskManager::open_file_io(&img, 32 * 1024 * 1024).unwrap();
+    assert_eq!(dm2.count_allocated_inodes(), 1);
+    assert!(dm2.verify_integrity().unwrap().is_clean);
+    let frag_after = dm2.analyze_fragmentation().unwrap();
+    // Root directory expanded to hold 2,200 entries; its blocks remain allocated, while all file data blocks are freed.
+    assert!(frag_after.free_blocks <= initial_free_blocks);
+    assert!(initial_free_blocks - frag_after.free_blocks < 256);
+}

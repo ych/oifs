@@ -1719,3 +1719,31 @@ fn test_fuse_malformed_frames_bijection_and_mount_error() {
         .expect_err("missing mountpoint");
     assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
 }
+
+#[test]
+fn test_fuse_file_io_statfs_succeeds_in_memory_without_backing_path() {
+    let dir = tempdir().expect("tempdir");
+    let img_path = dir.path().join("fuse_statfs_unlinked.img");
+    let dm = DiskManager::open_file_io(&img_path, 4 * 1024 * 1024).expect("open file_io");
+    let fs = OifsFuseFs::new(dm, FuseMountOptions::default());
+
+    let st0 = fs.statfs(FUSE_ROOT_ID).expect("statfs before");
+    let (_e, o) = fs
+        .create(FUSE_ROOT_ID, "a.txt", libc::O_RDWR as u32, 0o644)
+        .unwrap();
+    fs.release(_e.nodeid, o.fh).unwrap();
+    let st1 = fs.statfs(FUSE_ROOT_ID).expect("statfs after create");
+    assert_eq!(st1.ffree, st0.ffree - 1);
+
+    // Rename the underlying image file while mounted; in-memory `count_allocated_inodes` must
+    // still succeed with exact counts without reopening `dm.backing_path()`.
+    let renamed_path = dir.path().join("fuse_statfs_renamed.img");
+    std::fs::rename(&img_path, &renamed_path).expect("rename backing path");
+
+    let st2 = fs.statfs(FUSE_ROOT_ID).expect("statfs after path rename");
+    assert_eq!(st2.ffree, st0.ffree - 1);
+
+    fs.unlink(FUSE_ROOT_ID, "a.txt").unwrap();
+    let st3 = fs.statfs(FUSE_ROOT_ID).expect("statfs after unlink");
+    assert_eq!(st3.ffree, st0.ffree);
+}

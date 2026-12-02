@@ -629,17 +629,23 @@ where
     }
 
     // Pass 2: build `RawReadOp` pointers AFTER `missed_pages` stops growing so every pointer stays
-    // valid until `submit_ops` completes.
+    // valid until `submit_ops` completes. Hoist one `as_mut_ptr()` per target before indexing so
+    // multiple direct spans inside the same `ReadTarget` never invalidate earlier sibling pointers
+    // under Stacked Borrows / LLVM `noalias`.
     if !direct_spans.is_empty() || !missed_pages.is_empty() {
+        let mut target_ptrs: Vec<*mut u8> =
+            targets.iter_mut().map(|t| t.buf.as_mut_ptr()).collect();
         let mut ops = Vec::with_capacity(direct_spans.len() + missed_pages.len());
         for &(t_idx, buf_off, len, disk_off) in &direct_spans {
             ops.push(RawReadOp {
-                // SAFETY: `t_idx` and `buf_off + len` are within `targets[t_idx].buf`.
-                ptr: unsafe { targets[t_idx].buf.as_mut_ptr().add(buf_off) },
+                // SAFETY: `t_idx` and `buf_off + len` are within `targets[t_idx].buf`, and spans
+                // derived for the same target are strictly disjoint.
+                ptr: unsafe { target_ptrs[t_idx].add(buf_off) },
                 len,
                 off: disk_off,
             });
         }
+        let _ = &mut target_ptrs;
         for (blk_id, page) in missed_pages.iter_mut() {
             let buf = Arc::get_mut(page).expect("newly allocated async page Arc is unique");
             ops.push(RawReadOp {
@@ -1218,6 +1224,67 @@ mod tests {
         );
         let mut probe = [0u8; 4];
         assert!(!backing.try_copy_data_page_into(5, 0, &mut probe));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn repro_h1_read_backing_cached_async_multiple_direct_spans_in_single_target() {
+        use crate::StorageMode;
+        use crate::storage::ImageBacking;
+        let path = std::env::temp_dir().join(format!(
+            "oifs_repro_h1_aliasing_{}.img",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let image: Vec<u8> = (0..24 * BLOCK_SIZE)
+            .map(|i| ((i.wrapping_mul(17) ^ (i >> 5)) & 0xFF) as u8)
+            .collect();
+        std::fs::write(&path, &image).unwrap();
+        let file = std::fs::OpenOptions::new().read(true).open(&path).unwrap();
+        let backing = ImageBacking::open(&file, StorageMode::FileIo).unwrap();
+
+        // Force direct-span async path (`len > MAX_CACHED_EXTENT`) with two disjoint extents
+        // targeting different slices of the SAME `ReadTarget` buffer (previously emitted
+        // overlapping `&mut targets[t_idx].buf` re-borrows in Pass 2).
+        let span_len = crate::storage::MAX_CACHED_EXTENT + BLOCK_SIZE; // > 64 KiB -> direct spans
+        let half = span_len / 2;
+        let total = half * 2;
+        let mut buf = vec![0u8; total];
+        let extents = [
+            ReadExtent {
+                disk_offset: (2 * BLOCK_SIZE) as u64,
+                buf_offset: 0,
+                len: half,
+            },
+            ReadExtent {
+                disk_offset: (10 * BLOCK_SIZE) as u64,
+                buf_offset: half,
+                len: half,
+            },
+        ];
+
+        read_backing_cached_async(
+            &backing,
+            &mut [ReadTarget {
+                buf: &mut buf,
+                extents: &extents,
+            }],
+            |ops| {
+                assert_eq!(ops.len(), 2);
+                for op in ops.iter() {
+                    let dst = unsafe { std::slice::from_raw_parts_mut(op.ptr, op.len) };
+                    use std::os::unix::fs::FileExt;
+                    file.read_exact_at(dst, op.off)?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(&buf[..half], &image[2 * BLOCK_SIZE..2 * BLOCK_SIZE + half]);
+        assert_eq!(&buf[half..], &image[10 * BLOCK_SIZE..10 * BLOCK_SIZE + half]);
 
         let _ = std::fs::remove_file(&path);
     }

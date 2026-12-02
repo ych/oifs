@@ -1168,6 +1168,30 @@ impl JournalBatchOverlay {
         blks
     }
 
+    fn purge_freed_blocks(
+        &mut self,
+        guard: &DiskManagerInner,
+        blocks_to_free: &[u64],
+    ) {
+        if blocks_to_free.is_empty() {
+            return;
+        }
+        let mut freed_set = FxHashSet::default();
+        for &blk in blocks_to_free {
+            let _ = self.sim.free_contiguous(&guard.backing, blk, 1);
+            push_data_bitmap_op(&mut self.ops, blk, 1, false);
+            self.dir_blocks.remove(&blk);
+            self.sim.clear_block_pointers(blk);
+            freed_set.insert(blk);
+        }
+        self.ops.retain(|op| {
+            !matches!(
+                op,
+                MetadataOp::WriteBlockSlice { block_id, .. } if freed_set.contains(block_id)
+            )
+        });
+    }
+
     fn flush_chunk(&mut self, guard: &mut DiskManagerInner) -> Result<(), DiskManagerError> {
         if self.ops.is_empty() && self.inodes.is_empty() && self.dir_blocks.is_empty() {
             return Ok(());
@@ -1545,11 +1569,7 @@ fn execute_batch_journaled(
                     inode_id: target_id,
                     allocated: false,
                 });
-                for blk in blocks_to_free {
-                    let _ = overlay.sim.free_contiguous(&guard.backing, blk, 1);
-                    push_data_bitmap_op(&mut overlay.ops, blk, 1, false);
-                    overlay.dir_blocks.remove(&blk);
-                }
+                overlay.purge_freed_blocks(guard, &blocks_to_free);
                 overlay.freed_inodes.insert(target_id);
                 overlay.inodes.remove(&target_id);
                 overlay.touched_dirs.insert(parent_inode_id);
@@ -1619,11 +1639,7 @@ fn execute_batch_journaled(
                         inode_id: dst_id,
                         allocated: false,
                     });
-                    for blk in dst_blocks {
-                        let _ = overlay.sim.free_contiguous(&guard.backing, blk, 1);
-                        push_data_bitmap_op(&mut overlay.ops, blk, 1, false);
-                        overlay.dir_blocks.remove(&blk);
-                    }
+                    overlay.purge_freed_blocks(guard, &dst_blocks);
                     overlay.freed_inodes.insert(dst_id);
                     overlay.inodes.remove(&dst_id);
                     overlay.touched_dirs.insert(dst_id);
@@ -2383,5 +2399,46 @@ mod kani_proofs {
         let ed = estimate_seekable_create_wal_bytes(d);
         assert!(ec >= 360);
         assert!(ec <= ed);
+    }
+}
+
+#[cfg(test)]
+mod repro_tests {
+    use super::*;
+    use crate::disk::CompressionMode;
+
+    #[test]
+    fn repro_c4_journaled_batch_recycles_indirect_block_without_dead_slice_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("repro_c4_batch.img");
+        let dm = DiskManager::open_journaled(&img, 4 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+
+        // Allocate a > 48 KiB file (`big_a.bin` -> 10 direct + single indirect block + 3 data blocks),
+        // delete it inside the SAME WAL batch chunk (recycling its freshly allocated indirect block
+        // in `AllocSim::fresh_set`), then write `payload_b.bin` to occupy the recycled blocks.
+        let big_payload = vec![0x11u8; 56 * 1024];
+        let pattern_payload: Vec<u8> = (0..60 * 1024).map(|i| ((i * 31 + 7) & 0xFF) as u8).collect();
+
+        let mut batch = dm.begin_write_batch();
+        batch.create_file_with_data(root, "big_a.bin", big_payload, CompressionMode::Never);
+        batch.delete(root, "big_a.bin");
+        batch.create_file_with_data(
+            root,
+            "payload_b.bin",
+            pattern_payload.clone(),
+            CompressionMode::Never,
+        );
+        let stats = batch.commit().unwrap();
+        assert_eq!(stats.wal_transactions, 1, "test requires single-chunk batch execution");
+
+        let b_ino = dm.lookup(root, "payload_b.bin").unwrap();
+        assert_eq!(
+            dm.read_data(b_ino).unwrap(),
+            pattern_payload,
+            "dead WriteBlockSlice from recycled indirect block corrupted payload_b.bin in same WAL chunk!"
+        );
+        let report = dm.verify_integrity().unwrap();
+        assert!(report.is_clean, "verify_integrity failed: {report:?}");
     }
 }

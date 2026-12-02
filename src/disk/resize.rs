@@ -920,6 +920,23 @@ impl DiskManager {
         guard: &mut DiskManagerInner,
         target_blocks: u64,
     ) -> Result<(), DiskManagerError> {
+        // Re-validate shrink preconditions under the held write lock because `defragment_inplace_on`
+        // may have temporarily dropped the lock, allowing concurrent writers to grow or allocate
+        // trailing blocks in the tail slated for truncation.
+        let sb = guard.superblock;
+        let (min_in_place, _) = sb.in_place_block_count_range();
+        if target_blocks < min_in_place || target_blocks >= sb.block_count {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Shrink target is outside valid in-place range",
+            )));
+        }
+        let new_data_slots = target_blocks.saturating_sub(sb.data_block_start);
+        let (used_blocks, highest_rel) = count_used_data_blocks(guard);
+        if used_blocks > new_data_slots || highest_rel.is_some_and(|h| h >= new_data_slots) {
+            return Err(DiskManagerError::Allocator(AllocatorError::NoSpace));
+        }
+
         let new_bytes = target_blocks
             .checked_mul(BLOCK_SIZE as u64)
             .ok_or_else(|| {
@@ -1458,5 +1475,50 @@ mod kani_proofs {
                 assert!(target <= max_bytes / 4096);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod repro_tests {
+    use super::*;
+    use crate::disk::CompressionMode;
+
+    #[test]
+    fn repro_c5_shrink_in_place_locked_rejects_live_trailing_blocks_after_relock() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("repro_c5_shrink.img");
+        let dm = DiskManager::open_journaled(&img, 4 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+
+        // Allocate a gap file, then live tail file near the end of the image, then delete the gap file.
+        let filler = vec![0x5Au8; 2 * 1024 * 1024];
+        dm.create_file_with_data(root, "gap.bin", &filler, CompressionMode::Never)
+            .unwrap();
+        let tail_data = vec![0xA5u8; 64 * 1024];
+        let tail_ino = dm
+            .create_file_with_data(root, "tail.bin", &tail_data, CompressionMode::Never)
+            .unwrap();
+        dm.delete_file(root, "gap.bin").unwrap();
+
+        let sb_before = dm.superblock();
+        let blocks_before = sb_before.block_count;
+        // Shrink target smaller than where `tail.bin` currently lives (`highest_rel >= new_data_slots`).
+        let aggressive_target_blocks = sb_before.data_block_start + 32;
+        assert!(aggressive_target_blocks < blocks_before);
+
+        {
+            let mut guard = dm.inner.write().unwrap();
+            let err = DiskManager::shrink_in_place_locked(&mut guard, aggressive_target_blocks)
+                .unwrap_err();
+            assert!(
+                matches!(err, DiskManagerError::Allocator(AllocatorError::NoSpace)),
+                "shrink_in_place_locked must reject shrink past live trailing block: {err:?}"
+            );
+            assert_eq!(guard.superblock.block_count, blocks_before);
+        }
+
+        // Trailing live data and file length must be 100% preserved.
+        assert_eq!(dm.read_data(tail_ino).unwrap(), tail_data);
+        assert!(dm.verify_integrity().unwrap().is_clean);
     }
 }

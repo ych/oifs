@@ -518,3 +518,52 @@ fn test_mcp_anti_token_drain_pagination_read_and_list() {
     assert_eq!(r14_lines[2]["returned"], 2);
     assert!(r14_lines[2]["next_offset"].is_null());
 }
+
+#[test]
+fn repro_h12_mcp_enforces_operator_max_size_quota() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("mcp_quota.img");
+    let img_str = img_path.to_str().unwrap();
+
+    // Operator launches MCP with `--size 4 --auto-grow=6` (hard cap = 6 MiB).
+    let cap_6mib = 6 * 1024 * 1024u64;
+    let over_12mib = 12 * 1024 * 1024u64;
+    let over_100mib = 100 * 1024 * 1024u64;
+
+    let reqs = vec![
+        serde_json::json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"resize_image","arguments":{"size_bytes": over_12mib, "grow_only": true}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"configure_auto_grow","arguments":{"enabled": true, "max_size_bytes": over_100mib}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"configure_auto_grow","arguments":{"enabled": true, "max_size_bytes": 0}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"configure_auto_grow","arguments":{"enabled": true}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"resize_image","arguments":{"size_bytes": cap_6mib, "grow_only": true}}}),
+    ];
+
+    let responses = send_mcp_requests(&["--size", "4", "--auto-grow=6", img_str], &reqs);
+    let by_id = |target_id: i64| -> serde_json::Value {
+        responses
+            .iter()
+            .find(|v| v["id"].as_i64() == Some(target_id))
+            .unwrap()
+            .clone()
+    };
+
+    let r10 = parse_mcp_tool_text_json(&by_id(10).to_string());
+    assert_eq!(r10["ok"], false, "resize above 6 MiB operator cap must fail: {r10}");
+
+    let r11 = parse_mcp_tool_text_json(&by_id(11).to_string());
+    assert_eq!(r11["ok"], false, "configure_auto_grow above 6 MiB cap must fail: {r11}");
+
+    let r12 = parse_mcp_tool_text_json(&by_id(12).to_string());
+    assert_eq!(r12["ok"], false, "configure_auto_grow(max_size_bytes=0 unlimited) must fail: {r12}");
+
+    let r13 = parse_mcp_tool_text_json(&by_id(13).to_string());
+    assert_eq!(r13["enabled"], true);
+    assert_eq!(
+        r13["max_size_bytes"], cap_6mib,
+        "omitting max_size_bytes must preserve operator 6 MiB ceiling: {r13}"
+    );
+
+    let r14 = parse_mcp_tool_text_json(&by_id(14).to_string());
+    assert_eq!(r14["ok"], true, "resize within 6 MiB cap must succeed: {r14}");
+    assert_eq!(r14["bytes_after"], cap_6mib);
+}

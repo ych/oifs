@@ -32,6 +32,8 @@ const HARD_MCP_READ_MAX_BYTES: usize = 4 * 1024 * 1024;
 const DEFAULT_MCP_LIST_LIMIT: usize = 500;
 /// Hard directory listing page size cap (5,000 entries).
 const HARD_MCP_LIST_LIMIT: usize = 5_000;
+/// Hard default container size ceiling (16 GiB) when the operator did not supply `--auto-grow=MAX_MB`.
+const HARD_MCP_MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 // ── MCP Server struct & config ─────────────────────────────────────────
 struct OifsMcpConfig {
@@ -51,6 +53,8 @@ struct OifsMcpServer {
     dm: DiskManager,
     append_lock: Arc<std::sync::Mutex<()>>,
     image_path: PathBuf,
+    /// Operator-enforced upper bound on image size (from `--auto-grow=MAX_MB` or `HARD_MCP_MAX_IMAGE_BYTES`).
+    max_image_bytes: u64,
     tool_router: ToolRouter<Self>,
 }
 
@@ -87,10 +91,21 @@ impl OifsMcpServer {
                 dm.register_and_use_zstd_dict(&dict_bytes)?;
             }
         }
+        let current_bytes = {
+            let sb = dm.superblock();
+            sb.block_count.saturating_mul(sb.block_size as u64)
+        };
+        let configured_cap = if cfg.auto_grow.enabled && cfg.auto_grow.max_size_bytes > 0 {
+            cfg.auto_grow.max_size_bytes
+        } else {
+            HARD_MCP_MAX_IMAGE_BYTES
+        };
+        let max_image_bytes = configured_cap.max(current_bytes);
         Ok(Self {
             dm,
             append_lock: Arc::new(std::sync::Mutex::new(())),
             image_path: cfg.image_path,
+            max_image_bytes,
             tool_router: Self::tool_router(),
         })
     }
@@ -804,7 +819,15 @@ impl OifsMcpServer {
     )]
     async fn resize_image(&self, Parameters(params): Parameters<ResizeImageParams>) -> String {
         let dm = self.dm.clone();
+        let max_image_bytes = self.max_image_bytes;
         let result = tokio::task::spawn_blocking(move || -> Result<String> {
+            if params.size_bytes > max_image_bytes {
+                return Err(format!(
+                    "Requested size_bytes ({}) exceeds operator quota ceiling ({})",
+                    params.size_bytes, max_image_bytes
+                )
+                .into());
+            }
             let stats = if params.grow_only.unwrap_or(false) {
                 dm.grow(params.size_bytes)?
             } else {
@@ -897,6 +920,7 @@ impl OifsMcpServer {
         Parameters(params): Parameters<ConfigureAutoGrowParams>,
     ) -> String {
         let dm = self.dm.clone();
+        let max_image_bytes = self.max_image_bytes;
         let result = tokio::task::spawn_blocking(move || -> Result<String> {
             if dm.is_read_only() {
                 return Err(DiskManagerError::ReadOnly.into());
@@ -912,8 +936,31 @@ impl OifsMcpServer {
             if let Some(min_inc) = params.min_increment_bytes {
                 cfg = cfg.with_min_increment_bytes(min_inc);
             }
-            if let Some(max_bytes) = params.max_size_bytes {
-                cfg = cfg.with_max_size_bytes(max_bytes);
+            if params.enabled {
+                match params.max_size_bytes {
+                    Some(0) => {
+                        return Err(format!(
+                            "Cannot disable auto-grow size ceiling (operator limit: {} bytes)",
+                            max_image_bytes
+                        )
+                        .into());
+                    }
+                    Some(req) if req > max_image_bytes => {
+                        return Err(format!(
+                            "Requested auto-grow max_size_bytes ({}) exceeds operator quota ceiling ({})",
+                            req, max_image_bytes
+                        )
+                        .into());
+                    }
+                    Some(req) => {
+                        cfg = cfg.with_max_size_bytes(req);
+                    }
+                    None => {
+                        cfg = cfg.with_max_size_bytes(max_image_bytes);
+                    }
+                }
+            } else if let Some(max_bytes) = params.max_size_bytes {
+                cfg = cfg.with_max_size_bytes(max_bytes.min(max_image_bytes));
             }
             if let Some(relayout) = params.allow_relayout {
                 cfg = cfg.with_allow_relayout(relayout);

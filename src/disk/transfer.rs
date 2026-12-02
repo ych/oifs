@@ -1394,7 +1394,7 @@ impl DiskManager {
                 src_gen,
                 src_encrypted,
                 src_dicts,
-                src_fd,
+                src_file,
                 seekable_chunks,
                 standard_runs,
             ) = {
@@ -1418,7 +1418,7 @@ impl DiskManager {
                     || src_guard.encryption_key.is_some()
                     || src_inode.encrypted;
                 let src_dicts = Arc::clone(&src_guard.zstd_dicts);
-                let src_fd = src_guard.file.as_raw_fd();
+                let src_file = src_guard.file.try_clone()?;
                 let is_seekable = (src_inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) != 0;
 
                 if src_encrypted {
@@ -1428,7 +1428,7 @@ impl DiskManager {
                         src_gen,
                         true,
                         src_dicts,
-                        src_fd,
+                        src_file,
                         Vec::new(),
                         Vec::new(),
                     )
@@ -1459,7 +1459,7 @@ impl DiskManager {
                         src_gen,
                         false,
                         src_dicts,
-                        src_fd,
+                        src_file,
                         chunks,
                         Vec::new(),
                     )
@@ -1487,7 +1487,7 @@ impl DiskManager {
                         src_gen,
                         false,
                         src_dicts,
-                        src_fd,
+                        src_file,
                         Vec::new(),
                         runs,
                     )
@@ -1539,6 +1539,7 @@ impl DiskManager {
             }
 
             let stage2_res = {
+                let src_fd = src_file.as_raw_fd();
                 let mut dst_guard = dst.inner.write().unwrap();
                 if dst_guard.read_only {
                     return Err(DiskManagerError::ReadOnly);
@@ -2341,8 +2342,7 @@ impl DiskManager {
             )));
         }
 
-        // Inspect source inode under `self.inner.read()`, then strictly drop `src_guard`.
-        let (src_inode, src_encrypted, src_fd, src_file_id, src_dicts) = {
+        let (src_inode, src_encrypted, src_file_id, src_dicts) = {
             let src_guard = self.inner.read().unwrap();
             let src_inode = Self::read_inode_internal(&src_guard, src_inode_id)?;
             if src_inode.mode != crate::inode::FileType::File {
@@ -2354,10 +2354,9 @@ impl DiskManager {
             let src_encrypted = src_guard.superblock.encrypted
                 || src_guard.encryption_key.is_some()
                 || src_inode.encrypted;
-            let src_fd = src_guard.file.as_raw_fd();
-            let src_file_id = canonical_file_id(src_fd).ok();
+            let src_file_id = canonical_file_id(src_guard.file.as_raw_fd()).ok();
             let src_dicts = Arc::clone(&src_guard.zstd_dicts);
-            (src_inode, src_encrypted, src_fd, src_file_id, src_dicts)
+            (src_inode, src_encrypted, src_file_id, src_dicts)
         };
 
         // Inspect destination inode under `dst.inner.read()`, then strictly drop `dst_guard`.
@@ -2539,7 +2538,7 @@ impl DiskManager {
                 }
 
                 // Collect source extents under `self.inner.read()`, then strictly drop `src_guard`.
-                let (src_gen, cur_src_snap, src_chunks, src_runs, populated_rel_units) = {
+                let (src_gen, cur_src_snap, src_chunks, src_runs, populated_rel_units, fresh_src_file) = {
                     let src_guard = self.inner.read().unwrap();
                     if !src_guard.is_inode_allocated(src_inode_id) {
                         return Err(DiskManagerError::Io(std::io::Error::new(
@@ -2564,6 +2563,7 @@ impl DiskManager {
                     if !expected_still_ok {
                         break SpliceBodyOutcome::FallbackLogical;
                     }
+                    let cloned_src = src_guard.file.try_clone()?;
                     let s_gen = src_guard.inode_gen(src_inode_id);
                     let mut populated = vec![false; num_units];
                     if is_seekable {
@@ -2591,7 +2591,7 @@ impl DiskManager {
                                 }
                             },
                         );
-                        (s_gen, cur_src, chunks, Vec::new(), populated)
+                        (s_gen, cur_src, chunks, Vec::new(), populated, cloned_src)
                     } else {
                         let mut runs: Vec<LogicalRun> = Vec::new();
                         Self::for_each_logical_leaf_in_range(
@@ -2607,9 +2607,11 @@ impl DiskManager {
                                 }
                             },
                         );
-                        (s_gen, cur_src, Vec::new(), runs, populated)
+                        (s_gen, cur_src, Vec::new(), runs, populated, cloned_src)
                     }
                 };
+                let src_file = fresh_src_file;
+                let src_fd = src_file.as_raw_fd();
 
                 // Flush destination before FD-level writes.
                 dst.flush()?;
@@ -3385,7 +3387,9 @@ impl DiskManager {
             let src_encrypted =
                 guard.superblock.encrypted || guard.encryption_key.is_some() || inode.encrypted;
             let is_seekable = (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) != 0;
-            let is_raw = !is_seekable && inode.compressed_size == 0;
+            // Non-seekable encrypted files use a whole-file AEAD with a 16-byte trailing tag, so
+            // truncating trailing blocks via raw pointer shift would sever the AEAD tag.
+            let is_raw = !is_seekable && !src_encrypted && inode.compressed_size == 0;
             let unit_size_opt = if is_seekable {
                 Some(crate::inode::CHUNK_SIZE_64K as u64)
             } else if is_raw {

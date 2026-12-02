@@ -827,6 +827,27 @@ pub struct OifsNfsFs {
     dir_snapshots: RwLock<VecDeque<(NfsDirSnapshotKey, NfsSortedDirEntries)>>,
 }
 
+/// Logical plaintext file size exposed to NFSv3 clients.
+///
+/// For non-seekable, uncompressed encrypted files (`encrypted && compressed_size == 0`),
+/// OIFS stores `plaintext_len + 16` in `inode.size` (trailing 16-byte AEAD tag), which must
+/// not be leaked as readable bytes in `GETATTR`/`WCC`/`READ`.
+#[inline]
+fn logical_file_size(inode: &Inode) -> u64 {
+    const AEAD_TAG_BYTES: u64 = 16;
+    match inode.mode {
+        FileType::Directory => BLOCK_SIZE as u64,
+        FileType::File => {
+            let is_seekable = (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) != 0;
+            if inode.encrypted && !is_seekable && inode.compressed_size == 0 {
+                inode.size.saturating_sub(AEAD_TAG_BYTES)
+            } else {
+                inode.size
+            }
+        }
+    }
+}
+
 impl OifsNfsFs {
     /// Wraps an existing `Arc<DiskManager>` as an NFSv3 filesystem dispatcher.
     pub fn from_arc(dm: Arc<DiskManager>, mut options: NfsMountOptions) -> Self {
@@ -939,7 +960,7 @@ impl OifsNfsFs {
                     NF3REG,
                     if ro { 0o444u32 } else { 0o644u32 },
                     1u32,
-                    inode.size,
+                    logical_file_size(inode),
                     rounded,
                 )
             }
@@ -981,10 +1002,7 @@ impl OifsNfsFs {
     }
 
     fn write_wcc_attr(w: &mut XdrWriter, inode: &Inode) {
-        let size = match inode.mode {
-            FileType::Directory => BLOCK_SIZE as u64,
-            FileType::File => inode.size,
-        };
+        let size = logical_file_size(inode);
         let mtime_sec = u32::try_from(inode.modified_at).unwrap_or(u32::MAX);
         let ctime_sec = u32::try_from(inode.created_at.max(inode.modified_at)).unwrap_or(u32::MAX);
         w.write_u64(size);
@@ -1122,16 +1140,18 @@ impl OifsNfsFs {
                     w.write_u32(MNT3ERR_ACCES);
                     return w.into_bytes();
                 }
-                if hdr.cred_flavor == RPC_AUTH_SYS
-                    && !is_nfs_uid_authorized(
+                if hdr.cred_flavor == RPC_AUTH_SYS {
+                    if !is_nfs_uid_authorized(
                         hdr.cred_uid.unwrap_or(u32::MAX),
                         self.options.uid,
                         self.options.allow_other,
-                    )
-                {
-                    let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
-                    w.write_u32(MNT3ERR_ACCES);
-                    return w.into_bytes();
+                    ) {
+                        let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
+                        w.write_u32(MNT3ERR_ACCES);
+                        return w.into_bytes();
+                    }
+                } else if self.options.require_auth_sys && !self.options.allow_other {
+                    return encode_auth_error_reply(xid, RPC_AUTH_TOOWEAK);
                 }
                 let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
                 let normalized = dirpath.trim_end_matches('/');
@@ -1435,8 +1455,9 @@ impl OifsNfsFs {
             return w.into_bytes();
         }
 
+        let file_size = logical_file_size(&inode);
         let capped = (count.min(NFS_MAX_IO_SIZE)) as usize;
-        let available = inode.size.saturating_sub(offset).min(capped as u64) as usize;
+        let available = file_size.saturating_sub(offset).min(capped as u64) as usize;
         let mut buf = vec![0u8; available];
 
         let n = if available == 0 {
@@ -1452,7 +1473,7 @@ impl OifsNfsFs {
             }
         };
         buf.truncate(n);
-        let eof = n < available || offset.saturating_add(n as u64) >= inode.size;
+        let eof = n < available || offset.saturating_add(n as u64) >= file_size;
 
         w.write_u32(NFS3_OK);
         self.write_post_op_attr(&mut w, inode_id, Some(&inode));
@@ -2191,21 +2212,12 @@ fn poll_fd_readable(fd: RawFd, timeout_ms: i32) -> io::Result<bool> {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn verify_linux_loopback_peer_uid(stream: &TcpStream, owner_uid: u32) -> bool {
-    let (Ok(peer), Ok(local)) = (stream.peer_addr(), stream.local_addr()) else {
-        return true;
-    };
-    let (std::net::SocketAddr::V4(peer_v4), std::net::SocketAddr::V4(local_v4)) = (peer, local)
-    else {
-        return true;
-    };
-    // Loopback 127.0.0.1 in /proc/net/tcp is little-endian 0100007F.
-    let target_local = format!("0100007F:{:04X}", local_v4.port());
-    let target_rem = format!("0100007F:{:04X}", peer_v4.port());
-    let Ok(proc_tcp) = std::fs::read_to_string("/proc/net/tcp") else {
-        return true;
-    };
+/// Pure `/proc/net/tcp` lookup extracting the client socket UID for a loopback TCP tuple.
+///
+/// Accepts TCP states `"01"` (ESTABLISHED), `"04"` (FIN_WAIT1), and `"05"` (FIN_WAIT2) so
+/// half-closed peers are still identified reliably. Returns `None` if no matching row exists.
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_net_tcp_uid(proc_tcp: &str, target_local: &str, target_rem: &str) -> Option<u32> {
     for line in proc_tcp.lines().skip(1) {
         let mut cols = line.split_whitespace();
         let _sl = cols.next();
@@ -2214,17 +2226,40 @@ fn verify_linux_loopback_peer_uid(stream: &TcpStream, owner_uid: u32) -> bool {
         };
         let Some(rem_hex) = cols.next() else { continue };
         let Some(st) = cols.next() else { continue };
-        // Established ("01") client side has local_address == client ephemeral (rem_hex) and rem_address == server (target_local).
-        if st == "01" && local_hex == target_rem && rem_hex == target_local {
+        if matches!(st, "01" | "04" | "05")
+            && local_hex == target_rem
+            && rem_hex == target_local
+        {
             // columns after rem_address: st(3), tx_rx_q(4), tr_tm(5), retrnsmt(6), uid(7)
             if let Some(uid_str) = cols.nth(3)
                 && let Ok(sock_uid) = uid_str.parse::<u32>()
             {
-                return sock_uid == owner_uid || sock_uid == 0;
+                return Some(sock_uid);
             }
         }
     }
-    true
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn verify_linux_loopback_peer_uid(stream: &TcpStream, owner_uid: u32) -> bool {
+    let (Ok(peer), Ok(local)) = (stream.peer_addr(), stream.local_addr()) else {
+        return false;
+    };
+    let (std::net::SocketAddr::V4(peer_v4), std::net::SocketAddr::V4(local_v4)) = (peer, local)
+    else {
+        return false;
+    };
+    // Loopback 127.0.0.1 in /proc/net/tcp is little-endian 0100007F.
+    let target_local = format!("0100007F:{:04X}", local_v4.port());
+    let target_rem = format!("0100007F:{:04X}", peer_v4.port());
+    let Ok(proc_tcp) = std::fs::read_to_string("/proc/net/tcp") else {
+        return false;
+    };
+    match parse_proc_net_tcp_uid(&proc_tcp, &target_local, &target_rem) {
+        Some(sock_uid) => sock_uid == owner_uid || sock_uid == 0,
+        None => false,
+    }
 }
 
 fn serve_tcp_connection(mut stream: TcpStream, fs: Arc<OifsNfsFs>, shutdown: Arc<AtomicBool>) {
@@ -2319,6 +2354,10 @@ impl OifsNfsServer {
                                         drop(stream);
                                         continue;
                                     }
+                                    // Create guard immediately after slot reservation so any early
+                                    // rejection (including Linux UID checks or thread spawn error)
+                                    // decrements `active_conns` on drop.
+                                    let conn_guard = ConnCountGuard(Arc::clone(&active_conns));
                                     let _ = stream.set_nonblocking(false);
                                     let _ = stream.set_read_timeout(Some(NFS_CONN_IO_TIMEOUT));
                                     let _ = stream.set_write_timeout(Some(NFS_CONN_IO_TIMEOUT));
@@ -2334,7 +2373,6 @@ impl OifsNfsServer {
                                         continue;
                                     }
                                     let sh_w = Arc::clone(&shutdown_bg);
-                                    let conn_guard = ConnCountGuard(Arc::clone(&active_conns));
                                     if let Ok(h) = thread::Builder::new()
                                         .name("oifs-nfs-conn".into())
                                         .spawn(move || {
@@ -2620,6 +2658,43 @@ mod kani_proofs {
         assert_eq!(
             ok,
             allow_other || caller_uid == owner_uid || caller_uid == 0
+        );
+    }
+}
+
+#[cfg(test)]
+mod repro_tests {
+    use super::*;
+
+    #[test]
+    fn repro_h10_parse_proc_net_tcp_uid_fail_closed_and_states() {
+        let sample = "\
+  sl  local_address rem_address   st tx_rx_q tr tm->when retrnsmt   uid  timeout inode\n\
+   0: 0100007F:C350 0100007F:0801 01 00000000:00000000 00:00000000 00000000   501        0 12345\n\
+   1: 0100007F:C351 0100007F:0801 04 00000000:00000000 00:00000000 00000000  1000        0 12346\n\
+   2: 0100007F:C352 0100007F:0801 05 00000000:00000000 00:00000000 00000000  1001        0 12347\n\
+   3: 0100007F:C353 0100007F:0801 0A 00000000:00000000 00:00000000 00000000   501        0 12348\n";
+
+        assert_eq!(
+            parse_proc_net_tcp_uid(sample, "0100007F:0801", "0100007F:C350"),
+            Some(501)
+        );
+        assert_eq!(
+            parse_proc_net_tcp_uid(sample, "0100007F:0801", "0100007F:C351"),
+            Some(1000)
+        );
+        assert_eq!(
+            parse_proc_net_tcp_uid(sample, "0100007F:0801", "0100007F:C352"),
+            Some(1001)
+        );
+        // LISTEN ("0A") and missing tuples must return None (fail closed).
+        assert_eq!(
+            parse_proc_net_tcp_uid(sample, "0100007F:0801", "0100007F:C353"),
+            None
+        );
+        assert_eq!(
+            parse_proc_net_tcp_uid("", "0100007F:0801", "0100007F:C350"),
+            None
         );
     }
 }

@@ -1846,9 +1846,28 @@ pub extern "C" fn oifs_pinned_block_free(pin: *mut OIFSPinnedBlock) {
 // Async FFI: OIFSAsyncFuture (Inline Fast-Path + Drop Barrier + Group Commit)
 // ---------------------------------------------------------------------------
 
-pub struct OIFSAsyncFuture {
+struct OifsAsyncFutureInner {
     task: Option<crate::disk::OifsAsyncTask<Result<i64, String>>>,
     last_error: Option<String>,
+}
+
+pub struct OIFSAsyncFuture {
+    ready: std::sync::atomic::AtomicBool,
+    inner: std::sync::Mutex<OifsAsyncFutureInner>,
+}
+
+impl OIFSAsyncFuture {
+    #[inline]
+    fn into_raw(task: crate::disk::OifsAsyncTask<Result<i64, String>>) -> *mut Self {
+        let ready = std::sync::atomic::AtomicBool::new(task.is_ready());
+        Box::into_raw(Box::new(Self {
+            ready,
+            inner: std::sync::Mutex::new(OifsAsyncFutureInner {
+                task: Some(task),
+                last_error: None,
+            }),
+        }))
+    }
 }
 
 /// Asynchronously reads up to `buf_size` bytes from `inode_id` at `offset` into `buf`.
@@ -1879,20 +1898,14 @@ pub extern "C" fn oifs_read_at_async(
             }
         };
         if out_slice.is_empty() {
-            return Box::into_raw(Box::new(OIFSAsyncFuture {
-                task: Some(crate::disk::OifsAsyncTask::ready(Ok(0))),
-                last_error: None,
-            }));
+            return OIFSAsyncFuture::into_raw(crate::disk::OifsAsyncTask::ready(Ok(0)));
         }
         if let Some(inline_res) = handle_ref
             .dm
             .try_read_at_inline_into(inode_id, offset, out_slice)
         {
             let mapped = inline_res.map(|n| n as i64).map_err(|e| e.to_string());
-            return Box::into_raw(Box::new(OIFSAsyncFuture {
-                task: Some(crate::disk::OifsAsyncTask::ready(mapped)),
-                last_error: None,
-            }));
+            return OIFSAsyncFuture::into_raw(crate::disk::OifsAsyncTask::ready(mapped));
         }
 
         let dm = handle_ref.dm.clone();
@@ -1909,10 +1922,7 @@ pub extern "C" fn oifs_read_at_async(
             },
             true,
         );
-        Box::into_raw(Box::new(OIFSAsyncFuture {
-            task: Some(task),
-            last_error: None,
-        }))
+        OIFSAsyncFuture::into_raw(task)
     }));
     res.unwrap_or(ptr::null_mut())
 }
@@ -1935,12 +1945,9 @@ pub extern "C" fn oifs_create_file_with_data_async(
     let handle_ref = unsafe { &(*handle) };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if handle_ref.dm.is_read_only() {
-            return Box::into_raw(Box::new(OIFSAsyncFuture {
-                task: Some(crate::disk::OifsAsyncTask::ready(Err(
-                    crate::disk::DiskManagerError::ReadOnly.to_string(),
-                ))),
-                last_error: None,
-            }));
+            return OIFSAsyncFuture::into_raw(crate::disk::OifsAsyncTask::ready(Err(
+                crate::disk::DiskManagerError::ReadOnly.to_string(),
+            )));
         }
         let Ok(path_str) = (unsafe { cstr_to_str(path) }).map(str::to_owned) else {
             return ptr::null_mut();
@@ -1961,10 +1968,7 @@ pub extern "C" fn oifs_create_file_with_data_async(
                 state_done.complete(res.map(|id| id as i64).map_err(|e| e.to_string()));
             },
         );
-        Box::into_raw(Box::new(OIFSAsyncFuture {
-            task: Some(crate::disk::OifsAsyncTask::from_state(state, false)),
-            last_error: None,
-        }))
+        OIFSAsyncFuture::into_raw(crate::disk::OifsAsyncTask::from_state(state, false))
     }));
     res.unwrap_or(ptr::null_mut())
 }
@@ -1986,12 +1990,9 @@ pub extern "C" fn oifs_write_file_async(
     let handle_ref = unsafe { &(*handle) };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if handle_ref.dm.is_read_only() {
-            return Box::into_raw(Box::new(OIFSAsyncFuture {
-                task: Some(crate::disk::OifsAsyncTask::ready(Err(
-                    crate::disk::DiskManagerError::ReadOnly.to_string(),
-                ))),
-                last_error: None,
-            }));
+            return OIFSAsyncFuture::into_raw(crate::disk::OifsAsyncTask::ready(Err(
+                crate::disk::DiskManagerError::ReadOnly.to_string(),
+            )));
         }
         let Ok(path_str) = (unsafe { cstr_to_str(path) }).map(str::to_owned) else {
             return ptr::null_mut();
@@ -2025,10 +2026,7 @@ pub extern "C" fn oifs_write_file_async(
                 state_done.complete(res.map(|id| id as i64).map_err(|e| e.to_string()));
             },
         );
-        Box::into_raw(Box::new(OIFSAsyncFuture {
-            task: Some(crate::disk::OifsAsyncTask::from_state(state, false)),
-            last_error: None,
-        }))
+        OIFSAsyncFuture::into_raw(crate::disk::OifsAsyncTask::from_state(state, false))
     }));
     res.unwrap_or(ptr::null_mut())
 }
@@ -2045,10 +2043,7 @@ pub extern "C" fn oifs_flush_async(handle: *mut OIFSHandle) -> *mut OIFSAsyncFut
         let task = crate::disk::OifsAsyncTask::spawn(move || {
             dm.flush().map(|()| 0i64).map_err(|e| e.to_string())
         });
-        Box::into_raw(Box::new(OIFSAsyncFuture {
-            task: Some(task),
-            last_error: None,
-        }))
+        OIFSAsyncFuture::into_raw(task)
     }));
     res.unwrap_or(ptr::null_mut())
 }
@@ -2060,10 +2055,18 @@ pub extern "C" fn oifs_async_poll(fut: *const OIFSAsyncFuture) -> i32 {
         return -1;
     }
     let fut_ref = unsafe { &(*fut) };
-    match &fut_ref.task {
-        Some(t) => i32::from(t.is_ready()),
-        None => 1,
+    if fut_ref.ready.load(std::sync::atomic::Ordering::Acquire) {
+        return 1;
     }
+    let inner = crate::lock_unpoisoned(&fut_ref.inner);
+    let is_ready = match &inner.task {
+        Some(t) => t.is_ready(),
+        None => true,
+    };
+    if is_ready {
+        fut_ref.ready.store(true, std::sync::atomic::Ordering::Release);
+    }
+    i32::from(is_ready)
 }
 
 /// Blocks until `fut` completes and returns its result (`bytes_read` / `inode_id` / `0`, or `-1`
@@ -2074,18 +2077,26 @@ pub extern "C" fn oifs_async_wait(fut: *mut OIFSAsyncFuture) -> i64 {
     if fut.is_null() {
         return -1;
     }
-    let fut_ref = unsafe { &mut (*fut) };
+    let fut_ref = unsafe { &(*fut) };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(task) = fut_ref.task.take() else {
+        let task = {
+            let mut inner = crate::lock_unpoisoned(&fut_ref.inner);
+            inner.task.take()
+        };
+        let Some(task) = task else {
             return -1;
         };
         match task.wait() {
             Ok(val) => {
-                fut_ref.last_error = None;
+                let mut inner = crate::lock_unpoisoned(&fut_ref.inner);
+                inner.last_error = None;
+                fut_ref.ready.store(true, std::sync::atomic::Ordering::Release);
                 val
             }
             Err(err) => {
-                fut_ref.last_error = Some(err);
+                let mut inner = crate::lock_unpoisoned(&fut_ref.inner);
+                inner.last_error = Some(err);
+                fut_ref.ready.store(true, std::sync::atomic::Ordering::Release);
                 -1
             }
         }
@@ -2105,7 +2116,11 @@ pub extern "C" fn oifs_async_last_error(
     }
     let fut_ref = unsafe { &(*fut) };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let err_str = fut_ref.last_error.as_deref().unwrap_or("No error");
+        let err_owned = {
+            let inner = crate::lock_unpoisoned(&fut_ref.inner);
+            inner.last_error.clone()
+        };
+        let err_str = err_owned.as_deref().unwrap_or("No error");
         let sanitized = err_str.replace('\0', " ");
         let Ok(c_err) = CString::new(sanitized) else {
             return -1;

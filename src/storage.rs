@@ -405,40 +405,6 @@ pub(crate) fn file_write_all_at(file: &File, offset: u64, buf: &[u8]) -> io::Res
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn file_sync_range(file: &File, offset: u64, len: u64) -> io::Result<()> {
-    use std::os::unix::io::AsRawFd;
-    if len == 0 {
-        return Ok(());
-    }
-    let off = libc::off64_t::try_from(offset)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "sync offset overflow"))?;
-    let nbytes = libc::off64_t::try_from(len)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "sync length overflow"))?;
-    let fd = file.as_raw_fd();
-    let flags = libc::SYNC_FILE_RANGE_WAIT_BEFORE
-        | libc::SYNC_FILE_RANGE_WRITE
-        | libc::SYNC_FILE_RANGE_WAIT_AFTER;
-    loop {
-        // SAFETY: `fd` is an open file descriptor owned by `file` with validated non-negative range.
-        let rc = unsafe { libc::sync_file_range(fd, off, nbytes, flags) };
-        if rc == 0 {
-            return Ok(());
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        if matches!(
-            err.raw_os_error(),
-            Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
-        ) {
-            return crate::retry_eintr(|| file.sync_data());
-        }
-        return Err(err);
-    }
-}
-
 #[cfg(windows)]
 pub(crate) fn file_read_exact_at(
     file: &File,
@@ -1577,10 +1543,24 @@ enum JournalWriteback {
     Full,
     /// Read-only / clean access; do not write anything on drop.
     None,
-    /// Flush only the 64-byte journal header (`[0..JOURNAL_HEADER_LEN]`).
+    /// Flush only the 64-byte journal header (`[0..JOURNAL_HEADER_LEN]`) on reset/checkpoint.
     HeaderOnly,
-    /// Flush the appended WAL frame (plus any wrap-around zeroed tail) first,
-    /// followed by the 64-byte journal header.
+    /// Flush only the 64-byte journal header (`[0..JOURNAL_HEADER_LEN]`) on Strict WAL commit
+    /// after frame + wrap-pad bytes have already reached durable storage.
+    HeaderCommit,
+    /// Flush the ring-offset-0 tombstone `[block_size..block_size + tombstone_len]` AND the
+    /// 64-byte header reset (`[0..JOURNAL_HEADER_LEN]`).
+    HeaderAndTombstone { block_size: usize, tombstone_len: usize },
+    /// Flush ONLY the newly appended WAL frame (and optional wrap-around zeroed tail),
+    /// leaving the journal header untouched on disk until barrier #1 completes.
+    FrameOnly {
+        block_size: usize,
+        frame_start: usize,
+        frame_end: usize,
+        wrap_pad_start: Option<usize>,
+    },
+    /// Flush the appended WAL frame (plus any wrap-around zeroed tail) followed by the
+    /// 64-byte journal header (non-Strict / deferred group-commit fast path).
     Append {
         block_size: usize,
         frame_start: usize,
@@ -1627,10 +1607,45 @@ impl JournalRegionMut<'_> {
         self.writeback = JournalWriteback::Full;
     }
 
-    /// Narrows the `FileIo` writeback to only the 64-byte journal header.
+    /// Narrows the `FileIo` writeback to only the 64-byte journal header on reset/checkpoint.
     #[inline]
     pub(crate) fn mark_header_only(&mut self) {
         self.writeback = JournalWriteback::HeaderOnly;
+    }
+
+    /// Narrows the `FileIo` writeback to only the 64-byte journal header for Strict WAL commit.
+    #[inline]
+    pub(crate) fn mark_header_commit(&mut self) {
+        self.writeback = JournalWriteback::HeaderCommit;
+    }
+
+    /// Narrows the `FileIo` writeback to the ring-offset-0 tombstone and journal header reset.
+    #[inline]
+    pub(crate) fn mark_header_and_tombstone(&mut self, block_size: usize, tombstone_len: usize) {
+        self.writeback = JournalWriteback::HeaderAndTombstone {
+            block_size,
+            tombstone_len,
+        };
+    }
+
+    /// Narrows the `FileIo` writeback to ONLY the frame + wrap-pad bytes (no header commit yet).
+    #[inline]
+    pub(crate) fn mark_append_frame_only(
+        &mut self,
+        block_size: usize,
+        written: Option<(u64, u64)>,
+        wrap_pad_start: Option<u64>,
+    ) {
+        let (frame_start, frame_end) = match written {
+            Some((s, e)) if e > s => (s as usize, e as usize),
+            _ => (0, 0),
+        };
+        self.writeback = JournalWriteback::FrameOnly {
+            block_size,
+            frame_start,
+            frame_end,
+            wrap_pad_start: wrap_pad_start.map(|p| p as usize),
+        };
     }
 
     /// Narrows the `FileIo` writeback to the newly appended WAL frame (and optional
@@ -1660,7 +1675,10 @@ impl JournalRegionMut<'_> {
     pub(crate) fn flush_writeback(&mut self) -> io::Result<()> {
         let wb = std::mem::replace(&mut self.writeback, JournalWriteback::None);
         #[cfg(test)]
-        if matches!(wb, JournalWriteback::HeaderOnly) {
+        if matches!(
+            wb,
+            JournalWriteback::HeaderOnly | JournalWriteback::HeaderAndTombstone { .. }
+        ) {
             record_storage_trace(StorageTraceEvent::JournalHeaderReset);
         }
         let Some((file, offset)) = self.file_writeback else {
@@ -1668,6 +1686,29 @@ impl JournalRegionMut<'_> {
         };
         let total_len = self.slice.len();
         let hdr_len = crate::journal::JOURNAL_HEADER_LEN.min(total_len);
+        let rollback_append = |slice: &mut [u8],
+                               block_size: usize,
+                               frame_start: usize,
+                               frame_end: usize,
+                               wrap_pad_start: Option<usize>| {
+            if let Some(pad) = wrap_pad_start {
+                let abs_s = block_size.saturating_add(pad);
+                if abs_s < total_len {
+                    let _ = file_read_exact_at(file, offset + abs_s as u64, &mut slice[abs_s..]);
+                }
+            }
+            if frame_end > frame_start {
+                let abs_s = block_size.saturating_add(frame_start);
+                let abs_e = block_size.saturating_add(frame_end).min(total_len);
+                if abs_s < abs_e {
+                    let _ =
+                        file_read_exact_at(file, offset + abs_s as u64, &mut slice[abs_s..abs_e]);
+                }
+            }
+            if hdr_len > 0 {
+                let _ = file_read_exact_at(file, offset, &mut slice[..hdr_len]);
+            }
+        };
         match wb {
             JournalWriteback::None => Ok(()),
             JournalWriteback::Full => {
@@ -1677,12 +1718,78 @@ impl JournalRegionMut<'_> {
                 }
                 Ok(())
             }
-            JournalWriteback::HeaderOnly => {
+            JournalWriteback::HeaderOnly | JournalWriteback::HeaderCommit => {
                 if hdr_len > 0
                     && let Err(err) = file_write_all_at(file, offset, &self.slice[..hdr_len])
                 {
                     let _ = file_read_exact_at(file, offset, &mut self.slice[..hdr_len]);
                     return Err(err);
+                }
+                Ok(())
+            }
+            JournalWriteback::HeaderAndTombstone {
+                block_size,
+                tombstone_len,
+            } => {
+                let tomb_s = block_size;
+                let tomb_e = tomb_s.saturating_add(tombstone_len).min(total_len);
+                if tomb_s < tomb_e
+                    && let Err(err) =
+                        file_write_all_at(file, offset + tomb_s as u64, &self.slice[tomb_s..tomb_e])
+                {
+                    let _ =
+                        file_read_exact_at(file, offset + tomb_s as u64, &mut self.slice[tomb_s..tomb_e]);
+                    return Err(err);
+                }
+                if hdr_len > 0
+                    && let Err(err) = file_write_all_at(file, offset, &self.slice[..hdr_len])
+                {
+                    let _ = file_read_exact_at(file, offset, &mut self.slice[..hdr_len]);
+                    return Err(err);
+                }
+                Ok(())
+            }
+            JournalWriteback::FrameOnly {
+                block_size,
+                frame_start,
+                frame_end,
+                wrap_pad_start,
+            } => {
+                if let Some(pad) = wrap_pad_start {
+                    let abs_s = block_size.saturating_add(pad);
+                    if abs_s < total_len
+                        && let Err(err) =
+                            file_write_all_at(file, offset + abs_s as u64, &self.slice[abs_s..])
+                    {
+                        rollback_append(
+                            self.slice,
+                            block_size,
+                            frame_start,
+                            frame_end,
+                            wrap_pad_start,
+                        );
+                        return Err(err);
+                    }
+                }
+                if frame_end > frame_start {
+                    let abs_s = block_size.saturating_add(frame_start);
+                    let abs_e = block_size.saturating_add(frame_end).min(total_len);
+                    if abs_s < abs_e
+                        && let Err(err) = file_write_all_at(
+                            file,
+                            offset + abs_s as u64,
+                            &self.slice[abs_s..abs_e],
+                        )
+                    {
+                        rollback_append(
+                            self.slice,
+                            block_size,
+                            frame_start,
+                            frame_end,
+                            wrap_pad_start,
+                        );
+                        return Err(err);
+                    }
                 }
                 Ok(())
             }
@@ -1692,32 +1799,6 @@ impl JournalRegionMut<'_> {
                 frame_end,
                 wrap_pad_start,
             } => {
-                let rollback_append = |slice: &mut [u8]| {
-                    if let Some(pad) = wrap_pad_start {
-                        let abs_s = block_size.saturating_add(pad);
-                        if abs_s < total_len {
-                            let _ = file_read_exact_at(
-                                file,
-                                offset + abs_s as u64,
-                                &mut slice[abs_s..],
-                            );
-                        }
-                    }
-                    if frame_end > frame_start {
-                        let abs_s = block_size.saturating_add(frame_start);
-                        let abs_e = block_size.saturating_add(frame_end).min(total_len);
-                        if abs_s < abs_e {
-                            let _ = file_read_exact_at(
-                                file,
-                                offset + abs_s as u64,
-                                &mut slice[abs_s..abs_e],
-                            );
-                        }
-                    }
-                    if hdr_len > 0 {
-                        let _ = file_read_exact_at(file, offset, &mut slice[..hdr_len]);
-                    }
-                };
                 // 1. Write zeroed wrap tail (if wrap occurred) before advancing head.
                 if let Some(pad) = wrap_pad_start {
                     let abs_s = block_size.saturating_add(pad);
@@ -1725,7 +1806,13 @@ impl JournalRegionMut<'_> {
                         && let Err(err) =
                             file_write_all_at(file, offset + abs_s as u64, &self.slice[abs_s..])
                     {
-                        rollback_append(self.slice);
+                        rollback_append(
+                            self.slice,
+                            block_size,
+                            frame_start,
+                            frame_end,
+                            wrap_pad_start,
+                        );
                         return Err(err);
                     }
                 }
@@ -1740,7 +1827,13 @@ impl JournalRegionMut<'_> {
                 ) {
                     let abs_e = block_size + frame_end;
                     if let Err(err) = file_write_all_at(file, offset, &self.slice[..abs_e]) {
-                        rollback_append(self.slice);
+                        rollback_append(
+                            self.slice,
+                            block_size,
+                            frame_start,
+                            frame_end,
+                            wrap_pad_start,
+                        );
                         return Err(err);
                     }
                     return Ok(());
@@ -1755,7 +1848,13 @@ impl JournalRegionMut<'_> {
                             &self.slice[abs_s..abs_e],
                         )
                     {
-                        rollback_append(self.slice);
+                        rollback_append(
+                            self.slice,
+                            block_size,
+                            frame_start,
+                            frame_end,
+                            wrap_pad_start,
+                        );
                         return Err(err);
                     }
                 }
@@ -1763,7 +1862,13 @@ impl JournalRegionMut<'_> {
                 if hdr_len > 0
                     && let Err(err) = file_write_all_at(file, offset, &self.slice[..hdr_len])
                 {
-                    rollback_append(self.slice);
+                    rollback_append(
+                        self.slice,
+                        block_size,
+                        frame_start,
+                        frame_end,
+                        wrap_pad_start,
+                    );
                     return Err(err);
                 }
                 Ok(())
@@ -1835,35 +1940,29 @@ pub(crate) const fn storage_mmap_zero_copy_permitted(mode: StorageMode, _read_on
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileIoRangeSyncStrategy {
     Noop,
-    SyncFileRange { offset: u64, len: u64 },
     FullSyncData,
 }
 
-/// Pure policy selector determining whether [`ImageBacking::flush_range`] under
-/// `StorageMode::FileIo` can use byte-range `sync_file_range(2)` on Linux or must
-/// fall back to full-file `sync_data()`.
+/// Pure policy selector determining [`ImageBacking::flush_range`] behavior under
+/// `StorageMode::FileIo`.
+///
+/// Even on Linux, synchronous `DurabilityMode::Strict` / WAL range flushes MUST invoke full
+/// `sync_data()` rather than `sync_file_range(2)`, because `sync_file_range(2)` neither commits
+/// host-filesystem sparse extent metadata nor issues storage write-cache `FLUSH`/`FUA` barriers.
 #[inline]
 pub(crate) const fn select_file_io_range_sync(
-    is_linux: bool,
+    _is_linux: bool,
     read_only: bool,
-    needs_full_sync: bool,
-    file_len: u64,
-    synced_len: u64,
-    offset: u64,
+    _needs_full_sync: bool,
+    _file_len: u64,
+    _synced_len: u64,
+    _offset: u64,
     len: u64,
 ) -> FileIoRangeSyncStrategy {
     if read_only || len == 0 {
         return FileIoRangeSyncStrategy::Noop;
     }
-    if !is_linux || needs_full_sync {
-        return FileIoRangeSyncStrategy::FullSyncData;
-    }
-    match offset.checked_add(len) {
-        Some(end) if end <= synced_len && end <= file_len => {
-            FileIoRangeSyncStrategy::SyncFileRange { offset, len }
-        }
-        _ => FileIoRangeSyncStrategy::FullSyncData,
-    }
+    FileIoRangeSyncStrategy::FullSyncData
 }
 
 /// Unified container backing supporting zero-copy read-write `Mmap`, `PROT_READ`
@@ -1935,14 +2034,10 @@ impl ImageBacking {
     }
 
     /// Returns `true` when [`Self::flush_range`] performs bounded byte-range flushing
-    /// (true for read-write `Mmap`, and for Linux `FileIo` when `needs_full_sync` is clear).
+    /// (`Mmap` only; `FileIo` requires `sync_data()` for strict crash durability).
     #[inline]
     pub(crate) fn uses_ranged_flush(&self) -> bool {
-        match self {
-            Self::Mmap(_) => true,
-            Self::MmapReadOnly(_) => false,
-            Self::File(fb) => cfg!(target_os = "linux") && !fb.needs_full_sync.load(Ordering::Acquire),
-        }
+        matches!(self, Self::Mmap(_))
     }
 
     #[inline]
@@ -3076,7 +3171,7 @@ impl ImageBacking {
                         inode_id,
                         allocated,
                     } => {
-                        if *inode_id >= sb.inode_count {
+                        if *inode_id >= sb.usable_inode_count() {
                             return Err(JournalError::BlockOutOfRange {
                                 block_id: *inode_id,
                             }
@@ -3380,7 +3475,7 @@ impl ImageBacking {
                 for (order, op) in ops.iter().enumerate() {
                     match op {
                         MetadataOp::SetInodeBitmap { inode_id, .. } => {
-                            if *inode_id >= sb.inode_count {
+                            if *inode_id >= sb.usable_inode_count() {
                                 return Err(JournalError::BlockOutOfRange {
                                     block_id: *inode_id,
                                 }
@@ -3816,23 +3911,6 @@ impl ImageBacking {
                 );
                 match strategy {
                     FileIoRangeSyncStrategy::Noop => Ok(()),
-                    FileIoRangeSyncStrategy::SyncFileRange { offset: o, len: l } => {
-                        #[cfg(target_os = "linux")]
-                        {
-                            file_sync_range(&f.file, o, l)?;
-                            crash_sim::record_sync(&f.file);
-                            Ok(())
-                        }
-                        #[cfg(not(target_os = "linux"))]
-                        {
-                            let _ = (o, l);
-                            crate::retry_eintr(|| f.file.sync_data())?;
-                            f.synced_len.store(f.len as u64, Ordering::Release);
-                            f.needs_full_sync.store(false, Ordering::Release);
-                            crash_sim::record_sync(&f.file);
-                            Ok(())
-                        }
-                    }
                     FileIoRangeSyncStrategy::FullSyncData => {
                         crate::retry_eintr(|| f.file.sync_data())?;
                         f.synced_len.store(f.len as u64, Ordering::Release);
@@ -4465,10 +4543,7 @@ mod read_only_backing_tests {
         );
         assert_eq!(
             select_file_io_range_sync(true, false, false, 16384, 8192, 4096, 4096),
-            FileIoRangeSyncStrategy::SyncFileRange {
-                offset: 4096,
-                len: 4096
-            }
+            FileIoRangeSyncStrategy::FullSyncData
         );
         assert_eq!(
             select_file_io_range_sync(true, false, false, 16384, 8192, 4096, 8192),
@@ -4496,7 +4571,7 @@ mod read_only_backing_tests {
                 .unwrap();
             f.set_len(init_len).unwrap();
             let mut backing = ImageBacking::open(&f, StorageMode::FileIo).unwrap();
-            assert_eq!(backing.uses_ranged_flush(), cfg!(target_os = "linux"));
+            assert!(!backing.uses_ranged_flush());
 
             f.set_len(grown_len).unwrap();
             backing.remap_after_grow(&f, grown_len).unwrap();
@@ -4509,7 +4584,7 @@ mod read_only_backing_tests {
             } else {
                 unreachable!();
             }
-            assert_eq!(backing.uses_ranged_flush(), cfg!(target_os = "linux"));
+            assert!(!backing.uses_ranged_flush());
         }
         let _ = std::fs::remove_file(&path);
     }
@@ -4650,6 +4725,37 @@ mod read_only_backing_tests {
         assert!(after[..128].iter().all(|&b| b == 0x3C));
         let _ = std::fs::remove_file(&path);
     }
+
+    #[test]
+    fn repro_h7_file_io_journal_rejects_unusable_inode_slot() {
+        let path = std::env::temp_dir().join(format!(
+            "oifs_repro_h7_file_io_{}.img",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let dm = crate::DiskManager::open_file_io(&path, 4 * 1024 * 1024).unwrap();
+        let mut sb = dm.superblock();
+        let usable = sb.usable_inode_count();
+        assert!(usable < 32_768);
+        sb.inode_count = 32_768;
+        drop(dm);
+
+        let f = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let mut backing = ImageBacking::open(&f, StorageMode::FileIo).unwrap();
+        backing.configure_regions(&sb).unwrap();
+
+        let bad_bm = crate::journal::MetadataOp::SetInodeBitmap {
+            inode_id: usable,
+            allocated: true,
+        };
+        assert!(backing.apply_journal_op(&sb, &bad_bm).is_err());
+        assert!(backing.apply_journal_ops(&sb, &[bad_bm, crate::journal::MetadataOp::SetDataBitmap {
+            block_id: sb.data_block_start,
+            allocated: true,
+        }]).is_err());
+
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 #[cfg(kani)]
@@ -4682,12 +4788,11 @@ mod verification {
         kani::cover!(!can && frame_start > 0, "Non-zero ring offset keeps separate header write");
     }
 
-    /// Formally prove that `select_file_io_range_sync` enforces all safety invariants across
+    /// Formally prove that `select_file_io_range_sync` enforces durable sync invariants across
     /// arbitrary file lengths, synced watermarks, offsets, lengths, and OS/mode flags:
     /// 1. Read-only mounts and zero-length ranges always select `Noop`.
-    /// 2. Non-Linux hosts and pending full syncs after grow always select `FullSyncData`.
-    /// 3. `SyncFileRange` is chosen ONLY on Linux read-write mounts with `!needs_full_sync`,
-    ///    non-zero length, and `offset + len <= min(synced_len, file_len)` without overflow.
+    /// 2. Every non-empty read-write range flush selects `FullSyncData` (including Linux,
+    ///    never `SyncFileRange`).
     #[kani::proof]
     fn proof_file_io_range_sync_strategy_invariants() {
         let is_linux: bool = kani::any();
@@ -4710,33 +4815,17 @@ mod verification {
 
         if read_only || len == 0 {
             assert_eq!(strat, FileIoRangeSyncStrategy::Noop);
-        } else if !is_linux || needs_full_sync {
-            assert_eq!(strat, FileIoRangeSyncStrategy::FullSyncData);
         } else {
-            match strat {
-                FileIoRangeSyncStrategy::Noop => unreachable!(),
-                FileIoRangeSyncStrategy::SyncFileRange { offset: o, len: l } => {
-                    assert_eq!(o, offset);
-                    assert_eq!(l, len);
-                    let end = offset.checked_add(len).unwrap();
-                    assert!(end <= synced_len);
-                    assert!(end <= file_len);
-                }
-                FileIoRangeSyncStrategy::FullSyncData => {
-                    if let Some(end) = offset.checked_add(len) {
-                        assert!(end > synced_len || end > file_len);
-                    }
-                }
-            }
+            assert_eq!(strat, FileIoRangeSyncStrategy::FullSyncData);
         }
 
         kani::cover!(
-            matches!(strat, FileIoRangeSyncStrategy::SyncFileRange { .. }),
-            "Linux SyncFileRange fast path selected"
+            matches!(strat, FileIoRangeSyncStrategy::FullSyncData) && is_linux,
+            "Linux selects durable FullSyncData"
         );
         kani::cover!(
-            matches!(strat, FileIoRangeSyncStrategy::FullSyncData) && is_linux && !read_only && len > 0,
-            "Linux escalated to FullSyncData"
+            matches!(strat, FileIoRangeSyncStrategy::Noop),
+            "Read-only or zero-len selects Noop"
         );
     }
 

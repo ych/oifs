@@ -2008,26 +2008,54 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if (*move_file || parsed_trim != oifs::SpliceTrimMode::Keep) && cli.read_only {
                 return Err(oifs::DiskManagerError::ReadOnly.into());
             }
+            let same_image = {
+                #[cfg(unix)]
+                let by_dev_ino = match (std::fs::metadata(image), std::fs::metadata(to)) {
+                    (Ok(ma), Ok(mb)) => {
+                        use std::os::unix::fs::MetadataExt;
+                        ma.dev() == mb.dev() && ma.ino() == mb.ino()
+                    }
+                    _ => false,
+                };
+                #[cfg(not(unix))]
+                let by_dev_ino = false;
+                image == to
+                    || by_dev_ino
+                    || matches!(
+                        (std::fs::canonicalize(image), std::fs::canonicalize(to)),
+                        (Ok(ca), Ok(cb)) if ca == cb
+                    )
+            };
+            if same_image && cli.read_only {
+                return Err(oifs::DiskManagerError::ReadOnly.into());
+            }
+
             let src_session = open_session(
                 image,
                 &cli.password,
                 &session_mode,
                 cli.json,
                 None,
-                None,
-                cli.read_only,
+                if same_image { auto_grow.as_ref() } else { None },
+                if same_image { false } else { cli.read_only },
             )?;
             apply_cli_dicts(&src_session, &cli.dict)?;
-            let dst_session = open_session(
-                to,
-                to_password,
-                &session_mode,
-                cli.json,
-                None,
-                auto_grow.as_ref(),
-                false,
-            )?;
-            apply_cli_dicts(&dst_session, &cli.dict)?;
+            let owned_dst = if same_image {
+                None
+            } else {
+                let s = open_session(
+                    to,
+                    to_password,
+                    &session_mode,
+                    cli.json,
+                    None,
+                    auto_grow.as_ref(),
+                    false,
+                )?;
+                apply_cli_dicts(&s, &cli.dict)?;
+                Some(s)
+            };
+            let dst_session = owned_dst.as_ref().unwrap_or(&src_session);
 
             let split_parent_name =
                 |session: &OifsSession,
@@ -2048,7 +2076,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
             let (src_parent, src_name) = split_parent_name(&src_session, src_path)?;
             let dst_path_str = dest.as_deref().unwrap_or(src_path.as_str());
-            let (dst_parent, dst_name) = split_parent_name(&dst_session, dst_path_str)?;
+            let (dst_parent, dst_name) = split_parent_name(dst_session, dst_path_str)?;
 
             if is_splice {
                 let src_ino = src_session.lookup(src_parent, &src_name)?;
@@ -2064,7 +2092,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     Err(_) => dst_session.create_file(dst_parent, &dst_name)?,
                 };
 
-                let stats = match (&src_session, &dst_session) {
+                let stats = match (&src_session, dst_session) {
                     (
                         OifsSession::Direct { dm: src_dm, .. },
                         OifsSession::Direct { dm: dst_dm, .. },
@@ -2228,7 +2256,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
 
-            let stats = match (&src_session, &dst_session) {
+            let stats = match (&src_session, dst_session) {
                 (
                     OifsSession::Direct { dm: src_dm, .. },
                     OifsSession::Direct { dm: dst_dm, .. },

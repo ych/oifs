@@ -158,3 +158,57 @@ fn test_cli_get_traversal_prevention_and_panic_free() {
     let _ = fs::remove_dir_all(temp_export_dir);
     let _ = fs::remove_file(path);
 }
+
+#[test]
+fn repro_h12_cli_transfer_same_image_and_read_only_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("same_transfer.img");
+    let img_str = img_path.to_str().unwrap();
+    let bin_path = env!("CARGO_BIN_EXE_oifs");
+
+    let payload = b"same-image transfer integrity check payload 1234567890!";
+    {
+        let dm = DiskManager::open_journaled(&img_path, 4 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+        dm.create_file_with_data(root, "src.bin", payload, oifs::disk::CompressionMode::Never)
+            .unwrap();
+    }
+
+    // 1. Transferring from `same_transfer.img` to `same_transfer.img` MUST reuse one session
+    //    instead of opening two conflicting write DiskManagers.
+    let ok_out = Command::new(bin_path)
+        .args([
+            "-i", img_str, "transfer", "--to", img_str, "--dest", "dst.bin", "src.bin",
+        ])
+        .output()
+        .expect("run same-image transfer");
+    assert!(
+        ok_out.status.success(),
+        "same-image transfer failed: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+
+    // 2. `--read-only` transfer targeting the same image must be rejected cleanly.
+    let ro_out = Command::new(bin_path)
+        .args([
+            "--read-only",
+            "-i",
+            img_str,
+            "transfer",
+            "--to",
+            img_str,
+            "--dest",
+            "dst_ro.bin",
+            "src.bin",
+        ])
+        .output()
+        .expect("run read-only same-image transfer");
+    assert!(!ro_out.status.success(), "read-only same-image transfer must fail");
+
+    // 3. Reopen image and confirm integrity + copied content.
+    let dm = DiskManager::open_journaled(&img_path, 0).unwrap();
+    let dst_ino = dm.lookup(0, "dst.bin").unwrap();
+    assert_eq!(dm.read_data(dst_ino).unwrap(), payload);
+    assert!(dm.lookup(0, "dst_ro.bin").is_err());
+    assert!(dm.verify_integrity().unwrap().is_clean);
+}

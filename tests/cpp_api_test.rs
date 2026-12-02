@@ -3099,15 +3099,54 @@ static SyncCoroTask run_cpp20_coro_workflow(
     OIFS_CHECK(n_chk == static_cast<int64_t>(coro_text.size()));
     OIFS_CHECK(std::memcmp(check_buf.data(), "COROted", 7) == 0);
 
-    // 4. Failing async future throws oifs::Error from co_await
+    // 4. Failing async future throws oifs::Error with real error text (not "Unknown async error")
     std::vector<uint8_t> err_buf(16, 0);
     bool caught_coro_err = false;
     try {
         (void)co_await fs.read_at_async(9999999ULL, 0, oifs::MutableByteSpan(err_buf));
     } catch (const oifs::Error& e) {
-        caught_coro_err = std::strlen(e.what()) > 0;
+        std::string msg = e.what();
+        caught_coro_err = !msg.empty() && msg.find("Unknown async error") == std::string::npos;
     }
     OIFS_CHECK(caught_coro_err);
+
+    // 4b. Suspended failing co_await (pending write into nonexistent directory) captures error
+    //     BEFORE resetting SharedState::fut.
+    bool caught_suspended_err = false;
+    try {
+        (void)co_await fs.create_file_with_data_async(
+            "nonexistent_parent_dir/bad.txt", oifs::ByteView("x"));
+    } catch (const oifs::Error& e) {
+        std::string msg = e.what();
+        caught_suspended_err = !msg.empty() && msg.find("Unknown async error") == std::string::npos;
+    }
+    OIFS_CHECK(caught_suspended_err);
+
+    // 4c. H4: ByteView(nullptr, non_zero).as_span<T>() must throw oifs::Error cleanly
+    bool caught_null_span = false;
+    try {
+        oifs::ByteView null_view(static_cast<const uint8_t*>(nullptr), 16);
+        (void)null_view.as_span<uint32_t>();
+    } catch (const oifs::Error&) {
+        caught_null_span = true;
+    }
+    OIFS_CHECK(caught_null_span);
+
+    // 4d. H2: Concurrent oifs_async_poll + wait across threads on a single AsyncFuture
+    {
+        oifs::AsyncFuture shared_fut = fs.create_file_with_data_async(
+            "coro_poll_race.txt", oifs::ByteView("concurrent poll payload"));
+        std::atomic<bool> stop_poll{false};
+        std::thread poller([&]() {
+            while (!stop_poll.load(std::memory_order_acquire)) {
+                (void)shared_fut.is_ready();
+            }
+        });
+        int64_t created = co_await shared_fut;
+        stop_poll.store(true, std::memory_order_release);
+        poller.join();
+        OIFS_CHECK(created > 0);
+    }
 }
 
 struct CancelableCoro {

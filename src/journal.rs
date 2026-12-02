@@ -1247,9 +1247,9 @@ pub fn apply_op_in_place(
             inode_id,
             allocated,
         } => {
-            // An inode id outside the inode table would flip a bit in
-            // the wrong place; the bitmap is only meaningful for real inodes.
-            if *inode_id >= sb.inode_count {
+            // An inode id outside the usable inode table would flip a bit beyond
+            // valid inodes; only usable inode slots are addressable.
+            if *inode_id >= sb.usable_inode_count() {
                 return Err(JournalError::BlockOutOfRange {
                     block_id: *inode_id,
                 });
@@ -1361,9 +1361,9 @@ pub fn apply_op_in_place(
             inode_id,
             inode_bytes,
         } => {
-            // An inode id outside the inode table would write over
-            // another structure (or over the data area).
-            if *inode_id >= sb.inode_count {
+            // An inode id outside the usable inode table would write over
+            // unmapped tail space or another structure.
+            if *inode_id >= sb.usable_inode_count() {
                 return Err(JournalError::BlockOutOfRange {
                     block_id: *inode_id,
                 });
@@ -1436,31 +1436,66 @@ pub fn apply_op_in_place(
 // Circular ring buffer over the journal region
 // ---------------------------------------------------------------------------
 
-fn count_pending_frames(ring_slice: &[u8], state: JournalState, ring: u64) -> usize {
+/// Validate a candidate transaction sequence number against the ring header and previous frame.
+///
+/// Rejects sequence numbers ahead of `max_seq` (modulo 64-bit wrap) or non-increasing relative to
+/// the previously scanned frame, preventing torn/stale frames from earlier laps from resurrecting.
+#[inline]
+fn tx_seq_is_valid_in_ring(seq: u64, prev_seq: Option<u64>, max_seq: u64) -> bool {
+    if max_seq.wrapping_sub(seq) >= (1u64 << 63) {
+        return false;
+    }
+    if let Some(prev) = prev_seq {
+        let step = seq.wrapping_sub(prev);
+        if step == 0 || step >= (1u64 << 63) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Walk valid committed frames in `[state.tail % ring .. state.head % ring)` in order.
+fn for_each_valid_frame_in_ring<F>(ring_slice: &[u8], state: JournalState, ring: u64, mut f: F)
+where
+    F: FnMut(Transaction, u64) -> bool,
+{
     if ring == 0 {
-        return 0;
+        return;
     }
     let head = state.head % ring;
     let mut cursor = state.tail % ring;
-    let mut count = 0usize;
     let mut bytes_traversed = 0u64;
+    let mut prev_seq: Option<u64> = None;
+
     while cursor != head && bytes_traversed < ring {
         let off = usize::try_from(cursor).unwrap_or(0);
         if off >= ring_slice.len() {
             break;
         }
-        match decode_frame(&ring_slice[off..]) {
-            Some((_, total)) => {
+        let seg_limit = if cursor < head { head } else { ring };
+        let buf = &ring_slice[off..];
+        match decode_frame(buf) {
+            Some((tx, total)) => {
                 if total == 0 {
                     break;
                 }
                 let total64 = total as u64;
+                // Refuse frames that overshoot `head` or straddle the end of the ring.
+                if cursor.saturating_add(total64) > seg_limit {
+                    break;
+                }
+                if !tx_seq_is_valid_in_ring(tx.tx_seq, prev_seq, state.tx_seq) {
+                    break;
+                }
+                prev_seq = Some(tx.tx_seq);
                 cursor = (cursor + total64) % ring;
                 bytes_traversed = bytes_traversed.saturating_add(total64);
-                count += 1;
+                if !f(tx, cursor) {
+                    break;
+                }
             }
             None => {
-                if cursor > head && ring_slice[off..].iter().all(|&b| b == 0) {
+                if cursor > head && buf.iter().all(|&b| b == 0) {
                     bytes_traversed = bytes_traversed.saturating_add(ring - cursor);
                     cursor = 0;
                 } else {
@@ -1469,6 +1504,14 @@ fn count_pending_frames(ring_slice: &[u8], state: JournalState, ring: u64) -> us
             }
         }
     }
+}
+
+fn count_pending_frames(ring_slice: &[u8], state: JournalState, ring: u64) -> usize {
+    let mut count = 0usize;
+    for_each_valid_frame_in_ring(ring_slice, state, ring, |_, _| {
+        count += 1;
+        true
+    });
     count
 }
 
@@ -1652,6 +1695,24 @@ impl<'a> JournalRing<'a> {
         count_pending_frames(self.ring_ref(), self.state, self.ring_bytes)
     }
 
+    /// Append one transaction without overwriting uncheckpointed entries and without
+    /// persisting the new header block yet (caller stages frame + barrier before header commit).
+    pub fn try_append_staged_without_overwrite(
+        &mut self,
+        ops: &[MetadataOp],
+    ) -> Result<Option<(u64, JournalState)>, JournalError> {
+        self.append_inner(ops, false, false)
+            .map(|opt| opt.map(|seq| (seq, self.state)))
+    }
+
+    /// Append one transaction (overwrite allowed) without persisting the new header block yet.
+    pub fn append_staged(&mut self, ops: &[MetadataOp]) -> Result<(u64, JournalState), JournalError> {
+        let seq = self
+            .append_inner(ops, true, false)?
+            .expect("overwrite-allowed append always succeeds");
+        Ok((seq, self.state))
+    }
+
     /// Append one transaction and return its sequence number.
     ///
     /// If the frame would not fit contiguously before the end of the ring, the
@@ -1660,7 +1721,7 @@ impl<'a> JournalRing<'a> {
     /// overwrite-oldest behavior, safe precisely because replay is idempotent).
     pub fn append(&mut self, ops: &[MetadataOp]) -> Result<u64, JournalError> {
         Ok(self
-            .append_inner(ops, true)?
+            .append_inner(ops, true, true)?
             .expect("overwrite-allowed append always succeeds"))
     }
 
@@ -1674,13 +1735,14 @@ impl<'a> JournalRing<'a> {
         &mut self,
         ops: &[MetadataOp],
     ) -> Result<Option<u64>, JournalError> {
-        self.append_inner(ops, false)
+        self.append_inner(ops, false, true)
     }
 
     fn append_inner(
         &mut self,
         ops: &[MetadataOp],
         allow_overwrite: bool,
+        persist_header: bool,
     ) -> Result<Option<u64>, JournalError> {
         let tx_seq = self.state.tx_seq.wrapping_add(1);
         let frame = encode_frame(tx_seq, ops);
@@ -1735,7 +1797,9 @@ impl<'a> JournalRing<'a> {
         self.state.head = (self.state.head + len) % self.ring_bytes;
         self.state.tx_seq = tx_seq;
         self.state.cleanly_unmounted = false;
-        self.persist();
+        if persist_header {
+            self.persist();
+        }
         Ok(Some(tx_seq))
     }
 
@@ -1750,8 +1814,9 @@ impl<'a> JournalRing<'a> {
     /// Replay every valid transaction between `tail` and `head`, then reset the ring.
     ///
     /// `apply` is invoked for each op in order. Replay stops at the first frame that
-    /// fails validation (torn or corrupt tail) — everything before it is durable
-    /// and is applied. Returns the number of transactions replayed.
+    /// fails validation (torn or corrupt tail, sequence regression, or `head` overshoot) —
+    /// everything before it is durable and is applied. Returns the number of transactions
+    /// replayed.
     pub fn recover<F>(&mut self, mut apply: F) -> Result<usize, JournalError>
     where
         F: FnMut(&MetadataOp) -> Result<(), JournalError>,
@@ -1765,43 +1830,28 @@ impl<'a> JournalRing<'a> {
             return Ok(0);
         }
 
-        let target_head = self.state.head % ring;
-        let mut cursor = self.state.tail % ring;
         let mut replayed = 0usize;
-        let mut bytes_traversed = 0u64;
-
-        while cursor != target_head && bytes_traversed < ring {
-            let off = usize::try_from(cursor).unwrap_or(0);
-            let ring_slice = self.ring();
-            if off >= ring_slice.len() {
-                break;
-            }
-            let buf = &ring_slice[off..];
-            match decode_frame(buf) {
-                Some((tx, total)) => {
-                    if total == 0 {
-                        break;
-                    }
-                    for op in &tx.ops {
-                        apply(op)?;
-                    }
-                    let total64 = total as u64;
-                    cursor = (cursor + total64) % ring;
-                    bytes_traversed = bytes_traversed.saturating_add(total64);
-                    replayed += 1;
-                }
-                None => {
-                    if cursor > target_head && buf.iter().all(|&b| b == 0) {
-                        bytes_traversed = bytes_traversed.saturating_add(ring - cursor);
-                        cursor = 0;
-                    } else {
-                        // Torn or corrupt frame: everything before it is valid.
-                        break;
-                    }
+        let mut apply_err: Option<JournalError> = None;
+        for_each_valid_frame_in_ring(self.ring_ref(), self.state, ring, |tx, _| {
+            for op in &tx.ops {
+                if let Err(e) = apply(op) {
+                    apply_err = Some(e);
+                    return false;
                 }
             }
+            replayed += 1;
+            true
+        });
+        if let Some(e) = apply_err {
+            return Err(e);
         }
 
+        // Tombstone ring offset 0 before resetting `head = tail = 0` so old frames at offset 0
+        // cannot be resurrected by a torn subsequent header update.
+        let tomb_len = TX_HEADER_LEN.min(self.ring().len());
+        if tomb_len > 0 {
+            self.ring()[..tomb_len].fill(0);
+        }
         self.state.head = 0;
         self.state.tail = 0;
         self.state.cleanly_unmounted = true;
@@ -1817,7 +1867,8 @@ impl<'a> JournalRing<'a> {
     /// of a half-finished mutation.
     ///
     /// Callers that cannot hold the write lock across their flush should use
-    /// [`Self::checkpoint_to`] with a snapshot of `head` taken beforehand.
+    /// [`Self::checkpoint_to`] (or [`Self::checkpoint_to_if_unwrapped`]) with a snapshot
+    /// taken beforehand.
     pub fn checkpoint(&mut self) {
         let head = self.state.head;
         self.checkpoint_to(head);
@@ -1850,8 +1901,49 @@ impl<'a> JournalRing<'a> {
         }
     }
 
+    /// Advance `tail` to `cursor` only if `snapshot_tx_seq` is still at the exact frame
+    /// boundary `cursor` (or no new transactions arrived since the snapshot), eliminating the
+    /// ring-wrap ABA race when locks are dropped across a flush.
+    ///
+    /// Returns `true` if `tail` is safe/updated at or past the snapshot boundary, or `false`
+    /// if concurrent writes wrapped the ring past `snapshot_tx_seq` (leaving `tail` intact).
+    pub fn checkpoint_to_if_unwrapped(&mut self, cursor: u64, snapshot_tx_seq: u64) -> bool {
+        let ring = self.ring_bytes;
+        if ring == 0 {
+            return false;
+        }
+        let tail = self.state.tail % ring;
+        let target = cursor % ring;
+        if self.state.tx_seq == snapshot_tx_seq {
+            if target != tail {
+                self.checkpoint_to(cursor);
+            }
+            return true;
+        }
+        if target == tail {
+            return true;
+        }
+        let mut found_boundary = false;
+        for_each_valid_frame_in_ring(self.ring_ref(), self.state, ring, |tx, next_cur| {
+            if tx.tx_seq == snapshot_tx_seq && next_cur == target {
+                found_boundary = true;
+                false
+            } else {
+                true
+            }
+        });
+        if found_boundary {
+            self.checkpoint_to(cursor);
+        }
+        found_boundary
+    }
+
     /// Mark the filesystem as cleanly unmounted (checkpoint complete).
     pub fn mark_clean_shutdown(&mut self) {
+        let tomb_len = TX_HEADER_LEN.min(self.ring().len());
+        if tomb_len > 0 {
+            self.ring()[..tomb_len].fill(0);
+        }
         self.state.head = 0;
         self.state.tail = 0;
         self.state.cleanly_unmounted = true;
@@ -3823,6 +3915,15 @@ impl AllocSim {
             self.data_bitmap = Some(slice.to_vec());
         }
         Ok(self.data_bitmap.as_mut().unwrap())
+    }
+
+    /// Remove any staged pointer cache entries and fresh-allocation tracking for a recycled block.
+    #[inline]
+    pub(crate) fn clear_block_pointers(&mut self, block_id: u64) {
+        self.pointers
+            .retain(|&(parent, _slot), _| parent != block_id);
+        self.fresh_set.remove(&block_id);
+        self.unzeroed_fresh.remove(&block_id);
     }
 
     pub(crate) fn alloc_inode(&mut self) -> Result<u64, DiskManagerError> {
@@ -5989,5 +6090,187 @@ mod alloc_sim_and_staging_tests {
         assert!(!sim.is_fresh(fresh1));
         let fresh2 = sim.alloc_block(&backing).unwrap();
         assert_eq!(fresh2, 11);
+    }
+
+    #[test]
+    fn repro_c1_recover_rejects_overshoot_and_stale_epoch_regression() {
+        let bs = 4096u64;
+        let total = usize::try_from(bs * (1 + JOURNAL_RING_BLOCKS)).unwrap();
+        let mut region = vec![0u8; total];
+
+        // 1. Overshoot: craft a valid frame starting just before `head`, whose encoded total
+        //    runs past `state.head`. Both `pending_transactions()` and `recover()` must stop.
+        {
+            let mut ring = JournalRing::create(&mut region, bs).expect("create");
+            let f1 = encode_frame(
+                1,
+                &[MetadataOp::SetInodeBitmap {
+                    inode_id: 2,
+                    allocated: true,
+                }],
+            );
+            let f2 = encode_frame(
+                2,
+                &[MetadataOp::SetInodeBitmap {
+                    inode_id: 3,
+                    allocated: true,
+                }],
+            );
+            let rlen = ring.ring_ref().len();
+            ring.ring()[..f1.len()].copy_from_slice(&f1);
+            ring.ring()[f1.len()..f1.len() + f2.len()].copy_from_slice(&f2);
+            // Set `head` halfway inside f2 (cannot contain f2 without overshooting `head`!).
+            let partial_head = (f1.len() + f2.len() / 2) as u64;
+            let st = JournalState {
+                head: partial_head,
+                tail: 0,
+                tx_seq: 2,
+                cleanly_unmounted: false,
+            };
+            region[..JOURNAL_HEADER_LEN].copy_from_slice(&st.encode());
+            assert!(rlen >= f1.len() + f2.len());
+        }
+        {
+            let mut ring = JournalRing::open(&mut region, bs).expect("open");
+            assert_eq!(ring.pending_transactions(), 1);
+            let mut applied = Vec::new();
+            let count = ring
+                .recover(|op| {
+                    if let MetadataOp::SetInodeBitmap { inode_id, .. } = op {
+                        applied.push(*inode_id);
+                    }
+                    Ok(())
+                })
+                .expect("recover");
+            assert_eq!(count, 1);
+            assert_eq!(applied, vec![2]);
+            // Recovery tombstoned ring offset 0 so stale frame 1 cannot resurrect on clean reset.
+            assert_eq!(&ring.ring_ref()[..4], &[0u8; 4]);
+        }
+
+        // 2. Sequence regression / future-seq: stale earlier-lap frame with lower `tx_seq`
+        //    placed right after a newer frame inside `[tail, head)` must be rejected.
+        {
+            let mut region2 = vec![0u8; total];
+            let end = {
+                let mut ring = JournalRing::create(&mut region2, bs).expect("create2");
+                let f_newer = encode_frame(
+                    50,
+                    &[MetadataOp::SetInodeBitmap {
+                        inode_id: 10,
+                        allocated: true,
+                    }],
+                );
+                let f_stale_older = encode_frame(
+                    12,
+                    &[MetadataOp::SetInodeBitmap {
+                        inode_id: 11,
+                        allocated: true,
+                    }],
+                );
+                let end = f_newer.len() + f_stale_older.len();
+                let r = ring.ring();
+                r[..f_newer.len()].copy_from_slice(&f_newer);
+                r[f_newer.len()..end].copy_from_slice(&f_stale_older);
+                end
+            };
+            let st = JournalState {
+                head: end as u64,
+                tail: 0,
+                tx_seq: 50,
+                cleanly_unmounted: false,
+            };
+            region2[..JOURNAL_HEADER_LEN].copy_from_slice(&st.encode());
+
+            let mut ring = JournalRing::open(&mut region2, bs).expect("open2");
+            assert_eq!(ring.pending_transactions(), 1);
+            let mut applied = Vec::new();
+            ring.recover(|op| {
+                if let MetadataOp::SetInodeBitmap { inode_id, .. } = op {
+                    applied.push(*inode_id);
+                }
+                Ok(())
+            })
+            .expect("recover2");
+            assert_eq!(applied, vec![10], "stale tx_seq=12 after tx_seq=50 must not replay");
+        }
+    }
+
+    #[test]
+    fn repro_h6_checkpoint_to_if_unwrapped_rejects_ring_wrap_aba() {
+        let bs = 4096u64;
+        let total = usize::try_from(bs * (1 + JOURNAL_RING_BLOCKS)).unwrap();
+        let mut region = vec![0u8; total];
+        let mut ring = JournalRing::create(&mut region, bs).expect("create");
+
+        // Append TX 1 and snapshot `(head, tx_seq)` before an unlocked flush.
+        let chunk = vec![0x42u8; 4000];
+        let snap_seq = ring
+            .append(&[MetadataOp::WriteBlockSlice {
+                block_id: 100,
+                offset: 0,
+                data: chunk.clone(),
+            }])
+            .unwrap();
+        let snap_head = ring.state().head;
+
+        // While lock was dropped, concurrent appends wrap around the 128 KiB ring multiple times,
+        // overwriting TX 1 completely (`tx_seq` is now far past `snap_seq`).
+        for i in 0..80u64 {
+            ring.append(&[MetadataOp::WriteBlockSlice {
+                block_id: 200 + i,
+                offset: 0,
+                data: chunk.clone(),
+            }])
+            .unwrap();
+        }
+        assert!(ring.state().tx_seq > snap_seq + 10);
+        let tail_before = ring.state().tail;
+        let pending_before = ring.pending_transactions();
+        assert!(pending_before > 0);
+
+        // Even if `snap_head` were passed after full ring wrap (ABA), `checkpoint_to_if_unwrapped`
+        // MUST detect that `snap_seq` was overwritten and refuse to move `tail`.
+        assert!(!ring.checkpoint_to_if_unwrapped(snap_head, snap_seq));
+        assert_eq!(ring.state().tail, tail_before);
+        assert_eq!(ring.pending_transactions(), pending_before);
+    }
+
+    #[test]
+    fn repro_h7_apply_op_rejects_unusable_tail_inode_slots() {
+        let bs = 4096u64;
+        let mut sb = SuperBlock::new_v3(3000, true);
+        // Set `inode_count` larger than `usable_inode_count()` to mirror v3 bitmaps whose
+        // 4 KiB inode bitmap tracks 32,768 bits while the inode table only holds 16 slots/block.
+        let usable = sb.usable_inode_count();
+        assert!(usable < 32_768);
+        sb.inode_count = 32_768;
+        let mut image = vec![0u8; sb.block_count as usize * bs as usize];
+
+        let err_bm = apply_op_in_place(
+            &mut image,
+            &sb,
+            &MetadataOp::SetInodeBitmap {
+                inode_id: usable,
+                allocated: true,
+            },
+        );
+        assert!(
+            matches!(err_bm, Err(JournalError::BlockOutOfRange { .. })),
+            "SetInodeBitmap past usable_inode_count must fail: {err_bm:?}"
+        );
+
+        let err_wi = apply_op_in_place(
+            &mut image,
+            &sb,
+            &MetadataOp::WriteInode {
+                inode_id: usable,
+                inode_bytes: Box::new([0xAA; INODE_BYTES]),
+            },
+        );
+        assert!(
+            matches!(err_wi, Err(JournalError::BlockOutOfRange { .. })),
+            "WriteInode past usable_inode_count must fail: {err_wi:?}"
+        );
     }
 }

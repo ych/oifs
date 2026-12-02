@@ -298,6 +298,10 @@ int32_t oifs_read_at_batch(OIFSHandle *handle, OIFSReadBatchItem *items, size_t 
 
 /*
  * Shared Read Session, Pinned File Handle & True Zero-Copy Mmap View
+ *
+ * NOTE (POSIX thread-affinity): On POSIX platforms, `OIFSReadSession` (and the
+ * last surviving `OIFSFileHandle` pinning its internal read lock) MUST be closed
+ * on the same OS thread that called `oifs_begin_read`.
  */
 OIFSReadSession* oifs_begin_read(OIFSHandle *handle);
 void oifs_end_read(OIFSReadSession *session);

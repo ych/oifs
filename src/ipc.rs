@@ -146,13 +146,43 @@ pub enum IpcListener {
         token_path: PathBuf,
         /// The session secret published to legitimate peers.
         auth_secret: [u8; AUTH_SECRET_LEN],
+        /// Whether dropping an unstarted listener should remove its socket/token files.
+        #[doc(hidden)]
+        cleanup_on_drop: bool,
     },
     Tcp {
         listener: TcpListener,
         master_file_path: PathBuf,
         /// The session secret published to legitimate peers.
         auth_secret: [u8; AUTH_SECRET_LEN],
+        /// Whether dropping an unstarted listener should remove its `.master` file.
+        #[doc(hidden)]
+        cleanup_on_drop: bool,
     },
+}
+
+impl Drop for IpcListener {
+    fn drop(&mut self) {
+        match self {
+            IpcListener::Unix {
+                socket_path,
+                token_path,
+                cleanup_on_drop,
+                ..
+            } if *cleanup_on_drop => {
+                safe_remove_owned_file(socket_path);
+                safe_remove_owned_file(token_path);
+            }
+            IpcListener::Tcp {
+                master_file_path,
+                cleanup_on_drop,
+                ..
+            } if *cleanup_on_drop => {
+                safe_remove_owned_file(master_file_path);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Event types emitted when other processes interact with the master
@@ -1135,6 +1165,7 @@ pub fn bind_or_connect<P: AsRef<Path>>(
                         socket_path,
                         token_path,
                         auth_secret,
+                        cleanup_on_drop: true,
                     }))
                 }
                 Err(e) if is_addr_in_use(&e) => {
@@ -1164,6 +1195,7 @@ pub fn bind_or_connect<P: AsRef<Path>>(
                                 socket_path,
                                 token_path,
                                 auth_secret,
+                                cleanup_on_drop: true,
                             }))
                         }
                         Err(_) => {
@@ -1201,60 +1233,71 @@ pub fn bind_or_connect<P: AsRef<Path>>(
                 safe_remove_owned_file(&master_path);
             }
 
-            // 2. Try atomic create_new to become Master with owner-only `0o600` permissions.
+            // 2. Bind listener and stage MasterInfo in a private temp file first, then atomically
+            //    publish via `hard_link` so concurrent proxies never observe an empty 0-byte `.master`.
+            let bind_target = bind_addr.as_deref().unwrap_or("127.0.0.1:0");
+            if !is_loopback_bind(bind_target) {
+                // The transport is plain TCP. Warn loudly
+                // instead of exposing the filesystem silently.
+                eprintln!(
+                    "⚠️  OIFS is binding the IPC master to {bind_target}, which is reachable \
+                     from other machines. The transport is plain TCP without TLS: tunnel it \
+                     over WireGuard/IPsec/SSH or keep the default loopback bind."
+                );
+            }
+            let listener = TcpListener::bind(bind_target)?;
+            let local_addr = listener.local_addr()?;
+            let auth_secret = generate_auth_secret();
+
+            let info = MasterInfo {
+                addr: local_addr.to_string(),
+                pid: std::process::id(),
+                auth_token: hex_encode(&auth_secret),
+            };
+            let json = serde_json::to_string(&info)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+
+            static MASTER_TMP_SEQ: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let seq = MASTER_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp_path = master_path.with_extension(format!(
+                "master.tmp.{}.{}",
+                std::process::id(),
+                seq
+            ));
             use std::os::unix::fs::OpenOptionsExt;
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&master_path)
             {
-                Ok(mut file) => {
-                    let init_res = (|| -> io::Result<IpcListener> {
-                        let bind_target = bind_addr.as_deref().unwrap_or("127.0.0.1:0");
-                        if !is_loopback_bind(bind_target) {
-                            // The transport is plain TCP. Warn loudly
-                            // instead of exposing the filesystem silently.
-                            eprintln!(
-                                "⚠️  OIFS is binding the IPC master to {bind_target}, which is reachable \
-                                 from other machines. The transport is plain TCP without TLS: tunnel it \
-                                 over WireGuard/IPsec/SSH or keep the default loopback bind."
-                            );
-                        }
-                        let listener = TcpListener::bind(bind_target)?;
-                        let local_addr = listener.local_addr()?;
-                        let auth_secret = generate_auth_secret();
+                let mut tmp_file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(&tmp_path)?;
+                if let Err(e) = (|| -> io::Result<()> {
+                    tmp_file.write_all(json.as_bytes())?;
+                    tmp_file.flush()?;
+                    Ok(())
+                })() {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(e);
+                }
+            }
+            restrict_permissions(&tmp_path, 0o600);
 
-                        let info = MasterInfo {
-                            addr: local_addr.to_string(),
-                            pid: std::process::id(),
-                            auth_token: hex_encode(&auth_secret),
-                        };
-                        let json = serde_json::to_string(&info).map_err(|e| {
-                            io::Error::new(io::ErrorKind::InvalidData, e.to_string())
-                        })?;
-                        file.write_all(json.as_bytes())?;
-                        file.flush()?;
-                        // Ensure permissions stay `0o600` even if process umask interfered or
-                        // parent directory had default ACLs.
-                        restrict_permissions(&master_path, 0o600);
-
-                        Ok(IpcListener::Tcp {
-                            listener,
-                            master_file_path: master_path.clone(),
-                            auth_secret,
-                        })
-                    })();
-                    match init_res {
-                        Ok(listener) => Ok(MasterOrClient::Master(listener)),
-                        Err(e) => {
-                            let _ = fs::remove_file(&master_path);
-                            Err(e)
-                        }
-                    }
+            let link_res = fs::hard_link(&tmp_path, &master_path);
+            let _ = fs::remove_file(&tmp_path);
+            match link_res {
+                Ok(()) => {
+                    restrict_permissions(&master_path, 0o600);
+                    Ok(MasterOrClient::Master(IpcListener::Tcp {
+                        listener,
+                        master_file_path: master_path,
+                        auth_secret,
+                        cleanup_on_drop: true,
+                    }))
                 }
                 Err(e) if is_addr_in_use(&e) => {
+                    drop(listener);
                     // Another process won the race. Retry reading info and connecting
                     for attempt in 0..10 {
                         if let Ok(content) = read_master_file_nofollow(&master_path)
@@ -1310,7 +1353,7 @@ pub const MAX_PENDING_SESSION_EVENTS: usize = 1024;
 impl IpcServer {
     /// Starts the background IPC server supporting both Unix and TCP listeners
     pub fn start(
-        listener: IpcListener,
+        mut listener: IpcListener,
         dm: Arc<DiskManager>,
         event_tx: Option<SyncSender<SessionEvent>>,
     ) -> Self {
@@ -1321,6 +1364,18 @@ impl IpcServer {
         let shutdown_clone = shutdown_signal.clone();
         let peer_counter_clone = peer_counter.clone();
         let active_peers_clone = active_peers.clone();
+
+        // Ownership of cleanup transfers from `IpcListener::Drop` to `IpcServer::Drop`.
+        match &mut listener {
+            IpcListener::Unix {
+                cleanup_on_drop, ..
+            }
+            | IpcListener::Tcp {
+                cleanup_on_drop, ..
+            } => {
+                *cleanup_on_drop = false;
+            }
+        }
 
         let cleanup_path = match &listener {
             IpcListener::Unix { socket_path, .. } => socket_path.clone(),
@@ -1351,7 +1406,7 @@ impl IpcServer {
                 ret > 0 && (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0
             }
 
-            match listener {
+            match &listener {
                 IpcListener::Unix { listener, .. } => {
                     let _ = listener.set_nonblocking(true);
                     let raw_fd = listener.as_raw_fd();
@@ -2046,6 +2101,9 @@ impl IpcClient {
                         if guard.total_streams == 0 {
                             return Err(err);
                         }
+                        if !guard.idle.is_empty() {
+                            continue;
+                        }
                     }
                 }
             } else if guard.total_streams == 0 {
@@ -2055,6 +2113,9 @@ impl IpcClient {
                 ));
             }
 
+            if !guard.idle.is_empty() {
+                continue;
+            }
             guard = match self.pool_cv.wait(guard) {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
@@ -2238,5 +2299,44 @@ mod kani_proofs {
         kani::assume(payload_len <= 2 * 1024 * 1024);
         let framed_len = payload_len + 4096;
         assert!(framed_len <= FRAME_BUF_SHRINK_THRESHOLD);
+    }
+}
+
+#[cfg(test)]
+mod repro_tests {
+    use super::*;
+
+    #[test]
+    fn repro_h11_ipc_listener_drop_cleans_rendezvous_and_master_never_empty() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Network `.master` publish is non-empty and cleaned when unstarted `IpcListener` drops.
+        let net_img = dir.path().join("net_repro.img");
+        let master_path = get_master_info_path(&net_img);
+        {
+            let res = bind_or_connect(&net_img, &SessionMode::Network { bind_addr: None }).unwrap();
+            assert!(matches!(res, MasterOrClient::Master(_)));
+            let content = std::fs::read_to_string(&master_path).unwrap();
+            assert!(!content.is_empty(), ".master must be populated atomically before publish");
+            let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
+            assert!(parsed["addr"].as_str().is_some());
+        }
+        assert!(
+            !master_path.exists(),
+            "dropping unstarted TCP IpcListener must clean up stale .master file"
+        );
+
+        // 2. Unix listener drops socket & token files when dropped before IpcServer::start.
+        let unix_img = dir.path().join("unix_repro.img");
+        let sock_path = get_socket_path(&unix_img);
+        let tok_path = get_token_path(&unix_img);
+        {
+            let res = bind_or_connect(&unix_img, &SessionMode::Local).unwrap();
+            assert!(matches!(res, MasterOrClient::Master(_)));
+            assert!(sock_path.exists());
+            assert!(tok_path.exists());
+        }
+        assert!(!sock_path.exists(), "dropping unstarted Unix IpcListener leaked socket");
+        assert!(!tok_path.exists(), "dropping unstarted Unix IpcListener leaked token");
     }
 }

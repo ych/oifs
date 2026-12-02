@@ -544,11 +544,20 @@ public:
         if (size_ % sizeof(ValueT) != 0) {
             throw Error("ByteView size is not a multiple of sizeof(T)");
         }
+        if (size_ > 0 && data_ == nullptr) {
+            throw Error("ByteView has null data pointer with non-zero size");
+        }
         if (size_ > 0 && (reinterpret_cast<std::uintptr_t>(data_) % alignof(ValueT) != 0)) {
             throw Error("ByteView pointer is not aligned to alignof(T)");
         }
-        return Span<const ValueT>(reinterpret_cast<const ValueT*>(data_),
-                                  size_ / sizeof(ValueT));
+        const std::size_t count = size_ / sizeof(ValueT);
+#if defined(__cpp_lib_start_lifetime_as) && __cpp_lib_start_lifetime_as >= 202207L
+        const ValueT* ptr =
+            count == 0 ? nullptr : std::start_lifetime_as_array<const ValueT>(data_, count);
+#else
+        const ValueT* ptr = reinterpret_cast<const ValueT*>(data_);
+#endif
+        return Span<const ValueT>(ptr, count);
     }
 
 private:
@@ -797,6 +806,8 @@ private:
  * Internally holds a ref-counted `OIFSFileHandle` (which in Rust holds an `Arc` to the
  * shared read session), guaranteeing out-of-order destruction safety even if the parent
  * `ReadSession` is destroyed before `FileReadHandle` or a pinned `PinnableSlice`.
+ * Note: On POSIX platforms, the last reference keeping the underlying `OIFSReadSession`
+ * alive must be destroyed on the same thread that began the `ReadSession`.
  */
 class FileReadHandle {
 public:
@@ -1091,17 +1102,15 @@ public:
             std::thread to_join;
             {
                 std::lock_guard<std::mutex> lock(state_->mtx);
+                state_->cancelled = true;
+                state_->handle = {};
                 if (!state_->worker.joinable()) {
-                    state_->cancelled = true;
                     return;
                 }
-                // If `~Awaiter()` is running from inside `h.resume()` on the waiter thread,
-                // self-joining would deadlock; detach the finishing thread instead.
-                if (state_->resuming && state_->worker_tid == std::this_thread::get_id()) {
+                if (state_->worker.get_id() == std::this_thread::get_id()) {
                     state_->worker.detach();
                     return;
                 }
-                state_->cancelled = true;
                 to_join = std::move(state_->worker);
             }
             if (to_join.joinable()) {
@@ -1118,21 +1127,33 @@ public:
             suspended_ = true;
             auto st = state_;
             std::lock_guard<std::mutex> lock(st->mtx);
-            st->worker = std::thread([st, h]() mutable {
-                int64_t res = (st->fut != nullptr) ? oifs_async_wait(st->fut.get()) : -1;
-                bool should_resume = false;
+            st->handle = h;
+            st->worker = std::thread([st]() mutable {
+                int64_t res = -1;
+                std::string err_msg;
+                if (st->fut != nullptr) {
+                    res = oifs_async_wait(st->fut.get());
+                    if (res < 0) {
+                        std::array<char, 1024> buf{};
+                        if (oifs_async_last_error(st->fut.get(), buf.data(),
+                                                  static_cast<uint32_t>(buf.size())) == 0) {
+                            err_msg = buf.data();
+                        }
+                    }
+                    st->fut.reset();
+                }
+                std::coroutine_handle<> resume_handle{};
                 {
                     std::lock_guard<std::mutex> lk(st->mtx);
-                    st->fut.reset();
+                    st->result = res;
+                    st->error_msg = std::move(err_msg);
+                    st->completed = true;
                     if (!st->cancelled) {
-                        st->result = res;
-                        st->resuming = true;
-                        st->worker_tid = std::this_thread::get_id();
-                        should_resume = true;
+                        resume_handle = std::exchange(st->handle, std::coroutine_handle<>{});
                     }
                 }
-                if (should_resume) {
-                    h.resume();
+                if (resume_handle) {
+                    resume_handle.resume();
                 }
             });
         }
@@ -1142,12 +1163,14 @@ public:
                 return fut_.wait();
             }
             int64_t res = 0;
+            std::string err_msg;
             {
                 std::lock_guard<std::mutex> lock(state_->mtx);
                 res = state_->result;
+                err_msg = state_->error_msg;
             }
             if (res < 0) {
-                throw Error(fut_.last_error());
+                throw Error(err_msg.empty() ? "Unknown async error" : err_msg);
             }
             return res;
         }
@@ -1156,9 +1179,10 @@ public:
         struct SharedState {
             std::mutex mtx{};
             bool cancelled = false;
-            bool resuming = false;
+            bool completed = false;
             int64_t result = 0;
-            std::thread::id worker_tid{};
+            std::string error_msg{};
+            std::coroutine_handle<> handle{};
             std::thread worker{};
             std::shared_ptr<OIFSAsyncFuture> fut{};
         };
@@ -1168,7 +1192,7 @@ public:
         bool suspended_ = false;
     };
 
-    Awaiter operator co_await() noexcept { return Awaiter{*this}; }
+    Awaiter operator co_await() { return Awaiter{*this}; }
 #endif
 
 private:

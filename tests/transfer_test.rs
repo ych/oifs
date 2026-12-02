@@ -1769,3 +1769,126 @@ fn repro_bug5_transfer_overwrite_nospace_preserves_existing_dst() {
         );
     }
 }
+
+#[test]
+fn repro_c3_collapse_range_to_eof_on_encrypted_uncompressed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let src_path = dir.path().join("repro_c3_src.img");
+    let dst_path = dir.path().join("repro_c3_dst.img");
+    let pw = "repro_c3_secret_key!";
+
+    let src = DiskManager::open_with_options(
+        &src_path,
+        4 * 1024 * 1024,
+        Some(pw),
+        true,
+        StorageMode::Mmap,
+    )
+    .unwrap();
+    let dst = DiskManager::open_with_options(
+        &dst_path,
+        4 * 1024 * 1024,
+        Some(pw),
+        true,
+        StorageMode::Mmap,
+    )
+    .unwrap();
+
+    // Multi-block uncompressed encrypted file (`compressed_size == 0`, whole-file AEAD with 16B tag).
+    let payload: Vec<u8> = (0..20_480).map(|i| ((i * 23 + 5) & 0xFF) as u8).collect();
+    let src_ino = src
+        .create_file_with_data(0, "enc_raw.bin", &payload, CompressionMode::Never)
+        .unwrap();
+    let dst_ino = dst.create_file(0, "recv.bin").unwrap();
+
+    // Collapse [8192 .. 20_480) to EOF while splicing into `dst_ino`.
+    // Previously raw block pointer shift truncated the trailing AEAD tag block, causing
+    // permanent DecryptionFailed on subsequent reads of `src_ino`.
+    let stats = src
+        .splice_range_to(
+            src_ino,
+            8192,
+            &dst,
+            dst_ino,
+            0,
+            20_480 - 8192,
+            oifs::SpliceOptions {
+                trim_mode: oifs::SpliceTrimMode::CollapseRange,
+            },
+        )
+        .unwrap();
+    assert_eq!(stats.bytes_spliced, 20_480 - 8192);
+
+    assert_eq!(
+        src.read_data(src_ino).unwrap(),
+        payload[..8192],
+        "surviving encrypted prefix must decrypt cleanly after CollapseRange to EOF"
+    );
+    assert_eq!(dst.read_data(dst_ino).unwrap(), payload[8192..]);
+}
+
+#[test]
+fn repro_h5_transfer_and_splice_concurrent_source_grow() {
+    let dir = tempfile::tempdir().unwrap();
+    let src_path = dir.path().join("repro_h5_src.img");
+    let dst_path = dir.path().join("repro_h5_dst.img");
+
+    let src = std::sync::Arc::new(DiskManager::open_journaled(&src_path, 4 * 1024 * 1024).unwrap());
+    let dst = std::sync::Arc::new(DiskManager::open_journaled(&dst_path, 8 * 1024 * 1024).unwrap());
+
+    let payload: Vec<u8> = (0..512 * 1024).map(|i| ((i * 13 + 3) & 0xFF) as u8).collect();
+    let src_ino = src
+        .create_file_with_data(0, "src.bin", &payload, CompressionMode::Never)
+        .unwrap();
+    let dst_ino = dst.create_file(0, "dst_splice.bin").unwrap();
+
+    // Grow source concurrently across a background thread (swapping / extending backing FD)
+    // while Stage 2 runs `transfer_file_to` and `splice_range_to`.
+    let src_bg = std::sync::Arc::clone(&src);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_bg = std::sync::Arc::clone(&stop);
+    let grow_thread = std::thread::spawn(move || {
+        for mb in 5..=7u64 {
+            if stop_bg.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            let _ = src_bg.grow(mb * 1024 * 1024);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    });
+
+    for iter in 0..4 {
+        let out_name = format!("copied_{iter}.bin");
+        src.transfer_file_to(
+            0,
+            "src.bin",
+            &dst,
+            0,
+            &out_name,
+            TransferOptions {
+                overwrite: true,
+                move_file: false,
+            },
+        )
+        .unwrap();
+        let copy_ino = dst.lookup(0, &out_name).unwrap();
+        assert_eq!(dst.read_data(copy_ino).unwrap(), payload);
+
+        src.splice_range_to(
+            src_ino,
+            0,
+            &dst,
+            dst_ino,
+            0,
+            payload.len() as u64,
+            oifs::SpliceOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(dst.read_data(dst_ino).unwrap(), payload);
+    }
+
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    grow_thread.join().unwrap();
+    assert!(src.verify_integrity().unwrap().is_clean);
+    assert!(dst.verify_integrity().unwrap().is_clean);
+}

@@ -1145,6 +1145,19 @@ fn plan_write_prepared_with_dict<'a>(
         // `existing_decompressed` is the file's decoded content (decrypted,
         // decompressed and unfiltered). It is absent only for an empty file,
         // which then grows from zero.
+        let end_u64 = file_offset.checked_add(data.len() as u64).ok_or_else(|| {
+            DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Write offset + length overflow",
+            ))
+        })?;
+        if end_u64 > DiskManager::MAX_READ_DATA_BYTES as u64 {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Recompressed/encrypted file size exceeds maximum buffered size",
+            )));
+        }
+        let end = end_u64 as usize;
         let mut full = match existing_decompressed {
             Some(existing) => existing.to_vec(),
             None if old_size == 0 => Vec::new(),
@@ -1154,8 +1167,13 @@ fn plan_write_prepared_with_dict<'a>(
                 )));
             }
         };
-        let end = (file_offset as usize).saturating_add(data.len());
         if full.len() < end {
+            full.try_reserve_exact(end - full.len()).map_err(|_| {
+                DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::OutOfMemory,
+                    "Insufficient memory for buffered write extension",
+                ))
+            })?;
             full.resize(end, 0);
         }
         full[file_offset as usize..end].copy_from_slice(data);
@@ -1192,10 +1210,24 @@ fn plan_write_prepared_with_dict<'a>(
     }
 
     // Plain append or random write into an uncompressed file: borrow caller slice directly!
+    let end_u64 = file_offset.checked_add(data.len() as u64).ok_or_else(|| {
+        DiskManagerError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Write offset + length overflow",
+        ))
+    })?;
+    let max_logical_bytes =
+        (crate::inode::MAX_LOGICAL_BLOCKS as u64).saturating_mul(BLOCK_SIZE as u64);
+    if end_u64 > max_logical_bytes {
+        return Err(DiskManagerError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Write range exceeds maximum addressable file size",
+        )));
+    }
     Ok(WritePlan {
         case: WriteCase::Raw,
         phys_off: file_offset,
-        new_size: std::cmp::max(old_size, file_offset + data.len() as u64),
+        new_size: std::cmp::max(old_size, end_u64),
         new_compressed_size: 0,
         buffer: std::borrow::Cow::Borrowed(data),
         encryption_nonce: None,
@@ -2323,7 +2355,9 @@ impl DiskManager {
         let mut region = backing.journal_region_mut(sb)?;
         let bs = sb.block_size as u64;
         crate::journal::JournalRing::open(&mut region, bs)?.mark_clean_shutdown();
-        region.mark_header_only();
+        let tomb_len = crate::journal::TX_HEADER_LEN
+            .min(region.len().saturating_sub(bs as usize));
+        region.mark_header_and_tombstone(bs as usize, tomb_len);
         region.flush_writeback()?;
         Ok(())
     }
@@ -2479,19 +2513,22 @@ impl DiskManager {
             backing.flush()?;
         }
 
-        // Phase 3: reset the ring and record a clean shutdown.
+        // Phase 3: tombstone ring offset 0, reset the ring, and record a clean shutdown.
         let state = crate::journal::JournalState {
             head: 0,
             tail: 0,
             tx_seq,
             cleanly_unmounted: true,
         };
-        let header_len = usize::try_from(bs)
-            .unwrap_or(0)
-            .min(crate::journal::JOURNAL_HEADER_LEN);
+        let bs_usize = usize::try_from(bs).unwrap_or(0);
+        let header_len = bs_usize.min(crate::journal::JOURNAL_HEADER_LEN);
         let mut region = backing.journal_region_mut(sb)?;
+        let tomb_len = crate::journal::TX_HEADER_LEN.min(region.len().saturating_sub(bs_usize));
+        if tomb_len > 0 {
+            region[bs_usize..bs_usize + tomb_len].fill(0);
+        }
         region[..header_len].copy_from_slice(&state.encode()[..header_len]);
-        region.mark_header_only();
+        region.mark_header_and_tombstone(bs_usize, tomb_len);
         region.flush_writeback()?;
 
         Ok(tx_count)
@@ -3153,106 +3190,124 @@ impl DiskManager {
             return Ok(());
         }
         let bs = sb.block_size as u64;
-        let is_strict = guard.durability_mode() == DurabilityMode::Strict;
+        let strict_barrier =
+            guard.durability_mode() == DurabilityMode::Strict && !is_strict_sync_deferred();
+
+        if strict_barrier {
+            // Strict durability: stage frame (+ optional zeroed wrap pad) into the ring FIRST
+            // and flush it to stable storage BEFORE updating Block 0 header `head`, so a torn
+            // or reordered power-loss write can never advance `head` ahead of unpersisted frames.
+            let staged_res = {
+                let mut region = guard.backing.journal_region_mut(&sb)?;
+                let append_opt = {
+                    let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
+                    ring.try_append_staged_without_overwrite(ops)?
+                        .map(|(_, st)| (ring.last_write(), ring.last_wrap_pad(), st))
+                };
+                if let Some((written, wrap_pad, staged_state)) = append_opt {
+                    region.mark_append_frame_only(bs as usize, written, wrap_pad);
+                    region.flush_writeback()?;
+                    Some((written, wrap_pad, staged_state))
+                } else {
+                    region.mark_clean();
+                    None
+                }
+            };
+
+            let (written, wrap_pad, staged_state) = match staged_res {
+                Some(v) => v,
+                None => {
+                    guard.backing.flush()?;
+                    Self::checkpoint_journal(&mut guard.backing, &sb)?;
+
+                    let mut region = guard.backing.journal_region_mut(&sb)?;
+                    let (written, wrap_pad, staged_state) = {
+                        let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
+                        let (_, st) = ring.append_staged(ops)?;
+                        (ring.last_write(), ring.last_wrap_pad(), st)
+                    };
+                    region.mark_append_frame_only(bs as usize, written, wrap_pad);
+                    region.flush_writeback()?;
+                    (written, wrap_pad, staged_state)
+                }
+            };
+
+            let bs_usize = usize::try_from(bs).unwrap_or(0);
+            let start = Self::journal_region_start(&sb).unwrap_or(0);
+            let ring_base = start + bs_usize;
+            let region_end = start
+                .saturating_add(Self::journal_region_len(bs))
+                .min(guard.backing.len());
+            let header_len = bs_usize.min(crate::journal::JOURNAL_HEADER_LEN);
+
+            // Durable barrier #1: persist wrap-pad zeroing and the frame payload BEFORE Block 0
+            // header `head` advances past them.
+            if guard.backing.uses_ranged_flush() {
+                if let Some(pad) = wrap_pad {
+                    let pad_off = ring_base.saturating_add(usize::try_from(pad).unwrap_or(0));
+                    if pad_off < region_end {
+                        guard.backing.flush_range(pad_off, region_end - pad_off)?;
+                    }
+                }
+                if let Some((s, e)) = written
+                    && e > s
+                {
+                    let off = ring_base + usize::try_from(s).unwrap_or(0);
+                    let len = usize::try_from(e - s).unwrap_or(0);
+                    if off + len <= guard.backing.len() {
+                        guard.backing.flush_range(off, len)?;
+                    }
+                }
+            } else {
+                // Under `FileIo`, one `sync_data()` commits both wrap_pad and frame writes.
+                let (off, len) = match written {
+                    Some((s, e)) if e > s => (
+                        ring_base + usize::try_from(s).unwrap_or(0),
+                        usize::try_from(e - s).unwrap_or(header_len),
+                    ),
+                    _ => (ring_base, header_len.max(1)),
+                };
+                if off + len <= guard.backing.len() {
+                    guard.backing.flush_range(off, len)?;
+                } else if header_len > 0 {
+                    guard.backing.flush_range(start, header_len)?;
+                }
+            }
+
+            // Now commit Block 0 header `head` and issue durable barrier #2.
+            {
+                let mut region = guard.backing.journal_region_mut(&sb)?;
+                let hdr_len = header_len.min(region.len());
+                region[..hdr_len].copy_from_slice(&staged_state.encode()[..hdr_len]);
+                region.mark_header_commit();
+                region.flush_writeback()?;
+            }
+            if header_len > 0 {
+                guard.backing.flush_range(start, header_len)?;
+            }
+            return Ok(());
+        }
+
+        // Non-Strict (`Lazy` / `RangeAsync` / `LegacyWholeMmapAsync`) or deferred group commit:
+        // single-write append fast path without intermediate synchronous sync barriers.
         let append_res = {
             let mut region = guard.backing.journal_region_mut(&sb)?;
             let hdr_len = crate::journal::JOURNAL_HEADER_LEN.min(region.len());
             let mut prev_hdr = [0u8; crate::journal::JOURNAL_HEADER_LEN];
             prev_hdr[..hdr_len].copy_from_slice(&region[..hdr_len]);
-            let append_opt = {
+            let (written, wrap_pad) = {
                 let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
-                if is_strict {
-                    ring.try_append_without_overwrite(ops)?
-                        .map(|_| (ring.last_write(), ring.last_wrap_pad()))
-                } else {
-                    ring.append(ops)?;
-                    Some((ring.last_write(), ring.last_wrap_pad()))
-                }
+                ring.append(ops)?;
+                (ring.last_write(), ring.last_wrap_pad())
             };
-            if let Some((written, wrap_pad)) = append_opt {
-                region.mark_append_written(bs as usize, written, wrap_pad);
-                if let Err(e) = region.flush_writeback() {
-                    region[..hdr_len].copy_from_slice(&prev_hdr[..hdr_len]);
-                    return Err(e.into());
-                }
-                Some((written, wrap_pad))
-            } else {
-                region.mark_clean();
-                None
+            region.mark_append_written(bs as usize, written, wrap_pad);
+            if let Err(e) = region.flush_writeback() {
+                region[..hdr_len].copy_from_slice(&prev_hdr[..hdr_len]);
+                return Err(e.into());
             }
+            Ok::<(), DiskManagerError>(())
         };
-
-        let (written, wrap_pad) = match append_res {
-            Some(w) => w,
-            None => {
-                // Under Strict durability, flush all previously applied in-place metadata
-                // and checkpoint the ring before overwriting uncheckpointed entries.
-                guard.backing.flush()?;
-                Self::checkpoint_journal(&mut guard.backing, &sb)?;
-
-                let mut region = guard.backing.journal_region_mut(&sb)?;
-                let hdr_len = crate::journal::JOURNAL_HEADER_LEN.min(region.len());
-                let mut prev_hdr = [0u8; crate::journal::JOURNAL_HEADER_LEN];
-                prev_hdr[..hdr_len].copy_from_slice(&region[..hdr_len]);
-                let (written, wrap_pad) = {
-                    let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
-                    ring.append(ops)?;
-                    (ring.last_write(), ring.last_wrap_pad())
-                };
-                region.mark_append_written(bs as usize, written, wrap_pad);
-                if let Err(e) = region.flush_writeback() {
-                    region[..hdr_len].copy_from_slice(&prev_hdr[..hdr_len]);
-                    return Err(e.into());
-                }
-                (written, wrap_pad)
-            }
-        };
-
-        // The WAL must reach stable storage *before* the metadata it describes, or a
-        // power loss can leave the image with partially applied metadata that recovery
-        // has no record of. Under group-commit batching (`is_strict_sync_deferred()`),
-        // the drainer thread performs a unified `flush()` barrier before completing any
-        // future in the batch.
-        if guard.durability_mode() != DurabilityMode::Strict || is_strict_sync_deferred() {
-            return Ok(());
-        }
-
-        // Without the header flush the cursor update could be reordered after the
-        // frame, and recovery would never see the transaction.
-        let bs_usize = usize::try_from(bs).unwrap_or(0);
-        let start = Self::journal_region_start(&sb).unwrap_or(0);
-        let ring_base = start + bs_usize;
-        let region_end = start
-            .saturating_add(Self::journal_region_len(bs))
-            .min(guard.backing.len());
-        let header_len = bs_usize.min(crate::journal::JOURNAL_HEADER_LEN);
-
-        // If `append_inner` wrapped around the ring under ranged-flush mode (`Mmap` or Linux
-        // `FileIo`), sync the zeroed tail `[old_head..ring_bytes]` BEFORE advancing the header
-        // past it; otherwise stale non-zero bytes from an earlier lap can survive power loss and
-        // truncate `recover()`.
-        if guard.backing.uses_ranged_flush()
-            && let Some(pad) = wrap_pad
-        {
-            let pad_off = ring_base.saturating_add(usize::try_from(pad).unwrap_or(0));
-            if pad_off < region_end {
-                guard.backing.flush_range(pad_off, region_end - pad_off)?;
-            }
-        }
-
-        if let Some((s, e)) = written
-            && e > s
-        {
-            let off = ring_base + usize::try_from(s).unwrap_or(0);
-            let len = usize::try_from(e - s).unwrap_or(0);
-            if off + len <= guard.backing.len() {
-                guard.backing.flush_range(start, (off - start) + len)?;
-                return Ok(());
-            }
-        }
-        if header_len > 0 {
-            guard.backing.flush_range(start, header_len)?;
-        }
+        append_res?;
         Ok(())
     }
 
@@ -7989,20 +8044,21 @@ impl DiskManager {
         // 1. Ensure only 1 flush operation performs msync at any given time (prevents redundant writeback storms)
         let _sync_guard = crate::lock_unpoisoned(&self.sync_mutex);
 
-        // 2 & 3. Snapshot the WAL cursor AND flush under one shared read lock,
+        // 2 & 3. Snapshot the WAL cursor + tx_seq AND flush under one shared read lock,
         // preventing writers from interleaving while allowing concurrent readers to continue.
-        let journal_head_before_flush = {
+        let journal_snapshot_before_flush = {
             let guard = self.inner.read().unwrap();
             let sb = guard.superblock;
-            let head_opt = if sb.has_journal_layout() {
+            let snap_opt = if sb.has_journal_layout() {
                 let bs = sb.block_size as u64;
                 let region = guard.backing.journal_region_ref(&sb)?;
                 let header_len = usize::try_from(bs)
                     .unwrap_or(0)
                     .min(crate::journal::JOURNAL_HEADER_LEN);
                 // Reading the header directly avoids opening a mutable ring just to
-                // look at one cursor.
-                crate::journal::JournalState::decode(&region[..header_len]).map(|s| s.head)
+                // look at one cursor. Capture both `head` and `tx_seq` to prevent wrap ABA.
+                crate::journal::JournalState::decode(&region[..header_len])
+                    .map(|s| (s.head, s.tx_seq))
             } else {
                 None
             };
@@ -8022,12 +8078,12 @@ impl DiskManager {
                 Self::sync_journal_region(&guard)?;
             }
             guard.backing.flush().map_err(DiskManagerError::Io)?;
-            head_opt
+            snap_opt
         };
 
         // 4. Everything committed up to the snapshot is now on disk, so those
-        // transactions can be retired. Anything newer stays pending for recovery.
-        if let Some(head) = journal_head_before_flush {
+        // transactions can be retired (unless concurrent appends wrapped past `tx_seq`).
+        if let Some((head, tx_seq)) = journal_snapshot_before_flush {
             let mut guard = self.inner.write().unwrap();
             let sb = guard.superblock;
             if sb.has_journal_layout() {
@@ -8036,14 +8092,19 @@ impl DiskManager {
                 let header_len = usize::try_from(bs)
                     .unwrap_or(0)
                     .min(crate::journal::JOURNAL_HEADER_LEN);
-                {
+                let updated = {
                     let mut region = guard.backing.journal_region_mut(&sb)?;
                     let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
-                    ring.checkpoint_to(head);
-                    region.mark_header_only();
-                    region.flush_writeback()?;
-                }
-                if header_len > 0 {
+                    let ok = ring.checkpoint_to_if_unwrapped(head, tx_seq);
+                    if ok {
+                        region.mark_header_only();
+                        region.flush_writeback()?;
+                    } else {
+                        region.mark_clean();
+                    }
+                    ok
+                };
+                if updated && header_len > 0 {
                     guard.backing.flush_range(start, header_len)?;
                 }
             }
@@ -9378,6 +9439,14 @@ impl DiskManager {
         if new_size == inode.size {
             return Ok(());
         }
+        let max_logical_bytes =
+            (crate::inode::MAX_LOGICAL_BLOCKS as u64).saturating_mul(BLOCK_SIZE as u64);
+        if new_size > max_logical_bytes {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Truncate size exceeds maximum addressable file size",
+            )));
+        }
 
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -9589,8 +9658,15 @@ impl DiskManager {
 
         // Case 3: Uncompressed Raw file - Shrinking (new_size < inode.size)
         let old_size = inode.size;
-        let new_blocks_needed = (new_size as usize).div_ceil(BLOCK_SIZE);
-        let old_blocks_needed = (old_size as usize).div_ceil(BLOCK_SIZE);
+        let new_blocks_needed = usize::try_from(new_size.div_ceil(BLOCK_SIZE as u64)).map_err(|_| {
+            DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Truncate target exceeds addressable block range",
+            ))
+        })?;
+        let old_blocks_needed = old_size
+            .div_ceil(BLOCK_SIZE as u64)
+            .min(crate::inode::MAX_LOGICAL_BLOCKS as u64) as usize;
 
         let mut ops = Vec::new();
 
@@ -9615,14 +9691,56 @@ impl DiskManager {
             }
         }
 
-        // Free blocks beyond new_blocks_needed
+        // Free blocks beyond new_blocks_needed, skipping unallocated indirect subtrees so
+        // shrinking huge sparse files stays proportional to populated extents.
         //
         // On a journaled image the pointer zeroing is staged in the
         // transaction instead of being written to the image before the
         // commit.
         let journaled = guard.superblock.has_journal_layout();
         let mut freed_blocks = Vec::new();
-        for blk_idx in new_blocks_needed..old_blocks_needed {
+        let ptrs = crate::inode::PTRS_PER_BLOCK;
+        let single_end = crate::inode::DIRECT_BLOCKS + ptrs;
+        let double_end = single_end + ptrs * ptrs;
+        let mut blk_idx = new_blocks_needed;
+        while blk_idx < old_blocks_needed {
+            match crate::inode::BlockPath::from_logical(blk_idx) {
+                Some(crate::inode::BlockPath::Single(_)) if !guard.is_data_block(inode.blocks[10]) => {
+                    blk_idx = single_end;
+                    continue;
+                }
+                Some(crate::inode::BlockPath::Double(a, _)) => {
+                    let dib = inode.blocks[11];
+                    if !guard.is_data_block(dib) {
+                        blk_idx = double_end;
+                        continue;
+                    }
+                    let sib = guard.backing.read_block_ptr(dib, a);
+                    if !guard.is_data_block(sib) {
+                        blk_idx = single_end + (a + 1) * ptrs;
+                        continue;
+                    }
+                }
+                Some(crate::inode::BlockPath::Triple(a, b, _)) => {
+                    let tib = inode.triple_indirect;
+                    if !guard.is_data_block(tib) {
+                        break;
+                    }
+                    let dib = guard.backing.read_block_ptr(tib, a);
+                    if !guard.is_data_block(dib) {
+                        blk_idx = double_end + (a + 1) * ptrs * ptrs;
+                        continue;
+                    }
+                    let sib = guard.backing.read_block_ptr(dib, b);
+                    if !guard.is_data_block(sib) {
+                        blk_idx = double_end + a * ptrs * ptrs + (b + 1) * ptrs;
+                        continue;
+                    }
+                }
+                None => break,
+                _ => {}
+            }
+
             let phys_blk = Self::resolve_logical_block_id(&guard.backing, &inode, blk_idx);
             // Only free and clear pointers for valid data blocks.
             if guard.is_data_block(phys_blk) {
@@ -9633,6 +9751,7 @@ impl DiskManager {
                 let mut journal_ops = if journaled { Some(&mut ops) } else { None };
                 Self::clear_logical_block_ptr(guard, &mut inode, blk_idx, &mut journal_ops)?;
             }
+            blk_idx += 1;
         }
 
         // Prune empty indirect blocks
@@ -12619,6 +12738,168 @@ mod bugfix_repro_tests {
             "failed inode allocation must roll back inode_bitmap mirror"
         );
 
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn repro_c1_strict_wal_commit_barriers_frame_before_header() {
+        let path = std::env::temp_dir().join(format!(
+            "oifs_repro_c1_strict_barrier_{}.img",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let dm = DiskManager::open_journaled(&path, 4 * 1024 * 1024).unwrap();
+        dm.set_durability_mode(DurabilityMode::Strict);
+        dm.flush().unwrap();
+
+        let sb = dm.superblock();
+        let bs = sb.block_size as u64;
+        let j_start = DiskManager::journal_region_start(&sb).unwrap();
+        let j_end = j_start + DiskManager::journal_region_len(bs);
+        let before = {
+            let guard = dm.inner.read().unwrap();
+            guard.backing.journal_region_ref(&sb).unwrap().to_vec()
+        };
+
+        let _trace = crate::storage::start_storage_trace();
+        let ino = dm.create_file(0, "c1_strict.bin").unwrap();
+        let events = crate::storage::take_storage_trace();
+
+        let after = {
+            let guard = dm.inner.read().unwrap();
+            guard.backing.journal_region_ref(&sb).unwrap().to_vec()
+        };
+
+        // Replay each FlushRange step by step: whenever header block `[j_start..j_start + 40]`
+        // changes in `crashed`, the ring frame up to the new `head` MUST already be valid in `crashed`.
+        let mut crashed = before;
+        let mut header_flush_count = 0usize;
+        for ev in &events {
+            if let crate::storage::StorageTraceEvent::FlushRange { offset, len } = *ev {
+                let s = offset.max(j_start);
+                let e = offset.saturating_add(len).min(j_end);
+                if s < e {
+                    crashed[s - j_start..e - j_start]
+                        .copy_from_slice(&after[s - j_start..e - j_start]);
+                    if s < j_start + crate::journal::JOURNAL_HEADER_LEN {
+                        header_flush_count += 1;
+                    }
+                    let mut snap = crashed.clone();
+                    let mut ring = crate::journal::JournalRing::open(&mut snap, bs).unwrap();
+                    let st = ring.state();
+                    if st.head != st.tail {
+                        let mut replayed_ino = false;
+                        let tx_cnt = ring
+                            .recover(|op| {
+                                if let crate::journal::MetadataOp::WriteInode { inode_id, .. } = op
+                                    && *inode_id == ino
+                                {
+                                    replayed_ino = true;
+                                }
+                                Ok(())
+                            })
+                            .unwrap();
+                        assert!(
+                            tx_cnt >= 1 && replayed_ino,
+                            "Header block advanced before frame payload was durably flushed! events={events:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            header_flush_count >= 1,
+            "Expected explicit Block 0 header commit flush_range; events={events:?}"
+        );
+        // Header-only flush must be separate from ring frame flush (start = j_start, len <= JOURNAL_HEADER_LEN).
+        let saw_isolated_hdr_flush = events.iter().any(|e| {
+            matches!(
+                *e,
+                crate::storage::StorageTraceEvent::FlushRange { offset, len }
+                    if offset == j_start && len <= crate::journal::JOURNAL_HEADER_LEN
+            )
+        });
+        assert!(
+            saw_isolated_hdr_flush,
+            "Strict commit coalesced Block 0 header and ring frame in a single unbarriered FlushRange: {events:?}"
+        );
+
+        drop(dm);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn repro_h8_uncapped_truncate_and_write_overflow_guards() {
+        let path = std::env::temp_dir().join(format!(
+            "oifs_repro_h8_truncate_{}.img",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let dm = DiskManager::open_journaled(&path, 4 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+
+        // 1. Oversized `truncate(u64::MAX)` must return InvalidInput immediately without OOM or hang.
+        let raw_id = dm.create_file(root, "sparse.bin").unwrap();
+        assert!(dm.truncate(raw_id, u64::MAX).is_err());
+
+        // 2. Sparse 1 GiB shrink must complete quickly by skipping unallocated indirect subtrees.
+        let one_gib = 1024u64 * 1024 * 1024;
+        dm.truncate(raw_id, one_gib).unwrap();
+        let start = std::time::Instant::now();
+        dm.truncate(raw_id, 4096).unwrap();
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "sparse shrink took too long: {:?}",
+            start.elapsed()
+        );
+
+        // 3. Overflow / >MAX_READ_DATA_BYTES writes fail cleanly without panic or OOM.
+        assert!(
+            dm.write_data(raw_id, u64::MAX - 4, b"12345678", CompressionMode::Never)
+                .is_err()
+        );
+        let comp_id = dm
+            .create_file_with_data(
+                root,
+                "comp.bin",
+                &vec![b'A'; 16 * 1024],
+                CompressionMode::Always,
+            )
+            .unwrap();
+        assert!(
+            dm.write_data(
+                comp_id,
+                (DiskManager::MAX_READ_DATA_BYTES as u64) + 4096,
+                b"too_far_compressed",
+                CompressionMode::Always
+            )
+            .is_err()
+        );
+        let seek_id = dm
+            .create_file_with_data(
+                root,
+                "seek.bin",
+                b"seed",
+                CompressionMode::Seekable {
+                    chunk_size: crate::inode::CHUNK_SIZE_64K as u32,
+                    level: 1,
+                },
+            )
+            .unwrap();
+        assert!(
+            dm.write_data(
+                seek_id,
+                u64::MAX - 4,
+                b"12345678",
+                CompressionMode::Seekable {
+                    chunk_size: crate::inode::CHUNK_SIZE_64K as u32,
+                    level: 1,
+                },
+            )
+            .is_err()
+        );
+
+        drop(dm);
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -1087,14 +1087,27 @@ impl DiskManager {
         data: &'a [u8],
         cdict: Option<Arc<zstd::zstd_safe::CDict<'static>>>,
     ) -> Result<ChunkedStage1<'a>, DiskManagerError> {
+        let end_u64 = file_offset.checked_add(data.len() as u64).ok_or_else(|| {
+            DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Seekable write offset + length overflow",
+            ))
+        })?;
+        let max_seekable_bytes =
+            (crate::inode::MAX_LOGICAL_BLOCKS as u64).saturating_mul(crate::inode::CHUNK_SIZE_64K as u64);
+        if end_u64 > max_seekable_bytes {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Seekable write range exceeds maximum addressable file size",
+            )));
+        }
         let was_seekable = (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) != 0;
-        let first_chunk = (file_offset as usize) / crate::inode::CHUNK_SIZE_64K;
-        let last_chunk =
-            ((file_offset + data.len() as u64 - 1) as usize) / crate::inode::CHUNK_SIZE_64K;
+        let first_chunk = (file_offset / crate::inode::CHUNK_SIZE_64K as u64) as usize;
+        let last_chunk = ((end_u64 - 1) / crate::inode::CHUNK_SIZE_64K as u64) as usize;
 
         let (stage1_new_file_size, uncompressed_chunks) = if was_seekable || inode.size == 0 {
             let old_logical_size = if was_seekable { inode.size } else { 0 };
-            let new_file_size = old_logical_size.max(file_offset + data.len() as u64);
+            let new_file_size = old_logical_size.max(end_u64);
             let mut chunks: Vec<(usize, std::borrow::Cow<'a, [u8]>, usize)> =
                 Vec::with_capacity(last_chunk - first_chunk + 2);
 
@@ -1467,19 +1480,32 @@ impl DiskManager {
             return Ok(());
         }
 
+        let end_u64 = file_offset.checked_add(data.len() as u64).ok_or_else(|| {
+            DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Seekable write offset + length overflow",
+            ))
+        })?;
+        let max_seekable_bytes =
+            (crate::inode::MAX_LOGICAL_BLOCKS as u64).saturating_mul(crate::inode::CHUNK_SIZE_64K as u64);
+        if end_u64 > max_seekable_bytes {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Seekable write range exceeds maximum addressable file size",
+            )));
+        }
         let cdict = if compress {
             guard.zstd_dicts.default_cdict(zstd_level)
         } else {
             None
         };
         let was_seekable = (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) != 0;
-        let first_chunk = (file_offset as usize) / crate::inode::CHUNK_SIZE_64K;
-        let last_chunk =
-            ((file_offset + data.len() as u64 - 1) as usize) / crate::inode::CHUNK_SIZE_64K;
+        let first_chunk = (file_offset / crate::inode::CHUNK_SIZE_64K as u64) as usize;
+        let last_chunk = ((end_u64 - 1) / crate::inode::CHUNK_SIZE_64K as u64) as usize;
 
         if was_seekable || inode.size == 0 {
             let old_logical_size = if was_seekable { inode.size } else { 0 };
-            let new_file_size = old_logical_size.max(file_offset + data.len() as u64);
+            let new_file_size = old_logical_size.max(end_u64);
             let mut prepared_chunks = Vec::with_capacity(last_chunk - first_chunk + 2);
 
             if was_seekable && inode.encrypted && inode.size > 0 {

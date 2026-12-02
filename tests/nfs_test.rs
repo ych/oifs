@@ -1132,3 +1132,140 @@ fn test_nfs_fsstat_reports_accurate_inode_counts_across_modes() {
         ro_srv.stop();
     }
 }
+
+#[test]
+fn repro_h10_mnt_enforces_require_auth_sys_and_encrypted_logical_size() {
+    let dir = tempdir().unwrap();
+
+    // 1. `MNTPROC3_MNT` MUST reject `AUTH_NONE` when `require_auth_sys = true, allow_other = false`.
+    let auth_img = dir.path().join("nfs_mnt_auth.img");
+    let auth_dm = Arc::new(DiskManager::open_journaled(&auth_img, 4 * 1024 * 1024).unwrap());
+    let auth_opts = NfsMountOptions {
+        require_auth_sys: true,
+        allow_other: false,
+        ..Default::default()
+    };
+    let mut auth_srv = OifsNfsServer::bind(auth_dm, auth_opts).unwrap();
+    let mut auth_stream = TcpStream::connect(("127.0.0.1", auth_srv.port())).unwrap();
+
+    let mut mnt_args = XdrWriter::new();
+    mnt_args.write_string("/");
+    let req_rec = build_rpc_call(
+        77,
+        MOUNT_PROGRAM,
+        MOUNT_VERSION_3,
+        MNTPROC3_MNT,
+        &mnt_args.into_bytes(),
+    );
+    let len = req_rec.len() as u32;
+    let hdr = (0x8000_0000u32 | len).to_be_bytes();
+    use std::io::{Read, Write};
+    auth_stream.write_all(&hdr).unwrap();
+    auth_stream.write_all(&req_rec).unwrap();
+    auth_stream.flush().unwrap();
+
+    let mut r_hdr = [0u8; 4];
+    auth_stream.read_exact(&mut r_hdr).unwrap();
+    let r_len = (u32::from_be_bytes(r_hdr) & 0x7FFF_FFFF) as usize;
+    let mut r_buf = vec![0u8; r_len];
+    auth_stream.read_exact(&mut r_buf).unwrap();
+    let mut rr = XdrReader::new(&r_buf);
+    assert_eq!(rr.read_u32(), Some(77));
+    assert_eq!(rr.read_u32(), Some(RPC_MSG_REPLY));
+    assert_eq!(
+        rr.read_u32(),
+        Some(1),
+        "MNTPROC3_MNT with AUTH_NONE must be denied (RPC_REPLY_MSG_DENIED) when require_auth_sys=true"
+    );
+    drop(auth_stream);
+    auth_srv.stop();
+
+    // 2. Uncompressed encrypted file on-disk `inode.size == plaintext.len() + 16`,
+    //    yet NFS `GETATTR` and `READ` must expose exact plaintext length without 16B AEAD tail.
+    let enc_img = dir.path().join("nfs_enc_raw_size.img");
+    let enc_dm = Arc::new(
+        DiskManager::open_with_options(
+            &enc_img,
+            4 * 1024 * 1024,
+            Some("nfs_enc_pw"),
+            true,
+            StorageMode::Mmap,
+        )
+        .unwrap(),
+    );
+    let plaintext = b"exact 37-byte plaintext payload!!1234";
+    assert_eq!(plaintext.len(), 37);
+    let root = enc_dm.superblock().root_inode;
+    let ino = enc_dm
+        .create_file_with_data(root, "enc_raw.txt", plaintext, CompressionMode::Never)
+        .unwrap();
+    let raw_inode = enc_dm.read_inode(ino).unwrap();
+    assert_eq!(raw_inode.size, 37 + 16, "precondition: raw encrypted stores tag");
+
+    let mut enc_srv = OifsNfsServer::bind(enc_dm, NfsMountOptions::default()).unwrap();
+    let mut enc_stream = TcpStream::connect(("127.0.0.1", enc_srv.port())).unwrap();
+    let root_fh = mount_root_via_tcp(&mut enc_stream);
+
+    // LOOKUP "enc_raw.txt"
+    let mut lk_arg = XdrWriter::new();
+    lk_arg.write_opaque(&root_fh);
+    lk_arg.write_string("enc_raw.txt");
+    let lk_body = rpc_roundtrip(
+        &mut enc_stream,
+        88,
+        NFS_PROGRAM,
+        NFS_VERSION_3,
+        NFSPROC3_LOOKUP,
+        &lk_arg.into_bytes(),
+    );
+    let mut lkr = XdrReader::new(&lk_body);
+    assert_eq!(lkr.read_u32(), Some(NFS3_OK));
+    let file_fh = lkr.read_opaque(64).unwrap().to_vec();
+
+    // GETATTR -> size must be 37, not 53
+    let mut ga_arg = XdrWriter::new();
+    ga_arg.write_opaque(&file_fh);
+    let ga_body = rpc_roundtrip(
+        &mut enc_stream,
+        89,
+        NFS_PROGRAM,
+        NFS_VERSION_3,
+        NFSPROC3_GETATTR,
+        &ga_arg.into_bytes(),
+    );
+    let mut gar = XdrReader::new(&ga_body);
+    assert_eq!(gar.read_u32(), Some(NFS3_OK));
+    let _ftype = gar.read_u32().unwrap();
+    let _mode = gar.read_u32().unwrap();
+    let _nlink = gar.read_u32().unwrap();
+    let _uid = gar.read_u32().unwrap();
+    let _gid = gar.read_u32().unwrap();
+    let getattr_size = gar.read_u64().unwrap();
+    assert_eq!(getattr_size, plaintext.len() as u64);
+
+    // READ 128 bytes -> count == 37, eof == true, data == plaintext
+    let mut rd_arg = XdrWriter::new();
+    rd_arg.write_opaque(&file_fh);
+    rd_arg.write_u64(0);
+    rd_arg.write_u32(128);
+    let rd_body = rpc_roundtrip(
+        &mut enc_stream,
+        90,
+        NFS_PROGRAM,
+        NFS_VERSION_3,
+        NFSPROC3_READ,
+        &rd_arg.into_bytes(),
+    );
+    let mut rdr = XdrReader::new(&rd_body);
+    assert_eq!(rdr.read_u32(), Some(NFS3_OK));
+    assert!(skip_post_op_attr(&mut rdr));
+    let read_cnt = rdr.read_u32().unwrap();
+    let eof = rdr.read_bool().unwrap();
+    let read_data = rdr.read_opaque(256).unwrap();
+    assert_eq!(read_cnt, plaintext.len() as u32);
+    assert!(eof);
+    assert_eq!(read_data, plaintext);
+
+    drop(enc_stream);
+    enc_srv.stop();
+}

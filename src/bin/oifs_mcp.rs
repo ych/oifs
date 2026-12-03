@@ -85,11 +85,7 @@ impl OifsMcpServer {
         }
         if let Some(dpath) = cfg.dict_path.as_ref() {
             let dict_bytes = std::fs::read(dpath)?;
-            if cfg.read_only {
-                dm.register_zstd_dict(&dict_bytes)?;
-            } else {
-                dm.register_and_use_zstd_dict(&dict_bytes)?;
-            }
+            let _ = Self::register_dict_opt_activate(&dm, &dict_bytes, None)?;
         }
         let current_bytes = {
             let sb = dm.superblock();
@@ -140,6 +136,31 @@ impl OifsMcpServer {
             });
         }
         Ok((entries, total))
+    }
+
+    async fn run_tool<F>(f: F) -> String
+    where
+        F: FnOnce() -> Result<String> + Send + 'static,
+    {
+        match tokio::task::spawn_blocking(f).await {
+            Ok(Ok(msg)) => msg,
+            Ok(Err(e)) => json_error(&e),
+            Err(e) => json_error(&e),
+        }
+    }
+
+    fn register_dict_opt_activate(
+        dm: &DiskManager,
+        dict_bytes: &[u8],
+        activate_opt: Option<bool>,
+    ) -> Result<(u32, bool)> {
+        let activate = activate_opt.unwrap_or(!dm.is_read_only());
+        let dict_id = if activate {
+            dm.register_and_use_zstd_dict(dict_bytes)?
+        } else {
+            dm.register_zstd_dict(dict_bytes)?
+        };
+        Ok((dict_id, activate))
     }
 }
 
@@ -335,21 +356,13 @@ struct EntryInfo {
 // message could therefore inject arbitrary JSON into the response. Every
 // response is now built with `serde_json`, which escapes correctly.
 
-/// Builds a JSON object from key/value pairs.
-fn json_object(fields: Vec<(&str, serde_json::Value)>) -> String {
-    let mut map = serde_json::Map::new();
-    for (key, value) in fields {
-        map.insert(key.to_string(), value);
-    }
-    serde_json::Value::Object(map).to_string()
-}
-
 /// Builds the `{"ok":false,"error":...}` response of a failed tool call.
 fn json_error(error: &dyn std::fmt::Display) -> String {
-    json_object(vec![
-        ("ok", serde_json::Value::Bool(false)),
-        ("error", serde_json::Value::String(error.to_string())),
-    ])
+    serde_json::json!({
+        "ok": false,
+        "error": error.to_string(),
+    })
+    .to_string()
 }
 
 fn resize_method_name(method: ResizeMethod) -> &'static str {
@@ -376,26 +389,6 @@ fn parse_compression_str(s: Option<&str>) -> Result<CompressionMode> {
     }
 }
 
-fn auto_grow_json_fields(cfg: &AutoGrowConfig) -> Vec<(&'static str, serde_json::Value)> {
-    vec![
-        ("ok", serde_json::Value::Bool(true)),
-        ("enabled", serde_json::Value::Bool(cfg.enabled)),
-        ("growth_factor", serde_json::Value::from(cfg.growth_factor)),
-        (
-            "min_increment_bytes",
-            serde_json::Value::from(cfg.min_increment_bytes),
-        ),
-        (
-            "max_size_bytes",
-            serde_json::Value::from(cfg.max_size_bytes),
-        ),
-        (
-            "allow_relayout",
-            serde_json::Value::Bool(cfg.allow_relayout),
-        ),
-    ]
-}
-
 // ── Tool implementations ──────────────────────────────────────────────
 
 #[tool_router]
@@ -405,25 +398,21 @@ impl OifsMcpServer {
     )]
     async fn write_file(&self, Parameters(params): Parameters<WriteFileParams>) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let (parent_id, name) = dm.resolve_parent(&params.path)?;
             let inode_id = match dm.lookup(parent_id, &name) {
                 Ok(existing_id) => existing_id,
                 Err(_) => dm.create_file(parent_id, &name)?,
             };
             dm.write_data_truncated(inode_id, params.content.as_bytes(), CompressionMode::Auto)?;
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("inode", serde_json::Value::from(inode_id)),
-                ("bytes", serde_json::Value::from(params.content.len())),
-            ]))
+            Ok(serde_json::json!({
+                "ok": true,
+                "inode": inode_id,
+                "bytes": params.content.len(),
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -431,7 +420,7 @@ impl OifsMcpServer {
     )]
     async fn read_file(&self, Parameters(params): Parameters<ReadFileParams>) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let inode_id = dm.resolve_path(&params.path)?;
             let inode = dm.read_inode(inode_id)?;
             if inode.mode != FileType::File {
@@ -481,12 +470,7 @@ impl OifsMcpServer {
                 Ok(text)
             }
         })
-        .await;
-        match result {
-            Ok(Ok(content)) => content,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -494,7 +478,7 @@ impl OifsMcpServer {
     )]
     async fn list_dir(&self, Parameters(params): Parameters<ListDirParams>) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let dir_inode_id = dm.resolve_path(&params.path)?;
             let offset = params.offset.unwrap_or(0);
             let limit = params
@@ -510,36 +494,24 @@ impl OifsMcpServer {
             let has_more = next_offset < total;
             let mut lines: Vec<String> = entries
                 .iter()
-                .map(|e| {
-                    json_object(vec![
-                        ("name", serde_json::Value::String(e.name.clone())),
-                        ("kind", serde_json::Value::String(e.kind.clone())),
-                        ("size", serde_json::Value::from(e.size)),
-                    ])
-                })
+                .map(|e| serde_json::to_string(e).unwrap_or_default())
                 .collect();
             if offset > 0 || has_more {
-                let next_val = if has_more {
-                    serde_json::Value::from(next_offset)
-                } else {
-                    serde_json::Value::Null
-                };
-                lines.push(json_object(vec![
-                    ("has_more", serde_json::Value::Bool(has_more)),
-                    ("offset", serde_json::Value::from(offset)),
-                    ("returned", serde_json::Value::from(returned)),
-                    ("total_entries", serde_json::Value::from(total)),
-                    ("next_offset", next_val),
-                ]));
+                let next_val = has_more.then_some(next_offset);
+                lines.push(
+                    serde_json::json!({
+                        "has_more": has_more,
+                        "offset": offset,
+                        "returned": returned,
+                        "total_entries": total,
+                        "next_offset": next_val,
+                    })
+                    .to_string(),
+                );
             }
             Ok(lines.join("\n"))
         })
-        .await;
-        match result {
-            Ok(Ok(output)) => output,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -547,36 +519,23 @@ impl OifsMcpServer {
     )]
     async fn mkdir(&self, Parameters(params): Parameters<MkdirParams>) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let (parent_id, name) = dm.resolve_parent(&params.path)?;
             let dir_id = dm.create_directory(parent_id, &name)?;
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("inode", serde_json::Value::from(dir_id)),
-            ]))
+            Ok(serde_json::json!({ "ok": true, "inode": dir_id }).to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(description = "Delete a file from the OIFS sandbox image.")]
     async fn delete_file(&self, Parameters(params): Parameters<DeleteFileParams>) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let (parent_id, name) = dm.resolve_parent(&params.path)?;
             dm.delete_file(parent_id, &name)?;
-            Ok(json_object(vec![("ok", serde_json::Value::Bool(true))]))
+            Ok(serde_json::json!({ "ok": true }).to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -584,19 +543,11 @@ impl OifsMcpServer {
     )]
     async fn truncate_file(&self, Parameters(params): Parameters<TruncateFileParams>) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             dm.truncate_path(&params.path, params.size)?;
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("size", serde_json::Value::from(params.size)),
-            ]))
+            Ok(serde_json::json!({ "ok": true, "size": params.size }).to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -605,7 +556,7 @@ impl OifsMcpServer {
     async fn append_file(&self, Parameters(params): Parameters<AppendFileParams>) -> String {
         let dm = self.dm.clone();
         let append_lock = Arc::clone(&self.append_lock);
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let _guard = append_lock.lock().unwrap_or_else(|e| e.into_inner());
             let (parent_id, name) = dm.resolve_parent(&params.path)?;
             let (inode_id, existing_size) = match dm.lookup(parent_id, &name) {
@@ -626,18 +577,14 @@ impl OifsMcpServer {
                 CompressionMode::Never,
             )?;
             let total_bytes = existing_size.saturating_add(payload.len() as u64);
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("inode", serde_json::Value::from(inode_id)),
-                ("total_bytes", serde_json::Value::from(total_bytes)),
-            ]))
+            Ok(serde_json::json!({
+                "ok": true,
+                "inode": inode_id,
+                "total_bytes": total_bytes,
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -646,54 +593,28 @@ impl OifsMcpServer {
     async fn status(&self) -> String {
         let dm = self.dm.clone();
         let image_display = self.image_path.display().to_string();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let frag = dm.analyze_fragmentation()?;
             let ag = dm.auto_grow_config();
-            let default_dict = match dm.default_zstd_dict_id() {
-                Some(id) => serde_json::Value::from(id),
-                None => serde_json::Value::Null,
-            };
-            let reg_dicts: Vec<serde_json::Value> = dm
-                .registered_zstd_dict_ids()
-                .into_iter()
-                .map(serde_json::Value::from)
-                .collect();
             let sb = dm.superblock();
-            let cipher_val = match dm.encryption_cipher() {
-                Some(c) => serde_json::Value::String(c.as_str().to_string()),
-                None => serde_json::Value::Null,
-            };
-            Ok(json_object(vec![
-                ("image", serde_json::Value::String(image_display)),
-                (
-                    "image_size_bytes",
-                    serde_json::Value::from(dm.image_size_bytes()),
-                ),
-                ("read_only", serde_json::Value::Bool(dm.is_read_only())),
-                ("encrypted", serde_json::Value::Bool(sb.encrypted)),
-                (
-                    "encryption_version",
-                    serde_json::Value::from(sb.encryption_version),
-                ),
-                ("cipher", cipher_val),
-                ("auto_grow_enabled", serde_json::Value::Bool(ag.enabled)),
-                ("default_zstd_dict_id", default_dict),
-                ("registered_zstd_dicts", serde_json::Value::Array(reg_dicts)),
-                ("total_blocks", serde_json::Value::from(frag.total_blocks)),
-                ("used_blocks", serde_json::Value::from(frag.used_blocks)),
-                ("free_blocks", serde_json::Value::from(frag.free_blocks)),
-                (
-                    "fragmentation",
-                    serde_json::Value::from(frag.fragmentation_ratio),
-                ),
-            ]))
+            Ok(serde_json::json!({
+                "image": image_display,
+                "image_size_bytes": dm.image_size_bytes(),
+                "read_only": dm.is_read_only(),
+                "encrypted": sb.encrypted,
+                "encryption_version": sb.encryption_version,
+                "cipher": dm.encryption_cipher().map(|c| c.as_str()),
+                "auto_grow_enabled": ag.enabled,
+                "default_zstd_dict_id": dm.default_zstd_dict_id(),
+                "registered_zstd_dicts": dm.registered_zstd_dict_ids(),
+                "total_blocks": frag.total_blocks,
+                "used_blocks": frag.used_blocks,
+                "free_blocks": frag.free_blocks,
+                "fragmentation": frag.fragmentation_ratio,
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -701,60 +622,44 @@ impl OifsMcpServer {
     )]
     async fn rename_path(&self, Parameters(params): Parameters<RenamePathParams>) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let (old_parent, old_name) = dm.resolve_parent(&params.old_path)?;
             let (new_parent, new_name) = dm.resolve_parent(&params.new_path)?;
             dm.rename(old_parent, &old_name, new_parent, &new_name)?;
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("old_path", serde_json::Value::String(params.old_path)),
-                ("new_path", serde_json::Value::String(params.new_path)),
-            ]))
+            Ok(serde_json::json!({
+                "ok": true,
+                "old_path": params.old_path,
+                "new_path": params.new_path,
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(description = "Inspect metadata of a file or directory inside the OIFS sandbox image.")]
     async fn stat_path(&self, Parameters(params): Parameters<StatPathParams>) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let inode_id = dm.resolve_path(&params.path)?;
             let inode = dm.read_inode(inode_id)?;
             let kind = match inode.mode {
                 FileType::File => "file",
                 FileType::Directory => "dir",
             };
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("inode", serde_json::Value::from(inode_id)),
-                ("kind", serde_json::Value::String(kind.to_string())),
-                ("size", serde_json::Value::from(inode.size)),
-                (
-                    "compressed_size",
-                    serde_json::Value::from(inode.compressed_size),
-                ),
-                ("created_at", serde_json::Value::from(inode.created_at)),
-                ("modified_at", serde_json::Value::from(inode.modified_at)),
-                ("encrypted", serde_json::Value::Bool(inode.encrypted)),
-                (
-                    "seekable_64k",
-                    serde_json::Value::Bool(
-                        (inode.flags & oifs::inode::INODE_FLAG_SEEKABLE_64K) != 0,
-                    ),
-                ),
-            ]))
+            Ok(serde_json::json!({
+                "ok": true,
+                "inode": inode_id,
+                "kind": kind,
+                "size": inode.size,
+                "compressed_size": inode.compressed_size,
+                "created_at": inode.created_at,
+                "modified_at": inode.modified_at,
+                "encrypted": inode.encrypted,
+                "seekable_64k": (inode.flags & oifs::inode::INODE_FLAG_SEEKABLE_64K) != 0,
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -762,7 +667,7 @@ impl OifsMcpServer {
     )]
     async fn write_batch(&self, Parameters(params): Parameters<WriteBatchParams>) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let mut wb = dm.begin_write_batch();
             for op in params.ops {
                 match op {
@@ -791,27 +696,15 @@ impl OifsMcpServer {
                 }
             }
             let res = wb.commit()?;
-            let created: Vec<serde_json::Value> = res
-                .created_inodes
-                .into_iter()
-                .map(serde_json::Value::from)
-                .collect();
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("ops_executed", serde_json::Value::from(res.ops_executed)),
-                (
-                    "wal_transactions",
-                    serde_json::Value::from(res.wal_transactions),
-                ),
-                ("created_inodes", serde_json::Value::Array(created)),
-            ]))
+            Ok(serde_json::json!({
+                "ok": true,
+                "ops_executed": res.ops_executed,
+                "wal_transactions": res.wal_transactions,
+                "created_inodes": res.created_inodes,
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -820,7 +713,7 @@ impl OifsMcpServer {
     async fn resize_image(&self, Parameters(params): Parameters<ResizeImageParams>) -> String {
         let dm = self.dm.clone();
         let max_image_bytes = self.max_image_bytes;
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             if params.size_bytes > max_image_bytes {
                 return Err(format!(
                     "Requested size_bytes ({}) exceeds operator quota ceiling ({})",
@@ -833,32 +726,19 @@ impl OifsMcpServer {
             } else {
                 dm.resize(params.size_bytes)?
             };
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("bytes_before", serde_json::Value::from(stats.bytes_before)),
-                ("bytes_after", serde_json::Value::from(stats.bytes_after)),
-                (
-                    "blocks_before",
-                    serde_json::Value::from(stats.blocks_before),
-                ),
-                ("blocks_after", serde_json::Value::from(stats.blocks_after)),
-                (
-                    "inodes_before",
-                    serde_json::Value::from(stats.inodes_before),
-                ),
-                ("inodes_after", serde_json::Value::from(stats.inodes_after)),
-                (
-                    "method",
-                    serde_json::Value::String(resize_method_name(stats.method).to_string()),
-                ),
-            ]))
+            Ok(serde_json::json!({
+                "ok": true,
+                "bytes_before": stats.bytes_before,
+                "bytes_after": stats.bytes_after,
+                "blocks_before": stats.blocks_before,
+                "blocks_after": stats.blocks_after,
+                "inodes_before": stats.inodes_before,
+                "inodes_after": stats.inodes_after,
+                "method": resize_method_name(stats.method),
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -866,7 +746,7 @@ impl OifsMcpServer {
     )]
     async fn vacuum_image(&self, Parameters(params): Parameters<VacuumImageParams>) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let mut opts = VacuumOptions::default();
             if let Some(bytes) = params.min_headroom_bytes {
                 opts = opts.with_min_headroom_bytes(bytes);
@@ -881,35 +761,19 @@ impl OifsMcpServer {
                 opts = opts.with_allow_relayout(relayout);
             }
             let stats = dm.vacuum(opts)?;
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("bytes_before", serde_json::Value::from(stats.bytes_before)),
-                ("bytes_after", serde_json::Value::from(stats.bytes_after)),
-                (
-                    "bytes_reclaimed",
-                    serde_json::Value::from(stats.bytes_reclaimed),
-                ),
-                (
-                    "blocks_before",
-                    serde_json::Value::from(stats.blocks_before),
-                ),
-                ("blocks_after", serde_json::Value::from(stats.blocks_after)),
-                (
-                    "blocks_relocated",
-                    serde_json::Value::from(stats.blocks_relocated),
-                ),
-                (
-                    "method",
-                    serde_json::Value::String(resize_method_name(stats.method).to_string()),
-                ),
-            ]))
+            Ok(serde_json::json!({
+                "ok": true,
+                "bytes_before": stats.bytes_before,
+                "bytes_after": stats.bytes_after,
+                "bytes_reclaimed": stats.bytes_reclaimed,
+                "blocks_before": stats.blocks_before,
+                "blocks_after": stats.blocks_after,
+                "blocks_relocated": stats.blocks_relocated,
+                "method": resize_method_name(stats.method),
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -921,7 +785,7 @@ impl OifsMcpServer {
     ) -> String {
         let dm = self.dm.clone();
         let max_image_bytes = self.max_image_bytes;
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             if dm.is_read_only() {
                 return Err(DiskManagerError::ReadOnly.into());
             }
@@ -967,14 +831,17 @@ impl OifsMcpServer {
             }
             dm.set_auto_grow(cfg);
             let effective = dm.auto_grow_config();
-            Ok(json_object(auto_grow_json_fields(&effective)))
+            Ok(serde_json::json!({
+                "ok": true,
+                "enabled": effective.enabled,
+                "growth_factor": effective.growth_factor,
+                "min_increment_bytes": effective.min_increment_bytes,
+                "max_size_bytes": effective.max_size_bytes,
+                "allow_relayout": effective.allow_relayout,
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -982,7 +849,7 @@ impl OifsMcpServer {
     )]
     async fn train_zstd_dict(&self, Parameters(params): Parameters<TrainZstdDictParams>) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             if params.save_path.is_some() && dm.is_read_only() {
                 return Err(DiskManagerError::ReadOnly.into());
             }
@@ -991,12 +858,8 @@ impl OifsMcpServer {
             let max_samples = params.max_samples.unwrap_or(1024);
             let dict_bytes = dm.train_zstd_dict_from_dir(dir_inode, max_dict, max_samples)?;
 
-            let activate = params.activate.unwrap_or(!dm.is_read_only());
-            let dict_id = if activate {
-                dm.register_and_use_zstd_dict(&dict_bytes)?
-            } else {
-                dm.register_zstd_dict(&dict_bytes)?
-            };
+            let (dict_id, activated) =
+                Self::register_dict_opt_activate(&dm, &dict_bytes, params.activate)?;
 
             let saved_path_val = if let Some(save_path) = params.save_path {
                 let (parent, name) = dm.resolve_parent(&save_path)?;
@@ -1013,25 +876,21 @@ impl OifsMcpServer {
                         )?;
                     }
                 }
-                serde_json::Value::String(save_path)
+                Some(save_path)
             } else {
-                serde_json::Value::Null
+                None
             };
 
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("dict_id", serde_json::Value::from(dict_id)),
-                ("dict_bytes", serde_json::Value::from(dict_bytes.len())),
-                ("activated", serde_json::Value::Bool(activate)),
-                ("saved_path", saved_path_val),
-            ]))
+            Ok(serde_json::json!({
+                "ok": true,
+                "dict_id": dict_id,
+                "dict_bytes": dict_bytes.len(),
+                "activated": activated,
+                "saved_path": saved_path_val,
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -1039,28 +898,20 @@ impl OifsMcpServer {
     )]
     async fn load_zstd_dict(&self, Parameters(params): Parameters<LoadZstdDictParams>) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let inode_id = dm.resolve_path(&params.path)?;
             let dict_bytes = dm.read_data(inode_id)?;
-            let activate = params.activate.unwrap_or(!dm.is_read_only());
-            let dict_id = if activate {
-                dm.register_and_use_zstd_dict(&dict_bytes)?
-            } else {
-                dm.register_zstd_dict(&dict_bytes)?
-            };
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("dict_id", serde_json::Value::from(dict_id)),
-                ("dict_bytes", serde_json::Value::from(dict_bytes.len())),
-                ("activated", serde_json::Value::Bool(activate)),
-            ]))
+            let (dict_id, activated) =
+                Self::register_dict_opt_activate(&dm, &dict_bytes, params.activate)?;
+            Ok(serde_json::json!({
+                "ok": true,
+                "dict_id": dict_id,
+                "dict_bytes": dict_bytes.len(),
+                "activated": activated,
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(
@@ -1071,61 +922,34 @@ impl OifsMcpServer {
         Parameters(params): Parameters<SetDefaultZstdDictParams>,
     ) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             dm.set_default_zstd_dict(params.dict_id)?;
-            let effective = match dm.default_zstd_dict_id() {
-                Some(id) => serde_json::Value::from(id),
-                None => serde_json::Value::Null,
-            };
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("default_zstd_dict_id", effective),
-            ]))
+            Ok(serde_json::json!({
+                "ok": true,
+                "default_zstd_dict_id": dm.default_zstd_dict_id(),
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 
     #[tool(description = "Run online structural consistency check (fsck) on the OIFS image.")]
     async fn verify_integrity(&self) -> String {
         let dm = self.dm.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<String> {
+        Self::run_tool(move || {
             let report = dm.verify_integrity()?;
-            Ok(json_object(vec![
-                ("ok", serde_json::Value::Bool(true)),
-                ("is_clean", serde_json::Value::Bool(report.is_clean)),
-                (
-                    "orphan_inodes",
-                    serde_json::Value::from(report.orphan_inodes.len()),
-                ),
-                (
-                    "leaked_blocks",
-                    serde_json::Value::from(report.leaked_blocks.len()),
-                ),
-                (
-                    "missing_blocks",
-                    serde_json::Value::from(report.missing_blocks.len()),
-                ),
-                (
-                    "cross_linked_blocks",
-                    serde_json::Value::from(report.cross_linked_blocks.len()),
-                ),
-                (
-                    "corrupted_inodes",
-                    serde_json::Value::from(report.corrupted_inodes.len()),
-                ),
-            ]))
+            Ok(serde_json::json!({
+                "ok": true,
+                "is_clean": report.is_clean,
+                "orphan_inodes": report.orphan_inodes.len(),
+                "leaked_blocks": report.leaked_blocks.len(),
+                "missing_blocks": report.missing_blocks.len(),
+                "cross_linked_blocks": report.cross_linked_blocks.len(),
+                "corrupted_inodes": report.corrupted_inodes.len(),
+            })
+            .to_string())
         })
-        .await;
-        match result {
-            Ok(Ok(msg)) => msg,
-            Ok(Err(e)) => json_error(&e),
-            Err(e) => json_error(&e),
-        }
+        .await
     }
 }
 

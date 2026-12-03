@@ -505,12 +505,114 @@ fn apply_cli_runtime_opts(
     }
 }
 
+fn warn_legacy_v1_if_needed(
+    session: &OifsSession,
+    image_path: &Path,
+    json_mode: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // A legacy image stays fully usable, but says so once rather than silently
+    // running the slower, older encoding forever.
+    if !json_mode && session.needs_migration()? {
+        eprintln!(
+            "⚠️  This image uses the legacy inode format (v1). It is fully supported, but \
+             run `oifs -i {} migrate` to upgrade to v{}.",
+            image_path.display(),
+            oifs::superblock::SuperBlock::FORMAT_VERSION_FIXED_INODE
+        );
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct CliSessionCtx<'a> {
+    password: &'a Option<String>,
+    mode: &'a oifs::ipc::SessionMode,
+    json_mode: bool,
+    auto_defrag: Option<&'a AutoDefragConfig>,
+    auto_grow: Option<&'a oifs::disk::AutoGrowConfig>,
+    read_only: bool,
+    dicts: &'a [PathBuf],
+}
+
+impl CliSessionCtx<'_> {
+    fn open(
+        &self,
+        image: &Path,
+        writable: bool,
+        apply_dicts: bool,
+    ) -> Result<OifsSession, Box<dyn std::error::Error>> {
+        if writable && self.read_only {
+            return Err(oifs::disk::DiskManagerError::ReadOnly.into());
+        }
+        if !image.exists() {
+            return Err(format!("Image {:?} does not exist.", image).into());
+        }
+        let session = open_session(
+            image,
+            self.password,
+            self.mode,
+            self.json_mode,
+            self.auto_defrag,
+            self.auto_grow,
+            self.read_only,
+        )?;
+        if apply_dicts {
+            apply_cli_dicts(&session, self.dicts)?;
+        }
+        Ok(session)
+    }
+}
+
+fn install_mount_interrupt_handler(
+    mountpoint: &Path,
+    dm: &std::sync::Arc<oifs::disk::DiskManager>,
+    is_ro: bool,
+    shutdown_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<InterruptGuard, Box<dyn std::error::Error>> {
+    let mp_clone = mountpoint.to_path_buf();
+    let dm_clone = std::sync::Arc::clone(dm);
+    Ok(set_interrupt_handler(move || {
+        if let Some(flag) = &shutdown_flag {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+        let _ = oifs::fuse::unmount(&mp_clone);
+        if !is_ro {
+            let _ = dm_clone.flush();
+        }
+        std::process::exit(0);
+    })?)
+}
+
+fn inode_compression_and_filters(
+    inode: &oifs::inode::Inode,
+    seekable_level: i32,
+) -> (CompressionMode, oifs::filters::FilterConfig) {
+    let seekable = (inode.flags & oifs::inode::INODE_FLAG_SEEKABLE_64K) != 0;
+    let mode = if seekable {
+        CompressionMode::Seekable {
+            chunk_size: oifs::inode::CHUNK_SIZE_64K as u32,
+            level: seekable_level,
+        }
+    } else if inode.compressed_size > 0 {
+        CompressionMode::Always
+    } else {
+        CompressionMode::Never
+    };
+    let filters = oifs::filters::FilterConfig {
+        typesize: inode.filter_typesize,
+        delta: inode.filter_delta,
+        shuffle: inode.filter_shuffle,
+        bitshuffle: inode.filter_bitshuffle,
+    };
+    (mode, filters)
+}
+
 /// Helper function to open OifsSession with auto-detection of encrypted filesystems and SessionMode.
 ///
 /// Password precedence: `--password` flag > `OIFS_PASSWORD` env > interactive prompt
 /// (interactive prompt is suppressed in `--json` mode to keep stdout pure).
 fn open_session(
-    image_path: &PathBuf,
+    image_path: &Path,
     password_arg: &Option<String>,
     mode: &oifs::ipc::SessionMode,
     json_mode: bool,
@@ -564,14 +666,7 @@ fn open_session(
             mode: oifs::ipc::SessionMode::Standalone,
         };
 
-        if !json_mode && session.needs_migration()? {
-            eprintln!(
-                "⚠️  This image uses the legacy inode format (v1). It is fully supported, but \
-                 run `oifs -i {} migrate` to upgrade to v{}.",
-                image_path.display(),
-                oifs::superblock::SuperBlock::FORMAT_VERSION_FIXED_INODE
-            );
-        }
+        warn_legacy_v1_if_needed(&session, image_path, json_mode)?;
 
         if auto_defrag.is_some() && !json_mode {
             eprintln!("⚠️  Background auto-defragmentation disabled in --read-only mode");
@@ -592,16 +687,7 @@ fn open_session(
         Err(e) => return Err(e.into()),
     };
 
-    // A legacy image stays fully usable, but says so once rather than silently
-    // running the slower, older encoding forever.
-    if !json_mode && session.needs_migration()? {
-        eprintln!(
-            "⚠️  This image uses the legacy inode format (v1). It is fully supported, but \
-             run `oifs -i {} migrate` to upgrade to v{}.",
-            image_path.display(),
-            oifs::superblock::SuperBlock::FORMAT_VERSION_FIXED_INODE
-        );
-    }
+    warn_legacy_v1_if_needed(&session, image_path, json_mode)?;
 
     // A proxy (client) session does not own the DiskManager, so the coordinator
     // can only run on the master. Warn instead of failing the whole command.
@@ -784,6 +870,16 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .ok_or("Image path must be provided via -i / --image")?;
 
+    let session_ctx = CliSessionCtx {
+        password: &cli.password,
+        mode: &session_mode,
+        json_mode: cli.json,
+        auto_defrag: auto_defrag.as_ref(),
+        auto_grow: auto_grow.as_ref(),
+        read_only: cli.read_only,
+        dicts: &cli.dict,
+    };
+
     match &cli.command {
         Commands::FilterAnalyze { .. } | Commands::Clone { .. } => unreachable!(),
         Commands::Create {
@@ -939,16 +1035,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 CompressionMode::Auto
             };
 
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, true, true)?;
 
             let dm_clone = dm.clone();
             let _interrupt_guard = set_interrupt_handler(move || {
@@ -1000,22 +1087,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             content,
             no_newline,
         } => {
-            if cli.read_only {
-                return Err(oifs::disk::DiskManagerError::ReadOnly.into());
-            }
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, true, true)?;
 
             let dm_clone = dm.clone();
             let _interrupt_guard = set_interrupt_handler(move || {
@@ -1057,19 +1129,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             remote_name,
             host_path,
         } => {
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, false, true)?;
             let inode_id = dm.resolve_path(remote_name)?;
             let data = dm.read_data(inode_id)?;
             let remote_file_name = Path::new(remote_name)
@@ -1118,19 +1178,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Commands::Cat { remote_name } => {
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, false, true)?;
             let inode_id = dm.resolve_path(remote_name)?;
             let data = dm.read_data(inode_id)?;
             if cli.json {
@@ -1148,19 +1196,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Commands::Info => {
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, false, true)?;
             let sb = dm.superblock()?;
             let total_bytes = sb.block_count.saturating_mul(sb.block_size as u64);
             let journaled = sb.has_journal_layout();
@@ -1220,19 +1256,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Commands::Stat { path } => {
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, false, true)?;
             let inode_id = if path == "/" || path.is_empty() {
                 dm.superblock()?.root_inode
             } else {
@@ -1277,22 +1301,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Commands::Mkdir { dir_name } => {
-            if cli.read_only {
-                return Err(oifs::disk::DiskManagerError::ReadOnly.into());
-            }
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, true, true)?;
             let (parent_id, filename) = dm.resolve_parent(dir_name)?;
 
             if dm.lookup(parent_id, &filename).is_ok() {
@@ -1309,22 +1318,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Commands::Rm { path, recursive } => {
-            if cli.read_only {
-                return Err(oifs::disk::DiskManagerError::ReadOnly.into());
-            }
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, true, true)?;
             let (parent_id, filename) = dm.resolve_parent(path)?;
 
             let target = match dm.lookup(parent_id, &filename) {
@@ -1409,19 +1403,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Commands::Ls { path, recursive } => {
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, false, true)?;
 
             let target_inode_id = if let Some(p) = path.as_ref() {
                 dm.resolve_path(p)?
@@ -1551,19 +1533,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Commands::Analyze => {
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, false, true)?;
             let stats = dm.analyze_fragmentation()?;
 
             if cli.json {
@@ -1640,16 +1610,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, true, true)?;
             match dm.defragment(image_path, defrag_mode, None) {
                 Ok(stats) => {
                     if cli.json {
@@ -1687,22 +1648,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Commands::Migrate => {
-            if cli.read_only {
-                return Err(oifs::disk::DiskManagerError::ReadOnly.into());
-            }
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, true, true)?;
 
             if dm.migration_in_progress()? {
                 let msg = "A previous migration was interrupted; resuming it.";
@@ -1739,19 +1685,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Commands::Fsck => {
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, false, true)?;
             match dm.verify_integrity() {
                 Ok(report) => {
                     if cli.json {
@@ -1795,22 +1729,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Commands::Truncate { path, size } => {
-            if cli.read_only {
-                return Err(oifs::disk::DiskManagerError::ReadOnly.into());
-            }
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            let dm = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&dm, &cli.dict)?;
+            let dm = session_ctx.open(image, true, true)?;
             dm.truncate_path(path, *size)?;
             dm.flush()?;
             if cli.json {
@@ -1852,16 +1771,11 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
 
-            let session = open_session(
-                image,
-                &cli.password,
-                &oifs::ipc::SessionMode::Standalone,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
-            apply_cli_dicts(&session, &cli.dict)?;
+            let standalone_ctx = CliSessionCtx {
+                mode: &oifs::ipc::SessionMode::Standalone,
+                ..session_ctx
+            };
+            let session = standalone_ctx.open(image, false, true)?;
             let dm = match session {
                 OifsSession::Direct { dm, .. } => dm,
                 OifsSession::Remote { .. } => {
@@ -1879,17 +1793,12 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     ..oifs::nfs::NfsMountOptions::default()
                 };
                 let shutdown_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let shutdown_sig = std::sync::Arc::clone(&shutdown_flag);
-                let mp_clone = mountpoint.clone();
-                let dm_clone = std::sync::Arc::clone(&dm);
-                let _interrupt_guard = set_interrupt_handler(move || {
-                    shutdown_sig.store(true, std::sync::atomic::Ordering::Release);
-                    let _ = oifs::fuse::unmount(&mp_clone);
-                    if !is_ro {
-                        let _ = dm_clone.flush();
-                    }
-                    std::process::exit(0);
-                })?;
+                let _interrupt_guard = install_mount_interrupt_handler(
+                    mountpoint,
+                    &dm,
+                    is_ro,
+                    Some(std::sync::Arc::clone(&shutdown_flag)),
+                )?;
 
                 if *foreground && !cli.json {
                     eprintln!(
@@ -1934,15 +1843,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
             let fuse_fs = oifs::fuse::OifsFuseFs::from_arc(std::sync::Arc::clone(&dm), mount_opts);
 
-            let mp_clone = mountpoint.clone();
-            let dm_clone = std::sync::Arc::clone(&dm);
-            let _interrupt_guard = set_interrupt_handler(move || {
-                let _ = oifs::fuse::unmount(&mp_clone);
-                if !is_ro {
-                    let _ = dm_clone.flush();
-                }
-                std::process::exit(0);
-            })?;
+            let _interrupt_guard = install_mount_interrupt_handler(mountpoint, &dm, is_ro, None)?;
 
             if *foreground && !cli.json {
                 eprintln!(
@@ -2128,24 +2029,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             got += r;
                         }
                         let dst_inode = dst_session.read_inode(dst_ino)?;
-                        let dst_seekable =
-                            (dst_inode.flags & oifs::inode::INODE_FLAG_SEEKABLE_64K) != 0;
-                        let dst_mode = if dst_seekable {
-                            CompressionMode::Seekable {
-                                chunk_size: oifs::inode::CHUNK_SIZE_64K as u32,
-                                level: 1,
-                            }
-                        } else if dst_inode.compressed_size > 0 {
-                            CompressionMode::Always
-                        } else {
-                            CompressionMode::Never
-                        };
-                        let dst_filters = oifs::filters::FilterConfig {
-                            typesize: dst_inode.filter_typesize,
-                            delta: dst_inode.filter_delta,
-                            shuffle: dst_inode.filter_shuffle,
-                            bitshuffle: dst_inode.filter_bitshuffle,
-                        };
+                        let (dst_mode, dst_filters) = inode_compression_and_filters(&dst_inode, 1);
                         if !buf.is_empty() {
                             dst_session.write_data_with_filters(
                                 dst_ino,
@@ -2157,24 +2041,8 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         }
                         if parsed_trim != oifs::SpliceTrimMode::Keep && !buf.is_empty() {
                             dst_session.flush()?;
-                            let src_seekable =
-                                (src_inode.flags & oifs::inode::INODE_FLAG_SEEKABLE_64K) != 0;
-                            let src_mode = if src_seekable {
-                                CompressionMode::Seekable {
-                                    chunk_size: oifs::inode::CHUNK_SIZE_64K as u32,
-                                    level: 1,
-                                }
-                            } else if src_inode.compressed_size > 0 {
-                                CompressionMode::Always
-                            } else {
-                                CompressionMode::Never
-                            };
-                            let src_filters = oifs::filters::FilterConfig {
-                                typesize: src_inode.filter_typesize,
-                                delta: src_inode.filter_delta,
-                                shuffle: src_inode.filter_shuffle,
-                                bitshuffle: src_inode.filter_bitshuffle,
-                            };
+                            let (src_mode, src_filters) =
+                                inode_compression_and_filters(&src_inode, 1);
                             match parsed_trim {
                                 oifs::SpliceTrimMode::Keep => {}
                                 oifs::SpliceTrimMode::PunchHole => {
@@ -2292,23 +2160,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         dst_session.delete_file(dst_parent, &dst_name)?;
                     }
 
-                    let is_seekable = (src_inode.flags & oifs::inode::INODE_FLAG_SEEKABLE_64K) != 0;
-                    let comp_mode = if is_seekable {
-                        CompressionMode::Seekable {
-                            chunk_size: oifs::inode::CHUNK_SIZE_64K as u32,
-                            level: 3,
-                        }
-                    } else if src_inode.compressed_size > 0 {
-                        CompressionMode::Always
-                    } else {
-                        CompressionMode::Never
-                    };
-                    let filter_cfg = oifs::filters::FilterConfig {
-                        typesize: src_inode.filter_typesize,
-                        delta: src_inode.filter_delta,
-                        shuffle: src_inode.filter_shuffle,
-                        bitshuffle: src_inode.filter_bitshuffle,
-                    };
+                    let (comp_mode, filter_cfg) = inode_compression_and_filters(&src_inode, 3);
 
                     let dst_ino = dst_session.create_file(dst_parent, &dst_name)?;
                     if let Err(e) = dst_session
@@ -2367,19 +2219,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 max_size,
                 max_samples,
             } => {
-                if !image.exists() {
-                    return Err(format!("Image {:?} does not exist.", image).into());
-                }
-                let session = open_session(
-                    image,
-                    &cli.password,
-                    &session_mode,
-                    cli.json,
-                    auto_defrag.as_ref(),
-                    auto_grow.as_ref(),
-                    cli.read_only,
-                )?;
-                apply_cli_dicts(&session, &cli.dict)?;
+                let session = session_ctx.open(image, false, true)?;
                 let dir_id = if dir == "/" || dir.is_empty() {
                     0
                 } else {
@@ -2434,15 +2274,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     return Err("--size and --bytes cannot be specified together".into());
                 }
             };
-            let session = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
+            let session = session_ctx.open(image, true, false)?;
             let stats = session.resize(target_bytes)?;
             if cli.json {
                 println!(
@@ -2479,26 +2311,12 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             min_size_mb,
             no_relayout,
         } => {
-            if !image.exists() {
-                return Err(format!("Image {:?} does not exist.", image).into());
-            }
-            if cli.read_only {
-                return Err(oifs::disk::DiskManagerError::ReadOnly.into());
-            }
             let opts = oifs::VacuumOptions::default()
                 .with_min_headroom_bytes(headroom_mb.saturating_mul(1024 * 1024))
                 .with_headroom_percent(*headroom_pct)
                 .with_min_image_bytes(min_size_mb.saturating_mul(1024 * 1024))
                 .with_allow_relayout(!*no_relayout);
-            let session = open_session(
-                image,
-                &cli.password,
-                &session_mode,
-                cli.json,
-                auto_defrag.as_ref(),
-                auto_grow.as_ref(),
-                cli.read_only,
-            )?;
+            let session = session_ctx.open(image, true, false)?;
             let stats = session.vacuum(opts)?;
             if cli.json {
                 println!(

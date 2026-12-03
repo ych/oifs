@@ -155,24 +155,154 @@ unsafe fn ffi_slice_mut<'a>(buf: *mut u8, len: u64) -> Result<&'a mut [u8], &'st
     Ok(unsafe { std::slice::from_raw_parts_mut(buf, len_usize) })
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn oifs_open(path: *const c_char, size: u64) -> *mut OIFSHandle {
+trait FfiStatus {
+    fn err_val() -> Self;
+}
+
+impl FfiStatus for i32 {
+    #[inline]
+    fn err_val() -> Self {
+        -1
+    }
+}
+
+impl FfiStatus for i64 {
+    #[inline]
+    fn err_val() -> Self {
+        -1
+    }
+}
+
+impl<T> FfiStatus for *mut T {
+    #[inline]
+    fn err_val() -> Self {
+        ptr::null_mut()
+    }
+}
+
+unsafe fn ffi_with_handle<R: FfiStatus>(
+    handle: *const OIFSHandle,
+    set_null_err: bool,
+    panic_msg: &str,
+    f: impl FnOnce(&OIFSHandle) -> Result<R, String>,
+) -> R {
+    if handle.is_null() {
+        if set_null_err {
+            set_thread_last_error(Some("Null handle provided".to_string()));
+        }
+        return R::err_val();
+    }
+    let handle_ref = unsafe { &*handle };
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(handle_ref)));
+    match res {
+        Ok(Ok(val)) => {
+            handle_ref.set_last_error(None);
+            val
+        }
+        Ok(Err(msg)) => {
+            handle_ref.set_last_error(Some(msg));
+            R::err_val()
+        }
+        Err(_) => {
+            handle_ref.set_last_error(Some(panic_msg.to_string()));
+            R::err_val()
+        }
+    }
+}
+
+unsafe fn ffi_parent_op(
+    handle: *mut OIFSHandle,
+    path: *const c_char,
+    panic_msg: &str,
+    op: impl FnOnce(&DiskManager, u64, &str) -> Result<(), crate::disk::DiskManagerError>,
+) -> i32 {
+    unsafe {
+        ffi_with_handle(handle, false, panic_msg, |h| {
+            let path_str = cstr_to_str(path).map_err(str::to_owned)?;
+            if h.dm.is_read_only() {
+                return Err(crate::disk::DiskManagerError::ReadOnly.to_string());
+            }
+            let (parent_id, name) = h.dm.resolve_parent(path_str).map_err(|e| e.to_string())?;
+            op(&h.dm, parent_id, &name).map_err(|e| e.to_string())?;
+            Ok(0)
+        })
+    }
+}
+
+unsafe fn optional_cstr<'a>(ptr: *const c_char, empty_as_none: bool) -> Result<Option<&'a str>, ()> {
+    if ptr.is_null() {
+        return Ok(None);
+    }
+    match unsafe { CStr::from_ptr(ptr) }.to_str() {
+        Ok("") if empty_as_none => Ok(None),
+        Ok(s) => Ok(Some(s)),
+        Err(_) => Err(()),
+    }
+}
+
+#[inline]
+const fn storage_mode_from_u8(storage_mode: u8) -> crate::storage::StorageMode {
+    if storage_mode == OIFS_STORAGE_MODE_FILE_IO {
+        crate::storage::StorageMode::FileIo
+    } else {
+        crate::storage::StorageMode::Mmap
+    }
+}
+
+fn ffi_open_with_path<E>(
+    path: *const c_char,
+    f: impl FnOnce(&str) -> Result<DiskManager, E>,
+) -> *mut OIFSHandle {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if path.is_null() {
             return ptr::null_mut();
         }
-        let c_str = unsafe { CStr::from_ptr(path) };
-        let path_str = match c_str.to_str() {
-            Ok(s) => s,
-            Err(_) => return ptr::null_mut(),
+        let Ok(path_str) = (unsafe { CStr::from_ptr(path) }).to_str() else {
+            return ptr::null_mut();
         };
-
-        match DiskManager::open(path_str, size) {
+        match f(path_str) {
             Ok(dm) => Box::into_raw(Box::new(OIFSHandle::new(dm))),
             Err(_) => ptr::null_mut(),
         }
     }));
     res.unwrap_or(ptr::null_mut())
+}
+
+fn list_dir_to_cb(
+    dm: &DiskManager,
+    dir_inode_id: u64,
+    cb_fn: ListCallback,
+    user_data: *mut c_void,
+) -> Result<(), String> {
+    let entries = dm.list_dir(dir_inode_id).map_err(|e| e.to_string())?;
+    for entry in entries {
+        if let Ok(inode) = dm.read_inode(entry.inode) {
+            let c_name = CString::new(entry.name).unwrap_or_default();
+            cb_fn(c_name.as_ptr(), inode.size, inode.modified_at, user_data);
+        }
+    }
+    Ok(())
+}
+
+unsafe fn write_cstr_error(err_str: &str, buf: *mut c_char, buf_size: u32) -> i32 {
+    let sanitized = err_str.replace('\0', " ");
+    let Ok(c_err) = CString::new(sanitized) else {
+        return -1;
+    };
+    let bytes = c_err.as_bytes_with_nul();
+    let to_copy = bytes.len().min(buf_size as usize);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, buf, to_copy);
+        if to_copy > 0 {
+            std::ptr::write(buf.add(to_copy - 1), 0);
+        }
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_open(path: *const c_char, size: u64) -> *mut OIFSHandle {
+    ffi_open_with_path(path, |path_str| DiskManager::open(path_str, size))
 }
 
 #[unsafe(no_mangle)]
@@ -181,62 +311,32 @@ pub extern "C" fn oifs_open_with_password(
     size: u64,
     password: *const c_char,
 ) -> *mut OIFSHandle {
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if path.is_null() {
-            return ptr::null_mut();
-        }
-        let c_str = unsafe { CStr::from_ptr(path) };
-        let path_str = match c_str.to_str() {
-            Ok(s) => s,
-            Err(_) => return ptr::null_mut(),
-        };
-
-        let pwd_str = if password.is_null() {
-            None
-        } else {
-            match unsafe { CStr::from_ptr(password) }.to_str() {
-                Ok(s) => Some(s),
-                Err(_) => return ptr::null_mut(),
-            }
-        };
-
-        let dm_res = if !std::path::Path::new(path_str).exists()
+    ffi_open_with_path(path, |path_str| {
+        let pwd_str = unsafe { optional_cstr(password, false) }.map_err(|()| {
+            crate::disk::DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Invalid UTF-8 password",
+            ))
+        })?;
+        if !std::path::Path::new(path_str).exists()
             && let Some(pwd) = pwd_str
             && !pwd.is_empty()
         {
             DiskManager::create_encrypted(path_str, size, pwd)
         } else {
             DiskManager::open_with_password(path_str, size, pwd_str)
-        };
-
-        match dm_res {
-            Ok(dm) => Box::into_raw(Box::new(OIFSHandle::new(dm))),
-            Err(_) => ptr::null_mut(),
         }
-    }));
-    res.unwrap_or(ptr::null_mut())
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_get_or_open(path: *const c_char, size: u64) -> *mut OIFSHandle {
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if path.is_null() {
-            return ptr::null_mut();
-        }
-        let c_str = unsafe { CStr::from_ptr(path) };
-        let path_str = match c_str.to_str() {
-            Ok(s) => s,
-            Err(_) => return ptr::null_mut(),
-        };
-
+    ffi_open_with_path(path, |path_str| {
         match crate::session::OifsSession::get_or_open(path_str, size) {
-            Ok(crate::session::OifsSession::Direct { dm, .. }) => {
-                Box::into_raw(Box::new(OIFSHandle::new((*dm).clone())))
-            }
-            _ => ptr::null_mut(),
+            Ok(crate::session::OifsSession::Direct { dm, .. }) => Ok((*dm).clone()),
+            _ => Err(()),
         }
-    }));
-    res.unwrap_or(ptr::null_mut())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -245,25 +345,10 @@ pub extern "C" fn oifs_get_or_open_with_password(
     size: u64,
     password: *const c_char,
 ) -> *mut OIFSHandle {
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if path.is_null() {
-            return ptr::null_mut();
-        }
-        let c_str = unsafe { CStr::from_ptr(path) };
-        let path_str = match c_str.to_str() {
-            Ok(s) => s,
-            Err(_) => return ptr::null_mut(),
+    ffi_open_with_path(path, |path_str| {
+        let Ok(pwd_str) = (unsafe { optional_cstr(password, false) }) else {
+            return Err(());
         };
-
-        let pwd_str = if password.is_null() {
-            None
-        } else {
-            match unsafe { CStr::from_ptr(password) }.to_str() {
-                Ok(s) => Some(s),
-                Err(_) => return ptr::null_mut(),
-            }
-        };
-
         let session_res = if !std::path::Path::new(path_str).exists()
             && let Some(pwd) = pwd_str
             && !pwd.is_empty()
@@ -272,22 +357,27 @@ pub extern "C" fn oifs_get_or_open_with_password(
         } else {
             crate::session::OifsSession::get_or_open_with_password(path_str, size, pwd_str)
         };
-
         match session_res {
-            Ok(crate::session::OifsSession::Direct { dm, .. }) => {
-                Box::into_raw(Box::new(OIFSHandle::new((*dm).clone())))
-            }
-            _ => ptr::null_mut(),
+            Ok(crate::session::OifsSession::Direct { dm, .. }) => Ok((*dm).clone()),
+            _ => Err(()),
         }
-    }));
-    res.unwrap_or(ptr::null_mut())
+    })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_close(handle: *mut OIFSHandle) {
-    if !handle.is_null() {
+    unsafe { ffi_free_box(handle) }
+}
+
+/// Frees a `Box`-allocated FFI object behind a panic boundary (null is a no-op).
+///
+/// # Safety
+/// `ptr` must be null or a pointer previously produced by `Box::into_raw` for `T`.
+#[inline]
+unsafe fn ffi_free_box<T>(ptr: *mut T) {
+    if !ptr.is_null() {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            let _ = Box::from_raw(handle);
+            let _ = Box::from_raw(ptr);
         }));
     }
 }
@@ -301,217 +391,58 @@ pub extern "C" fn oifs_ls(
     cb: Option<ListCallback>,
     user_data: *mut c_void,
 ) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    let cb_fn = match cb {
-        Some(f) => f,
-        None => {
-            handle_ref.set_last_error(Some("Null callback provided".to_string()));
-            return -1;
-        }
-    };
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let dm = &handle_ref.dm;
-        let root_inode_id = dm.superblock().root_inode;
-
-        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            let root_inode = dm.read_inode(root_inode_id)?;
-            if root_inode.mode != FileType::Directory {
-                return Ok(());
-            }
-
-            let entries = dm.list_dir(root_inode_id)?;
-            for entry in entries {
-                if let Ok(inode) = dm.read_inode(entry.inode) {
-                    let c_name = CString::new(entry.name).unwrap_or_default();
-                    cb_fn(c_name.as_ptr(), inode.size, inode.modified_at, user_data);
+    unsafe {
+        ffi_with_handle(
+            handle,
+            false,
+            "Panic occurred during directory listing",
+            |h| {
+                let cb_fn = cb.ok_or_else(|| "Null callback provided".to_string())?;
+                let root_inode_id = h.dm.superblock().root_inode;
+                let root_inode = h.dm.read_inode(root_inode_id).map_err(|e| e.to_string())?;
+                if root_inode.mode != FileType::Directory {
+                    return Ok(0);
                 }
-            }
-            Ok(())
-        })();
-
-        match result {
-            Ok(_) => {
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(code) => code,
-        Err(_) => {
-            handle_ref.set_last_error(Some("Panic occurred during directory listing".to_string()));
-            -1
-        }
+                list_dir_to_cb(&h.dm, root_inode_id, cb_fn, user_data)?;
+                Ok(0)
+            },
+        )
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_create_file(handle: *mut OIFSHandle, path: *const c_char) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if path.is_null() {
-        handle_ref.set_last_error(Some("Null path provided".to_string()));
-        return -1;
-    }
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let filename = match unsafe { cstr_to_str(path) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-
-        let dm = &handle_ref.dm;
-        match (|| -> Result<(), Box<dyn std::error::Error>> {
-            if dm.is_read_only() {
-                return Err(crate::disk::DiskManagerError::ReadOnly.into());
-            }
-            let (parent_id, name) = dm.resolve_parent(filename)?;
-            dm.create_file(parent_id, &name)?;
-            Ok(())
-        })() {
-            Ok(_) => {
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(code) => code,
-        Err(_) => {
-            handle_ref.set_last_error(Some("Panic occurred during file creation".to_string()));
-            -1
-        }
+    unsafe {
+        ffi_parent_op(
+            handle,
+            path,
+            "Panic occurred during file creation",
+            |dm, parent_id, name| dm.create_file(parent_id, name).map(|_| ()),
+        )
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_create_or_open_file(handle: *mut OIFSHandle, path: *const c_char) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if path.is_null() {
-        handle_ref.set_last_error(Some("Null path provided".to_string()));
-        return -1;
-    }
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let filename = match unsafe { cstr_to_str(path) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-
-        let dm = &handle_ref.dm;
-        match (|| -> Result<(), Box<dyn std::error::Error>> {
-            if dm.is_read_only() {
-                return Err(crate::disk::DiskManagerError::ReadOnly.into());
-            }
-            let (parent_id, name) = dm.resolve_parent(filename)?;
-            dm.create_or_open_file(parent_id, &name)?;
-            Ok(())
-        })() {
-            Ok(_) => {
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(code) => code,
-        Err(_) => {
-            handle_ref.set_last_error(Some(
-                "Panic occurred during file create_or_open".to_string(),
-            ));
-            -1
-        }
+    unsafe {
+        ffi_parent_op(
+            handle,
+            path,
+            "Panic occurred during file create_or_open",
+            |dm, parent_id, name| dm.create_or_open_file(parent_id, name).map(|_| ()),
+        )
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_delete_file(handle: *mut OIFSHandle, path: *const c_char) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if path.is_null() {
-        handle_ref.set_last_error(Some("Null path provided".to_string()));
-        return -1;
-    }
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let filename = match unsafe { cstr_to_str(path) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-
-        let dm = &handle_ref.dm;
-        match (|| -> Result<(), Box<dyn std::error::Error>> {
-            if dm.is_read_only() {
-                return Err(crate::disk::DiskManagerError::ReadOnly.into());
-            }
-            let (parent_id, name) = dm.resolve_parent(filename)?;
-            dm.delete_file(parent_id, &name)?;
-            Ok(())
-        })() {
-            Ok(_) => {
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(code) => code,
-        Err(_) => {
-            handle_ref.set_last_error(Some("Panic occurred during file deletion".to_string()));
-            -1
-        }
+    unsafe {
+        ffi_parent_op(
+            handle,
+            path,
+            "Panic occurred during file deletion",
+            |dm, parent_id, name| dm.delete_file(parent_id, name),
+        )
     }
 }
 
@@ -597,74 +528,7 @@ pub extern "C" fn oifs_write_file(
     buf: *const u8,
     buf_size: u64,
 ) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if filename.is_null() {
-        handle_ref.set_last_error(Some("Null argument provided".to_string()));
-        return -1;
-    }
-
-    if buf.is_null() && buf_size > 0 {
-        handle_ref.set_last_error(Some("Null argument provided".to_string()));
-        return -1;
-    }
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let filename_str = match unsafe { cstr_to_str(filename) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-
-        let dm = &handle_ref.dm;
-        match (|| -> Result<(), Box<dyn std::error::Error>> {
-            if dm.is_read_only() {
-                return Err(crate::disk::DiskManagerError::ReadOnly.into());
-            }
-            let (parent_id, name) = dm.resolve_parent(filename_str)?;
-            // A null buffer with a non-zero size is a caller error and
-            // must not be silently treated as an empty write.
-            let data = unsafe { ffi_slice(buf, buf_size) }.map_err(std::io::Error::other)?;
-            match dm.lookup(parent_id, &name) {
-                Ok(existing_id) => {
-                    dm.write_data(existing_id, 0, data, crate::disk::CompressionMode::Auto)?;
-                }
-                Err(_) => {
-                    dm.create_file_with_data(
-                        parent_id,
-                        &name,
-                        data,
-                        crate::disk::CompressionMode::Auto,
-                    )?;
-                }
-            }
-            Ok(())
-        })() {
-            Ok(_) => {
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(val) => val,
-        Err(_) => {
-            handle_ref.set_last_error(Some("Panic occurred during write_file".to_string()));
-            -1
-        }
-    }
+    oifs_write_file_with_policy(handle, filename, 0, buf, buf_size, OIFS_WRITE_POLICY_DEFAULT, 0)
 }
 
 pub const OIFS_WRITE_POLICY_DEFAULT: u32 = 0x00;
@@ -682,173 +546,38 @@ pub extern "C" fn oifs_write_file_with_policy(
     policy_flags: u32,
     zstd_level: i32,
 ) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if filename.is_null() {
-        handle_ref.set_last_error(Some("Null filename provided".to_string()));
-        return -1;
-    }
-
-    let compression_mode = if policy_flags & OIFS_WRITE_POLICY_SEEKABLE_64K != 0 {
-        crate::disk::CompressionMode::Seekable {
-            chunk_size: crate::inode::CHUNK_SIZE_64K as u32,
-            level: zstd_level,
-        }
-    } else if policy_flags & OIFS_WRITE_POLICY_RAW != 0 {
-        crate::disk::CompressionMode::Never
-    } else if policy_flags & OIFS_WRITE_POLICY_STREAM != 0 {
-        crate::disk::CompressionMode::Stream { level: zstd_level }
-    } else {
-        crate::disk::CompressionMode::Auto
-    };
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let filename_str = match unsafe { cstr_to_str(filename) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-
-        let dm = &handle_ref.dm;
-        match (|| -> Result<(), Box<dyn std::error::Error>> {
-            if dm.is_read_only() {
-                return Err(crate::disk::DiskManagerError::ReadOnly.into());
-            }
-            let (parent_id, name) = dm.resolve_parent(filename_str)?;
-            let data = unsafe { ffi_slice(buf, buf_size) }.map_err(std::io::Error::other)?;
-            match dm.lookup(parent_id, &name) {
-                Ok(existing_id) => {
-                    dm.write_data(existing_id, offset, data, compression_mode)?;
-                }
-                Err(_) if offset == 0 => {
-                    dm.create_file_with_data(parent_id, &name, data, compression_mode)?;
-                }
-                Err(_) => {
-                    let inode_id = dm.create_file(parent_id, &name)?;
-                    dm.write_data(inode_id, offset, data, compression_mode)?;
-                }
-            }
-            Ok(())
-        })() {
-            Ok(_) => {
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(val) => val,
-        Err(_) => {
-            handle_ref.set_last_error(Some(
-                "Panic occurred during write_file_with_policy".to_string(),
-            ));
-            -1
-        }
-    }
+    oifs_write_file_with_filters(
+        handle,
+        filename,
+        offset,
+        buf,
+        buf_size,
+        policy_flags,
+        zstd_level,
+        ptr::null(),
+    )
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_mkdir(handle: *mut OIFSHandle, path: *const c_char) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if path.is_null() {
-        handle_ref.set_last_error(Some("Null path provided".to_string()));
-        return -1;
-    }
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // The C string is only dereferenced inside the panic-protected
-        // closure.
-        let path_str = match unsafe { cstr_to_str(path) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-        let dm = &handle_ref.dm;
-        match (|| -> Result<(), Box<dyn std::error::Error>> {
-            if dm.is_read_only() {
-                return Err(crate::disk::DiskManagerError::ReadOnly.into());
-            }
-            let (parent_id, name) = dm.resolve_parent(path_str)?;
-            dm.create_directory(parent_id, &name)?;
-            Ok(())
-        })() {
-            Ok(_) => {
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(val) => val,
-        Err(_) => {
-            handle_ref.set_last_error(Some("Panic occurred during mkdir".to_string()));
-            -1
-        }
+    unsafe {
+        ffi_parent_op(handle, path, "Panic occurred during mkdir", |dm, parent_id, name| {
+            dm.create_directory(parent_id, name).map(|_| ())
+        })
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_last_error(handle: *mut OIFSHandle, buf: *mut c_char, buf_size: u32) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if buf.is_null() || buf_size == 0 {
+    if handle.is_null() || buf.is_null() || buf_size == 0 {
         return -1;
     }
-
+    let handle_ref = unsafe { &(*handle) };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let err_opt = handle_ref.get_last_error();
-        let err_str = match &err_opt {
-            Some(s) => s.as_str(),
-            None => "No error",
-        };
-
-        let sanitized = err_str.replace('\0', " ");
-        let c_err = match CString::new(sanitized) {
-            Ok(c) => c,
-            Err(_) => return -1,
-        };
-
-        let bytes = c_err.as_bytes_with_nul();
-        let to_copy = std::cmp::min(bytes.len(), buf_size as usize);
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, buf, to_copy);
-            if to_copy > 0 {
-                std::ptr::write(buf.add(to_copy - 1), 0);
-            }
-        }
-        0
+        let err_str = err_opt.as_deref().unwrap_or("No error");
+        unsafe { write_cstr_error(err_str, buf, buf_size) }
     }));
-
     res.unwrap_or(-1)
 }
 
@@ -1006,54 +735,16 @@ pub extern "C" fn oifs_truncate_file(
     filename: *const c_char,
     new_size: u64,
 ) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if filename.is_null() {
-        handle_ref.set_last_error(Some("Null filename provided".to_string()));
-        return -1;
-    }
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let filename_str = match unsafe { cstr_to_str(filename) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-
-        let dm = &handle_ref.dm;
-        match (|| -> Result<(), Box<dyn std::error::Error>> {
-            if dm.is_read_only() {
-                return Err(crate::disk::DiskManagerError::ReadOnly.into());
-            }
-            let (parent_id, name) = dm.resolve_parent(filename_str)?;
-            let inode_id = dm.lookup(parent_id, &name)?;
-            dm.truncate(inode_id, new_size)?;
-            Ok(())
-        })() {
-            Ok(_) => {
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(val) => val,
-        Err(_) => {
-            handle_ref.set_last_error(Some("Panic occurred during truncate_file".to_string()));
-            -1
-        }
+    unsafe {
+        ffi_parent_op(
+            handle,
+            filename,
+            "Panic occurred during truncate_file",
+            |dm, parent_id, name| {
+                let inode_id = dm.lookup(parent_id, name)?;
+                dm.truncate(inode_id, new_size)
+            },
+        )
     }
 }
 
@@ -1126,45 +817,19 @@ pub extern "C" fn oifs_open_with_cipher(
     journaled: u8,
     cipher: u8,
 ) -> *mut OIFSHandle {
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if path.is_null() {
-            return ptr::null_mut();
-        }
-        let Ok(path_str) = (unsafe { CStr::from_ptr(path) }).to_str() else {
-            return ptr::null_mut();
-        };
-        let pwd_str = if password.is_null() {
-            None
-        } else {
-            match unsafe { CStr::from_ptr(password) }.to_str() {
-                Ok(s) if !s.is_empty() => Some(s),
-                Ok(_) => None,
-                Err(_) => return ptr::null_mut(),
-            }
-        };
-        let Some(cipher_suite) = ffi_cipher_to_rust(cipher) else {
-            return ptr::null_mut();
-        };
-        let mode = if storage_mode == OIFS_STORAGE_MODE_FILE_IO {
-            crate::storage::StorageMode::FileIo
-        } else {
-            crate::storage::StorageMode::Mmap
-        };
-        let use_journal = journaled != 0;
-
-        match DiskManager::open_with_options_and_cipher(
+    ffi_open_with_path(path, |path_str| {
+        let pwd_str = unsafe { optional_cstr(password, true) }?;
+        let cipher_suite = ffi_cipher_to_rust(cipher).ok_or(())?;
+        DiskManager::open_with_options_and_cipher(
             path_str,
             size,
             pwd_str,
-            use_journal,
-            mode,
+            journaled != 0,
+            storage_mode_from_u8(storage_mode),
             cipher_suite,
-        ) {
-            Ok(dm) => Box::into_raw(Box::new(OIFSHandle::new(dm))),
-            Err(_) => ptr::null_mut(),
-        }
-    }));
-    res.unwrap_or(ptr::null_mut())
+        )
+        .map_err(|_| ())
+    })
 }
 
 /// Returns the on-disk encryption scheme version (`0` unencrypted, `1`/`2` XChaCha20-Poly1305,
@@ -1196,34 +861,15 @@ pub extern "C" fn oifs_open_read_only(
     password: *const c_char,
     storage_mode: u8,
 ) -> *mut OIFSHandle {
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if path.is_null() {
-            return ptr::null_mut();
-        }
-        let Ok(path_str) = (unsafe { CStr::from_ptr(path) }).to_str() else {
-            return ptr::null_mut();
-        };
-        let pwd_str = if password.is_null() {
-            None
-        } else {
-            match unsafe { CStr::from_ptr(password) }.to_str() {
-                Ok(s) if !s.is_empty() => Some(s),
-                Ok(_) => None,
-                Err(_) => return ptr::null_mut(),
-            }
-        };
-        let mode = if storage_mode == OIFS_STORAGE_MODE_FILE_IO {
-            crate::storage::StorageMode::FileIo
-        } else {
-            crate::storage::StorageMode::Mmap
-        };
-
-        match DiskManager::open_read_only_with_storage_mode(path_str, pwd_str, mode) {
-            Ok(dm) => Box::into_raw(Box::new(OIFSHandle::new(dm))),
-            Err(_) => ptr::null_mut(),
-        }
-    }));
-    res.unwrap_or(ptr::null_mut())
+    ffi_open_with_path(path, |path_str| {
+        let pwd_str = unsafe { optional_cstr(password, true) }?;
+        DiskManager::open_read_only_with_storage_mode(
+            path_str,
+            pwd_str,
+            storage_mode_from_u8(storage_mode),
+        )
+        .map_err(|_| ())
+    })
 }
 
 /// Returns `1` if `handle` is mounted read-only, `0` if read-write, or `-1` if `handle` is null.
@@ -1331,50 +977,15 @@ pub extern "C" fn oifs_create_file_with_data(
     policy_flags: u32,
     zstd_level: i32,
 ) -> i64 {
-    if handle.is_null() {
-        return -1;
-    }
-    let handle_ref = unsafe { &(*handle) };
-    if path.is_null() || (buf.is_null() && buf_size > 0) {
-        handle_ref.set_last_error(Some("Null argument provided".to_string()));
-        return -1;
-    }
-    let compression_mode = policy_to_compression_mode(policy_flags, zstd_level);
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let path_str = match unsafe { cstr_to_str(path) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-        let data = match unsafe { ffi_slice(buf, buf_size) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-        let dm = &handle_ref.dm;
-        match (|| -> Result<u64, Box<dyn std::error::Error>> {
-            if dm.is_read_only() {
-                return Err(crate::disk::DiskManagerError::ReadOnly.into());
-            }
-            let (parent_id, name) = dm.resolve_parent(path_str)?;
-            let id = dm.create_file_with_data(parent_id, &name, data, compression_mode)?;
-            Ok(id)
-        })() {
-            Ok(id) => {
-                handle_ref.set_last_error(None);
-                id as i64
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-    res.unwrap_or(-1)
+    oifs_create_file_with_data_filtered(
+        handle,
+        path,
+        buf,
+        buf_size,
+        policy_flags,
+        zstd_level,
+        ptr::null(),
+    )
 }
 
 /// Performs a positional read by `inode_id` without path resolution overhead.
@@ -1605,11 +1216,7 @@ pub extern "C" fn oifs_begin_read(handle: *mut OIFSHandle) -> *mut OIFSReadSessi
 /// Releases an [`OIFSReadSession`].
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_end_read(session: *mut OIFSReadSession) {
-    if !session.is_null() {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            let _ = Box::from_raw(session);
-        }));
-    }
+    unsafe { ffi_free_box(session) }
 }
 
 /// Opens a pinned [`OIFSFileHandle`] by path within an [`OIFSReadSession`].
@@ -1675,11 +1282,7 @@ pub extern "C" fn oifs_session_open_inode(
 /// Closes a pinned [`OIFSFileHandle`].
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_file_close(file: *mut OIFSFileHandle) {
-    if !file.is_null() {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            let _ = Box::from_raw(file);
-        }));
-    }
+    unsafe { ffi_free_box(file) }
 }
 
 /// Returns the logical size in bytes of a pinned [`OIFSFileHandle`].
@@ -1930,15 +1533,43 @@ pub extern "C" fn oifs_read_at_async(
 /// Asynchronously creates a file and populates it with `buf[..buf_size]` via the Group-Commit
 /// write pipeline. The caller's `path` and `buf` are copied before returning, so they may be
 /// freed or reused immediately.
-#[unsafe(no_mangle)]
-pub extern "C" fn oifs_create_file_with_data_async(
+fn write_or_create_at_path(
+    dm: &DiskManager,
+    path: &str,
+    offset: u64,
+    data: &[u8],
+    mode: crate::disk::CompressionMode,
+    filter: crate::filters::FilterConfig,
+) -> Result<u64, crate::disk::DiskManagerError> {
+    let (parent_id, name) = dm.resolve_parent(path)?;
+    match dm.lookup(parent_id, &name) {
+        Ok(existing_id) => {
+            dm.write_data_with_filters(existing_id, offset, data, mode, filter)?;
+            Ok(existing_id)
+        }
+        Err(_) if offset == 0 => {
+            dm.create_file_with_data_with_filters(parent_id, &name, data, mode, filter)
+        }
+        Err(_) => {
+            let id = dm.create_file(parent_id, &name)?;
+            dm.write_data_with_filters(id, offset, data, mode, filter)?;
+            Ok(id)
+        }
+    }
+}
+
+unsafe fn spawn_group_write_future<F>(
     handle: *mut OIFSHandle,
     path: *const c_char,
     buf: *const u8,
     buf_size: u64,
-    policy_flags: u32,
-    zstd_level: i32,
-) -> *mut OIFSAsyncFuture {
+    op: F,
+) -> *mut OIFSAsyncFuture
+where
+    F: FnOnce(&DiskManager, &str, &[u8]) -> Result<u64, crate::disk::DiskManagerError>
+        + Send
+        + 'static,
+{
     if handle.is_null() || path.is_null() || (buf.is_null() && buf_size > 0) {
         return ptr::null_mut();
     }
@@ -1955,15 +1586,11 @@ pub extern "C" fn oifs_create_file_with_data_async(
         let Ok(payload) = (unsafe { ffi_slice(buf, buf_size) }).map(|s| s.to_vec()) else {
             return ptr::null_mut();
         };
-        let mode = policy_to_compression_mode(policy_flags, zstd_level);
         let state = crate::disk::AsyncTaskState::new_pending();
         let state_done = std::sync::Arc::clone(&state);
         crate::disk::submit_group_write_op(
             handle_ref.dm.clone(),
-            move |dm| {
-                let (parent_id, name) = dm.resolve_parent(&path_str)?;
-                dm.create_file_with_data(parent_id, &name, &payload, mode)
-            },
+            move |dm| op(dm, &path_str, &payload),
             move |res| {
                 state_done.complete(res.map(|id| id as i64).map_err(|e| e.to_string()));
             },
@@ -1971,6 +1598,24 @@ pub extern "C" fn oifs_create_file_with_data_async(
         OIFSAsyncFuture::into_raw(crate::disk::OifsAsyncTask::from_state(state, false))
     }));
     res.unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_create_file_with_data_async(
+    handle: *mut OIFSHandle,
+    path: *const c_char,
+    buf: *const u8,
+    buf_size: u64,
+    policy_flags: u32,
+    zstd_level: i32,
+) -> *mut OIFSAsyncFuture {
+    let mode = policy_to_compression_mode(policy_flags, zstd_level);
+    unsafe {
+        spawn_group_write_future(handle, path, buf, buf_size, move |dm, path_str, payload| {
+            let (parent_id, name) = dm.resolve_parent(path_str)?;
+            dm.create_file_with_data(parent_id, &name, payload, mode)
+        })
+    }
 }
 
 /// Asynchronously writes `buf[..buf_size]` to `path` at `offset` via the Group-Commit write pipeline.
@@ -1984,51 +1629,19 @@ pub extern "C" fn oifs_write_file_async(
     policy_flags: u32,
     zstd_level: i32,
 ) -> *mut OIFSAsyncFuture {
-    if handle.is_null() || path.is_null() || (buf.is_null() && buf_size > 0) {
-        return ptr::null_mut();
+    let mode = policy_to_compression_mode(policy_flags, zstd_level);
+    unsafe {
+        spawn_group_write_future(handle, path, buf, buf_size, move |dm, path_str, payload| {
+            write_or_create_at_path(
+                dm,
+                path_str,
+                offset,
+                payload,
+                mode,
+                crate::filters::FilterConfig::none(),
+            )
+        })
     }
-    let handle_ref = unsafe { &(*handle) };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if handle_ref.dm.is_read_only() {
-            return OIFSAsyncFuture::into_raw(crate::disk::OifsAsyncTask::ready(Err(
-                crate::disk::DiskManagerError::ReadOnly.to_string(),
-            )));
-        }
-        let Ok(path_str) = (unsafe { cstr_to_str(path) }).map(str::to_owned) else {
-            return ptr::null_mut();
-        };
-        let Ok(payload) = (unsafe { ffi_slice(buf, buf_size) }).map(|s| s.to_vec()) else {
-            return ptr::null_mut();
-        };
-        let mode = policy_to_compression_mode(policy_flags, zstd_level);
-        let state = crate::disk::AsyncTaskState::new_pending();
-        let state_done = std::sync::Arc::clone(&state);
-        crate::disk::submit_group_write_op(
-            handle_ref.dm.clone(),
-            move |dm| {
-                let (parent_id, name) = dm.resolve_parent(&path_str)?;
-                match dm.lookup(parent_id, &name) {
-                    Ok(existing_id) => {
-                        dm.write_data(existing_id, offset, &payload, mode)?;
-                        Ok(existing_id)
-                    }
-                    Err(_) if offset == 0 => {
-                        dm.create_file_with_data(parent_id, &name, &payload, mode)
-                    }
-                    Err(_) => {
-                        let id = dm.create_file(parent_id, &name)?;
-                        dm.write_data(id, offset, &payload, mode)?;
-                        Ok(id)
-                    }
-                }
-            },
-            move |res| {
-                state_done.complete(res.map(|id| id as i64).map_err(|e| e.to_string()));
-            },
-        );
-        OIFSAsyncFuture::into_raw(crate::disk::OifsAsyncTask::from_state(state, false))
-    }));
-    res.unwrap_or(ptr::null_mut())
 }
 
 /// Asynchronously flushes all pending data and WAL transactions on the background pool.
@@ -2121,19 +1734,7 @@ pub extern "C" fn oifs_async_last_error(
             inner.last_error.clone()
         };
         let err_str = err_owned.as_deref().unwrap_or("No error");
-        let sanitized = err_str.replace('\0', " ");
-        let Ok(c_err) = CString::new(sanitized) else {
-            return -1;
-        };
-        let bytes = c_err.as_bytes_with_nul();
-        let to_copy = bytes.len().min(buf_size as usize);
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, buf, to_copy);
-            if to_copy > 0 {
-                std::ptr::write(buf.add(to_copy - 1), 0);
-            }
-        }
-        0
+        unsafe { write_cstr_error(err_str, buf, buf_size) }
     }));
     res.unwrap_or(-1)
 }
@@ -2142,11 +1743,7 @@ pub extern "C" fn oifs_async_last_error(
 /// until the write finishes so the caller's buffer is never accessed after `oifs_async_free` returns.
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_async_free(fut: *mut OIFSAsyncFuture) {
-    if !fut.is_null() {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            let _ = Box::from_raw(fut);
-        }));
-    }
+    unsafe { ffi_free_box(fut) }
 }
 
 /// Callback invoked when [`oifs_read_at_async_cb`] completes (`status >= 0` is bytes read and
@@ -2780,64 +2377,27 @@ pub extern "C" fn oifs_ls_dir(
     cb: Option<ListCallback>,
     user_data: *mut c_void,
 ) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    let cb_fn = match cb {
-        Some(f) => f,
-        None => {
-            handle_ref.set_last_error(Some("Null callback provided".to_string()));
-            return -1;
-        }
-    };
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let dm = &handle_ref.dm;
-        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            let dir_inode_id = if path.is_null() {
-                dm.superblock().root_inode
-            } else {
-                let path_str = unsafe { cstr_to_str(path) }
-                    .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))?;
-                if path_str.is_empty() || path_str == "/" {
-                    dm.superblock().root_inode
+    unsafe {
+        ffi_with_handle(
+            handle,
+            false,
+            "Panic occurred during directory listing",
+            |h| {
+                let cb_fn = cb.ok_or_else(|| "Null callback provided".to_string())?;
+                let dir_inode_id = if path.is_null() {
+                    h.dm.superblock().root_inode
                 } else {
-                    dm.resolve_path(path_str)?
-                }
-            };
-
-            let entries = dm.list_dir(dir_inode_id)?;
-            for entry in entries {
-                if let Ok(inode) = dm.read_inode(entry.inode) {
-                    let c_name = CString::new(entry.name).unwrap_or_default();
-                    cb_fn(c_name.as_ptr(), inode.size, inode.modified_at, user_data);
-                }
-            }
-            Ok(())
-        })();
-
-        match result {
-            Ok(()) => {
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(code) => code,
-        Err(_) => {
-            handle_ref.set_last_error(Some("Panic occurred during directory listing".to_string()));
-            -1
-        }
+                    let path_str = cstr_to_str(path).map_err(str::to_owned)?;
+                    if path_str.is_empty() || path_str == "/" {
+                        h.dm.superblock().root_inode
+                    } else {
+                        h.dm.resolve_path(path_str).map_err(|e| e.to_string())?
+                    }
+                };
+                list_dir_to_cb(&h.dm, dir_inode_id, cb_fn, user_data)?;
+                Ok(0)
+            },
+        )
     }
 }
 
@@ -2850,32 +2410,15 @@ pub extern "C" fn oifs_stat(
     path: *const c_char,
     out_stat: *mut OIFSFileStat,
 ) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if path.is_null() || out_stat.is_null() {
-        handle_ref.set_last_error(Some("Null argument provided".to_string()));
-        return -1;
-    }
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let path_str = match unsafe { cstr_to_str(path) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
+    unsafe {
+        ffi_with_handle(handle, false, "Panic occurred during stat", |h| {
+            if path.is_null() || out_stat.is_null() {
+                return Err("Null argument provided".to_string());
             }
-        };
-
-        let dm = &handle_ref.dm;
-        match (|| -> Result<OIFSFileStat, Box<dyn std::error::Error>> {
-            let inode_id = dm.resolve_path(path_str)?;
-            let inode = dm.read_inode(inode_id)?;
-            Ok(OIFSFileStat {
+            let path_str = cstr_to_str(path).map_err(str::to_owned)?;
+            let inode_id = h.dm.resolve_path(path_str).map_err(|e| e.to_string())?;
+            let inode = h.dm.read_inode(inode_id).map_err(|e| e.to_string())?;
+            *out_stat = OIFSFileStat {
                 inode_id,
                 size: inode.size,
                 compressed_size: inode.compressed_size,
@@ -2889,28 +2432,9 @@ pub extern "C" fn oifs_stat(
                 filter_shuffle: u8::from(inode.filter_shuffle),
                 filter_bitshuffle: u8::from(inode.filter_bitshuffle),
                 _pad: 0,
-            })
-        })() {
-            Ok(stat) => {
-                unsafe {
-                    *out_stat = stat;
-                }
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(val) => val,
-        Err(_) => {
-            handle_ref.set_last_error(Some("Panic occurred during stat".to_string()));
-            -1
-        }
+            };
+            Ok(0)
+        })
     }
 }
 
@@ -2919,45 +2443,11 @@ pub extern "C" fn oifs_stat(
 /// Returns `1` if `path` exists, `0` if it does not exist, or `-1` on null/invalid handle or path.
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_exists(handle: *mut OIFSHandle, path: *const c_char) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if path.is_null() {
-        handle_ref.set_last_error(Some("Null path provided".to_string()));
-        return -1;
-    }
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let path_str = match unsafe { cstr_to_str(path) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-
-        match handle_ref.dm.resolve_path(path_str) {
-            Ok(_) => {
-                handle_ref.set_last_error(None);
-                1
-            }
-            Err(_) => {
-                handle_ref.set_last_error(None);
-                0
-            }
-        }
-    }));
-
-    match res {
-        Ok(val) => val,
-        Err(_) => {
-            handle_ref.set_last_error(Some("Panic occurred during exists".to_string()));
-            -1
-        }
+    unsafe {
+        ffi_with_handle(handle, false, "Panic occurred during exists", |h| {
+            let path_str = cstr_to_str(path).map_err(str::to_owned)?;
+            Ok(i32::from(h.dm.resolve_path(path_str).is_ok()))
+        })
     }
 }
 
@@ -3008,71 +2498,36 @@ pub extern "C" fn oifs_create_file_with_data_filtered(
     zstd_level: i32,
     filter_cfg: *const OIFSFilterConfig,
 ) -> i64 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if path.is_null() || (buf.is_null() && buf_size > 0) {
-        handle_ref.set_last_error(Some("Null argument provided".to_string()));
-        return -1;
-    }
-
     let compression_mode = policy_to_compression_mode(policy_flags, zstd_level);
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let path_str = match unsafe { cstr_to_str(path) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-        let filter_config = unsafe { ffi_filter_config_to_rust(filter_cfg) };
-        let data = match unsafe { ffi_slice(buf, buf_size) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-
-        let dm = &handle_ref.dm;
-        match (|| -> Result<u64, Box<dyn std::error::Error>> {
-            if dm.is_read_only() {
-                return Err(crate::disk::DiskManagerError::ReadOnly.into());
-            }
-            let (parent_id, name) = dm.resolve_parent(path_str)?;
-            let id = dm.create_file_with_data_with_filters(
-                parent_id,
-                &name,
-                data,
-                compression_mode,
-                filter_config,
-            )?;
-            Ok(id)
-        })() {
-            Ok(id) => {
-                handle_ref.set_last_error(None);
-                id as i64
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(val) => val,
-        Err(_) => {
-            handle_ref.set_last_error(Some(
-                "Panic occurred during create_file_with_data_filtered".to_string(),
-            ));
-            -1
-        }
+    unsafe {
+        ffi_with_handle(
+            handle,
+            false,
+            "Panic occurred during create_file_with_data_filtered",
+            |h| {
+                if path.is_null() || (buf.is_null() && buf_size > 0) {
+                    return Err("Null argument provided".to_string());
+                }
+                let path_str = cstr_to_str(path).map_err(str::to_owned)?;
+                let filter_config = ffi_filter_config_to_rust(filter_cfg);
+                let data = ffi_slice(buf, buf_size).map_err(str::to_owned)?;
+                if h.dm.is_read_only() {
+                    return Err(crate::disk::DiskManagerError::ReadOnly.to_string());
+                }
+                let (parent_id, name) = h.dm.resolve_parent(path_str).map_err(|e| e.to_string())?;
+                let id = h
+                    .dm
+                    .create_file_with_data_with_filters(
+                        parent_id,
+                        &name,
+                        data,
+                        compression_mode,
+                        filter_config,
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok(id as i64)
+            },
+        )
     }
 }
 
@@ -3093,94 +2548,34 @@ pub extern "C" fn oifs_write_file_with_filters(
     zstd_level: i32,
     filter_cfg: *const OIFSFilterConfig,
 ) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if path.is_null() || (buf.is_null() && buf_size > 0) {
-        handle_ref.set_last_error(Some("Null argument provided".to_string()));
-        return -1;
-    }
-
     let compression_mode = policy_to_compression_mode(policy_flags, zstd_level);
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let path_str = match unsafe { cstr_to_str(path) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-        let filter_config = unsafe { ffi_filter_config_to_rust(filter_cfg) };
-        let data = match unsafe { ffi_slice(buf, buf_size) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-
-        let dm = &handle_ref.dm;
-        match (|| -> Result<(), Box<dyn std::error::Error>> {
-            if dm.is_read_only() {
-                return Err(crate::disk::DiskManagerError::ReadOnly.into());
-            }
-            let (parent_id, name) = dm.resolve_parent(path_str)?;
-            match dm.lookup(parent_id, &name) {
-                Ok(existing_id) => {
-                    dm.write_data_with_filters(
-                        existing_id,
-                        offset,
-                        data,
-                        compression_mode,
-                        filter_config,
-                    )?;
+    unsafe {
+        ffi_with_handle(
+            handle,
+            false,
+            "Panic occurred during write_file_with_filters",
+            |h| {
+                if path.is_null() || (buf.is_null() && buf_size > 0) {
+                    return Err("Null argument provided".to_string());
                 }
-                Err(_) if offset == 0 => {
-                    dm.create_file_with_data_with_filters(
-                        parent_id,
-                        &name,
-                        data,
-                        compression_mode,
-                        filter_config,
-                    )?;
+                let path_str = cstr_to_str(path).map_err(str::to_owned)?;
+                let filter_config = ffi_filter_config_to_rust(filter_cfg);
+                let data = ffi_slice(buf, buf_size).map_err(str::to_owned)?;
+                if h.dm.is_read_only() {
+                    return Err(crate::disk::DiskManagerError::ReadOnly.to_string());
                 }
-                Err(_) => {
-                    let inode_id = dm.create_file(parent_id, &name)?;
-                    dm.write_data_with_filters(
-                        inode_id,
-                        offset,
-                        data,
-                        compression_mode,
-                        filter_config,
-                    )?;
-                }
-            }
-            Ok(())
-        })() {
-            Ok(()) => {
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(val) => val,
-        Err(_) => {
-            handle_ref.set_last_error(Some(
-                "Panic occurred during write_file_with_filters".to_string(),
-            ));
-            -1
-        }
+                write_or_create_at_path(
+                    &h.dm,
+                    path_str,
+                    offset,
+                    data,
+                    compression_mode,
+                    filter_config,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(0)
+            },
+        )
     }
 }
 
@@ -3236,47 +2631,22 @@ pub extern "C" fn oifs_verify_integrity(
     handle: *mut OIFSHandle,
     out_report: *mut OIFSFsckReport,
 ) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if out_report.is_null() {
-        handle_ref.set_last_error(Some("Null output report pointer provided".to_string()));
-        return -1;
-    }
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        match handle_ref.dm.verify_integrity() {
-            Ok(report) => {
-                unsafe {
-                    *out_report = OIFSFsckReport {
-                        is_clean: u8::from(report.is_clean),
-                        _pad: [0; 7],
-                        orphan_inodes: report.orphan_inodes.len() as u64,
-                        leaked_blocks: report.leaked_blocks.len() as u64,
-                        missing_blocks: report.missing_blocks.len() as u64,
-                        cross_linked_blocks: report.cross_linked_blocks.len() as u64,
-                    };
-                }
-                handle_ref.set_last_error(None);
-                0
+    unsafe {
+        ffi_with_handle(handle, false, "Panic occurred during verify_integrity", |h| {
+            if out_report.is_null() {
+                return Err("Null output report pointer provided".to_string());
             }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(val) => val,
-        Err(_) => {
-            handle_ref.set_last_error(Some("Panic occurred during verify_integrity".to_string()));
-            -1
-        }
+            let report = h.dm.verify_integrity().map_err(|e| e.to_string())?;
+            *out_report = OIFSFsckReport {
+                is_clean: u8::from(report.is_clean),
+                _pad: [0; 7],
+                orphan_inodes: report.orphan_inodes.len() as u64,
+                leaked_blocks: report.leaked_blocks.len() as u64,
+                missing_blocks: report.missing_blocks.len() as u64,
+                cross_linked_blocks: report.cross_linked_blocks.len() as u64,
+            };
+            Ok(0)
+        })
     }
 }
 
@@ -3288,50 +2658,28 @@ pub extern "C" fn oifs_analyze_fragmentation(
     handle: *mut OIFSHandle,
     out_stats: *mut OIFSFragmentationStats,
 ) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    if out_stats.is_null() {
-        handle_ref.set_last_error(Some("Null output stats pointer provided".to_string()));
-        return -1;
-    }
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        match handle_ref.dm.analyze_fragmentation() {
-            Ok(stats) => {
-                unsafe {
-                    *out_stats = OIFSFragmentationStats {
-                        total_blocks: stats.total_blocks as u64,
-                        used_blocks: stats.used_blocks as u64,
-                        free_blocks: stats.free_blocks as u64,
-                        free_runs: stats.free_runs as u64,
-                        largest_free_run: stats.largest_free_run as u64,
-                        avg_gap_size: stats.avg_gap_size,
-                        fragmentation_ratio: stats.fragmentation_ratio,
-                    };
+    unsafe {
+        ffi_with_handle(
+            handle,
+            false,
+            "Panic occurred during analyze_fragmentation",
+            |h| {
+                if out_stats.is_null() {
+                    return Err("Null output stats pointer provided".to_string());
                 }
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(val) => val,
-        Err(_) => {
-            handle_ref.set_last_error(Some(
-                "Panic occurred during analyze_fragmentation".to_string(),
-            ));
-            -1
-        }
+                let stats = h.dm.analyze_fragmentation().map_err(|e| e.to_string())?;
+                *out_stats = OIFSFragmentationStats {
+                    total_blocks: stats.total_blocks as u64,
+                    used_blocks: stats.used_blocks as u64,
+                    free_blocks: stats.free_blocks as u64,
+                    free_runs: stats.free_runs as u64,
+                    largest_free_run: stats.largest_free_run as u64,
+                    avg_gap_size: stats.avg_gap_size,
+                    fragmentation_ratio: stats.fragmentation_ratio,
+                };
+                Ok(0)
+            },
+        )
     }
 }
 
@@ -3343,57 +2691,30 @@ pub extern "C" fn oifs_analyze_fragmentation(
 /// Returns `0` on success or `-1` on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_defragment(handle: *mut OIFSHandle, out_stats: *mut OIFSDefragStats) -> i32 {
-    let handle_ref = unsafe {
-        if handle.is_null() {
-            return -1;
-        }
-        &(*handle)
-    };
-
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let dm = &handle_ref.dm;
-        match (|| -> Result<crate::disk::DefragStats, Box<dyn std::error::Error>> {
-            if dm.is_read_only() {
-                return Err(crate::disk::DiskManagerError::ReadOnly.into());
+    unsafe {
+        ffi_with_handle(handle, false, "Panic occurred during defragment", |h| {
+            if h.dm.is_read_only() {
+                return Err(crate::disk::DiskManagerError::ReadOnly.to_string());
             }
-            let backing_path = dm.backing_path();
-            let path_str = backing_path.to_str().ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "Backing image path is not valid UTF-8",
-                )
-            })?;
-            let stats = dm.defragment(path_str, crate::disk::DefragMode::InPlace, None)?;
-            Ok(stats)
-        })() {
-            Ok(stats) => {
-                if !out_stats.is_null() {
-                    unsafe {
-                        *out_stats = OIFSDefragStats {
-                            files_processed: stats.files_processed as u64,
-                            bytes_moved: stats.bytes_moved,
-                            blocks_freed: stats.blocks_freed as u64,
-                            frag_before: stats.frag_before,
-                            frag_after: stats.frag_after,
-                        };
-                    }
-                }
-                handle_ref.set_last_error(None);
-                0
+            let backing_path = h.dm.backing_path();
+            let path_str = backing_path
+                .to_str()
+                .ok_or_else(|| "Backing image path is not valid UTF-8".to_string())?;
+            let stats = h
+                .dm
+                .defragment(path_str, crate::disk::DefragMode::InPlace, None)
+                .map_err(|e| e.to_string())?;
+            if !out_stats.is_null() {
+                *out_stats = OIFSDefragStats {
+                    files_processed: stats.files_processed as u64,
+                    bytes_moved: stats.bytes_moved,
+                    blocks_freed: stats.blocks_freed as u64,
+                    frag_before: stats.frag_before,
+                    frag_after: stats.frag_after,
+                };
             }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-
-    match res {
-        Ok(val) => val,
-        Err(_) => {
-            handle_ref.set_last_error(Some("Panic occurred during defragment".to_string()));
-            -1
-        }
+            Ok(0)
+        })
     }
 }
 
@@ -3532,27 +2853,12 @@ fn write_resize_stats_out(out_stats: *mut OIFSResizeStats, stats: crate::disk::R
 /// Returns the container image size in bytes according to the superblock, or `-1` on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_image_size_bytes(handle: *const OIFSHandle) -> i64 {
-    if handle.is_null() {
-        set_thread_last_error(Some("Null handle provided".to_string()));
-        return -1;
+    unsafe {
+        ffi_with_handle(handle, true, "Panic occurred during oifs_image_size_bytes", |h| {
+            i64::try_from(h.dm.image_size_bytes())
+                .map_err(|_| "Image size overflows i64".to_string())
+        })
     }
-    let handle_ref = unsafe { &(*handle) };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        match i64::try_from(handle_ref.dm.image_size_bytes()) {
-            Ok(bytes) => {
-                handle_ref.set_last_error(None);
-                bytes
-            }
-            Err(_) => {
-                handle_ref.set_last_error(Some("Image size overflows i64".to_string()));
-                -1
-            }
-        }
-    }));
-    res.unwrap_or_else(|_| {
-        handle_ref.set_last_error(Some("Panic occurred during oifs_image_size_bytes".to_string()));
-        -1
-    })
 }
 
 /// Configures dynamic Auto-Grow on `handle` (`NULL` disables auto-grow).
@@ -3563,29 +2869,20 @@ pub extern "C" fn oifs_set_auto_grow(
     handle: *mut OIFSHandle,
     config: *const OIFSAutoGrowConfig,
 ) -> i32 {
-    if handle.is_null() {
-        set_thread_last_error(Some("Null handle provided".to_string()));
-        return -1;
+    unsafe {
+        ffi_with_handle(handle, true, "Panic occurred during oifs_set_auto_grow", |h| {
+            if h.dm.is_read_only() {
+                return Err(crate::disk::DiskManagerError::ReadOnly.to_string());
+            }
+            let cfg = if config.is_null() {
+                crate::disk::AutoGrowConfig::disabled()
+            } else {
+                ffi_auto_grow_config_to_rust(&*config)
+            };
+            h.dm.set_auto_grow(cfg);
+            Ok(0)
+        })
     }
-    let handle_ref = unsafe { &(*handle) };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if handle_ref.dm.is_read_only() {
-            handle_ref.set_last_error(Some(crate::disk::DiskManagerError::ReadOnly.to_string()));
-            return -1;
-        }
-        let cfg = if config.is_null() {
-            crate::disk::AutoGrowConfig::disabled()
-        } else {
-            ffi_auto_grow_config_to_rust(unsafe { &*config })
-        };
-        handle_ref.dm.set_auto_grow(cfg);
-        handle_ref.set_last_error(None);
-        0
-    }));
-    res.unwrap_or_else(|_| {
-        handle_ref.set_last_error(Some("Panic occurred during oifs_set_auto_grow".to_string()));
-        -1
-    })
 }
 
 /// Reads the current Auto-Grow configuration into `*out_config`. Returns `0` or `-1`.
@@ -3598,10 +2895,9 @@ pub extern "C" fn oifs_get_auto_grow(
         set_thread_last_error(Some("Null argument provided".to_string()));
         return -1;
     }
-    let handle_ref = unsafe { &(*handle) };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let cfg = handle_ref.dm.auto_grow_config();
-        unsafe {
+    unsafe {
+        ffi_with_handle(handle, true, "Panic occurred during oifs_get_auto_grow", |h| {
+            let cfg = h.dm.auto_grow_config();
             *out_config = OIFSAutoGrowConfig {
                 enabled: u8::from(cfg.enabled),
                 allow_relayout: u8::from(cfg.allow_relayout),
@@ -3610,14 +2906,9 @@ pub extern "C" fn oifs_get_auto_grow(
                 min_increment_bytes: cfg.min_increment_bytes,
                 max_size_bytes: cfg.max_size_bytes,
             };
-        }
-        handle_ref.set_last_error(None);
-        0
-    }));
-    res.unwrap_or_else(|_| {
-        handle_ref.set_last_error(Some("Panic occurred during oifs_get_auto_grow".to_string()));
-        -1
-    })
+            Ok(0)
+        })
+    }
 }
 
 fn ffi_grow_or_resize(
@@ -3626,37 +2917,23 @@ fn ffi_grow_or_resize(
     out_stats: *mut OIFSResizeStats,
     grow_only: bool,
 ) -> i32 {
-    if handle.is_null() {
-        set_thread_last_error(Some("Null handle provided".to_string()));
-        return -1;
+    let panic_msg = if grow_only {
+        "Panic occurred during oifs_grow"
+    } else {
+        "Panic occurred during oifs_resize"
+    };
+    unsafe {
+        ffi_with_handle(handle, true, panic_msg, |h| {
+            let outcome = if grow_only {
+                h.dm.grow(new_size_bytes)
+            } else {
+                h.dm.resize(new_size_bytes)
+            };
+            let stats = outcome.map_err(|e| e.to_string())?;
+            write_resize_stats_out(out_stats, stats);
+            Ok(0)
+        })
     }
-    let handle_ref = unsafe { &(*handle) };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let outcome = if grow_only {
-            handle_ref.dm.grow(new_size_bytes)
-        } else {
-            handle_ref.dm.resize(new_size_bytes)
-        };
-        match outcome {
-            Ok(stats) => {
-                write_resize_stats_out(out_stats, stats);
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-    res.unwrap_or_else(|_| {
-        handle_ref.set_last_error(Some(if grow_only {
-            "Panic occurred during oifs_grow".to_string()
-        } else {
-            "Panic occurred during oifs_resize".to_string()
-        }));
-        -1
-    })
 }
 
 /// Explicitly grows the container to at least `new_size_bytes`. Returns `0` or `-1`.
@@ -3687,46 +2964,29 @@ pub extern "C" fn oifs_vacuum(
     options: *const OIFSVacuumOptions,
     out_stats: *mut OIFSVacuumStats,
 ) -> i32 {
-    if handle.is_null() {
-        set_thread_last_error(Some("Null handle provided".to_string()));
-        return -1;
+    unsafe {
+        ffi_with_handle(handle, true, "Panic occurred during oifs_vacuum", |h| {
+            let opts = if options.is_null() {
+                crate::disk::VacuumOptions::default()
+            } else {
+                ffi_vacuum_options_to_rust(&*options)
+            };
+            let stats = h.dm.vacuum(opts).map_err(|e| e.to_string())?;
+            if !out_stats.is_null() {
+                *out_stats = OIFSVacuumStats {
+                    bytes_before: stats.bytes_before,
+                    bytes_after: stats.bytes_after,
+                    bytes_reclaimed: stats.bytes_reclaimed,
+                    blocks_before: stats.blocks_before,
+                    blocks_after: stats.blocks_after,
+                    blocks_relocated: stats.blocks_relocated,
+                    method: resize_method_to_u8(stats.method),
+                    _pad: [0; 7],
+                };
+            }
+            Ok(0)
+        })
     }
-    let handle_ref = unsafe { &(*handle) };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let opts = if options.is_null() {
-            crate::disk::VacuumOptions::default()
-        } else {
-            ffi_vacuum_options_to_rust(unsafe { &*options })
-        };
-        match handle_ref.dm.vacuum(opts) {
-            Ok(stats) => {
-                if !out_stats.is_null() {
-                    unsafe {
-                        *out_stats = OIFSVacuumStats {
-                            bytes_before: stats.bytes_before,
-                            bytes_after: stats.bytes_after,
-                            bytes_reclaimed: stats.bytes_reclaimed,
-                            blocks_before: stats.blocks_before,
-                            blocks_after: stats.blocks_after,
-                            blocks_relocated: stats.blocks_relocated,
-                            method: resize_method_to_u8(stats.method),
-                            _pad: [0; 7],
-                        };
-                    }
-                }
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-    res.unwrap_or_else(|_| {
-        handle_ref.set_last_error(Some("Panic occurred during oifs_vacuum".to_string()));
-        -1
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -3762,34 +3022,24 @@ pub struct OIFSWriteBatch {
 /// Starts a multi-operation write batch against `handle`. Returns `NULL` on null/read-only handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_batch_begin(handle: *mut OIFSHandle) -> *mut OIFSWriteBatch {
-    if handle.is_null() {
-        set_thread_last_error(Some("Null handle provided".to_string()));
-        return ptr::null_mut();
+    unsafe {
+        ffi_with_handle(handle, true, "Panic occurred during oifs_batch_begin", |h| {
+            if h.dm.is_read_only() {
+                return Err(crate::disk::DiskManagerError::ReadOnly.to_string());
+            }
+            Ok(Box::into_raw(Box::new(OIFSWriteBatch {
+                dm: h.dm.clone(),
+                ops: Vec::new(),
+                committed: false,
+            })))
+        })
     }
-    let handle_ref = unsafe { &(*handle) };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if handle_ref.dm.is_read_only() {
-            handle_ref.set_last_error(Some(crate::disk::DiskManagerError::ReadOnly.to_string()));
-            return ptr::null_mut();
-        }
-        handle_ref.set_last_error(None);
-        Box::into_raw(Box::new(OIFSWriteBatch {
-            dm: handle_ref.dm.clone(),
-            ops: Vec::new(),
-            committed: false,
-        }))
-    }));
-    res.unwrap_or(ptr::null_mut())
 }
 
 /// Frees an `OIFSWriteBatch` (safe to call on `NULL` or after `oifs_batch_commit`).
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_batch_free(batch: *mut OIFSWriteBatch) {
-    if !batch.is_null() {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            let _ = Box::from_raw(batch);
-        }));
-    }
+    unsafe { ffi_free_box(batch) }
 }
 
 /// Returns the number of queued operations in `batch` (`0` if `NULL`).
@@ -3817,6 +3067,24 @@ fn push_batch_op(batch: *mut OIFSWriteBatch, op: FfiBatchOp) -> i32 {
     0
 }
 
+fn ffi_batch_push(
+    batch: *mut OIFSWriteBatch,
+    build: impl FnOnce() -> Result<FfiBatchOp, &'static str>,
+) -> i32 {
+    if batch.is_null() {
+        set_thread_last_error(Some("Null argument provided".to_string()));
+        return -1;
+    }
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match build() {
+        Ok(op) => push_batch_op(batch, op),
+        Err(msg) => {
+            set_thread_last_error(Some(msg.to_string()));
+            -1
+        }
+    }));
+    res.unwrap_or(-1)
+}
+
 /// Queues a `CreateFileWithData` operation into `batch`. Returns `0` or `-1`.
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_batch_create_file_with_data(
@@ -3828,78 +3096,48 @@ pub extern "C" fn oifs_batch_create_file_with_data(
     zstd_level: i32,
     filter_cfg: *const OIFSFilterConfig,
 ) -> i32 {
-    if batch.is_null() || path.is_null() || (buf.is_null() && buf_size > 0) {
+    if path.is_null() || (buf.is_null() && buf_size > 0) {
         set_thread_last_error(Some("Null argument provided".to_string()));
         return -1;
     }
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let path_str = match unsafe { cstr_to_str(path) } {
-            Ok(s) => s.to_owned(),
-            Err(msg) => {
-                set_thread_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-        let data = match unsafe { ffi_slice(buf, buf_size) } {
-            Ok(s) => s.to_vec(),
-            Err(msg) => {
-                set_thread_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-        let compression_mode = policy_to_compression_mode(policy_flags, zstd_level);
-        let filter_config = unsafe { ffi_filter_config_to_rust(filter_cfg) };
-        push_batch_op(
-            batch,
-            FfiBatchOp::CreateFileWithData {
-                path: path_str,
-                data,
-                compression_mode,
-                filter_config,
-            },
-        )
-    }));
-    res.unwrap_or(-1)
+    ffi_batch_push(batch, || {
+        let path_str = unsafe { cstr_to_str(path) }?.to_owned();
+        let data = unsafe { ffi_slice(buf, buf_size) }?.to_vec();
+        Ok(FfiBatchOp::CreateFileWithData {
+            path: path_str,
+            data,
+            compression_mode: policy_to_compression_mode(policy_flags, zstd_level),
+            filter_config: unsafe { ffi_filter_config_to_rust(filter_cfg) },
+        })
+    })
 }
 
 /// Queues a `Mkdir` operation into `batch`. Returns `0` or `-1`.
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_batch_mkdir(batch: *mut OIFSWriteBatch, path: *const c_char) -> i32 {
-    if batch.is_null() || path.is_null() {
+    if path.is_null() {
         set_thread_last_error(Some("Null argument provided".to_string()));
         return -1;
     }
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let path_str = match unsafe { cstr_to_str(path) } {
-            Ok(s) => s.to_owned(),
-            Err(msg) => {
-                set_thread_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-        push_batch_op(batch, FfiBatchOp::Mkdir { path: path_str })
-    }));
-    res.unwrap_or(-1)
+    ffi_batch_push(batch, || {
+        Ok(FfiBatchOp::Mkdir {
+            path: unsafe { cstr_to_str(path) }?.to_owned(),
+        })
+    })
 }
 
 /// Queues a `Delete` operation into `batch`. Returns `0` or `-1`.
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_batch_delete(batch: *mut OIFSWriteBatch, path: *const c_char) -> i32 {
-    if batch.is_null() || path.is_null() {
+    if path.is_null() {
         set_thread_last_error(Some("Null argument provided".to_string()));
         return -1;
     }
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let path_str = match unsafe { cstr_to_str(path) } {
-            Ok(s) => s.to_owned(),
-            Err(msg) => {
-                set_thread_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-        push_batch_op(batch, FfiBatchOp::Delete { path: path_str })
-    }));
-    res.unwrap_or(-1)
+    ffi_batch_push(batch, || {
+        Ok(FfiBatchOp::Delete {
+            path: unsafe { cstr_to_str(path) }?.to_owned(),
+        })
+    })
 }
 
 /// Queues an atomic `Rename` operation into `batch`. Returns `0` or `-1`.
@@ -3909,34 +3147,16 @@ pub extern "C" fn oifs_batch_rename(
     old_path: *const c_char,
     new_path: *const c_char,
 ) -> i32 {
-    if batch.is_null() || old_path.is_null() || new_path.is_null() {
+    if old_path.is_null() || new_path.is_null() {
         set_thread_last_error(Some("Null argument provided".to_string()));
         return -1;
     }
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let old_str = match unsafe { cstr_to_str(old_path) } {
-            Ok(s) => s.to_owned(),
-            Err(msg) => {
-                set_thread_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-        let new_str = match unsafe { cstr_to_str(new_path) } {
-            Ok(s) => s.to_owned(),
-            Err(msg) => {
-                set_thread_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-        push_batch_op(
-            batch,
-            FfiBatchOp::Rename {
-                old_path: old_str,
-                new_path: new_str,
-            },
-        )
-    }));
-    res.unwrap_or(-1)
+    ffi_batch_push(batch, || {
+        Ok(FfiBatchOp::Rename {
+            old_path: unsafe { cstr_to_str(old_path) }?.to_owned(),
+            new_path: unsafe { cstr_to_str(new_path) }?.to_owned(),
+        })
+    })
 }
 
 /// Commits all queued operations in `batch` atomically. Returns `0` on success or `-1` on error.
@@ -4078,123 +3298,73 @@ pub extern "C" fn oifs_register_zstd_dict(
     dict_len: usize,
     set_as_default: u8,
 ) -> i64 {
-    if handle.is_null() {
-        set_thread_last_error(Some("Null handle provided".to_string()));
-        return -1;
+    unsafe {
+        ffi_with_handle(
+            handle,
+            true,
+            "Panic occurred during oifs_register_zstd_dict",
+            |h| {
+                if dict_buf.is_null() && dict_len > 0 {
+                    return Err("Null dictionary buffer provided".to_string());
+                }
+                let dict_bytes = ffi_slice(dict_buf, dict_len as u64).map_err(str::to_owned)?;
+                let result = if set_as_default != 0 {
+                    h.dm.register_and_use_zstd_dict(dict_bytes)
+                } else {
+                    h.dm.register_zstd_dict(dict_bytes)
+                };
+                result.map(i64::from).map_err(|e| e.to_string())
+            },
+        )
     }
-    let handle_ref = unsafe { &(*handle) };
-    if dict_buf.is_null() && dict_len > 0 {
-        handle_ref.set_last_error(Some("Null dictionary buffer provided".to_string()));
-        return -1;
-    }
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let dict_bytes = match unsafe { ffi_slice(dict_buf, dict_len as u64) } {
-            Ok(s) => s,
-            Err(msg) => {
-                handle_ref.set_last_error(Some(msg.to_string()));
-                return -1;
-            }
-        };
-        let result = if set_as_default != 0 {
-            handle_ref.dm.register_and_use_zstd_dict(dict_bytes)
-        } else {
-            handle_ref.dm.register_zstd_dict(dict_bytes)
-        };
-        match result {
-            Ok(dict_id) => {
-                handle_ref.set_last_error(None);
-                i64::from(dict_id)
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-    res.unwrap_or_else(|_| {
-        handle_ref.set_last_error(Some("Panic occurred during oifs_register_zstd_dict".to_string()));
-        -1
-    })
 }
 
 /// Sets or clears (`dict_id == 0`) the active default Zstd compression dictionary. Returns `0` or `-1`.
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_set_default_zstd_dict(handle: *mut OIFSHandle, dict_id: u32) -> i32 {
-    if handle.is_null() {
-        set_thread_last_error(Some("Null handle provided".to_string()));
-        return -1;
+    unsafe {
+        ffi_with_handle(
+            handle,
+            true,
+            "Panic occurred during oifs_set_default_zstd_dict",
+            |h| {
+                let id = if dict_id == 0 { None } else { Some(dict_id) };
+                h.dm.set_default_zstd_dict(id).map_err(|e| e.to_string())?;
+                Ok(0)
+            },
+        )
     }
-    let handle_ref = unsafe { &(*handle) };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let id = if dict_id == 0 { None } else { Some(dict_id) };
-        match handle_ref.dm.set_default_zstd_dict(id) {
-            Ok(()) => {
-                handle_ref.set_last_error(None);
-                0
-            }
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-    res.unwrap_or_else(|_| {
-        handle_ref.set_last_error(Some(
-            "Panic occurred during oifs_set_default_zstd_dict".to_string(),
-        ));
-        -1
-    })
 }
 
 /// Returns the active default Zstd `dict_id` (`> 0`), `0` if none is active, or `-1` on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_default_zstd_dict_id(handle: *const OIFSHandle) -> i64 {
-    if handle.is_null() {
-        set_thread_last_error(Some("Null handle provided".to_string()));
-        return -1;
+    unsafe {
+        ffi_with_handle(handle, true, "Panic occurred during oifs_default_zstd_dict_id", |h| {
+            Ok(h.dm.default_zstd_dict_id().map_or(0, i64::from))
+        })
     }
-    let handle_ref = unsafe { &(*handle) };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let val = handle_ref
-            .dm
-            .default_zstd_dict_id()
-            .map_or(0, i64::from);
-        handle_ref.set_last_error(None);
-        val
-    }));
-    res.unwrap_or(-1)
 }
 
 /// Unregisters a Zstd dictionary by `dict_id`. Returns `1` if removed, `0` if absent, or `-1` on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_unregister_zstd_dict(handle: *mut OIFSHandle, dict_id: u32) -> i32 {
-    if handle.is_null() {
-        set_thread_last_error(Some("Null handle provided".to_string()));
-        return -1;
+    unsafe {
+        ffi_with_handle(handle, true, "Panic occurred during oifs_unregister_zstd_dict", |h| {
+            Ok(i32::from(h.dm.unregister_zstd_dict(dict_id)))
+        })
     }
-    let handle_ref = unsafe { &(*handle) };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let removed = i32::from(handle_ref.dm.unregister_zstd_dict(dict_id));
-        handle_ref.set_last_error(None);
-        removed
-    }));
-    res.unwrap_or(-1)
 }
 
 /// Clears all registered Zstd dictionaries from `handle`. Returns `0` or `-1` on null handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_clear_zstd_dicts(handle: *mut OIFSHandle) -> i32 {
-    if handle.is_null() {
-        set_thread_last_error(Some("Null handle provided".to_string()));
-        return -1;
+    unsafe {
+        ffi_with_handle(handle, true, "Panic occurred during oifs_clear_zstd_dicts", |h| {
+            h.dm.clear_zstd_dicts();
+            Ok(0)
+        })
     }
-    let handle_ref = unsafe { &(*handle) };
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        handle_ref.dm.clear_zstd_dicts();
-        handle_ref.set_last_error(None);
-        0
-    }));
-    res.unwrap_or(-1)
 }
 
 /// Writes up to `cap` sorted registered Zstd `dict_id`s into `out_ids`.
@@ -4205,33 +3375,30 @@ pub extern "C" fn oifs_registered_zstd_dict_ids(
     out_ids: *mut u32,
     cap: usize,
 ) -> i64 {
-    if handle.is_null() {
-        set_thread_last_error(Some("Null handle provided".to_string()));
-        return -1;
-    }
-    let handle_ref = unsafe { &(*handle) };
-    if out_ids.is_null() && cap > 0 {
-        handle_ref.set_last_error(Some("Null output dictionary ID array provided".to_string()));
-        return -1;
-    }
-    if !ffi_slice_bytes_valid(cap, std::mem::size_of::<u32>()) {
-        handle_ref.set_last_error(Some("Dictionary ID buffer capacity exceeds isize::MAX".to_string()));
-        return -1;
-    }
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let ids = handle_ref.dm.registered_zstd_dict_ids();
-        if !out_ids.is_null() && cap > 0 {
-            let to_copy = ids.len().min(cap);
-            if to_copy > 0 {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(ids.as_ptr(), out_ids, to_copy);
+    unsafe {
+        ffi_with_handle(
+            handle,
+            true,
+            "Panic occurred during oifs_registered_zstd_dict_ids",
+            |h| {
+                if out_ids.is_null() && cap > 0 {
+                    return Err("Null output dictionary ID array provided".to_string());
                 }
-            }
-        }
-        handle_ref.set_last_error(None);
-        i64::try_from(ids.len()).unwrap_or(-1)
-    }));
-    res.unwrap_or(-1)
+                if !ffi_slice_bytes_valid(cap, std::mem::size_of::<u32>()) {
+                    return Err("Dictionary ID buffer capacity exceeds isize::MAX".to_string());
+                }
+                let ids = h.dm.registered_zstd_dict_ids();
+                if !out_ids.is_null() && cap > 0 {
+                    let to_copy = ids.len().min(cap);
+                    if to_copy > 0 {
+                        std::ptr::copy_nonoverlapping(ids.as_ptr(), out_ids, to_copy);
+                    }
+                }
+                i64::try_from(ids.len())
+                    .map_err(|_| "Registered dictionary count overflows i64".to_string())
+            },
+        )
+    }
 }
 
 /// Trains a Zstd dictionary from caller-provided sample buffers into `out_buf[..out_cap]`.
@@ -4302,65 +3469,33 @@ pub extern "C" fn oifs_train_zstd_dict_from_dir(
     out_buf: *mut u8,
     out_cap: usize,
 ) -> i64 {
-    if handle.is_null() {
-        set_thread_last_error(Some("Null handle provided".to_string()));
-        return -1;
-    }
-    let handle_ref = unsafe { &(*handle) };
-    if out_buf.is_null() || out_cap == 0 {
-        handle_ref.set_last_error(Some("Null or empty output dictionary buffer".to_string()));
-        return -1;
-    }
-    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let dir_inode_id = if dir_path.is_null() {
-            handle_ref.dm.superblock().root_inode
-        } else {
-            let path_str = match unsafe { cstr_to_str(dir_path) } {
-                Ok(s) => s,
-                Err(msg) => {
-                    handle_ref.set_last_error(Some(msg.to_string()));
-                    return -1;
+    unsafe {
+        ffi_with_handle(
+            handle,
+            true,
+            "Panic occurred during oifs_train_zstd_dict_from_dir",
+            |h| {
+                if out_buf.is_null() || out_cap == 0 {
+                    return Err("Null or empty output dictionary buffer".to_string());
                 }
-            };
-            if path_str.is_empty() || path_str == "/" || path_str == "." {
-                handle_ref.dm.superblock().root_inode
-            } else {
-                match handle_ref.dm.resolve_path(path_str) {
-                    Ok(id) => id,
-                    Err(e) => {
-                        handle_ref.set_last_error(Some(e.to_string()));
-                        return -1;
+                let dir_inode_id = if dir_path.is_null() {
+                    h.dm.superblock().root_inode
+                } else {
+                    let path_str = cstr_to_str(dir_path).map_err(str::to_owned)?;
+                    if path_str.is_empty() || path_str == "/" || path_str == "." {
+                        h.dm.superblock().root_inode
+                    } else {
+                        h.dm.resolve_path(path_str).map_err(|e| e.to_string())?
                     }
-                }
-            }
-        };
-
-        match handle_ref
-            .dm
-            .train_zstd_dict_from_dir(dir_inode_id, max_dict_bytes, max_samples)
-        {
-            Ok(dict) => match copy_dict_bytes_to_out(&dict, out_buf, out_cap) {
-                Ok(len) => {
-                    handle_ref.set_last_error(None);
-                    len
-                }
-                Err(msg) => {
-                    handle_ref.set_last_error(Some(msg));
-                    -1
-                }
+                };
+                let dict = h
+                    .dm
+                    .train_zstd_dict_from_dir(dir_inode_id, max_dict_bytes, max_samples)
+                    .map_err(|e| e.to_string())?;
+                copy_dict_bytes_to_out(&dict, out_buf, out_cap)
             },
-            Err(e) => {
-                handle_ref.set_last_error(Some(e.to_string()));
-                -1
-            }
-        }
-    }));
-    res.unwrap_or_else(|_| {
-        handle_ref.set_last_error(Some(
-            "Panic occurred during oifs_train_zstd_dict_from_dir".to_string(),
-        ));
-        -1
-    })
+        )
+    }
 }
 
 #[cfg(kani)]

@@ -245,6 +245,47 @@ impl TierTracker {
     }
 }
 
+struct ExtentTransferState<'a> {
+    src_fd: RawFd,
+    dst_fd: RawFd,
+    dev_pair: Option<(u64, u64)>,
+    track_ranges: bool,
+    tracker: &'a mut TierTracker,
+    physical_bytes: &'a mut u64,
+    extents_transferred: &'a mut usize,
+    touched_ranges: &'a mut Vec<(usize, usize)>,
+}
+
+impl ExtentTransferState<'_> {
+    #[inline]
+    fn copy_extent(
+        &mut self,
+        dst_backing: &crate::storage::ImageBacking,
+        src_blk: u64,
+        dst_start: u64,
+        count: usize,
+    ) -> std::io::Result<()> {
+        let byte_len = count as u64 * BLOCK_SIZE as u64;
+        let m = transfer_byte_range_with_devs(
+            self.src_fd,
+            src_blk * BLOCK_SIZE as u64,
+            self.dst_fd,
+            dst_start * BLOCK_SIZE as u64,
+            byte_len,
+            self.dev_pair,
+        )?;
+        dst_backing.invalidate_block_range_caches(dst_start, count as u64);
+        if self.track_ranges {
+            self.touched_ranges
+                .push(((dst_start as usize) * BLOCK_SIZE, byte_len as usize));
+        }
+        self.tracker.record(m);
+        *self.physical_bytes += byte_len;
+        *self.extents_transferred += 1;
+        Ok(())
+    }
+}
+
 /// Returns `true` ONLY when both source and destination are unencrypted, permitting
 /// the raw extent fast path (`FICLONERANGE` -> `copy_file_range` -> `RawBlockCopy`).
 ///
@@ -1082,6 +1123,32 @@ impl DiskManager {
         }
     }
 
+    #[inline]
+    fn collect_block_ptrs_in_range(
+        guard: &DiskManagerInner,
+        blk_id: u64,
+        lo: usize,
+        hi: usize,
+        base: usize,
+        keep_pred: impl Fn(u64) -> bool,
+    ) -> Vec<(usize, u64)> {
+        guard
+            .backing
+            .with_block(blk_id, |slice| {
+                slice[lo * 8..hi * 8]
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(rel, c)| {
+                        let v = u64::from_le_bytes(*c);
+                        keep_pred(v).then_some((base + lo + rel, v))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Walks all non-zero logical leaf pointers `(logical_idx, raw_value)` in ascending
     /// order within `[range_start..range_end)`, skipping sparse zero indirect subtrees in O(1).
     fn for_each_logical_leaf_in_range(
@@ -1119,22 +1186,11 @@ impl DiskManager {
             if guard.is_data_block(sib_id) {
                 let lo = range_start.saturating_sub(single_base);
                 let hi = (range_end - single_base).min(PTRS_PER_BLOCK);
-                let entries: Vec<(usize, u64)> = guard
-                    .backing
-                    .with_block(sib_id, |slice| {
-                        slice[lo * 8..hi * 8]
-                            .as_chunks::<8>()
-                            .0
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(rel, c)| {
-                                let v = u64::from_le_bytes(*c);
-                                (v != 0).then_some((single_base + lo + rel, v))
-                            })
-                            .collect()
+                for (logical_idx, val) in
+                    Self::collect_block_ptrs_in_range(guard, sib_id, lo, hi, single_base, |v| {
+                        v != 0
                     })
-                    .unwrap_or_default();
-                for (logical_idx, val) in entries {
+                {
                     visit(logical_idx, val);
                 }
             }
@@ -1153,41 +1209,19 @@ impl DiskManager {
                 let d_hi = (range_end - double_base).min(per_dib);
                 let a_lo = d_lo / PTRS_PER_BLOCK;
                 let a_hi = d_hi.div_ceil(PTRS_PER_BLOCK).min(PTRS_PER_BLOCK);
-                let sibs: Vec<(usize, u64)> = guard
-                    .backing
-                    .with_block(dib_id, |slice| {
-                        slice[a_lo * 8..a_hi * 8]
-                            .as_chunks::<8>()
-                            .0
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(rel, c)| {
-                                let sib = u64::from_le_bytes(*c);
-                                guard.is_data_block(sib).then_some((a_lo + rel, sib))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let sibs =
+                    Self::collect_block_ptrs_in_range(guard, dib_id, a_lo, a_hi, 0, |sib| {
+                        guard.is_data_block(sib)
+                    });
                 for (a, sib) in sibs {
                     let sub_base = double_base + a * PTRS_PER_BLOCK;
                     let b_lo = range_start.saturating_sub(sub_base);
                     let b_hi = (range_end - sub_base).min(PTRS_PER_BLOCK);
-                    let entries: Vec<(usize, u64)> = guard
-                        .backing
-                        .with_block(sib, |slice| {
-                            slice[b_lo * 8..b_hi * 8]
-                                .as_chunks::<8>()
-                                .0
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(rel, c)| {
-                                    let v = u64::from_le_bytes(*c);
-                                    (v != 0).then_some((sub_base + b_lo + rel, v))
-                                })
-                                .collect()
+                    for (logical_idx, val) in
+                        Self::collect_block_ptrs_in_range(guard, sib, b_lo, b_hi, sub_base, |v| {
+                            v != 0
                         })
-                        .unwrap_or_default();
-                    for (logical_idx, val) in entries {
+                    {
                         visit(logical_idx, val);
                     }
                 }
@@ -1204,62 +1238,28 @@ impl DiskManager {
             let t_hi = range_end - triple_base;
             let a_lo = (t_lo / per_dib).min(PTRS_PER_BLOCK);
             let a_hi = t_hi.div_ceil(per_dib).min(PTRS_PER_BLOCK);
-            let dibs: Vec<(usize, u64)> = guard
-                .backing
-                .with_block(tib_id, |slice| {
-                    slice[a_lo * 8..a_hi * 8]
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(rel, c)| {
-                            let dib = u64::from_le_bytes(*c);
-                            guard.is_data_block(dib).then_some((a_lo + rel, dib))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let dibs = Self::collect_block_ptrs_in_range(guard, tib_id, a_lo, a_hi, 0, |dib| {
+                guard.is_data_block(dib)
+            });
             for (a, dib) in dibs {
                 let dib_base = triple_base + a * per_dib;
                 let d_lo = range_start.saturating_sub(dib_base);
                 let d_hi = (range_end - dib_base).min(per_dib);
                 let b_lo = d_lo / PTRS_PER_BLOCK;
                 let b_hi = d_hi.div_ceil(PTRS_PER_BLOCK).min(PTRS_PER_BLOCK);
-                let sibs: Vec<(usize, u64)> = guard
-                    .backing
-                    .with_block(dib, |slice| {
-                        slice[b_lo * 8..b_hi * 8]
-                            .as_chunks::<8>()
-                            .0
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(rel, c)| {
-                                let sib = u64::from_le_bytes(*c);
-                                guard.is_data_block(sib).then_some((b_lo + rel, sib))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let sibs =
+                    Self::collect_block_ptrs_in_range(guard, dib, b_lo, b_hi, 0, |sib| {
+                        guard.is_data_block(sib)
+                    });
                 for (b, sib) in sibs {
                     let sib_base = dib_base + b * PTRS_PER_BLOCK;
                     let c_lo = range_start.saturating_sub(sib_base);
                     let c_hi = (range_end - sib_base).min(PTRS_PER_BLOCK);
-                    let entries: Vec<(usize, u64)> = guard
-                        .backing
-                        .with_block(sib, |slice| {
-                            slice[c_lo * 8..c_hi * 8]
-                                .as_chunks::<8>()
-                                .0
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(rel, chunk)| {
-                                    let v = u64::from_le_bytes(*chunk);
-                                    (v != 0).then_some((sib_base + c_lo + rel, v))
-                                })
-                                .collect()
+                    for (logical_idx, val) in
+                        Self::collect_block_ptrs_in_range(guard, sib, c_lo, c_hi, sib_base, |v| {
+                            v != 0
                         })
-                        .unwrap_or_default();
-                    for (logical_idx, val) in entries {
+                    {
                         visit(logical_idx, val);
                     }
                 }
@@ -1660,7 +1660,16 @@ impl DiskManager {
                         allocated: true,
                     });
                     let mut payload_ranges: Vec<(usize, usize)> = Vec::new();
-                    let track_ranges = dst_guard.durability_mode() == DurabilityMode::RangeAsync;
+                    let mut xfer = ExtentTransferState {
+                        src_fd,
+                        dst_fd,
+                        dev_pair,
+                        track_ranges: dst_guard.durability_mode() == DurabilityMode::RangeAsync,
+                        tracker: &mut tracker,
+                        physical_bytes: &mut physical_bytes,
+                        extents_transferred: &mut extents_transferred,
+                        touched_ranges: &mut payload_ranges,
+                    };
 
                     // Allocate destination extents & transfer payload bytes before WAL commit
                     // (ordered-mode crash safety: unreferenced blocks are populated first).
@@ -1679,26 +1688,12 @@ impl DiskManager {
                             crate::journal::push_data_bitmap_op(
                                 &mut ops, dst_start, count_u32, true,
                             );
-
-                            let byte_len = count as u64 * BLOCK_SIZE as u64;
-                            let m = transfer_byte_range_with_devs(
-                                src_fd,
-                                ce.entry.start_block() as u64 * BLOCK_SIZE as u64,
-                                dst_fd,
-                                dst_start * BLOCK_SIZE as u64,
-                                byte_len,
-                                dev_pair,
+                            xfer.copy_extent(
+                                &dst_guard.backing,
+                                ce.entry.start_block() as u64,
+                                dst_start,
+                                count,
                             )?;
-                            dst_guard
-                                .backing
-                                .invalidate_block_range_caches(dst_start, count as u64);
-                            if track_ranges {
-                                payload_ranges
-                                    .push(((dst_start as usize) * BLOCK_SIZE, byte_len as usize));
-                            }
-                            tracker.record(m);
-                            physical_bytes += byte_len;
-                            extents_transferred += 1;
 
                             let new_entry = rebase_chunk_entry(ce.entry, dst_start_u32);
                             crate::journal::sim_set_logical_chunk_entry(
@@ -1726,27 +1721,7 @@ impl DiskManager {
                                 crate::journal::push_data_bitmap_op(
                                     &mut ops, dst_start, alloc_u32, true,
                                 );
-                                let byte_len = alloc_len as u64 * BLOCK_SIZE as u64;
-                                let m = transfer_byte_range_with_devs(
-                                    src_fd,
-                                    src_blk * BLOCK_SIZE as u64,
-                                    dst_fd,
-                                    dst_start * BLOCK_SIZE as u64,
-                                    byte_len,
-                                    dev_pair,
-                                )?;
-                                dst_guard
-                                    .backing
-                                    .invalidate_block_range_caches(dst_start, alloc_len as u64);
-                                if track_ranges {
-                                    payload_ranges.push((
-                                        (dst_start as usize) * BLOCK_SIZE,
-                                        byte_len as usize,
-                                    ));
-                                }
-                                tracker.record(m);
-                                physical_bytes += byte_len;
-                                extents_transferred += 1;
+                                xfer.copy_extent(&dst_guard.backing, src_blk, dst_start, alloc_len)?;
 
                                 for k in 0..alloc_len {
                                     crate::journal::sim_set_logical_block_ptr(
@@ -1894,55 +1869,39 @@ impl DiskManager {
                             inode_bytes: Box::new(parent_img),
                         });
 
-                        let ops = if crate::journal::is_already_coalesced(&ops) {
-                            ops
-                        } else {
-                            crate::journal::coalesce_ops(ops)
-                        };
-                        Self::commit_journal_tx(&mut dst_guard, &ops)?;
-                        Self::apply_journal_ops(&mut dst_guard, &ops)?;
-                        dst_guard.free_inode_hint = sim.free_inode_hint;
-                        dst_guard.free_block_hint = sim.free_block_hint;
-                        if let Some((old_ino, _, ref old_blocks)) = replace_info {
-                            if let Some(min_b) = old_blocks.iter().copied().min()
-                                && min_b < dst_guard.free_block_hint
-                            {
-                                dst_guard.free_block_hint = min_b;
-                            }
-                            if old_ino < dst_guard.free_inode_hint {
-                                dst_guard.free_inode_hint = old_ino;
-                            }
-                            dst_guard.inode_cache.remove(old_ino);
-                            dst_guard.invalidate_payload_caches(old_ino);
-                        }
-                        dst_guard.cache_inode(dst_ino, new_inode);
-                        dst_guard.cache_inode(dst_parent, dst_parent_inode);
-                        dst_guard.dir_cache.remove(dst_parent);
-
-                        if dst_guard.durability_mode() == DurabilityMode::RangeAsync {
-                            let mut ranges = vec![
-                                dst_guard.inode_bitmap_byte_range(),
-                                dst_guard.data_bitmap_byte_range(),
-                                dst_guard.inode_byte_range(dst_ino),
-                                dst_guard.inode_byte_range(dst_parent),
-                            ];
-                            ranges.extend(payload_ranges);
-                            for op in &ops {
-                                if let crate::journal::MetadataOp::WriteBlockSlice {
-                                    block_id,
-                                    ..
-                                } = op
-                                {
-                                    ranges.push(dst_guard.block_byte_range(*block_id));
+                        let inode_ids = [dst_ino, dst_parent];
+                        Self::commit_and_sync_journal_tx(
+                            &mut dst_guard,
+                            ops,
+                            crate::disk::chunked::JournalTxSync {
+                                sync_inode_bitmap: true,
+                                sync_data_bitmap: true,
+                                inode_ids: &inode_ids,
+                                payload_ranges: &payload_ranges,
+                                flush_strict_payloads: false,
+                                sync_range_async: true,
+                                sync_legacy_whole_mmap: true,
+                            },
+                            |dst_guard| {
+                                dst_guard.free_inode_hint = sim.free_inode_hint;
+                                dst_guard.free_block_hint = sim.free_block_hint;
+                                if let Some((old_ino, _, ref old_blocks)) = replace_info {
+                                    if let Some(min_b) = old_blocks.iter().copied().min()
+                                        && min_b < dst_guard.free_block_hint
+                                    {
+                                        dst_guard.free_block_hint = min_b;
+                                    }
+                                    if old_ino < dst_guard.free_inode_hint {
+                                        dst_guard.free_inode_hint = old_ino;
+                                    }
+                                    dst_guard.inode_cache.remove(old_ino);
+                                    dst_guard.invalidate_payload_caches(old_ino);
                                 }
-                            }
-                            dst_guard.sync_mutation_ranges(&ranges)?;
-                        } else if dst_guard.durability_mode()
-                            == DurabilityMode::LegacyWholeMmapAsync
-                        {
-                            dst_guard.sync_mutation_ranges(&[])?;
-                        }
-                        Self::maybe_checkpoint(&mut dst_guard)?;
+                                dst_guard.cache_inode(dst_ino, new_inode);
+                                dst_guard.cache_inode(dst_parent, dst_parent_inode);
+                                dst_guard.dir_cache.remove(dst_parent);
+                            },
+                        )?;
 
                         Stage2Outcome::Committed(
                             dst_ino,
@@ -1979,6 +1938,16 @@ impl DiskManager {
 
                     let mut stale_src = false;
                     let transfer_res: Result<(), DiskManagerError> = (|| {
+                        let mut xfer = ExtentTransferState {
+                            src_fd,
+                            dst_fd,
+                            dev_pair,
+                            track_ranges,
+                            tracker: &mut tracker,
+                            physical_bytes: &mut physical_bytes,
+                            extents_transferred: &mut extents_transferred,
+                            touched_ranges: &mut touched_ranges,
+                        };
                         if is_seekable {
                             for ce in &seekable_chunks {
                                 let count = ce.entry.block_count() as usize;
@@ -1999,37 +1968,19 @@ impl DiskManager {
                                         )));
                                     }
                                 };
-                                let byte_len = count as u64 * BLOCK_SIZE as u64;
-                                let m = match transfer_byte_range_with_devs(
-                                    src_fd,
-                                    ce.entry.start_block() as u64 * BLOCK_SIZE as u64,
-                                    dst_fd,
-                                    dst_start * BLOCK_SIZE as u64,
-                                    byte_len,
-                                    dev_pair,
+                                if let Err(e) = xfer.copy_extent(
+                                    &dst_guard.backing,
+                                    ce.entry.start_block() as u64,
+                                    dst_start,
+                                    count,
                                 ) {
-                                    Ok(m) => m,
-                                    Err(e) => {
-                                        let _ = Self::free_contiguous_blocks_internal(
-                                            &mut dst_guard,
-                                            dst_start,
-                                            count,
-                                        );
-                                        return Err(e.into());
-                                    }
-                                };
-                                dst_guard
-                                    .backing
-                                    .invalidate_block_range_caches(dst_start, count as u64);
-                                if track_ranges {
-                                    touched_ranges.push((
-                                        (dst_start as usize) * BLOCK_SIZE,
-                                        byte_len as usize,
-                                    ));
+                                    let _ = Self::free_contiguous_blocks_internal(
+                                        &mut dst_guard,
+                                        dst_start,
+                                        count,
+                                    );
+                                    return Err(e.into());
                                 }
-                                tracker.record(m);
-                                physical_bytes += byte_len;
-                                extents_transferred += 1;
 
                                 let new_entry = rebase_chunk_entry(ce.entry, dst_start_u32);
                                 if let Err(e) = Self::set_logical_chunk_entry(
@@ -2055,37 +2006,19 @@ impl DiskManager {
                                 while rem > 0 {
                                     let (dst_start, alloc_len) =
                                         Self::alloc_run_greedy(&mut dst_guard, rem)?;
-                                    let byte_len = alloc_len as u64 * BLOCK_SIZE as u64;
-                                    let m = match transfer_byte_range_with_devs(
-                                        src_fd,
-                                        src_blk * BLOCK_SIZE as u64,
-                                        dst_fd,
-                                        dst_start * BLOCK_SIZE as u64,
-                                        byte_len,
-                                        dev_pair,
+                                    if let Err(e) = xfer.copy_extent(
+                                        &dst_guard.backing,
+                                        src_blk,
+                                        dst_start,
+                                        alloc_len,
                                     ) {
-                                        Ok(m) => m,
-                                        Err(e) => {
-                                            let _ = Self::free_contiguous_blocks_internal(
-                                                &mut dst_guard,
-                                                dst_start,
-                                                alloc_len,
-                                            );
-                                            return Err(e.into());
-                                        }
-                                    };
-                                    dst_guard
-                                        .backing
-                                        .invalidate_block_range_caches(dst_start, alloc_len as u64);
-                                    if track_ranges {
-                                        touched_ranges.push((
-                                            (dst_start as usize) * BLOCK_SIZE,
-                                            byte_len as usize,
-                                        ));
+                                        let _ = Self::free_contiguous_blocks_internal(
+                                            &mut dst_guard,
+                                            dst_start,
+                                            alloc_len,
+                                        );
+                                        return Err(e.into());
                                     }
-                                    tracker.record(m);
-                                    physical_bytes += byte_len;
-                                    extents_transferred += 1;
 
                                     for k in 0..alloc_len {
                                         if let Err(e) = Self::set_logical_block_ptr_in_place(
@@ -2704,115 +2637,94 @@ impl DiskManager {
                             )?;
                             let mut ops = Vec::new();
                             let mut payload_ranges: Vec<(usize, usize)> = Vec::new();
-                            let track_ranges =
-                                dst_guard.durability_mode() == DurabilityMode::RangeAsync;
+                            {
+                                let mut xfer = ExtentTransferState {
+                                    src_fd,
+                                    dst_fd,
+                                    dev_pair,
+                                    track_ranges: dst_guard.durability_mode()
+                                        == DurabilityMode::RangeAsync,
+                                    tracker: &mut tracker,
+                                    physical_bytes: &mut b_phys,
+                                    extents_transferred: &mut b_ext,
+                                    touched_ranges: &mut payload_ranges,
+                                };
 
-                            if is_seekable {
-                                for ce in &src_chunks {
-                                    let count = ce.entry.block_count() as usize;
-                                    let dst_start =
-                                        sim.alloc_contiguous(&dst_guard.backing, count)?;
-                                    let dst_start_u32 = u32::try_from(dst_start).map_err(|_| {
-                                        DiskManagerError::Io(std::io::Error::other(
-                                            "Destination block exceeds 32-bit ChunkEntry range",
-                                        ))
-                                    })?;
-                                    let count_u32 = u32::try_from(count).map_err(|_| {
-                                        DiskManagerError::Io(std::io::Error::other(
-                                            "Extent count overflow",
-                                        ))
-                                    })?;
-                                    crate::journal::push_data_bitmap_op(
-                                        &mut ops, dst_start, count_u32, true,
-                                    );
-
-                                    let byte_len = count as u64 * BLOCK_SIZE as u64;
-                                    let m = transfer_byte_range_with_devs(
-                                        src_fd,
-                                        ce.entry.start_block() as u64 * BLOCK_SIZE as u64,
-                                        dst_fd,
-                                        dst_start * BLOCK_SIZE as u64,
-                                        byte_len,
-                                        dev_pair,
-                                    )?;
-                                    dst_guard
-                                        .backing
-                                        .invalidate_block_range_caches(dst_start, count as u64);
-                                    if track_ranges {
-                                        payload_ranges.push((
-                                            (dst_start as usize) * BLOCK_SIZE,
-                                            byte_len as usize,
-                                        ));
-                                    }
-                                    tracker.record(m);
-                                    b_phys += byte_len;
-                                    b_ext += 1;
-
-                                    let new_entry = rebase_chunk_entry(ce.entry, dst_start_u32);
-                                    crate::journal::sim_set_logical_chunk_entry(
-                                        &dst_guard.backing,
-                                        &mut cur_dst,
-                                        dst_start_unit + ce.chunk_idx,
-                                        new_entry,
-                                        &mut sim,
-                                        &mut ops,
-                                    )?;
-                                }
-                            } else {
-                                for run in &src_runs {
-                                    let mut rem = run.count as usize;
-                                    let mut src_blk = run.phys_start;
-                                    let mut rel_idx = run.logical_start;
-                                    while rem > 0 {
-                                        let (dst_start, alloc_len) = Self::sim_alloc_run_greedy(
-                                            &dst_guard.backing,
-                                            &mut sim,
-                                            rem,
-                                        )?;
-                                        let alloc_u32 = u32::try_from(alloc_len).map_err(|_| {
+                                if is_seekable {
+                                    for ce in &src_chunks {
+                                        let count = ce.entry.block_count() as usize;
+                                        let dst_start =
+                                            sim.alloc_contiguous(&dst_guard.backing, count)?;
+                                        let dst_start_u32 = u32::try_from(dst_start).map_err(|_| {
+                                            DiskManagerError::Io(std::io::Error::other(
+                                                "Destination block exceeds 32-bit ChunkEntry range",
+                                            ))
+                                        })?;
+                                        let count_u32 = u32::try_from(count).map_err(|_| {
                                             DiskManagerError::Io(std::io::Error::other(
                                                 "Extent count overflow",
                                             ))
                                         })?;
                                         crate::journal::push_data_bitmap_op(
-                                            &mut ops, dst_start, alloc_u32, true,
+                                            &mut ops, dst_start, count_u32, true,
                                         );
-                                        let byte_len = alloc_len as u64 * BLOCK_SIZE as u64;
-                                        let m = transfer_byte_range_with_devs(
-                                            src_fd,
-                                            src_blk * BLOCK_SIZE as u64,
-                                            dst_fd,
-                                            dst_start * BLOCK_SIZE as u64,
-                                            byte_len,
-                                            dev_pair,
-                                        )?;
-                                        dst_guard.backing.invalidate_block_range_caches(
+                                        xfer.copy_extent(
+                                            &dst_guard.backing,
+                                            ce.entry.start_block() as u64,
                                             dst_start,
-                                            alloc_len as u64,
-                                        );
-                                        if track_ranges {
-                                            payload_ranges.push((
-                                                (dst_start as usize) * BLOCK_SIZE,
-                                                byte_len as usize,
-                                            ));
-                                        }
-                                        tracker.record(m);
-                                        b_phys += byte_len;
-                                        b_ext += 1;
+                                            count,
+                                        )?;
 
-                                        for k in 0..alloc_len {
-                                            crate::journal::sim_set_logical_block_ptr(
+                                        let new_entry = rebase_chunk_entry(ce.entry, dst_start_u32);
+                                        crate::journal::sim_set_logical_chunk_entry(
+                                            &dst_guard.backing,
+                                            &mut cur_dst,
+                                            dst_start_unit + ce.chunk_idx,
+                                            new_entry,
+                                            &mut sim,
+                                            &mut ops,
+                                        )?;
+                                    }
+                                } else {
+                                    for run in &src_runs {
+                                        let mut rem = run.count as usize;
+                                        let mut src_blk = run.phys_start;
+                                        let mut rel_idx = run.logical_start;
+                                        while rem > 0 {
+                                            let (dst_start, alloc_len) = Self::sim_alloc_run_greedy(
                                                 &dst_guard.backing,
-                                                &mut cur_dst,
-                                                dst_start_unit + rel_idx + k,
-                                                dst_start + k as u64,
                                                 &mut sim,
-                                                &mut ops,
+                                                rem,
                                             )?;
+                                            let alloc_u32 = u32::try_from(alloc_len).map_err(|_| {
+                                                DiskManagerError::Io(std::io::Error::other(
+                                                    "Extent count overflow",
+                                                ))
+                                            })?;
+                                            crate::journal::push_data_bitmap_op(
+                                                &mut ops, dst_start, alloc_u32, true,
+                                            );
+                                            xfer.copy_extent(
+                                                &dst_guard.backing,
+                                                src_blk,
+                                                dst_start,
+                                                alloc_len,
+                                            )?;
+
+                                            for k in 0..alloc_len {
+                                                crate::journal::sim_set_logical_block_ptr(
+                                                    &dst_guard.backing,
+                                                    &mut cur_dst,
+                                                    dst_start_unit + rel_idx + k,
+                                                    dst_start + k as u64,
+                                                    &mut sim,
+                                                    &mut ops,
+                                                )?;
+                                            }
+                                            src_blk += alloc_len as u64;
+                                            rel_idx += alloc_len;
+                                            rem -= alloc_len;
                                         }
-                                        src_blk += alloc_len as u64;
-                                        rel_idx += alloc_len;
-                                        rem -= alloc_len;
                                     }
                                 }
                             }
@@ -2866,39 +2778,25 @@ impl DiskManager {
                                     inode_bytes: Box::new(dst_img),
                                 });
 
-                                let ops = if crate::journal::is_already_coalesced(&ops) {
-                                    ops
-                                } else {
-                                    crate::journal::coalesce_ops(ops)
-                                };
-                                Self::commit_journal_tx(&mut dst_guard, &ops)?;
-                                Self::apply_journal_ops(&mut dst_guard, &ops)?;
-                                dst_guard.free_block_hint = sim.free_block_hint;
-                                dst_guard.invalidate_payload_caches(dst_inode_id);
-                                dst_guard.cache_inode(dst_inode_id, cur_dst);
-
-                                if dst_guard.durability_mode() == DurabilityMode::RangeAsync {
-                                    let mut ranges = vec![
-                                        dst_guard.data_bitmap_byte_range(),
-                                        dst_guard.inode_byte_range(dst_inode_id),
-                                    ];
-                                    ranges.extend(payload_ranges);
-                                    for op in &ops {
-                                        if let crate::journal::MetadataOp::WriteBlockSlice {
-                                            block_id,
-                                            ..
-                                        } = op
-                                        {
-                                            ranges.push(dst_guard.block_byte_range(*block_id));
-                                        }
-                                    }
-                                    dst_guard.sync_mutation_ranges(&ranges)?;
-                                } else if dst_guard.durability_mode()
-                                    == DurabilityMode::LegacyWholeMmapAsync
-                                {
-                                    dst_guard.sync_mutation_ranges(&[])?;
-                                }
-                                Self::maybe_checkpoint(&mut dst_guard)?;
+                                let inode_ids = [dst_inode_id];
+                                Self::commit_and_sync_journal_tx(
+                                    &mut dst_guard,
+                                    ops,
+                                    crate::disk::chunked::JournalTxSync {
+                                        sync_inode_bitmap: false,
+                                        sync_data_bitmap: true,
+                                        inode_ids: &inode_ids,
+                                        payload_ranges: &payload_ranges,
+                                        flush_strict_payloads: false,
+                                        sync_range_async: true,
+                                        sync_legacy_whole_mmap: true,
+                                    },
+                                    |dst_guard| {
+                                        dst_guard.free_block_hint = sim.free_block_hint;
+                                        dst_guard.invalidate_payload_caches(dst_inode_id);
+                                        dst_guard.cache_inode(dst_inode_id, cur_dst);
+                                    },
+                                )?;
 
                                 SpliceBodyOutcome::Done(b_phys, b_ext, tracker.finish())
                             }
@@ -2911,6 +2809,16 @@ impl DiskManager {
                             let track_ranges = dst_guard.durability_mode().is_range_based();
 
                             let stage_res: Result<(), DiskManagerError> = (|| {
+                                let mut xfer = ExtentTransferState {
+                                    src_fd,
+                                    dst_fd,
+                                    dev_pair,
+                                    track_ranges,
+                                    tracker: &mut tracker,
+                                    physical_bytes: &mut b_phys,
+                                    extents_transferred: &mut b_ext,
+                                    touched_ranges: &mut touched_ranges,
+                                };
                                 if is_seekable {
                                     for ce in &src_chunks {
                                         let count = ce.entry.block_count() as usize;
@@ -2924,27 +2832,12 @@ impl DiskManager {
                                                 "Destination block exceeds 32-bit ChunkEntry range",
                                             ))
                                         })?;
-                                        let byte_len = count as u64 * BLOCK_SIZE as u64;
-                                        let m = transfer_byte_range_with_devs(
-                                            src_fd,
-                                            ce.entry.start_block() as u64 * BLOCK_SIZE as u64,
-                                            dst_fd,
-                                            dst_start * BLOCK_SIZE as u64,
-                                            byte_len,
-                                            dev_pair,
+                                        xfer.copy_extent(
+                                            &dst_guard.backing,
+                                            ce.entry.start_block() as u64,
+                                            dst_start,
+                                            count,
                                         )?;
-                                        dst_guard
-                                            .backing
-                                            .invalidate_block_range_caches(dst_start, count as u64);
-                                        if track_ranges {
-                                            touched_ranges.push((
-                                                (dst_start as usize) * BLOCK_SIZE,
-                                                byte_len as usize,
-                                            ));
-                                        }
-                                        tracker.record(m);
-                                        b_phys += byte_len;
-                                        b_ext += 1;
                                         pending_chunks.push((
                                             dst_start_unit + ce.chunk_idx,
                                             rebase_chunk_entry(ce.entry, dst_start_u32),
@@ -2959,28 +2852,12 @@ impl DiskManager {
                                             let (dst_start, alloc_len) =
                                                 Self::alloc_run_greedy(&mut dst_guard, rem)?;
                                             newly_alloc_spans.push((dst_start, alloc_len));
-                                            let byte_len = alloc_len as u64 * BLOCK_SIZE as u64;
-                                            let m = transfer_byte_range_with_devs(
-                                                src_fd,
-                                                src_blk * BLOCK_SIZE as u64,
-                                                dst_fd,
-                                                dst_start * BLOCK_SIZE as u64,
-                                                byte_len,
-                                                dev_pair,
-                                            )?;
-                                            dst_guard.backing.invalidate_block_range_caches(
+                                            xfer.copy_extent(
+                                                &dst_guard.backing,
+                                                src_blk,
                                                 dst_start,
-                                                alloc_len as u64,
-                                            );
-                                            if track_ranges {
-                                                touched_ranges.push((
-                                                    (dst_start as usize) * BLOCK_SIZE,
-                                                    byte_len as usize,
-                                                ));
-                                            }
-                                            tracker.record(m);
-                                            b_phys += byte_len;
-                                            b_ext += 1;
+                                                alloc_len,
+                                            )?;
                                             for k in 0..alloc_len {
                                                 pending_blocks.push((
                                                     dst_start_unit + rel_idx + k,
@@ -3285,17 +3162,24 @@ impl DiskManager {
                                 inode_id: src_inode_id,
                                 inode_bytes: Box::new(img),
                             });
-                            let ops = if crate::journal::is_already_coalesced(&ops) {
-                                ops
-                            } else {
-                                crate::journal::coalesce_ops(ops)
-                            };
-                            Self::commit_journal_tx(&mut guard, &ops)?;
-                            Self::apply_journal_ops(&mut guard, &ops)?;
-                            guard.free_block_hint = sim.free_block_hint;
-                            guard.invalidate_payload_caches(src_inode_id);
-                            guard.cache_inode(src_inode_id, inode);
-                            Self::maybe_checkpoint(&mut guard)?;
+                            Self::commit_and_sync_journal_tx(
+                                &mut guard,
+                                ops,
+                                crate::disk::chunked::JournalTxSync {
+                                    sync_inode_bitmap: false,
+                                    sync_data_bitmap: false,
+                                    inode_ids: &[],
+                                    payload_ranges: &[],
+                                    flush_strict_payloads: false,
+                                    sync_range_async: false,
+                                    sync_legacy_whole_mmap: false,
+                                },
+                                |guard| {
+                                    guard.free_block_hint = sim.free_block_hint;
+                                    guard.invalidate_payload_caches(src_inode_id);
+                                    guard.cache_inode(src_inode_id, inode);
+                                },
+                            )?;
                         } else {
                             for unit_idx in slots_to_clear {
                                 Self::clear_logical_slot_in_place(&mut guard, &mut inode, unit_idx)?;
@@ -3520,17 +3404,24 @@ impl DiskManager {
                         inode_id: src_inode_id,
                         inode_bytes: Box::new(img),
                     });
-                    let ops = if crate::journal::is_already_coalesced(&ops) {
-                        ops
-                    } else {
-                        crate::journal::coalesce_ops(ops)
-                    };
-                    Self::commit_journal_tx(&mut guard, &ops)?;
-                    Self::apply_journal_ops(&mut guard, &ops)?;
-                    guard.free_block_hint = sim.free_block_hint;
-                    guard.invalidate_payload_caches(src_inode_id);
-                    guard.cache_inode(src_inode_id, inode);
-                    Self::maybe_checkpoint(&mut guard)?;
+                    Self::commit_and_sync_journal_tx(
+                        &mut guard,
+                        ops,
+                        crate::disk::chunked::JournalTxSync {
+                            sync_inode_bitmap: false,
+                            sync_data_bitmap: false,
+                            inode_ids: &[],
+                            payload_ranges: &[],
+                            flush_strict_payloads: false,
+                            sync_range_async: false,
+                            sync_legacy_whole_mmap: false,
+                        },
+                        |guard| {
+                            guard.free_block_hint = sim.free_block_hint;
+                            guard.invalidate_payload_caches(src_inode_id);
+                            guard.cache_inode(src_inode_id, inode);
+                        },
+                    )?;
                 } else {
                     for (idx, &raw) in table.iter().enumerate().skip(start_unit) {
                         if raw == 0 {
@@ -3638,42 +3529,30 @@ impl DiskManager {
         Ok(0)
     }
 
-    /// Prunes indirect pointer blocks whose logical slot range lies strictly `>= new_total_units`
-    /// in a journaled transaction, returning all freed indirect block IDs.
-    fn prune_trailing_indirect_blocks_journaled(
-        guard: &DiskManagerInner,
+    fn prune_trailing_indirect_blocks_core(
         inode: &mut Inode,
         new_total_units: usize,
-        sim: &mut crate::journal::AllocSim,
-        ops: &mut Vec<crate::journal::MetadataOp>,
-    ) -> Vec<u64> {
+        is_data_block: impl Fn(u64) -> bool,
+        mut read_ptr: impl FnMut(u64, usize) -> u64,
+    ) -> (Vec<u64>, Vec<(u64, usize)>) {
         use crate::inode::{DIRECT_BLOCKS, PTRS_PER_BLOCK};
 
         let mut freed = Vec::new();
-        let read_ptr = |parent: u64, slot: usize, sim: &crate::journal::AllocSim| -> u64 {
-            if let Some(&v) = sim.pointers.get(&(parent, slot)) {
-                v
-            } else if sim.is_fresh(parent) {
-                0
-            } else {
-                guard.backing.read_block_ptr(parent, slot)
-            }
-        };
-
+        let mut cleared_slots = Vec::new();
         let single_base = DIRECT_BLOCKS;
         let double_base = single_base + PTRS_PER_BLOCK;
         let per_dib = PTRS_PER_BLOCK * PTRS_PER_BLOCK;
         let triple_base = double_base + per_dib;
 
         // Single indirect (10..522)
-        if new_total_units <= single_base && guard.is_data_block(inode.blocks[10]) {
+        if new_total_units <= single_base && is_data_block(inode.blocks[10]) {
             freed.push(inode.blocks[10]);
             inode.blocks[10] = 0;
         }
 
         // Double indirect (522..262_666)
         let dib = inode.blocks[11];
-        if guard.is_data_block(dib) {
+        if is_data_block(dib) {
             let keep_a = if new_total_units <= double_base {
                 0
             } else {
@@ -3682,16 +3561,11 @@ impl DiskManager {
                     .min(PTRS_PER_BLOCK)
             };
             for a in keep_a..PTRS_PER_BLOCK {
-                let sib = read_ptr(dib, a, sim);
-                if guard.is_data_block(sib) {
+                let sib = read_ptr(dib, a);
+                if is_data_block(sib) {
                     freed.push(sib);
                     if keep_a > 0 {
-                        sim.pointers.insert((dib, a), 0);
-                        ops.push(crate::journal::MetadataOp::WriteBlockSlice {
-                            block_id: dib,
-                            offset: (a * 8) as u32,
-                            data: 0u64.to_le_bytes().to_vec(),
-                        });
+                        cleared_slots.push((dib, a));
                     }
                 }
             }
@@ -3703,7 +3577,7 @@ impl DiskManager {
 
         // Triple indirect (262_666..MAX)
         let tib = inode.triple_indirect;
-        if guard.is_data_block(tib) {
+        if is_data_block(tib) {
             let keep_a = if new_total_units <= triple_base {
                 0
             } else {
@@ -3712,25 +3586,20 @@ impl DiskManager {
                     .min(PTRS_PER_BLOCK)
             };
             for a in 0..PTRS_PER_BLOCK {
-                let dib_blk = read_ptr(tib, a, sim);
-                if !guard.is_data_block(dib_blk) {
+                let dib_blk = read_ptr(tib, a);
+                if !is_data_block(dib_blk) {
                     continue;
                 }
                 if a >= keep_a {
                     for b in 0..PTRS_PER_BLOCK {
-                        let sib = read_ptr(dib_blk, b, sim);
-                        if guard.is_data_block(sib) {
+                        let sib = read_ptr(dib_blk, b);
+                        if is_data_block(sib) {
                             freed.push(sib);
                         }
                     }
                     freed.push(dib_blk);
                     if keep_a > 0 {
-                        sim.pointers.insert((tib, a), 0);
-                        ops.push(crate::journal::MetadataOp::WriteBlockSlice {
-                            block_id: tib,
-                            offset: (a * 8) as u32,
-                            data: 0u64.to_le_bytes().to_vec(),
-                        });
+                        cleared_slots.push((tib, a));
                     }
                 } else if a + 1 == keep_a {
                     let dib_base = triple_base + a * per_dib;
@@ -3739,15 +3608,10 @@ impl DiskManager {
                         .div_ceil(PTRS_PER_BLOCK)
                         .min(PTRS_PER_BLOCK);
                     for b in keep_b..PTRS_PER_BLOCK {
-                        let sib = read_ptr(dib_blk, b, sim);
-                        if guard.is_data_block(sib) {
+                        let sib = read_ptr(dib_blk, b);
+                        if is_data_block(sib) {
                             freed.push(sib);
-                            sim.pointers.insert((dib_blk, b), 0);
-                            ops.push(crate::journal::MetadataOp::WriteBlockSlice {
-                                block_id: dib_blk,
-                                offset: (b * 8) as u32,
-                                data: 0u64.to_le_bytes().to_vec(),
-                            });
+                            cleared_slots.push((dib_blk, b));
                         }
                     }
                 }
@@ -3758,6 +3622,40 @@ impl DiskManager {
             }
         }
 
+        (freed, cleared_slots)
+    }
+
+    /// Prunes indirect pointer blocks whose logical slot range lies strictly `>= new_total_units`
+    /// in a journaled transaction, returning all freed indirect block IDs.
+    fn prune_trailing_indirect_blocks_journaled(
+        guard: &DiskManagerInner,
+        inode: &mut Inode,
+        new_total_units: usize,
+        sim: &mut crate::journal::AllocSim,
+        ops: &mut Vec<crate::journal::MetadataOp>,
+    ) -> Vec<u64> {
+        let (freed, cleared_slots) = Self::prune_trailing_indirect_blocks_core(
+            inode,
+            new_total_units,
+            |blk| guard.is_data_block(blk),
+            |parent, slot| {
+                if let Some(&v) = sim.pointers.get(&(parent, slot)) {
+                    v
+                } else if sim.is_fresh(parent) {
+                    0
+                } else {
+                    guard.backing.read_block_ptr(parent, slot)
+                }
+            },
+        );
+        for (blk, slot) in cleared_slots {
+            sim.pointers.insert((blk, slot), 0);
+            ops.push(crate::journal::MetadataOp::WriteBlockSlice {
+                block_id: blk,
+                offset: (slot * 8) as u32,
+                data: 0u64.to_le_bytes().to_vec(),
+            });
+        }
         freed
     }
 
@@ -3768,89 +3666,15 @@ impl DiskManager {
         inode: &mut Inode,
         new_total_units: usize,
     ) -> Result<Vec<u64>, DiskManagerError> {
-        use crate::inode::{DIRECT_BLOCKS, PTRS_PER_BLOCK};
-
-        let mut freed = Vec::new();
-        let single_base = DIRECT_BLOCKS;
-        let double_base = single_base + PTRS_PER_BLOCK;
-        let per_dib = PTRS_PER_BLOCK * PTRS_PER_BLOCK;
-        let triple_base = double_base + per_dib;
-
-        if new_total_units <= single_base && guard.is_data_block(inode.blocks[10]) {
-            freed.push(inode.blocks[10]);
-            inode.blocks[10] = 0;
+        let (freed, cleared_slots) = Self::prune_trailing_indirect_blocks_core(
+            inode,
+            new_total_units,
+            |blk| guard.is_data_block(blk),
+            |parent, slot| guard.backing.read_block_ptr(parent, slot),
+        );
+        for (blk, slot) in cleared_slots {
+            guard.backing.write_block_ptr(blk, slot, 0)?;
         }
-
-        let dib = inode.blocks[11];
-        if guard.is_data_block(dib) {
-            let keep_a = if new_total_units <= double_base {
-                0
-            } else {
-                (new_total_units - double_base)
-                    .div_ceil(PTRS_PER_BLOCK)
-                    .min(PTRS_PER_BLOCK)
-            };
-            for a in keep_a..PTRS_PER_BLOCK {
-                let sib = guard.backing.read_block_ptr(dib, a);
-                if guard.is_data_block(sib) {
-                    freed.push(sib);
-                    if keep_a > 0 {
-                        guard.backing.write_block_ptr(dib, a, 0)?;
-                    }
-                }
-            }
-            if keep_a == 0 {
-                freed.push(dib);
-                inode.blocks[11] = 0;
-            }
-        }
-
-        let tib = inode.triple_indirect;
-        if guard.is_data_block(tib) {
-            let keep_a = if new_total_units <= triple_base {
-                0
-            } else {
-                (new_total_units - triple_base)
-                    .div_ceil(per_dib)
-                    .min(PTRS_PER_BLOCK)
-            };
-            for a in 0..PTRS_PER_BLOCK {
-                let dib_blk = guard.backing.read_block_ptr(tib, a);
-                if !guard.is_data_block(dib_blk) {
-                    continue;
-                }
-                if a >= keep_a {
-                    for b in 0..PTRS_PER_BLOCK {
-                        let sib = guard.backing.read_block_ptr(dib_blk, b);
-                        if guard.is_data_block(sib) {
-                            freed.push(sib);
-                        }
-                    }
-                    freed.push(dib_blk);
-                    if keep_a > 0 {
-                        guard.backing.write_block_ptr(tib, a, 0)?;
-                    }
-                } else if a + 1 == keep_a {
-                    let dib_base = triple_base + a * per_dib;
-                    let keep_b = new_total_units
-                        .saturating_sub(dib_base)
-                        .div_ceil(PTRS_PER_BLOCK)
-                        .min(PTRS_PER_BLOCK);
-                    for b in keep_b..PTRS_PER_BLOCK {
-                        let sib = guard.backing.read_block_ptr(dib_blk, b);
-                        if guard.is_data_block(sib) {
-                            freed.push(sib);
-                            guard.backing.write_block_ptr(dib_blk, b, 0)?;
-                        }
-                    }
-                }
-            }
-            if keep_a == 0 {
-                freed.push(tib);
-                inode.triple_indirect = 0;
-            }
-        }
-
         Ok(freed)
     }
 
@@ -3965,15 +3789,14 @@ impl DiskManager {
         })
     }
 
-    /// Allocates as large a contiguous run as possible (up to `want` blocks) in `AllocSim`.
-    fn sim_alloc_run_greedy(
-        backing: &ImageBacking,
-        sim: &mut crate::journal::AllocSim,
+    #[inline]
+    fn alloc_run_greedy_with(
         want: usize,
+        mut try_alloc: impl FnMut(usize) -> Result<u64, DiskManagerError>,
     ) -> Result<(u64, usize), DiskManagerError> {
         let mut try_len = want.max(1);
         loop {
-            match sim.alloc_contiguous(backing, try_len) {
+            match try_alloc(try_len) {
                 Ok(start) => return Ok((start, try_len)),
                 Err(DiskManagerError::Allocator(AllocatorError::NoSpace)) if try_len > 1 => {
                     try_len = (try_len / 2).max(1);
@@ -3981,6 +3804,15 @@ impl DiskManager {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// Allocates as large a contiguous run as possible (up to `want` blocks) in `AllocSim`.
+    fn sim_alloc_run_greedy(
+        backing: &ImageBacking,
+        sim: &mut crate::journal::AllocSim,
+        want: usize,
+    ) -> Result<(u64, usize), DiskManagerError> {
+        Self::alloc_run_greedy_with(want, |len| sim.alloc_contiguous(backing, len))
     }
 
     /// Allocates as large a contiguous run as possible (up to `want` blocks) in place.
@@ -3988,123 +3820,35 @@ impl DiskManager {
         guard: &mut DiskManagerInner,
         want: usize,
     ) -> Result<(u64, usize), DiskManagerError> {
-        let mut try_len = want.max(1);
-        loop {
-            match Self::allocate_contiguous_blocks_internal(guard, try_len) {
-                Ok(start) => return Ok((start, try_len)),
-                Err(DiskManagerError::Allocator(AllocatorError::NoSpace)) if try_len > 1 => {
-                    try_len = (try_len / 2).max(1);
-                }
-                Err(e) => return Err(e),
-            }
-        }
+        Self::alloc_run_greedy_with(want, |len| {
+            Self::allocate_contiguous_blocks_internal(guard, len)
+        })
     }
 
     /// Clears a single logical pointer/chunk slot to `0` in place without allocating any
     /// new indirect pointer blocks.
+    #[inline]
     fn clear_logical_slot_in_place(
         guard: &mut DiskManagerInner,
         inode: &mut Inode,
         logical_idx: usize,
     ) -> Result<(), DiskManagerError> {
-        use crate::inode::BlockPath;
-        match BlockPath::from_logical(logical_idx) {
-            Some(BlockPath::Direct(i)) => {
-                inode.blocks[i] = 0;
-            }
-            Some(BlockPath::Single(i)) => {
-                let sib = inode.blocks[10];
-                if guard.is_data_block(sib) {
-                    guard.backing.write_block_ptr(sib, i, 0)?;
-                }
-            }
-            Some(BlockPath::Double(a, b)) => {
-                let dib = inode.blocks[11];
-                if guard.is_data_block(dib) {
-                    let sib = guard.backing.read_block_ptr(dib, a);
-                    if guard.is_data_block(sib) {
-                        guard.backing.write_block_ptr(sib, b, 0)?;
-                    }
-                }
-            }
-            Some(BlockPath::Triple(a, b, c)) => {
-                let tib = inode.triple_indirect;
-                if guard.is_data_block(tib) {
-                    let dib = guard.backing.read_block_ptr(tib, a);
-                    if guard.is_data_block(dib) {
-                        let sib = guard.backing.read_block_ptr(dib, b);
-                        if guard.is_data_block(sib) {
-                            guard.backing.write_block_ptr(sib, c, 0)?;
-                        }
-                    }
-                }
-            }
-            None => {}
-        }
-        Ok(())
+        Self::set_logical_raw_slot(guard, inode, logical_idx, 0, None)
     }
 
     /// Writes a single physical block pointer into `inode`'s block tree in place,
     /// allocating and zeroing any missing indirect pointer blocks.
+    #[inline]
     fn set_logical_block_ptr_in_place(
         guard: &mut DiskManagerInner,
         inode: &mut Inode,
         logical_idx: usize,
         phys_blk: u64,
     ) -> Result<(), DiskManagerError> {
-        use crate::inode::BlockPath;
         if phys_blk == 0 {
             return Ok(());
         }
-        let Some(path) = BlockPath::from_logical(logical_idx) else {
-            return Err(DiskManagerError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Logical block index exceeds maximum file size",
-            )));
-        };
-        match path {
-            BlockPath::Direct(i) => {
-                inode.blocks[i] = phys_blk;
-            }
-            BlockPath::Single(i) => {
-                if inode.blocks[10] == 0 {
-                    inode.blocks[10] = Self::alloc_and_zero_block(guard)?;
-                }
-                guard
-                    .backing
-                    .write_block_ptr(inode.blocks[10], i, phys_blk)?;
-            }
-            BlockPath::Double(a, b) => {
-                if inode.blocks[11] == 0 {
-                    inode.blocks[11] = Self::alloc_and_zero_block(guard)?;
-                }
-                let mut sib = guard.backing.read_block_ptr(inode.blocks[11], a);
-                if sib == 0 {
-                    sib = Self::alloc_and_zero_block(guard)?;
-                    guard.backing.write_block_ptr(inode.blocks[11], a, sib)?;
-                }
-                guard.backing.write_block_ptr(sib, b, phys_blk)?;
-            }
-            BlockPath::Triple(a, b, c) => {
-                if inode.triple_indirect == 0 {
-                    inode.triple_indirect = Self::alloc_and_zero_block(guard)?;
-                }
-                let mut dib = guard.backing.read_block_ptr(inode.triple_indirect, a);
-                if dib == 0 {
-                    dib = Self::alloc_and_zero_block(guard)?;
-                    guard
-                        .backing
-                        .write_block_ptr(inode.triple_indirect, a, dib)?;
-                }
-                let mut sib = guard.backing.read_block_ptr(dib, b);
-                if sib == 0 {
-                    sib = Self::alloc_and_zero_block(guard)?;
-                    guard.backing.write_block_ptr(dib, b, sib)?;
-                }
-                guard.backing.write_block_ptr(sib, c, phys_blk)?;
-            }
-        }
-        Ok(())
+        Self::set_logical_raw_slot(guard, inode, logical_idx, phys_blk, None)
     }
 }
 

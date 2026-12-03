@@ -752,6 +752,146 @@ fn read_u64_le(buf: &[u8], off: usize) -> Option<u64> {
     ]))
 }
 
+trait FuseLeAtom: Sized {
+    fn parse_le(buf: &[u8], off: usize) -> Option<Self>;
+    fn write_le(self, out: &mut [u8], off: usize);
+}
+
+impl FuseLeAtom for u16 {
+    #[inline]
+    fn parse_le(buf: &[u8], off: usize) -> Option<Self> {
+        read_u16_le(buf, off)
+    }
+    #[inline]
+    fn write_le(self, out: &mut [u8], off: usize) {
+        out[off..off + 2].copy_from_slice(&self.to_le_bytes());
+    }
+}
+
+impl FuseLeAtom for u32 {
+    #[inline]
+    fn parse_le(buf: &[u8], off: usize) -> Option<Self> {
+        read_u32_le(buf, off)
+    }
+    #[inline]
+    fn write_le(self, out: &mut [u8], off: usize) {
+        out[off..off + 4].copy_from_slice(&self.to_le_bytes());
+    }
+}
+
+impl FuseLeAtom for i32 {
+    #[inline]
+    fn parse_le(buf: &[u8], off: usize) -> Option<Self> {
+        read_i32_le(buf, off)
+    }
+    #[inline]
+    fn write_le(self, out: &mut [u8], off: usize) {
+        out[off..off + 4].copy_from_slice(&self.to_le_bytes());
+    }
+}
+
+impl FuseLeAtom for u64 {
+    #[inline]
+    fn parse_le(buf: &[u8], off: usize) -> Option<Self> {
+        read_u64_le(buf, off)
+    }
+    #[inline]
+    fn write_le(self, out: &mut [u8], off: usize) {
+        out[off..off + 8].copy_from_slice(&self.to_le_bytes());
+    }
+}
+
+impl<const N: usize> FuseLeAtom for [u32; N] {
+    #[inline]
+    fn parse_le(buf: &[u8], off: usize) -> Option<Self> {
+        let mut arr = [0u32; N];
+        for (i, slot) in arr.iter_mut().enumerate() {
+            *slot = read_u32_le(buf, off + i * 4)?;
+        }
+        Some(arr)
+    }
+    #[inline]
+    fn write_le(self, out: &mut [u8], off: usize) {
+        for (i, val) in self.iter().enumerate() {
+            let s = off + i * 4;
+            out[s..s + 4].copy_from_slice(&val.to_le_bytes());
+        }
+    }
+}
+
+macro_rules! impl_fuse_le_wire {
+    ($ty:ty, $size:expr, { $($field:ident : $fty:ty => $off:expr),* $(,)? }) => {
+        impl_fuse_le_wire!($ty, $size, parse = parse, { $($field : $fty => $off),* });
+    };
+    ($ty:ty, $size:expr, parse = $parse_fn:ident, { $($field:ident : $fty:ty => $off:expr),* $(,)? }) => {
+        impl $ty {
+            #[inline]
+            pub fn $parse_fn(buf: &[u8]) -> Option<Self> {
+                if buf.len() < $size {
+                    return None;
+                }
+                Some(Self {
+                    $( $field: <$fty as FuseLeAtom>::parse_le(buf, $off)?, )*
+                })
+            }
+
+            #[inline]
+            pub fn to_bytes(&self) -> [u8; $size] {
+                let mut out = [0u8; $size];
+                $( <$fty as FuseLeAtom>::write_le(self.$field, &mut out, $off); )*
+                out
+            }
+        }
+    };
+}
+
+macro_rules! impl_fuse_xattr_in {
+    ($ty:ty, $f1:ident, $f2:ident) => {
+        impl $ty {
+            #[inline]
+            pub fn parse_for(buf: &[u8], platform: FuseAbiPlatform) -> Option<(Self, usize)> {
+                let need = platform.xattr_in_size();
+                if buf.len() < need {
+                    return None;
+                }
+                let size = read_u32_le(buf, 0)?;
+                let second = read_u32_le(buf, 4)?;
+                let (position, fourth) = match platform {
+                    FuseAbiPlatform::Linux => (0, 0),
+                    FuseAbiPlatform::MacOs => (read_u32_le(buf, 8)?, read_u32_le(buf, 12)?),
+                };
+                Some((
+                    Self {
+                        size,
+                        $f1: second,
+                        position,
+                        $f2: fourth,
+                    },
+                    need,
+                ))
+            }
+
+            #[inline]
+            pub fn to_bytes(&self) -> [u8; FUSE_XATTR_IN_SIZE] {
+                let mut out = [0u8; FUSE_XATTR_IN_SIZE];
+                out[0..4].copy_from_slice(&self.size.to_le_bytes());
+                out[4..8].copy_from_slice(&self.$f1.to_le_bytes());
+                out
+            }
+
+            #[inline]
+            pub fn to_macos_bytes(&self) -> [u8; FUSE_XATTR_IN_MACOS_SIZE] {
+                let mut out = [0u8; FUSE_XATTR_IN_MACOS_SIZE];
+                out[0..4].copy_from_slice(&self.size.to_le_bytes());
+                out[4..8].copy_from_slice(&self.$f1.to_le_bytes());
+                out[8..12].copy_from_slice(&self.position.to_le_bytes());
+                out[12..16].copy_from_slice(&self.$f2.to_le_bytes());
+                out
+            }
+        }
+    };
+}
+
 // ---------------------------------------------------------------------------
 // FUSE Kernel ABI v7.28 wire structures
 // ---------------------------------------------------------------------------
@@ -768,6 +908,17 @@ pub struct FuseInHeader {
     pub pid: u32,
     pub padding: u32,
 }
+
+impl_fuse_le_wire!(FuseInHeader, FUSE_IN_HEADER_SIZE, parse = parse_prefix_raw, {
+    len: u32 => 0,
+    opcode: u32 => 4,
+    unique: u64 => 8,
+    nodeid: u64 => 16,
+    uid: u32 => 24,
+    gid: u32 => 28,
+    pid: u32 => 32,
+    padding: u32 => 36,
+});
 
 impl FuseInHeader {
     /// Parses a complete FUSE request frame header and validates that `buf.len() >= 40`
@@ -786,37 +937,11 @@ impl FuseInHeader {
     /// Parses only the 40-byte header prefix without requiring the full payload to be
     /// present in `buf` yet (used when reading framed streams). Rejects `len < 40`.
     pub fn parse_prefix(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_IN_HEADER_SIZE {
+        let header = Self::parse_prefix_raw(buf)?;
+        if (header.len as usize) < FUSE_IN_HEADER_SIZE {
             return None;
         }
-        let len = read_u32_le(buf, 0)?;
-        if (len as usize) < FUSE_IN_HEADER_SIZE {
-            return None;
-        }
-        Some(Self {
-            len,
-            opcode: read_u32_le(buf, 4)?,
-            unique: read_u64_le(buf, 8)?,
-            nodeid: read_u64_le(buf, 16)?,
-            uid: read_u32_le(buf, 24)?,
-            gid: read_u32_le(buf, 28)?,
-            pid: read_u32_le(buf, 32)?,
-            padding: read_u32_le(buf, 36)?,
-        })
-    }
-
-    /// Encodes the 40-byte header into little-endian bytes.
-    pub fn to_bytes(&self) -> [u8; FUSE_IN_HEADER_SIZE] {
-        let mut out = [0u8; FUSE_IN_HEADER_SIZE];
-        out[0..4].copy_from_slice(&self.len.to_le_bytes());
-        out[4..8].copy_from_slice(&self.opcode.to_le_bytes());
-        out[8..16].copy_from_slice(&self.unique.to_le_bytes());
-        out[16..24].copy_from_slice(&self.nodeid.to_le_bytes());
-        out[24..28].copy_from_slice(&self.uid.to_le_bytes());
-        out[28..32].copy_from_slice(&self.gid.to_le_bytes());
-        out[32..36].copy_from_slice(&self.pid.to_le_bytes());
-        out[36..40].copy_from_slice(&self.padding.to_le_bytes());
-        out
+        Some(header)
     }
 
     /// Builds a complete little-endian request frame (`FuseInHeader` + `payload`).
@@ -850,28 +975,13 @@ pub struct FuseOutHeader {
     pub unique: u64,
 }
 
+impl_fuse_le_wire!(FuseOutHeader, FUSE_OUT_HEADER_SIZE, {
+    len: u32 => 0,
+    error: i32 => 4,
+    unique: u64 => 8,
+});
+
 impl FuseOutHeader {
-    /// Parses a 16-byte response header from `buf`.
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_OUT_HEADER_SIZE {
-            return None;
-        }
-        Some(Self {
-            len: read_u32_le(buf, 0)?,
-            error: read_i32_le(buf, 4)?,
-            unique: read_u64_le(buf, 8)?,
-        })
-    }
-
-    /// Encodes the 16-byte header into little-endian bytes.
-    pub fn to_bytes(&self) -> [u8; FUSE_OUT_HEADER_SIZE] {
-        let mut out = [0u8; FUSE_OUT_HEADER_SIZE];
-        out[0..4].copy_from_slice(&self.len.to_le_bytes());
-        out[4..8].copy_from_slice(&self.error.to_le_bytes());
-        out[8..16].copy_from_slice(&self.unique.to_le_bytes());
-        out
-    }
-
     /// Builds a 16-byte error response frame (`error` must be negative, e.g. `-libc::ENOENT`).
     pub fn error_frame(unique: u64, errno: i32) -> Vec<u8> {
         let neg_err = if errno > 0 { -errno } else { errno };
@@ -1250,24 +1360,10 @@ pub struct FuseOpenIn {
     pub unused: u32,
 }
 
-impl FuseOpenIn {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_OPEN_IN_SIZE {
-            return None;
-        }
-        Some(Self {
-            flags: read_u32_le(buf, 0)?,
-            unused: read_u32_le(buf, 4)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_OPEN_IN_SIZE] {
-        let mut out = [0u8; FUSE_OPEN_IN_SIZE];
-        out[0..4].copy_from_slice(&self.flags.to_le_bytes());
-        out[4..8].copy_from_slice(&self.unused.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseOpenIn, FUSE_OPEN_IN_SIZE, {
+    flags: u32 => 0,
+    unused: u32 => 4,
+});
 
 /// 16-byte open/opendir/create reply payload (`struct fuse_open_out`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1277,26 +1373,11 @@ pub struct FuseOpenOut {
     pub padding: u32,
 }
 
-impl FuseOpenOut {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_OPEN_OUT_SIZE {
-            return None;
-        }
-        Some(Self {
-            fh: read_u64_le(buf, 0)?,
-            open_flags: read_u32_le(buf, 8)?,
-            padding: read_u32_le(buf, 12)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_OPEN_OUT_SIZE] {
-        let mut out = [0u8; FUSE_OPEN_OUT_SIZE];
-        out[0..8].copy_from_slice(&self.fh.to_le_bytes());
-        out[8..12].copy_from_slice(&self.open_flags.to_le_bytes());
-        out[12..16].copy_from_slice(&self.padding.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseOpenOut, FUSE_OPEN_OUT_SIZE, {
+    fh: u64 => 0,
+    open_flags: u32 => 8,
+    padding: u32 => 12,
+});
 
 /// 40-byte read/readdir request payload (`struct fuse_read_in`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1310,34 +1391,15 @@ pub struct FuseReadIn {
     pub padding: u32,
 }
 
-impl FuseReadIn {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_READ_IN_SIZE {
-            return None;
-        }
-        Some(Self {
-            fh: read_u64_le(buf, 0)?,
-            offset: read_u64_le(buf, 8)?,
-            size: read_u32_le(buf, 16)?,
-            read_flags: read_u32_le(buf, 20)?,
-            lock_owner: read_u64_le(buf, 24)?,
-            flags: read_u32_le(buf, 32)?,
-            padding: read_u32_le(buf, 36)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_READ_IN_SIZE] {
-        let mut out = [0u8; FUSE_READ_IN_SIZE];
-        out[0..8].copy_from_slice(&self.fh.to_le_bytes());
-        out[8..16].copy_from_slice(&self.offset.to_le_bytes());
-        out[16..20].copy_from_slice(&self.size.to_le_bytes());
-        out[20..24].copy_from_slice(&self.read_flags.to_le_bytes());
-        out[24..32].copy_from_slice(&self.lock_owner.to_le_bytes());
-        out[32..36].copy_from_slice(&self.flags.to_le_bytes());
-        out[36..40].copy_from_slice(&self.padding.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseReadIn, FUSE_READ_IN_SIZE, {
+    fh: u64 => 0,
+    offset: u64 => 8,
+    size: u32 => 16,
+    read_flags: u32 => 20,
+    lock_owner: u64 => 24,
+    flags: u32 => 32,
+    padding: u32 => 36,
+});
 
 /// 40-byte write request header (`struct fuse_write_in`), followed by `size` payload bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1351,34 +1413,15 @@ pub struct FuseWriteIn {
     pub padding: u32,
 }
 
-impl FuseWriteIn {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_WRITE_IN_SIZE {
-            return None;
-        }
-        Some(Self {
-            fh: read_u64_le(buf, 0)?,
-            offset: read_u64_le(buf, 8)?,
-            size: read_u32_le(buf, 16)?,
-            write_flags: read_u32_le(buf, 20)?,
-            lock_owner: read_u64_le(buf, 24)?,
-            flags: read_u32_le(buf, 32)?,
-            padding: read_u32_le(buf, 36)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_WRITE_IN_SIZE] {
-        let mut out = [0u8; FUSE_WRITE_IN_SIZE];
-        out[0..8].copy_from_slice(&self.fh.to_le_bytes());
-        out[8..16].copy_from_slice(&self.offset.to_le_bytes());
-        out[16..20].copy_from_slice(&self.size.to_le_bytes());
-        out[20..24].copy_from_slice(&self.write_flags.to_le_bytes());
-        out[24..32].copy_from_slice(&self.lock_owner.to_le_bytes());
-        out[32..36].copy_from_slice(&self.flags.to_le_bytes());
-        out[36..40].copy_from_slice(&self.padding.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseWriteIn, FUSE_WRITE_IN_SIZE, {
+    fh: u64 => 0,
+    offset: u64 => 8,
+    size: u32 => 16,
+    write_flags: u32 => 20,
+    lock_owner: u64 => 24,
+    flags: u32 => 32,
+    padding: u32 => 36,
+});
 
 /// 8-byte write response (`struct fuse_write_out`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1387,24 +1430,10 @@ pub struct FuseWriteOut {
     pub padding: u32,
 }
 
-impl FuseWriteOut {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_WRITE_OUT_SIZE {
-            return None;
-        }
-        Some(Self {
-            size: read_u32_le(buf, 0)?,
-            padding: read_u32_le(buf, 4)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_WRITE_OUT_SIZE] {
-        let mut out = [0u8; FUSE_WRITE_OUT_SIZE];
-        out[0..4].copy_from_slice(&self.size.to_le_bytes());
-        out[4..8].copy_from_slice(&self.padding.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseWriteOut, FUSE_WRITE_OUT_SIZE, {
+    size: u32 => 0,
+    padding: u32 => 4,
+});
 
 /// 16-byte create request header (`struct fuse_create_in`), followed by NUL-terminated name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1415,28 +1444,12 @@ pub struct FuseCreateIn {
     pub padding: u32,
 }
 
-impl FuseCreateIn {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_CREATE_IN_SIZE {
-            return None;
-        }
-        Some(Self {
-            flags: read_u32_le(buf, 0)?,
-            mode: read_u32_le(buf, 4)?,
-            umask: read_u32_le(buf, 8)?,
-            padding: read_u32_le(buf, 12)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_CREATE_IN_SIZE] {
-        let mut out = [0u8; FUSE_CREATE_IN_SIZE];
-        out[0..4].copy_from_slice(&self.flags.to_le_bytes());
-        out[4..8].copy_from_slice(&self.mode.to_le_bytes());
-        out[8..12].copy_from_slice(&self.umask.to_le_bytes());
-        out[12..16].copy_from_slice(&self.padding.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseCreateIn, FUSE_CREATE_IN_SIZE, {
+    flags: u32 => 0,
+    mode: u32 => 4,
+    umask: u32 => 8,
+    padding: u32 => 12,
+});
 
 /// 8-byte mkdir request header (`struct fuse_mkdir_in`), followed by NUL-terminated name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1445,24 +1458,10 @@ pub struct FuseMkdirIn {
     pub umask: u32,
 }
 
-impl FuseMkdirIn {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_MKDIR_IN_SIZE {
-            return None;
-        }
-        Some(Self {
-            mode: read_u32_le(buf, 0)?,
-            umask: read_u32_le(buf, 4)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_MKDIR_IN_SIZE] {
-        let mut out = [0u8; FUSE_MKDIR_IN_SIZE];
-        out[0..4].copy_from_slice(&self.mode.to_le_bytes());
-        out[4..8].copy_from_slice(&self.umask.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseMkdirIn, FUSE_MKDIR_IN_SIZE, {
+    mode: u32 => 0,
+    umask: u32 => 4,
+});
 
 /// 88-byte setattr request (`struct fuse_setattr_in`).
 ///
@@ -1488,52 +1487,24 @@ pub struct FuseSetAttrIn {
     pub unused5: u32,
 }
 
-impl FuseSetAttrIn {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_SETATTR_IN_SIZE {
-            return None;
-        }
-        Some(Self {
-            valid: read_u32_le(buf, 0)?,
-            padding: read_u32_le(buf, 4)?,
-            fh: read_u64_le(buf, 8)?,
-            size: read_u64_le(buf, 16)?,
-            lock_owner: read_u64_le(buf, 24)?,
-            atime: read_u64_le(buf, 32)?,
-            mtime: read_u64_le(buf, 40)?,
-            ctime: read_u64_le(buf, 48)?,
-            atimensec: read_u32_le(buf, 56)?,
-            mtimensec: read_u32_le(buf, 60)?,
-            ctimensec: read_u32_le(buf, 64)?,
-            mode: read_u32_le(buf, 68)?,
-            unused4: read_u32_le(buf, 72)?,
-            uid: read_u32_le(buf, 76)?,
-            gid: read_u32_le(buf, 80)?,
-            unused5: read_u32_le(buf, 84)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_SETATTR_IN_SIZE] {
-        let mut out = [0u8; FUSE_SETATTR_IN_SIZE];
-        out[0..4].copy_from_slice(&self.valid.to_le_bytes());
-        out[4..8].copy_from_slice(&self.padding.to_le_bytes());
-        out[8..16].copy_from_slice(&self.fh.to_le_bytes());
-        out[16..24].copy_from_slice(&self.size.to_le_bytes());
-        out[24..32].copy_from_slice(&self.lock_owner.to_le_bytes());
-        out[32..40].copy_from_slice(&self.atime.to_le_bytes());
-        out[40..48].copy_from_slice(&self.mtime.to_le_bytes());
-        out[48..56].copy_from_slice(&self.ctime.to_le_bytes());
-        out[56..60].copy_from_slice(&self.atimensec.to_le_bytes());
-        out[60..64].copy_from_slice(&self.mtimensec.to_le_bytes());
-        out[64..68].copy_from_slice(&self.ctimensec.to_le_bytes());
-        out[68..72].copy_from_slice(&self.mode.to_le_bytes());
-        out[72..76].copy_from_slice(&self.unused4.to_le_bytes());
-        out[76..80].copy_from_slice(&self.uid.to_le_bytes());
-        out[80..84].copy_from_slice(&self.gid.to_le_bytes());
-        out[84..88].copy_from_slice(&self.unused5.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseSetAttrIn, FUSE_SETATTR_IN_SIZE, {
+    valid: u32 => 0,
+    padding: u32 => 4,
+    fh: u64 => 8,
+    size: u64 => 16,
+    lock_owner: u64 => 24,
+    atime: u64 => 32,
+    mtime: u64 => 40,
+    ctime: u64 => 48,
+    atimensec: u32 => 56,
+    mtimensec: u32 => 60,
+    ctimensec: u32 => 64,
+    mode: u32 => 68,
+    unused4: u32 => 72,
+    uid: u32 => 76,
+    gid: u32 => 80,
+    unused5: u32 => 84,
+});
 
 /// 80-byte statfs payload (`struct fuse_kstatfs` / `struct fuse_statfs_out`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1550,47 +1521,18 @@ pub struct FuseKStatfs {
     pub spare: [u32; 6],
 }
 
-impl FuseKStatfs {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_KSTATFS_SIZE {
-            return None;
-        }
-        let mut spare = [0u32; 6];
-        for (i, slot) in spare.iter_mut().enumerate() {
-            *slot = read_u32_le(buf, 56 + i * 4)?;
-        }
-        Some(Self {
-            blocks: read_u64_le(buf, 0)?,
-            bfree: read_u64_le(buf, 8)?,
-            bavail: read_u64_le(buf, 16)?,
-            files: read_u64_le(buf, 24)?,
-            ffree: read_u64_le(buf, 32)?,
-            bsize: read_u32_le(buf, 40)?,
-            namelen: read_u32_le(buf, 44)?,
-            frsize: read_u32_le(buf, 48)?,
-            padding: read_u32_le(buf, 52)?,
-            spare,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_KSTATFS_SIZE] {
-        let mut out = [0u8; FUSE_KSTATFS_SIZE];
-        out[0..8].copy_from_slice(&self.blocks.to_le_bytes());
-        out[8..16].copy_from_slice(&self.bfree.to_le_bytes());
-        out[16..24].copy_from_slice(&self.bavail.to_le_bytes());
-        out[24..32].copy_from_slice(&self.files.to_le_bytes());
-        out[32..40].copy_from_slice(&self.ffree.to_le_bytes());
-        out[40..44].copy_from_slice(&self.bsize.to_le_bytes());
-        out[44..48].copy_from_slice(&self.namelen.to_le_bytes());
-        out[48..52].copy_from_slice(&self.frsize.to_le_bytes());
-        out[52..56].copy_from_slice(&self.padding.to_le_bytes());
-        for (i, val) in self.spare.iter().enumerate() {
-            let off = 56 + i * 4;
-            out[off..off + 4].copy_from_slice(&val.to_le_bytes());
-        }
-        out
-    }
-}
+impl_fuse_le_wire!(FuseKStatfs, FUSE_KSTATFS_SIZE, {
+    blocks: u64 => 0,
+    bfree: u64 => 8,
+    bavail: u64 => 16,
+    files: u64 => 24,
+    ffree: u64 => 32,
+    bsize: u32 => 40,
+    namelen: u32 => 44,
+    frsize: u32 => 48,
+    padding: u32 => 52,
+    spare: [u32; 6] => 56,
+});
 
 /// 16-byte init handshake request (`struct fuse_init_in`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1601,28 +1543,12 @@ pub struct FuseInitIn {
     pub flags: u32,
 }
 
-impl FuseInitIn {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_INIT_IN_SIZE {
-            return None;
-        }
-        Some(Self {
-            major: read_u32_le(buf, 0)?,
-            minor: read_u32_le(buf, 4)?,
-            max_readahead: read_u32_le(buf, 8)?,
-            flags: read_u32_le(buf, 12)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_INIT_IN_SIZE] {
-        let mut out = [0u8; FUSE_INIT_IN_SIZE];
-        out[0..4].copy_from_slice(&self.major.to_le_bytes());
-        out[4..8].copy_from_slice(&self.minor.to_le_bytes());
-        out[8..12].copy_from_slice(&self.max_readahead.to_le_bytes());
-        out[12..16].copy_from_slice(&self.flags.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseInitIn, FUSE_INIT_IN_SIZE, {
+    major: u32 => 0,
+    minor: u32 => 4,
+    max_readahead: u32 => 8,
+    flags: u32 => 12,
+});
 
 /// 64-byte init handshake reply (`struct fuse_init_out`, ABI v7.28).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1640,49 +1566,19 @@ pub struct FuseInitOut {
     pub unused: [u32; 8],
 }
 
-impl FuseInitOut {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_INIT_OUT_SIZE {
-            return None;
-        }
-        let mut unused = [0u32; 8];
-        for (i, slot) in unused.iter_mut().enumerate() {
-            *slot = read_u32_le(buf, 32 + i * 4)?;
-        }
-        Some(Self {
-            major: read_u32_le(buf, 0)?,
-            minor: read_u32_le(buf, 4)?,
-            max_readahead: read_u32_le(buf, 8)?,
-            flags: read_u32_le(buf, 12)?,
-            max_background: read_u16_le(buf, 16)?,
-            congestion_threshold: read_u16_le(buf, 18)?,
-            max_write: read_u32_le(buf, 20)?,
-            time_gran: read_u32_le(buf, 24)?,
-            max_pages: read_u16_le(buf, 28)?,
-            map_alignment: read_u16_le(buf, 30)?,
-            unused,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_INIT_OUT_SIZE] {
-        let mut out = [0u8; FUSE_INIT_OUT_SIZE];
-        out[0..4].copy_from_slice(&self.major.to_le_bytes());
-        out[4..8].copy_from_slice(&self.minor.to_le_bytes());
-        out[8..12].copy_from_slice(&self.max_readahead.to_le_bytes());
-        out[12..16].copy_from_slice(&self.flags.to_le_bytes());
-        out[16..18].copy_from_slice(&self.max_background.to_le_bytes());
-        out[18..20].copy_from_slice(&self.congestion_threshold.to_le_bytes());
-        out[20..24].copy_from_slice(&self.max_write.to_le_bytes());
-        out[24..28].copy_from_slice(&self.time_gran.to_le_bytes());
-        out[28..30].copy_from_slice(&self.max_pages.to_le_bytes());
-        out[30..32].copy_from_slice(&self.map_alignment.to_le_bytes());
-        for (i, val) in self.unused.iter().enumerate() {
-            let off = 32 + i * 4;
-            out[off..off + 4].copy_from_slice(&val.to_le_bytes());
-        }
-        out
-    }
-}
+impl_fuse_le_wire!(FuseInitOut, FUSE_INIT_OUT_SIZE, {
+    major: u32 => 0,
+    minor: u32 => 4,
+    max_readahead: u32 => 8,
+    flags: u32 => 12,
+    max_background: u16 => 16,
+    congestion_threshold: u16 => 18,
+    max_write: u32 => 20,
+    time_gran: u32 => 24,
+    max_pages: u16 => 28,
+    map_alignment: u16 => 30,
+    unused: [u32; 8] => 32,
+});
 
 /// 24-byte release/releasedir request (`struct fuse_release_in`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1693,28 +1589,12 @@ pub struct FuseReleaseIn {
     pub lock_owner: u64,
 }
 
-impl FuseReleaseIn {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_RELEASE_IN_SIZE {
-            return None;
-        }
-        Some(Self {
-            fh: read_u64_le(buf, 0)?,
-            flags: read_u32_le(buf, 8)?,
-            release_flags: read_u32_le(buf, 12)?,
-            lock_owner: read_u64_le(buf, 16)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_RELEASE_IN_SIZE] {
-        let mut out = [0u8; FUSE_RELEASE_IN_SIZE];
-        out[0..8].copy_from_slice(&self.fh.to_le_bytes());
-        out[8..12].copy_from_slice(&self.flags.to_le_bytes());
-        out[12..16].copy_from_slice(&self.release_flags.to_le_bytes());
-        out[16..24].copy_from_slice(&self.lock_owner.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseReleaseIn, FUSE_RELEASE_IN_SIZE, {
+    fh: u64 => 0,
+    flags: u32 => 8,
+    release_flags: u32 => 12,
+    lock_owner: u64 => 16,
+});
 
 /// 24-byte flush request (`struct fuse_flush_in`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1725,28 +1605,12 @@ pub struct FuseFlushIn {
     pub lock_owner: u64,
 }
 
-impl FuseFlushIn {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_FLUSH_IN_SIZE {
-            return None;
-        }
-        Some(Self {
-            fh: read_u64_le(buf, 0)?,
-            unused: read_u32_le(buf, 8)?,
-            padding: read_u32_le(buf, 12)?,
-            lock_owner: read_u64_le(buf, 16)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_FLUSH_IN_SIZE] {
-        let mut out = [0u8; FUSE_FLUSH_IN_SIZE];
-        out[0..8].copy_from_slice(&self.fh.to_le_bytes());
-        out[8..12].copy_from_slice(&self.unused.to_le_bytes());
-        out[12..16].copy_from_slice(&self.padding.to_le_bytes());
-        out[16..24].copy_from_slice(&self.lock_owner.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseFlushIn, FUSE_FLUSH_IN_SIZE, {
+    fh: u64 => 0,
+    unused: u32 => 8,
+    padding: u32 => 12,
+    lock_owner: u64 => 16,
+});
 
 /// 16-byte fsync/fsyncdir request (`struct fuse_fsync_in`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1756,26 +1620,11 @@ pub struct FuseFsyncIn {
     pub padding: u32,
 }
 
-impl FuseFsyncIn {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_FSYNC_IN_SIZE {
-            return None;
-        }
-        Some(Self {
-            fh: read_u64_le(buf, 0)?,
-            fsync_flags: read_u32_le(buf, 8)?,
-            padding: read_u32_le(buf, 12)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_FSYNC_IN_SIZE] {
-        let mut out = [0u8; FUSE_FSYNC_IN_SIZE];
-        out[0..8].copy_from_slice(&self.fh.to_le_bytes());
-        out[8..12].copy_from_slice(&self.fsync_flags.to_le_bytes());
-        out[12..16].copy_from_slice(&self.padding.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseFsyncIn, FUSE_FSYNC_IN_SIZE, {
+    fh: u64 => 0,
+    fsync_flags: u32 => 8,
+    padding: u32 => 12,
+});
 
 /// 8-byte access request (`struct fuse_access_in`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1784,24 +1633,10 @@ pub struct FuseAccessIn {
     pub padding: u32,
 }
 
-impl FuseAccessIn {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_ACCESS_IN_SIZE {
-            return None;
-        }
-        Some(Self {
-            mask: read_u32_le(buf, 0)?,
-            padding: read_u32_le(buf, 4)?,
-        })
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_ACCESS_IN_SIZE] {
-        let mut out = [0u8; FUSE_ACCESS_IN_SIZE];
-        out[0..4].copy_from_slice(&self.mask.to_le_bytes());
-        out[4..8].copy_from_slice(&self.padding.to_le_bytes());
-        out
-    }
-}
+impl_fuse_le_wire!(FuseAccessIn, FUSE_ACCESS_IN_SIZE, {
+    mask: u32 => 0,
+    padding: u32 => 4,
+});
 
 /// Extended attribute `setxattr` header (`struct fuse_setxattr_in`: 8B Linux, 16B macOS with `position`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1813,46 +1648,7 @@ pub struct FuseSetXattrIn {
     pub padding: u32,
 }
 
-impl FuseSetXattrIn {
-    /// Parses a Linux (8B) or macOS (16B) `fuse_setxattr_in` header.
-    pub fn parse_for(buf: &[u8], platform: FuseAbiPlatform) -> Option<(Self, usize)> {
-        let need = platform.xattr_in_size();
-        if buf.len() < need {
-            return None;
-        }
-        let size = read_u32_le(buf, 0)?;
-        let flags = read_u32_le(buf, 4)?;
-        let (position, padding) = match platform {
-            FuseAbiPlatform::Linux => (0, 0),
-            FuseAbiPlatform::MacOs => (read_u32_le(buf, 8)?, read_u32_le(buf, 12)?),
-        };
-        Some((
-            Self {
-                size,
-                flags,
-                position,
-                padding,
-            },
-            need,
-        ))
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_XATTR_IN_SIZE] {
-        let mut out = [0u8; FUSE_XATTR_IN_SIZE];
-        out[0..4].copy_from_slice(&self.size.to_le_bytes());
-        out[4..8].copy_from_slice(&self.flags.to_le_bytes());
-        out
-    }
-
-    pub fn to_macos_bytes(&self) -> [u8; FUSE_XATTR_IN_MACOS_SIZE] {
-        let mut out = [0u8; FUSE_XATTR_IN_MACOS_SIZE];
-        out[0..4].copy_from_slice(&self.size.to_le_bytes());
-        out[4..8].copy_from_slice(&self.flags.to_le_bytes());
-        out[8..12].copy_from_slice(&self.position.to_le_bytes());
-        out[12..16].copy_from_slice(&self.padding.to_le_bytes());
-        out
-    }
-}
+impl_fuse_xattr_in!(FuseSetXattrIn, flags, padding);
 
 /// Extended attribute `getxattr` / `listxattr` header (`struct fuse_getxattr_in`: 8B Linux, 16B macOS with `position`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1864,46 +1660,7 @@ pub struct FuseGetXattrIn {
     pub padding2: u32,
 }
 
-impl FuseGetXattrIn {
-    /// Parses a Linux (8B) or macOS (16B) `fuse_getxattr_in` header.
-    pub fn parse_for(buf: &[u8], platform: FuseAbiPlatform) -> Option<(Self, usize)> {
-        let need = platform.xattr_in_size();
-        if buf.len() < need {
-            return None;
-        }
-        let size = read_u32_le(buf, 0)?;
-        let padding = read_u32_le(buf, 4)?;
-        let (position, padding2) = match platform {
-            FuseAbiPlatform::Linux => (0, 0),
-            FuseAbiPlatform::MacOs => (read_u32_le(buf, 8)?, read_u32_le(buf, 12)?),
-        };
-        Some((
-            Self {
-                size,
-                padding,
-                position,
-                padding2,
-            },
-            need,
-        ))
-    }
-
-    pub fn to_bytes(&self) -> [u8; FUSE_XATTR_IN_SIZE] {
-        let mut out = [0u8; FUSE_XATTR_IN_SIZE];
-        out[0..4].copy_from_slice(&self.size.to_le_bytes());
-        out[4..8].copy_from_slice(&self.padding.to_le_bytes());
-        out
-    }
-
-    pub fn to_macos_bytes(&self) -> [u8; FUSE_XATTR_IN_MACOS_SIZE] {
-        let mut out = [0u8; FUSE_XATTR_IN_MACOS_SIZE];
-        out[0..4].copy_from_slice(&self.size.to_le_bytes());
-        out[4..8].copy_from_slice(&self.padding.to_le_bytes());
-        out[8..12].copy_from_slice(&self.position.to_le_bytes());
-        out[12..16].copy_from_slice(&self.padding2.to_le_bytes());
-        out
-    }
-}
+impl_fuse_xattr_in!(FuseGetXattrIn, padding, padding2);
 
 /// 8-byte forget notification (`struct fuse_forget_in`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1911,16 +1668,9 @@ pub struct FuseForgetIn {
     pub nlookup: u64,
 }
 
-impl FuseForgetIn {
-    pub fn parse(buf: &[u8]) -> Option<Self> {
-        if buf.len() < FUSE_FORGET_IN_SIZE {
-            return None;
-        }
-        Some(Self {
-            nlookup: read_u64_le(buf, 0)?,
-        })
-    }
-}
+impl_fuse_le_wire!(FuseForgetIn, FUSE_FORGET_IN_SIZE, {
+    nlookup: u64 => 0,
+});
 
 /// On-wire `fuse_dirent` entry returned by `FUSE_READDIR`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2575,19 +2325,27 @@ pub fn open_flags_request_write(flags: u32) -> bool {
     write_mode || mutating_flags
 }
 
-/// Computes the logical plaintext file size of an OIFS [`Inode`].
+/// Computes the logical plaintext file size of a regular [`Inode`].
 ///
 /// For uncompressed, non-seekable encrypted files, OIFS stores `plaintext_len + 16`
-/// (including the 16-byte XChaCha20-Poly1305 AEAD tag) in `inode.size`.
+/// (including the 16-byte AEAD tag) in `inode.size`.
+#[inline]
+pub(crate) fn logical_regular_file_size(inode: &Inode) -> u64 {
+    if inode.encrypted
+        && (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) == 0
+        && inode.compressed_size == 0
+    {
+        inode.size.saturating_sub(16)
+    } else {
+        inode.size
+    }
+}
+
+/// Computes the logical plaintext file size of an OIFS [`Inode`].
 #[inline]
 fn logical_file_size(inode: &Inode) -> u64 {
-    if inode.mode == FileType::File
-        && inode.encrypted
-        && inode.compressed_size == 0
-        && (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) == 0
-        && inode.size >= 16
-    {
-        inode.size - 16
+    if inode.mode == FileType::File {
+        logical_regular_file_size(inode)
     } else {
         inode.size
     }
@@ -2715,7 +2473,60 @@ struct DirSnapshotKey {
     modified_at: u64,
 }
 
-type SortedDirEntries = Arc<[(String, u64)]>;
+pub(crate) type SortedDirEntries = Arc<[(String, u64)]>;
+
+pub(crate) struct DirSnapshotCache {
+    snapshots: RwLock<VecDeque<(DirSnapshotKey, SortedDirEntries)>>,
+}
+
+impl DirSnapshotCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            snapshots: RwLock::new(VecDeque::with_capacity(DIR_SNAPSHOT_CACHE_CAP)),
+        }
+    }
+
+    pub(crate) fn get_or_load<E>(
+        &self,
+        sess: &crate::disk::ReadSession<'_>,
+        dir_id: u64,
+        dir_inode: Option<&Inode>,
+        map_err: impl FnOnce(DiskManagerError) -> E,
+    ) -> Result<SortedDirEntries, E> {
+        let key_opt = dir_inode.map(|ino| DirSnapshotKey {
+            dir_id,
+            write_gen: sess.inode_gen(dir_id),
+            size: ino.size,
+            modified_at: ino.modified_at,
+        });
+        if let Some(key) = key_opt {
+            let guard = crate::read_unpoisoned(&self.snapshots);
+            if let Some((_, entries)) = guard.iter().rev().find(|(k, _)| *k == key) {
+                return Ok(Arc::clone(entries));
+            }
+        }
+        let mut dir_entries = sess.list_dir(dir_id).map_err(map_err)?;
+        dir_entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.inode.cmp(&b.inode)));
+        let snapshot: SortedDirEntries = Arc::from(
+            dir_entries
+                .into_iter()
+                .map(|e| (e.name, e.inode))
+                .collect::<Vec<_>>(),
+        );
+        if let Some(key) = key_opt {
+            let mut guard = crate::write_unpoisoned(&self.snapshots);
+            if let Some((_, existing)) = guard.iter().rev().find(|(k, _)| *k == key) {
+                return Ok(Arc::clone(existing));
+            }
+            guard.retain(|(k, _)| k.dir_id != dir_id);
+            if guard.len() >= DIR_SNAPSHOT_CACHE_CAP {
+                guard.pop_front();
+            }
+            guard.push_back((key, Arc::clone(&snapshot)));
+        }
+        Ok(snapshot)
+    }
+}
 
 /// Stateful FUSE v7.28 protocol session that can be driven against any `&DiskManager`.
 ///
@@ -2726,7 +2537,7 @@ pub struct OifsFuseState {
     options: FuseMountOptions,
     handles: FuseHandleTable,
     parents: crate::directory::ParentIndex<{ crate::directory::DEFAULT_FAST_PARENT_SLOTS }>,
-    dir_snapshots: RwLock<VecDeque<(DirSnapshotKey, SortedDirEntries)>>,
+    dir_snapshots: DirSnapshotCache,
     append_lock: Mutex<()>,
     initialized: AtomicBool,
     destroyed: AtomicBool,
@@ -2740,7 +2551,7 @@ impl OifsFuseState {
             options,
             handles: FuseHandleTable::new(),
             parents: crate::directory::ParentIndex::new(),
-            dir_snapshots: RwLock::new(VecDeque::with_capacity(DIR_SNAPSHOT_CACHE_CAP)),
+            dir_snapshots: DirSnapshotCache::new(),
             append_lock: Mutex::new(()),
             initialized: AtomicBool::new(false),
             destroyed: AtomicBool::new(false),
@@ -3202,38 +3013,8 @@ impl OifsFuseState {
         dir_id: u64,
         dir_inode: &Inode,
     ) -> Result<SortedDirEntries, i32> {
-        let key = DirSnapshotKey {
-            dir_id,
-            write_gen: sess.inode_gen(dir_id),
-            size: dir_inode.size,
-            modified_at: dir_inode.modified_at,
-        };
-        {
-            let guard = crate::read_unpoisoned(&self.dir_snapshots);
-            if let Some((_, entries)) = guard.iter().rev().find(|(k, _)| *k == key) {
-                return Ok(Arc::clone(entries));
-            }
-        }
-        let mut dir_entries = sess.list_dir(dir_id).map_err(|e| disk_error_to_errno(&e))?;
-        dir_entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.inode.cmp(&b.inode)));
-        let snapshot: SortedDirEntries = Arc::from(
-            dir_entries
-                .into_iter()
-                .map(|e| (e.name, e.inode))
-                .collect::<Vec<_>>(),
-        );
-        {
-            let mut guard = crate::write_unpoisoned(&self.dir_snapshots);
-            if let Some((_, existing)) = guard.iter().rev().find(|(k, _)| *k == key) {
-                return Ok(Arc::clone(existing));
-            }
-            guard.retain(|(k, _)| k.dir_id != dir_id);
-            if guard.len() >= DIR_SNAPSHOT_CACHE_CAP {
-                guard.pop_front();
-            }
-            guard.push_back((key, Arc::clone(&snapshot)));
-        }
-        Ok(snapshot)
+        self.dir_snapshots
+            .get_or_load(sess, dir_id, Some(dir_inode), |e| disk_error_to_errno(&e))
     }
 
     pub fn readdir(

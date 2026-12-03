@@ -15,6 +15,43 @@ pub(super) struct ChunkedStage1<'a> {
     cdict: Option<Arc<zstd::zstd_safe::CDict<'static>>>,
 }
 
+struct SyncSlots<T>(Vec<std::cell::UnsafeCell<Option<T>>>);
+
+// SAFETY: Parallel workers write strictly to disjoint slot indices `0..len`.
+unsafe impl<T: Send> Sync for SyncSlots<T> {}
+
+impl<T> SyncSlots<T> {
+    #[inline]
+    fn new(len: usize) -> Self {
+        Self((0..len).map(|_| std::cell::UnsafeCell::new(None)).collect())
+    }
+
+    #[inline]
+    unsafe fn set(&self, i: usize, val: T) {
+        unsafe {
+            *self.0[i].get() = Some(val);
+        }
+    }
+
+    #[inline]
+    fn into_vec(self, msg: &str) -> Vec<T> {
+        self.0
+            .into_iter()
+            .map(|c| c.into_inner().expect(msg))
+            .collect()
+    }
+}
+
+pub(super) struct JournalTxSync<'a> {
+    pub sync_inode_bitmap: bool,
+    pub sync_data_bitmap: bool,
+    pub inode_ids: &'a [u64],
+    pub payload_ranges: &'a [(usize, usize)],
+    pub flush_strict_payloads: bool,
+    pub sync_range_async: bool,
+    pub sync_legacy_whole_mmap: bool,
+}
+
 impl DiskManager {
     /// Writes data to a Seekable 64K Chunked file.
     pub fn write_chunked_64k(
@@ -116,16 +153,28 @@ impl DiskManager {
         Ok(())
     }
 
+    #[inline]
     pub(super) fn set_logical_chunk_entry(
         guard: &mut DiskManagerInner,
         inode: &mut Inode,
         chunk_idx: usize,
         entry: crate::inode::ChunkEntry,
+        ops: Option<&mut Vec<crate::journal::MetadataOp>>,
+    ) -> Result<(), DiskManagerError> {
+        let raw_val = if entry.is_empty() { 0 } else { entry.0 };
+        Self::set_logical_raw_slot(guard, inode, chunk_idx, raw_val, ops)
+    }
+
+    pub(super) fn set_logical_raw_slot(
+        guard: &mut DiskManagerInner,
+        inode: &mut Inode,
+        chunk_idx: usize,
+        raw_val: u64,
         mut ops: Option<&mut Vec<crate::journal::MetadataOp>>,
     ) -> Result<(), DiskManagerError> {
         use crate::inode::BlockPath;
 
-        if entry.is_empty() {
+        if raw_val == 0 {
             match BlockPath::from_logical(chunk_idx) {
                 Some(BlockPath::Direct(i)) => {
                     inode.blocks[i] = 0;
@@ -250,17 +299,17 @@ impl DiskManager {
 
         match BlockPath::from_logical(chunk_idx) {
             Some(BlockPath::Direct(i)) => {
-                inode.blocks[i] = entry.0;
+                inode.blocks[i] = raw_val;
                 Ok(())
             }
             Some(BlockPath::Single(i)) => {
                 let sib = ensure_root(guard, &mut inode.blocks[10], &mut ops)?;
-                guard.backing.write_block_ptr(sib, i, entry.0)?;
+                guard.backing.write_block_ptr(sib, i, raw_val)?;
                 if let Some(o) = ops {
                     o.push(crate::journal::MetadataOp::WriteBlockSlice {
                         block_id: sib,
                         offset: (i * 8) as u32,
-                        data: entry.0.to_le_bytes().to_vec(),
+                        data: raw_val.to_le_bytes().to_vec(),
                     });
                 }
                 Ok(())
@@ -268,12 +317,12 @@ impl DiskManager {
             Some(BlockPath::Double(a, b)) => {
                 let dib = ensure_root(guard, &mut inode.blocks[11], &mut ops)?;
                 let sib = get_child(guard, dib, a, &mut ops)?;
-                guard.backing.write_block_ptr(sib, b, entry.0)?;
+                guard.backing.write_block_ptr(sib, b, raw_val)?;
                 if let Some(o) = ops {
                     o.push(crate::journal::MetadataOp::WriteBlockSlice {
                         block_id: sib,
                         offset: (b * 8) as u32,
-                        data: entry.0.to_le_bytes().to_vec(),
+                        data: raw_val.to_le_bytes().to_vec(),
                     });
                 }
                 Ok(())
@@ -282,12 +331,12 @@ impl DiskManager {
                 let tib = ensure_root(guard, &mut inode.triple_indirect, &mut ops)?;
                 let dib = get_child(guard, tib, a, &mut ops)?;
                 let sib = get_child(guard, dib, b, &mut ops)?;
-                guard.backing.write_block_ptr(sib, c, entry.0)?;
+                guard.backing.write_block_ptr(sib, c, raw_val)?;
                 if let Some(o) = ops {
                     o.push(crate::journal::MetadataOp::WriteBlockSlice {
                         block_id: sib,
                         offset: (c * 8) as u32,
-                        data: entry.0.to_le_bytes().to_vec(),
+                        data: raw_val.to_le_bytes().to_vec(),
                     });
                 }
                 Ok(())
@@ -465,6 +514,97 @@ impl DiskManager {
             ))));
         }
 
+        #[inline]
+        fn checked_chunk_byte_offset(
+            guard: &DiskManagerInner,
+            start_blk: u64,
+            copy_len: usize,
+            kind: &str,
+        ) -> Result<usize, DiskManagerError> {
+            let accessed_blks = copy_len.div_ceil(BLOCK_SIZE);
+            let start_off = (start_blk as usize).checked_mul(BLOCK_SIZE);
+            let end_off = start_off.and_then(|s| s.checked_add(accessed_blks * BLOCK_SIZE));
+            start_off
+                .filter(|_| {
+                    end_off.is_some_and(|e| e <= guard.backing.len())
+                        && start_blk
+                            .checked_add(accessed_blks as u64)
+                            .is_some_and(|e| e <= guard.superblock.block_count)
+                })
+                .ok_or_else(|| {
+                    DiskManagerError::Io(std::io::Error::other(format!(
+                        "Chunk {kind} block {start_blk} out of bounds"
+                    )))
+                })
+        }
+
+        #[inline]
+        fn with_chunk_backing_bytes<T>(
+            guard: &DiskManagerInner,
+            s_off: usize,
+            copy_len: usize,
+            f: impl FnOnce(&[u8]) -> Result<T, DiskManagerError>,
+        ) -> Result<T, DiskManagerError> {
+            if let Some(mmap) = guard.backing.as_mmap_slice() {
+                return f(&mmap[s_off..s_off + copy_len]);
+            }
+            TL_IO_SCRATCH.with(|cell| {
+                let mut io_buf = cell.borrow_mut();
+                if io_buf.len() < copy_len {
+                    io_buf.resize(copy_len.max(crate::inode::CHUNK_SIZE_64K + 64), 0);
+                }
+                guard
+                    .backing
+                    .read_data_cached(s_off as u64, &mut io_buf[..copy_len])?;
+                f(&io_buf[..copy_len])
+            })
+        }
+
+        #[inline]
+        fn decrypt_chunk_with_scratch(
+            guard: &DiskManagerInner,
+            inode_id: u64,
+            chunk_idx: usize,
+            flag: u8,
+            raw_slice: &[u8],
+            f: impl FnOnce(&[u8]) -> Result<(), DiskManagerError>,
+        ) -> Result<(), DiskManagerError> {
+            if raw_slice.len() < 40 {
+                return Err(DiskManagerError::DecryptionFailed);
+            }
+            let key = guard
+                .encryption_key
+                .as_ref()
+                .ok_or(DiskManagerError::PasswordRequired)?;
+            let mut nonce = [0u8; 24];
+            nonce.copy_from_slice(&raw_slice[0..24]);
+            let enc_scheme = guard.superblock.encryption_version;
+            let (aad_buf, aad_len) = crate::encryption::chunk_aad_for_scheme_stack(
+                inode_id,
+                chunk_idx as u64,
+                flag,
+                enc_scheme,
+            );
+            let ct_with_tag = &raw_slice[24..];
+            let ct_len = ct_with_tag.len() - 16;
+            TL_CIPHER_SCRATCH.with(|cell| {
+                let mut scratch = cell.borrow_mut();
+                if scratch.len() < ct_len {
+                    scratch.resize(ct_len.max(crate::inode::CHUNK_SIZE_64K), 0);
+                }
+                crate::encryption::decrypt_into_slice_for_scheme(
+                    ct_with_tag,
+                    &mut scratch[..ct_len],
+                    key,
+                    &nonce,
+                    &aad_buf[..aad_len],
+                    enc_scheme,
+                )
+                .map_err(|_| DiskManagerError::DecryptionFailed)?;
+                f(&scratch[..ct_len])
+            })
+        }
+
         if entry.is_raw() {
             let chunk_start = (chunk_idx * crate::inode::CHUNK_SIZE_64K) as u64;
             let needed_bytes = if is_encrypted {
@@ -481,124 +621,74 @@ impl DiskManager {
                 chunk_valid_len
             };
             let copy_len = needed_bytes.min(total_blk_bytes);
-            let accessed_blks = copy_len.div_ceil(BLOCK_SIZE);
-            let start_off = (start_blk as usize).checked_mul(BLOCK_SIZE);
-            let end_off = start_off.and_then(|s| s.checked_add(accessed_blks * BLOCK_SIZE));
-            let Some(s_off) = start_off.filter(|_| {
-                end_off.is_some_and(|e| e <= guard.backing.len())
-                    && start_blk
-                        .checked_add(accessed_blks as u64)
-                        .is_some_and(|e| e <= guard.superblock.block_count)
-            }) else {
-                return Err(DiskManagerError::Io(std::io::Error::other(format!(
-                    "Chunk raw block {} out of bounds",
-                    start_blk
-                ))));
-            };
+            let s_off = checked_chunk_byte_offset(guard, start_blk, copy_len, "raw")?;
 
             let decrypt_raw = |raw_slice: &[u8], dst: &mut [u8]| -> Result<(), DiskManagerError> {
-                if raw_slice.len() < 40 {
-                    return Err(DiskManagerError::DecryptionFailed);
-                }
-                let key = guard
-                    .encryption_key
-                    .as_ref()
-                    .ok_or(DiskManagerError::PasswordRequired)?;
-                let mut nonce = [0u8; 24];
-                nonce.copy_from_slice(&raw_slice[0..24]);
-                let enc_scheme = guard.superblock.encryption_version;
-                let (aad_buf, aad_len) = crate::encryption::chunk_aad_for_scheme_stack(
-                    inode_id,
-                    chunk_idx as u64,
-                    crate::inode::ChunkEntry::FLAG_RAW,
-                    enc_scheme,
-                );
-                let ct_with_tag = &raw_slice[24..];
-                let ct_len = ct_with_tag.len() - 16;
-                if ct_len == dst.len() {
-                    crate::encryption::decrypt_into_slice_for_scheme(
-                        ct_with_tag,
+                if raw_slice.len() >= 40 && raw_slice.len() - 40 == dst.len() {
+                    let key = guard
+                        .encryption_key
+                        .as_ref()
+                        .ok_or(DiskManagerError::PasswordRequired)?;
+                    let mut nonce = [0u8; 24];
+                    nonce.copy_from_slice(&raw_slice[0..24]);
+                    let enc_scheme = guard.superblock.encryption_version;
+                    let (aad_buf, aad_len) = crate::encryption::chunk_aad_for_scheme_stack(
+                        inode_id,
+                        chunk_idx as u64,
+                        crate::inode::ChunkEntry::FLAG_RAW,
+                        enc_scheme,
+                    );
+                    return crate::encryption::decrypt_into_slice_for_scheme(
+                        &raw_slice[24..],
                         dst,
                         key,
                         &nonce,
                         &aad_buf[..aad_len],
                         enc_scheme,
                     )
-                    .map_err(|_| DiskManagerError::DecryptionFailed)?;
-                } else {
-                    TL_CIPHER_SCRATCH.with(|cell| {
-                        let mut scratch = cell.borrow_mut();
-                        if scratch.len() < ct_len {
-                            scratch.resize(ct_len.max(crate::inode::CHUNK_SIZE_64K), 0);
-                        }
-                        crate::encryption::decrypt_into_slice_for_scheme(
-                            ct_with_tag,
-                            &mut scratch[..ct_len],
-                            key,
-                            &nonce,
-                            &aad_buf[..aad_len],
-                            enc_scheme,
-                        )
-                        .map_err(|_| DiskManagerError::DecryptionFailed)?;
-                        let n = ct_len.min(dst.len());
-                        dst[..n].copy_from_slice(&scratch[..n]);
+                    .map_err(|_| DiskManagerError::DecryptionFailed);
+                }
+                decrypt_chunk_with_scratch(
+                    guard,
+                    inode_id,
+                    chunk_idx,
+                    crate::inode::ChunkEntry::FLAG_RAW,
+                    raw_slice,
+                    |plain| {
+                        let n = plain.len().min(dst.len());
+                        dst[..n].copy_from_slice(&plain[..n]);
                         if n < dst.len() {
                             dst[n..].fill(0);
                         }
-                        Ok::<(), DiskManagerError>(())
-                    })?;
-                }
-                Ok(())
+                        Ok(())
+                    },
+                )
             };
 
             if is_encrypted {
-                if let Some(mmap) = guard.backing.as_mmap_slice() {
-                    return decrypt_raw(&mmap[s_off..s_off + copy_len], dst);
-                }
-                return TL_IO_SCRATCH.with(|cell| {
-                    let mut io_buf = cell.borrow_mut();
-                    if io_buf.len() < copy_len {
-                        io_buf.resize(copy_len.max(crate::inode::CHUNK_SIZE_64K + 64), 0);
-                    }
-                    guard
-                        .backing
-                        .read_data_cached(s_off as u64, &mut io_buf[..copy_len])?;
-                    decrypt_raw(&io_buf[..copy_len], dst)
+                return with_chunk_backing_bytes(guard, s_off, copy_len, |raw_slice| {
+                    decrypt_raw(raw_slice, dst)
                 });
-            } else {
-                let n = copy_len.min(dst.len());
-                if let Some(mmap) = guard.backing.as_mmap_slice() {
-                    dst[..n].copy_from_slice(&mmap[s_off..s_off + n]);
-                } else if n > 0 {
-                    // Route through DataPageCache for <= 64 KiB chunks (bypasses above 64 KiB).
-                    guard
-                        .backing
-                        .read_data_cached(s_off as u64, &mut dst[..n])?;
-                }
-                if n < dst.len() {
-                    dst[n..].fill(0);
-                }
-                return Ok(());
             }
+            let n = copy_len.min(dst.len());
+            if let Some(mmap) = guard.backing.as_mmap_slice() {
+                dst[..n].copy_from_slice(&mmap[s_off..s_off + n]);
+            } else if n > 0 {
+                // Route through DataPageCache for <= 64 KiB chunks (bypasses above 64 KiB).
+                guard
+                    .backing
+                    .read_data_cached(s_off as u64, &mut dst[..n])?;
+            }
+            if n < dst.len() {
+                dst[n..].fill(0);
+            }
+            return Ok(());
         }
 
         if entry.is_compressed() {
             let comp_len = entry.compressed_len() as usize;
             let copy_len = comp_len.min(total_blk_bytes);
-            let accessed_blks = copy_len.div_ceil(BLOCK_SIZE);
-            let start_off = (start_blk as usize).checked_mul(BLOCK_SIZE);
-            let end_off = start_off.and_then(|s| s.checked_add(accessed_blks * BLOCK_SIZE));
-            let Some(s_off) = start_off.filter(|_| {
-                end_off.is_some_and(|e| e <= guard.backing.len())
-                    && start_blk
-                        .checked_add(accessed_blks as u64)
-                        .is_some_and(|e| e <= guard.superblock.block_count)
-            }) else {
-                return Err(DiskManagerError::Io(std::io::Error::other(format!(
-                    "Chunk compressed block {} out of bounds",
-                    start_blk
-                ))));
-            };
+            let s_off = checked_chunk_byte_offset(guard, start_blk, copy_len, "compressed")?;
 
             let decompress_zstd = |zstd_slice: &[u8],
                                    out_buf: &mut [u8]|
@@ -644,60 +734,19 @@ impl DiskManager {
                     }
                 };
 
-            let decode_compressed =
-                |comp_slice: &[u8], dst: &mut [u8]| -> Result<(), DiskManagerError> {
-                    if is_encrypted {
-                        if comp_slice.len() < 40 {
-                            return Err(DiskManagerError::DecryptionFailed);
-                        }
-                        let key = guard
-                            .encryption_key
-                            .as_ref()
-                            .ok_or(DiskManagerError::PasswordRequired)?;
-                        let mut nonce = [0u8; 24];
-                        nonce.copy_from_slice(&comp_slice[0..24]);
-                        let enc_scheme = guard.superblock.encryption_version;
-                        let (aad_buf, aad_len) = crate::encryption::chunk_aad_for_scheme_stack(
-                            inode_id,
-                            chunk_idx as u64,
-                            crate::inode::ChunkEntry::FLAG_COMPRESSED,
-                            enc_scheme,
-                        );
-                        let ct_with_tag = &comp_slice[24..];
-                        let ct_len = ct_with_tag.len() - 16;
-                        TL_CIPHER_SCRATCH.with(|cell| {
-                            let mut cipher_scratch = cell.borrow_mut();
-                            if cipher_scratch.len() < ct_len {
-                                cipher_scratch.resize(ct_len.max(crate::inode::CHUNK_SIZE_64K), 0);
-                            }
-                            crate::encryption::decrypt_into_slice_for_scheme(
-                                ct_with_tag,
-                                &mut cipher_scratch[..ct_len],
-                                key,
-                                &nonce,
-                                &aad_buf[..aad_len],
-                                enc_scheme,
-                            )
-                            .map_err(|_| DiskManagerError::DecryptionFailed)?;
-                            decompress_into_dst(&cipher_scratch[..ct_len], dst)
-                        })
-                    } else {
-                        decompress_into_dst(comp_slice, dst)
-                    }
-                };
-
-            if let Some(mmap) = guard.backing.as_mmap_slice() {
-                return decode_compressed(&mmap[s_off..s_off + copy_len], dst);
-            }
-            return TL_IO_SCRATCH.with(|cell| {
-                let mut io_buf = cell.borrow_mut();
-                if io_buf.len() < copy_len {
-                    io_buf.resize(copy_len.max(crate::inode::CHUNK_SIZE_64K + 64), 0);
+            return with_chunk_backing_bytes(guard, s_off, copy_len, |comp_slice| {
+                if is_encrypted {
+                    decrypt_chunk_with_scratch(
+                        guard,
+                        inode_id,
+                        chunk_idx,
+                        crate::inode::ChunkEntry::FLAG_COMPRESSED,
+                        comp_slice,
+                        |plain| decompress_into_dst(plain, dst),
+                    )
+                } else {
+                    decompress_into_dst(comp_slice, dst)
                 }
-                guard
-                    .backing
-                    .read_data_cached(s_off as u64, &mut io_buf[..copy_len])?;
-                decode_compressed(&io_buf[..copy_len], dst)
             });
         }
 
@@ -924,17 +973,6 @@ impl DiskManager {
                     };
 
                     if prefetch_count > 1 {
-                        struct SyncPrefetch<T>(Vec<std::cell::UnsafeCell<Option<T>>>);
-                        // SAFETY: `par_for_index` visits each index `0..prefetch_count` once.
-                        unsafe impl<T: Send> Sync for SyncPrefetch<T> {}
-                        impl<T> SyncPrefetch<T> {
-                            #[inline]
-                            unsafe fn set(&self, i: usize, val: T) {
-                                unsafe {
-                                    *self.0[i].get() = Some(val);
-                                }
-                            }
-                        }
                         let mut targets: Vec<(usize, u64, usize)> =
                             Vec::with_capacity(prefetch_count);
                         for k in 0..prefetch_count {
@@ -950,11 +988,7 @@ impl DiskManager {
                             targets.push((c_idx, c_entry, c_valid));
                         }
                         let n_targets = targets.len();
-                        let slots = SyncPrefetch(
-                            (0..n_targets)
-                                .map(|_| std::cell::UnsafeCell::new(None))
-                                .collect(),
-                        );
+                        let slots = SyncSlots::new(n_targets);
                         crate::zstd_pool::par_for_index(n_targets, |k| {
                             let (c_idx, _, c_valid) = targets[k];
                             let mut tmp = vec![0u8; c_valid];
@@ -967,10 +1001,10 @@ impl DiskManager {
                                 slots.set(k, res);
                             }
                         });
-                        let mut decoded: Vec<Vec<u8>> = Vec::with_capacity(n_targets);
-                        for cell in slots.0 {
-                            decoded.push(cell.into_inner().expect("prefetch slot populated")?);
-                        }
+                        let decoded: Vec<Vec<u8>> = slots
+                            .into_vec("prefetch slot populated")
+                            .into_iter()
+                            .collect::<Result<Vec<_>, _>>()?;
                         let avail = decoded[0]
                             .len()
                             .saturating_sub(in_chunk_offset)
@@ -1284,6 +1318,52 @@ impl DiskManager {
         })
     }
 
+    fn prepare_chunks_sequential(
+        uncompressed_chunks: Vec<(usize, std::borrow::Cow<'_, [u8]>, usize)>,
+        inode_id: u64,
+        level: i32,
+        compress: bool,
+        cdict: Option<&zstd::zstd_safe::CDict<'static>>,
+        enc_and_scheme: (Option<&crate::encryption::EncryptionKey>, u8),
+        batch_aead_ctx: Option<&(crate::encryption::PrecomputedBatchAead, [u8; 24])>,
+    ) -> Result<Vec<PreparedChunkPayload>, DiskManagerError> {
+        let (encryption_key, scheme) = enc_and_scheme;
+        let mut out = Vec::with_capacity(uncompressed_chunks.len());
+        for (idx, (chunk_idx, chunk_buf, chunk_valid_len)) in
+            uncompressed_chunks.into_iter().enumerate()
+        {
+            let batch_arg = batch_aead_ctx.map(|(aead, seed)| {
+                (
+                    aead,
+                    crate::encryption::derive_batch_chunk_nonce(seed, idx as u64),
+                )
+            });
+            let (payload, flag, comp_len, blocks_needed) =
+                Self::prepare_chunk_payload_with_batch(
+                    chunk_buf.as_ref(),
+                    chunk_valid_len,
+                    level,
+                    compress,
+                    cdict,
+                    encryption_key,
+                    batch_arg,
+                    ChunkAadContext {
+                        inode_id,
+                        chunk_idx: chunk_idx as u64,
+                        scheme,
+                    },
+                )?;
+            out.push(PreparedChunkPayload {
+                chunk_idx,
+                payload,
+                flag,
+                comp_len,
+                blocks_needed,
+            });
+        }
+        Ok(out)
+    }
+
     pub(super) fn finish_chunked_64k_pipeline(
         &self,
         inode_id: u64,
@@ -1316,24 +1396,7 @@ impl DiskManager {
         let prepared_chunks: Vec<PreparedChunkPayload> = if total_chunks > 1 {
             let enc_key_ref = encryption_key.as_ref();
             let batch_ref = batch_aead_ctx.as_ref();
-            let slots: Vec<
-                std::cell::UnsafeCell<Option<Result<PreparedChunkPayload, DiskManagerError>>>,
-            > = (0..total_chunks)
-                .map(|_| std::cell::UnsafeCell::new(None))
-                .collect();
-            struct SyncSlots<T>(Vec<std::cell::UnsafeCell<Option<T>>>);
-            // SAFETY: `par_for_index` guarantees each index `i in 0..total_chunks` is
-            // executed at most once, so every thread writes exclusively to `slots[i]`.
-            unsafe impl<T: Send> Sync for SyncSlots<T> {}
-            impl<T> SyncSlots<T> {
-                #[inline]
-                unsafe fn set(&self, i: usize, val: T) {
-                    unsafe {
-                        *self.0[i].get() = Some(val);
-                    }
-                }
-            }
-            let sync_slots = SyncSlots(slots);
+            let sync_slots = SyncSlots::new(total_chunks);
 
             crate::zstd_pool::par_for_index(total_chunks, |i| {
                 let (chunk_idx, chunk_buf, chunk_valid_len) = &uncompressed_chunks[i];
@@ -1372,46 +1435,20 @@ impl DiskManager {
                 }
             });
 
-            let mut all = Vec::with_capacity(total_chunks);
-            for cell in sync_slots.0 {
-                all.push(cell.into_inner().expect("every chunk slot populated")?);
-            }
-            all
+            sync_slots
+                .into_vec("every chunk slot populated")
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()?
         } else {
-            let mut out = Vec::with_capacity(total_chunks);
-            for (idx, (chunk_idx, chunk_buf, chunk_valid_len)) in
-                uncompressed_chunks.into_iter().enumerate()
-            {
-                let batch_arg = batch_aead_ctx.as_ref().map(|(aead, seed)| {
-                    (
-                        aead,
-                        crate::encryption::derive_batch_chunk_nonce(seed, idx as u64),
-                    )
-                });
-                let (payload, flag, comp_len, blocks_needed) =
-                    Self::prepare_chunk_payload_with_batch(
-                        chunk_buf.as_ref(),
-                        chunk_valid_len,
-                        level,
-                        compress,
-                        cdict.as_deref(),
-                        encryption_key.as_ref(),
-                        batch_arg,
-                        ChunkAadContext {
-                            inode_id,
-                            chunk_idx: chunk_idx as u64,
-                            scheme,
-                        },
-                    )?;
-                out.push(PreparedChunkPayload {
-                    chunk_idx,
-                    payload,
-                    flag,
-                    comp_len,
-                    blocks_needed,
-                });
-            }
-            out
+            Self::prepare_chunks_sequential(
+                uncompressed_chunks,
+                inode_id,
+                level,
+                compress,
+                cdict.as_deref(),
+                (encryption_key.as_ref(), scheme),
+                batch_aead_ctx.as_ref(),
+            )?
         };
 
         // --- STAGE 3: Exclusive Lock Acquisition & Commit ---
@@ -1480,263 +1517,94 @@ impl DiskManager {
             return Ok(());
         }
 
-        let end_u64 = file_offset.checked_add(data.len() as u64).ok_or_else(|| {
-            DiskManagerError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Seekable write offset + length overflow",
-            ))
-        })?;
-        let max_seekable_bytes =
-            (crate::inode::MAX_LOGICAL_BLOCKS as u64).saturating_mul(crate::inode::CHUNK_SIZE_64K as u64);
-        if end_u64 > max_seekable_bytes {
-            return Err(DiskManagerError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Seekable write range exceeds maximum addressable file size",
-            )));
-        }
-        let cdict = if compress {
-            guard.zstd_dicts.default_cdict(zstd_level)
+        let cdict = compress
+            .then(|| guard.zstd_dicts.default_cdict(zstd_level))
+            .flatten();
+        let stage1 = Self::prepare_chunked_64k_stage1(
+            guard,
+            inode_id,
+            inode,
+            file_offset,
+            data,
+            cdict,
+        )?;
+        let batch_aead_ctx = stage1
+            .encryption_key
+            .as_ref()
+            .map(|key| {
+                let seed = crate::encryption::generate_nonce();
+                crate::encryption::PrecomputedBatchAead::new(key, &seed, stage1.scheme)
+                    .map(|aead| (aead, seed))
+            })
+            .transpose()?;
+        let prepared_chunks = Self::prepare_chunks_sequential(
+            stage1.uncompressed_chunks,
+            inode_id,
+            zstd_level,
+            compress,
+            stage1.cdict.as_deref(),
+            (stage1.encryption_key.as_ref(), stage1.scheme),
+            batch_aead_ctx.as_ref(),
+        )?;
+
+        Self::commit_prepared_chunked_write(guard, inode_id, stage1.new_file_size, prepared_chunks)
+    }
+
+    pub(super) fn commit_and_sync_journal_tx(
+        guard: &mut DiskManagerInner,
+        journal_ops: Vec<crate::journal::MetadataOp>,
+        sync: JournalTxSync<'_>,
+        on_applied: impl FnOnce(&mut DiskManagerInner),
+    ) -> Result<(), DiskManagerError> {
+        let ops = if crate::journal::is_already_coalesced(&journal_ops) {
+            journal_ops
         } else {
-            None
+            crate::journal::coalesce_ops(journal_ops)
         };
-        let was_seekable = (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) != 0;
-        let first_chunk = (file_offset / crate::inode::CHUNK_SIZE_64K as u64) as usize;
-        let last_chunk = ((end_u64 - 1) / crate::inode::CHUNK_SIZE_64K as u64) as usize;
-
-        if was_seekable || inode.size == 0 {
-            let old_logical_size = if was_seekable { inode.size } else { 0 };
-            let new_file_size = old_logical_size.max(end_u64);
-            let mut prepared_chunks = Vec::with_capacity(last_chunk - first_chunk + 2);
-
-            if was_seekable && inode.encrypted && inode.size > 0 {
-                let old_last_chunk =
-                    ((inode.size - 1) / crate::inode::CHUNK_SIZE_64K as u64) as usize;
-                let old_last_start = (old_last_chunk * crate::inode::CHUNK_SIZE_64K) as u64;
-                let old_last_len = (inode.size - old_last_start) as usize;
-                if old_last_len < crate::inode::CHUNK_SIZE_64K && first_chunk > old_last_chunk {
-                    let old_entry =
-                        Self::resolve_logical_chunk_entry(&guard.backing, &inode, old_last_chunk);
-                    if !old_entry.is_empty()
-                        && old_entry.is_raw()
-                        && old_entry.compressed_len() == 65535
-                    {
-                        let new_tail_len = (new_file_size - old_last_start)
-                            .min(crate::inode::CHUNK_SIZE_64K as u64)
-                            as usize;
-                        let mut buf = vec![0u8; new_tail_len];
-                        Self::read_single_chunk_into(
-                            guard,
-                            inode_id,
-                            &inode,
-                            old_last_chunk,
-                            old_last_len,
-                            &mut buf[..old_last_len],
-                        )?;
-                        let (payload, flag, comp_len, blocks_needed) = Self::prepare_chunk_payload(
-                            &buf,
-                            new_tail_len,
-                            zstd_level,
-                            compress,
-                            cdict.as_deref(),
-                            guard.encryption_key.as_ref(),
-                            ChunkAadContext {
-                                inode_id,
-                                chunk_idx: old_last_chunk as u64,
-                                scheme: guard.superblock.encryption_version,
-                            },
-                        )?;
-                        prepared_chunks.push(PreparedChunkPayload {
-                            chunk_idx: old_last_chunk,
-                            payload,
-                            flag,
-                            comp_len,
-                            blocks_needed,
-                        });
-                    }
-                }
+        if sync.flush_strict_payloads
+            && guard.durability_mode() == DurabilityMode::Strict
+            && !is_strict_sync_deferred()
+        {
+            let coalesced_payload =
+                DiskManagerInner::coalesce_ranges(sync.payload_ranges, guard.backing.len());
+            for (off, actual) in &coalesced_payload {
+                guard.backing.flush_range(*off, *actual)?;
             }
-
-            for chunk_idx in first_chunk..=last_chunk {
-                let chunk_file_start = (chunk_idx * crate::inode::CHUNK_SIZE_64K) as u64;
-                let chunk_file_end = chunk_file_start + crate::inode::CHUNK_SIZE_64K as u64;
-
-                let write_file_start = file_offset.max(chunk_file_start);
-                let write_file_end = (file_offset + data.len() as u64).min(chunk_file_end);
-                let data_start = (write_file_start - file_offset) as usize;
-                let data_end = (write_file_end - file_offset) as usize;
-                let chunk_offset_start = (write_file_start - chunk_file_start) as usize;
-                let chunk_offset_end = (write_file_end - chunk_file_start) as usize;
-
-                let chunk_valid_len =
-                    ((new_file_size - chunk_file_start) as usize).min(crate::inode::CHUNK_SIZE_64K);
-
-                let owned_buf;
-                let chunk_slice: &[u8] = if chunk_offset_start == 0
-                    && chunk_offset_end == chunk_valid_len
-                {
-                    &data[data_start..data_end]
-                } else {
-                    let old_valid_len = if was_seekable && chunk_file_start < inode.size {
-                        ((inode.size - chunk_file_start) as usize).min(crate::inode::CHUNK_SIZE_64K)
-                    } else {
-                        0
-                    };
-                    let mut buf = vec![0u8; chunk_valid_len];
-                    if old_valid_len > 0 {
-                        let read_len = old_valid_len.min(chunk_valid_len);
-                        Self::read_single_chunk_into(
-                            guard,
-                            inode_id,
-                            &inode,
-                            chunk_idx,
-                            read_len,
-                            &mut buf[..read_len],
-                        )?;
-                    }
-                    buf[chunk_offset_start..chunk_offset_end]
-                        .copy_from_slice(&data[data_start..data_end]);
-                    owned_buf = buf;
-                    &owned_buf
-                };
-
-                let (payload, flag, comp_len, blocks_needed) = Self::prepare_chunk_payload(
-                    chunk_slice,
-                    chunk_valid_len,
-                    zstd_level,
-                    compress,
-                    cdict.as_deref(),
-                    guard.encryption_key.as_ref(),
-                    ChunkAadContext {
-                        inode_id,
-                        chunk_idx: chunk_idx as u64,
-                        scheme: guard.superblock.encryption_version,
-                    },
-                )?;
-
-                prepared_chunks.push(PreparedChunkPayload {
-                    chunk_idx,
-                    payload,
-                    flag,
-                    comp_len,
-                    blocks_needed,
-                });
-            }
-
-            Self::commit_prepared_chunked_write(guard, inode_id, new_file_size, prepared_chunks)
-        } else {
-            let old_data = Self::read_data_internal(guard, inode_id, &inode)?;
-            let old_logical_size = old_data.len() as u64;
-            let new_file_size = old_logical_size.max(file_offset + data.len() as u64);
-            let old_chunks = old_data.len().div_ceil(crate::inode::CHUNK_SIZE_64K);
-
-            let prefix_end = old_chunks.min(first_chunk);
-            let suffix_start = (last_chunk + 1).max(prefix_end);
-            let suffix_count = old_chunks.saturating_sub(suffix_start);
-            let mut prepared_chunks =
-                Vec::with_capacity(prefix_end + (last_chunk - first_chunk + 1) + suffix_count);
-
-            for chunk_idx in 0..prefix_end {
-                let c_start = chunk_idx * crate::inode::CHUNK_SIZE_64K;
-                let c_old_end = (c_start + crate::inode::CHUNK_SIZE_64K).min(old_data.len());
-                let chunk_file_start = c_start as u64;
-                let chunk_valid_len =
-                    ((new_file_size - chunk_file_start) as usize).min(crate::inode::CHUNK_SIZE_64K);
-                let mut buf = vec![0u8; chunk_valid_len];
-                let copy_n = (c_old_end - c_start).min(chunk_valid_len);
-                buf[..copy_n].copy_from_slice(&old_data[c_start..c_start + copy_n]);
-                let (payload, flag, comp_len, blocks_needed) = Self::prepare_chunk_payload(
-                    &buf,
-                    chunk_valid_len,
-                    zstd_level,
-                    compress,
-                    cdict.as_deref(),
-                    guard.encryption_key.as_ref(),
-                    ChunkAadContext {
-                        inode_id,
-                        chunk_idx: chunk_idx as u64,
-                        scheme: guard.superblock.encryption_version,
-                    },
-                )?;
-                prepared_chunks.push(PreparedChunkPayload {
-                    chunk_idx,
-                    payload,
-                    flag,
-                    comp_len,
-                    blocks_needed,
-                });
-            }
-
-            for chunk_idx in first_chunk..=last_chunk {
-                let chunk_file_start = (chunk_idx * crate::inode::CHUNK_SIZE_64K) as u64;
-                let chunk_file_end = chunk_file_start + crate::inode::CHUNK_SIZE_64K as u64;
-                let write_file_start = file_offset.max(chunk_file_start);
-                let write_file_end = (file_offset + data.len() as u64).min(chunk_file_end);
-                let data_start = (write_file_start - file_offset) as usize;
-                let data_end = (write_file_end - file_offset) as usize;
-                let chunk_offset_start = (write_file_start - chunk_file_start) as usize;
-                let chunk_offset_end = (write_file_end - chunk_file_start) as usize;
-                let chunk_valid_len =
-                    ((new_file_size - chunk_file_start) as usize).min(crate::inode::CHUNK_SIZE_64K);
-
-                let mut buf = vec![0u8; chunk_valid_len];
-                let c_start = chunk_idx * crate::inode::CHUNK_SIZE_64K;
-                if c_start < old_data.len() {
-                    let c_old_end = (c_start + crate::inode::CHUNK_SIZE_64K).min(old_data.len());
-                    let copy_n = (c_old_end - c_start).min(chunk_valid_len);
-                    buf[..copy_n].copy_from_slice(&old_data[c_start..c_start + copy_n]);
-                }
-                buf[chunk_offset_start..chunk_offset_end]
-                    .copy_from_slice(&data[data_start..data_end]);
-                let (payload, flag, comp_len, blocks_needed) = Self::prepare_chunk_payload(
-                    &buf,
-                    chunk_valid_len,
-                    zstd_level,
-                    compress,
-                    cdict.as_deref(),
-                    guard.encryption_key.as_ref(),
-                    ChunkAadContext {
-                        inode_id,
-                        chunk_idx: chunk_idx as u64,
-                        scheme: guard.superblock.encryption_version,
-                    },
-                )?;
-                prepared_chunks.push(PreparedChunkPayload {
-                    chunk_idx,
-                    payload,
-                    flag,
-                    comp_len,
-                    blocks_needed,
-                });
-            }
-
-            for chunk_idx in suffix_start..old_chunks {
-                let c_start = chunk_idx * crate::inode::CHUNK_SIZE_64K;
-                let c_old_end = (c_start + crate::inode::CHUNK_SIZE_64K).min(old_data.len());
-                let chunk_valid_len = c_old_end - c_start;
-                let (payload, flag, comp_len, blocks_needed) = Self::prepare_chunk_payload(
-                    &old_data[c_start..c_old_end],
-                    chunk_valid_len,
-                    zstd_level,
-                    compress,
-                    cdict.as_deref(),
-                    guard.encryption_key.as_ref(),
-                    ChunkAadContext {
-                        inode_id,
-                        chunk_idx: chunk_idx as u64,
-                        scheme: guard.superblock.encryption_version,
-                    },
-                )?;
-                prepared_chunks.push(PreparedChunkPayload {
-                    chunk_idx,
-                    payload,
-                    flag,
-                    comp_len,
-                    blocks_needed,
-                });
-            }
-
-            Self::commit_prepared_chunked_write(guard, inode_id, new_file_size, prepared_chunks)
         }
+        Self::commit_journal_tx(guard, &ops)?;
+        Self::apply_journal_ops(guard, &ops)?;
+        on_applied(guard);
+        if sync.sync_range_async && guard.durability_mode() == DurabilityMode::RangeAsync {
+            let mut ranges = Vec::with_capacity(
+                usize::from(sync.sync_inode_bitmap)
+                    + usize::from(sync.sync_data_bitmap)
+                    + sync.inode_ids.len()
+                    + sync.payload_ranges.len()
+                    + 8,
+            );
+            if sync.sync_inode_bitmap {
+                ranges.push(guard.inode_bitmap_byte_range());
+            }
+            if sync.sync_data_bitmap {
+                ranges.push(guard.data_bitmap_byte_range());
+            }
+            for &id in sync.inode_ids {
+                ranges.push(guard.inode_byte_range(id));
+            }
+            ranges.extend_from_slice(sync.payload_ranges);
+            for op in &ops {
+                if let crate::journal::MetadataOp::WriteBlockSlice { block_id, .. } = op {
+                    ranges.push(guard.block_byte_range(*block_id));
+                }
+            }
+            guard.sync_mutation_ranges(&ranges)?;
+        } else if sync.sync_legacy_whole_mmap
+            && guard.durability_mode() == DurabilityMode::LegacyWholeMmapAsync
+        {
+            guard.sync_mutation_ranges(&[])?;
+        }
+        Self::maybe_checkpoint(guard)?;
+        Ok(())
     }
 
     pub(super) fn commit_prepared_chunked_write(
@@ -1866,47 +1734,26 @@ impl DiskManager {
                 inode_id,
                 inode_bytes: Box::new(post_image),
             });
-            let journal_ops = if crate::journal::is_already_coalesced(&journal_ops) {
-                journal_ops
-            } else {
-                crate::journal::coalesce_ops(journal_ops)
-            };
-
-            // 7. Flush payload blocks before metadata commit (Ordered Mode — Strict only)
-            if guard.durability_mode() == DurabilityMode::Strict && !is_strict_sync_deferred() {
-                let coalesced_payload =
-                    DiskManagerInner::coalesce_ranges(&payload_ranges, guard.backing.len());
-                for (off, actual) in &coalesced_payload {
-                    guard.backing.flush_range(*off, *actual)?;
-                }
-            }
-
-            // 8. Commit WAL transaction to journal ring
-            Self::commit_journal_tx(guard, &journal_ops)?;
-
-            // 9. Apply metadata changes in-place
-            Self::apply_journal_ops(guard, &journal_ops)?;
-
-            guard.free_inode_hint = sim.free_inode_hint;
-            guard.free_block_hint = sim.free_block_hint;
-            guard.cache_inode(inode_id, inode);
-            guard.invalidate_payload_caches(inode_id);
-
-            if guard.durability_mode() == DurabilityMode::RangeAsync {
-                let mut ranges = vec![
-                    guard.data_bitmap_byte_range(),
-                    guard.inode_byte_range(inode_id),
-                ];
-                ranges.extend(payload_ranges);
-                for op in &journal_ops {
-                    if let crate::journal::MetadataOp::WriteBlockSlice { block_id, .. } = op {
-                        ranges.push(guard.block_byte_range(*block_id));
-                    }
-                }
-                guard.sync_mutation_ranges(&ranges)?;
-            }
-
-            Self::maybe_checkpoint(guard)?;
+            let inode_ids = [inode_id];
+            Self::commit_and_sync_journal_tx(
+                guard,
+                journal_ops,
+                JournalTxSync {
+                    sync_inode_bitmap: false,
+                    sync_data_bitmap: true,
+                    inode_ids: &inode_ids,
+                    payload_ranges: &payload_ranges,
+                    flush_strict_payloads: true,
+                    sync_range_async: true,
+                    sync_legacy_whole_mmap: false,
+                },
+                |guard| {
+                    guard.free_inode_hint = sim.free_inode_hint;
+                    guard.free_block_hint = sim.free_block_hint;
+                    guard.cache_inode(inode_id, inode);
+                    guard.invalidate_payload_caches(inode_id);
+                },
+            )?;
             Ok(())
         } else {
             // Legacy in-place path (non-journaled):
@@ -2344,51 +2191,30 @@ impl DiskManager {
                                 inode_id,
                                 inode_bytes: Box::new(post_image),
                             });
-                            let payload_range = (
+                            let payload_range = [(
                                 (new_start_blk as usize).saturating_mul(BLOCK_SIZE),
                                 blocks_needed.saturating_mul(BLOCK_SIZE),
-                            );
-                            if guard.durability_mode() == DurabilityMode::Strict
-                                && !is_strict_sync_deferred()
-                            {
-                                let coalesced = DiskManagerInner::coalesce_ranges(
-                                    &[payload_range],
-                                    guard.backing.len(),
-                                );
-                                for (off, actual) in &coalesced {
-                                    guard.backing.flush_range(*off, *actual)?;
-                                }
-                            }
-                            let journal_ops = if crate::journal::is_already_coalesced(&journal_ops)
-                            {
-                                journal_ops
-                            } else {
-                                crate::journal::coalesce_ops(journal_ops)
-                            };
-                            Self::commit_journal_tx(guard, &journal_ops)?;
-                            Self::apply_journal_ops(guard, &journal_ops)?;
-                            guard.free_inode_hint = sim.free_inode_hint;
-                            guard.free_block_hint = sim.free_block_hint;
-                            guard.invalidate_payload_caches(inode_id);
-                            guard.cache_inode(inode_id, inode);
-                            if guard.durability_mode() == DurabilityMode::RangeAsync {
-                                let mut ranges = vec![
-                                    guard.data_bitmap_byte_range(),
-                                    guard.inode_byte_range(inode_id),
-                                    payload_range,
-                                ];
-                                for op in &journal_ops {
-                                    if let crate::journal::MetadataOp::WriteBlockSlice {
-                                        block_id,
-                                        ..
-                                    } = op
-                                    {
-                                        ranges.push(guard.block_byte_range(*block_id));
-                                    }
-                                }
-                                guard.sync_mutation_ranges(&ranges)?;
-                            }
-                            Self::maybe_checkpoint(guard)?;
+                            )];
+                            let inode_ids = [inode_id];
+                            Self::commit_and_sync_journal_tx(
+                                guard,
+                                journal_ops,
+                                JournalTxSync {
+                                    sync_inode_bitmap: false,
+                                    sync_data_bitmap: true,
+                                    inode_ids: &inode_ids,
+                                    payload_ranges: &payload_range,
+                                    flush_strict_payloads: true,
+                                    sync_range_async: true,
+                                    sync_legacy_whole_mmap: false,
+                                },
+                                |guard| {
+                                    guard.free_inode_hint = sim.free_inode_hint;
+                                    guard.free_block_hint = sim.free_block_hint;
+                                    guard.invalidate_payload_caches(inode_id);
+                                    guard.cache_inode(inode_id, inode);
+                                },
+                            )?;
                         } else {
                             let new_start_blk =
                                 Self::allocate_contiguous_blocks_internal(guard, blocks_needed)?;
@@ -2641,43 +2467,26 @@ impl DiskManager {
                 inode_bytes: Box::new(post_image),
             });
 
-            // Ordered payload flush (Strict only)
-            if guard.durability_mode() == DurabilityMode::Strict && !is_strict_sync_deferred() {
-                let coalesced_payload =
-                    DiskManagerInner::coalesce_ranges(&payload_ranges, guard.backing.len());
-                for (off, actual) in &coalesced_payload {
-                    guard.backing.flush_range(*off, *actual)?;
-                }
-            }
-
-            let journal_ops = if crate::journal::is_already_coalesced(&journal_ops) {
-                journal_ops
-            } else {
-                crate::journal::coalesce_ops(journal_ops)
-            };
-            Self::commit_journal_tx(guard, &journal_ops)?;
-            Self::apply_journal_ops(guard, &journal_ops)?;
-
-            guard.free_inode_hint = sim.free_inode_hint;
-            guard.free_block_hint = sim.free_block_hint;
-            guard.cache_inode(inode_id, inode);
-            guard.invalidate_payload_caches(inode_id);
-
-            if guard.durability_mode() == DurabilityMode::RangeAsync {
-                let mut ranges = vec![
-                    guard.data_bitmap_byte_range(),
-                    guard.inode_byte_range(inode_id),
-                ];
-                ranges.extend(payload_ranges);
-                for op in &journal_ops {
-                    if let crate::journal::MetadataOp::WriteBlockSlice { block_id, .. } = op {
-                        ranges.push(guard.block_byte_range(*block_id));
-                    }
-                }
-                guard.sync_mutation_ranges(&ranges)?;
-            }
-
-            Self::maybe_checkpoint(guard)?;
+            let inode_ids = [inode_id];
+            Self::commit_and_sync_journal_tx(
+                guard,
+                journal_ops,
+                JournalTxSync {
+                    sync_inode_bitmap: false,
+                    sync_data_bitmap: true,
+                    inode_ids: &inode_ids,
+                    payload_ranges: &payload_ranges,
+                    flush_strict_payloads: true,
+                    sync_range_async: true,
+                    sync_legacy_whole_mmap: false,
+                },
+                |guard| {
+                    guard.free_inode_hint = sim.free_inode_hint;
+                    guard.free_block_hint = sim.free_block_hint;
+                    guard.cache_inode(inode_id, inode);
+                    guard.invalidate_payload_caches(inode_id);
+                },
+            )?;
             return Ok(());
         }
 

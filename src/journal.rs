@@ -1515,12 +1515,34 @@ fn count_pending_frames(ring_slice: &[u8], state: JournalState, ring: u64) -> us
     count
 }
 
-/// Counts pending (uncheckpointed) valid WAL transactions inside an immutable journal
-/// region slice `[header block][record ring]`, performing zero allocations and zero writes.
-pub fn pending_transactions_in_region(
+fn validate_journal_region_bounds(
+    region_len: usize,
+    block_size: u64,
+) -> Result<(usize, u64, u64), JournalError> {
+    let ring_bytes = journal_ring_bytes(block_size);
+    let needed = block_size
+        .checked_add(ring_bytes)
+        .ok_or(JournalError::RegionTooSmall {
+            needed: u64::MAX,
+            available: region_len as u64,
+        })?;
+    if (region_len as u64) < needed {
+        return Err(JournalError::RegionTooSmall {
+            needed,
+            available: region_len as u64,
+        });
+    }
+    let header_bytes = usize::try_from(block_size).map_err(|_| JournalError::RegionTooSmall {
+        needed,
+        available: region_len as u64,
+    })?;
+    Ok((header_bytes, ring_bytes, needed))
+}
+
+fn open_journal_region_header(
     region: &[u8],
     block_size: u64,
-) -> Result<usize, JournalError> {
+) -> Result<(usize, u64, JournalState), JournalError> {
     let header_bytes = usize::try_from(block_size)
         .ok()
         .filter(|n| region.len() >= *n)
@@ -1529,23 +1551,20 @@ pub fn pending_transactions_in_region(
             available: region.len() as u64,
         })?;
     let state = JournalState::decode(&region[..header_bytes]).ok_or(JournalError::BadMagic)?;
-    let ring_bytes = journal_ring_bytes(block_size);
-    let needed = block_size
-        .checked_add(ring_bytes)
-        .ok_or(JournalError::RegionTooSmall {
-            needed: u64::MAX,
-            available: region.len() as u64,
-        })?;
-    if (region.len() as u64) < needed {
-        return Err(JournalError::RegionTooSmall {
-            needed,
-            available: region.len() as u64,
-        });
-    }
-    let start = header_bytes;
+    let (_, ring_bytes, _) = validate_journal_region_bounds(region.len(), block_size)?;
+    Ok((header_bytes, ring_bytes, state))
+}
+
+/// Counts pending (uncheckpointed) valid WAL transactions inside an immutable journal
+/// region slice `[header block][record ring]`, performing zero allocations and zero writes.
+pub fn pending_transactions_in_region(
+    region: &[u8],
+    block_size: u64,
+) -> Result<usize, JournalError> {
+    let (header_bytes, ring_bytes, state) = open_journal_region_header(region, block_size)?;
     let len = usize::try_from(ring_bytes).unwrap_or(0);
     Ok(count_pending_frames(
-        &region[start..start + len],
+        &region[header_bytes..header_bytes + len],
         state,
         ring_bytes,
     ))
@@ -1577,28 +1596,7 @@ impl<'a> JournalRing<'a> {
     ///
     /// Returns [`JournalError::BadMagic`] when the region is not journaled.
     pub fn open(region: &'a mut [u8], block_size: u64) -> Result<Self, JournalError> {
-        let header_bytes = usize::try_from(block_size)
-            .ok()
-            .filter(|n| region.len() >= *n)
-            .ok_or(JournalError::RegionTooSmall {
-                needed: block_size,
-                available: region.len() as u64,
-            })?;
-        let state = JournalState::decode(&region[..header_bytes]).ok_or(JournalError::BadMagic)?;
-
-        let ring_bytes = journal_ring_bytes(block_size);
-        let needed = block_size
-            .checked_add(ring_bytes)
-            .ok_or(JournalError::RegionTooSmall {
-                needed: u64::MAX,
-                available: region.len() as u64,
-            })?;
-        if (region.len() as u64) < needed {
-            return Err(JournalError::RegionTooSmall {
-                needed,
-                available: region.len() as u64,
-            });
-        }
+        let (_, ring_bytes, state) = open_journal_region_header(region, block_size)?;
         Ok(Self {
             region,
             block_size,
@@ -1611,24 +1609,8 @@ impl<'a> JournalRing<'a> {
 
     /// Format `region` as a fresh, empty journal and return a ring attached to it.
     pub fn create(region: &'a mut [u8], block_size: u64) -> Result<Self, JournalError> {
-        let ring_bytes = journal_ring_bytes(block_size);
-        let needed = block_size
-            .checked_add(ring_bytes)
-            .ok_or(JournalError::RegionTooSmall {
-                needed: u64::MAX,
-                available: region.len() as u64,
-            })?;
-        if (region.len() as u64) < needed {
-            return Err(JournalError::RegionTooSmall {
-                needed,
-                available: region.len() as u64,
-            });
-        }
+        let (header_len, ring_bytes, _) = validate_journal_region_bounds(region.len(), block_size)?;
         region.fill(0);
-        let header_len = usize::try_from(block_size).map_err(|_| JournalError::RegionTooSmall {
-            needed,
-            available: region.len() as u64,
-        })?;
         let state = JournalState {
             cleanly_unmounted: false,
             ..Default::default()
@@ -4230,31 +4212,82 @@ pub(crate) fn minimal_diff_block_slice_op(
     })
 }
 
-fn sim_ensure_root(
+static ZERO_BLOCK_BYTES: [u8; BLOCK_SIZE] = [0u8; BLOCK_SIZE];
+
+trait SimOpSink {
+    fn alloc_block_op(&mut self, block_id: u64);
+    fn zero_block_op(&mut self, block_id: u64);
+    fn write_u64_ptr_op(&mut self, block_id: u64, offset: u32, value: u64);
+}
+
+impl SimOpSink for Vec<MetadataOp> {
+    #[inline]
+    fn alloc_block_op(&mut self, block_id: u64) {
+        self.push(MetadataOp::SetDataBitmap {
+            block_id,
+            allocated: true,
+        });
+    }
+
+    #[inline]
+    fn zero_block_op(&mut self, block_id: u64) {
+        self.push(MetadataOp::WriteBlockSlice {
+            block_id,
+            offset: 0,
+            data: vec![0u8; BLOCK_SIZE],
+        });
+    }
+
+    #[inline]
+    fn write_u64_ptr_op(&mut self, block_id: u64, offset: u32, value: u64) {
+        self.push(MetadataOp::WriteBlockSlice {
+            block_id,
+            offset,
+            data: value.to_le_bytes().to_vec(),
+        });
+    }
+}
+
+struct CoalescedSimSink<'a> {
+    bitmap_ops: &'a mut Vec<MetadataOp>,
+    slice_ops: &'a mut Vec<MetadataOp>,
+}
+
+impl SimOpSink for CoalescedSimSink<'_> {
+    #[inline]
+    fn alloc_block_op(&mut self, block_id: u64) {
+        push_data_bitmap_op(self.bitmap_ops, block_id, 1, true);
+    }
+
+    #[inline]
+    fn zero_block_op(&mut self, block_id: u64) {
+        push_block_slice_op(self.slice_ops, block_id, 0, &ZERO_BLOCK_BYTES);
+    }
+
+    #[inline]
+    fn write_u64_ptr_op(&mut self, block_id: u64, offset: u32, value: u64) {
+        push_block_slice_op(self.slice_ops, block_id, offset, &value.to_le_bytes());
+    }
+}
+
+#[inline]
+fn sim_ensure_root_with<S: SimOpSink>(
     backing: &ImageBacking,
     slot: &mut u64,
     sim: &mut AllocSim,
-    ops: &mut Vec<crate::journal::MetadataOp>,
+    sink: &mut S,
 ) -> Result<u64, DiskManagerError> {
     if *slot == 0 {
         let blk = sim.alloc_block(backing)?;
-        ops.push(crate::journal::MetadataOp::SetDataBitmap {
-            block_id: blk,
-            allocated: true,
-        });
+        sink.alloc_block_op(blk);
         // Zero-initialize the newly allocated pointer table in the WAL when
         // recycling a dirty freed block, without bloating the WAL on virgin
         // already-zero blocks.
         if block_has_nonzero_bytes(backing, blk) {
-            ops.push(crate::journal::MetadataOp::WriteBlockSlice {
-                block_id: blk,
-                offset: 0,
-                data: vec![0u8; BLOCK_SIZE],
-            });
+            sink.zero_block_op(blk);
         }
         *slot = blk;
     }
-    // An indirect root must live in the data area.
     if *slot != 0 && !sim.is_data_block(*slot) {
         return Err(DiskManagerError::Io(std::io::Error::other(format!(
             "Indirect root {} is outside the data area",
@@ -4264,13 +4297,14 @@ fn sim_ensure_root(
     Ok(*slot)
 }
 
-fn sim_child(
+#[inline]
+fn sim_child_with<S: SimOpSink>(
     backing: &ImageBacking,
     parent_blk: u64,
     idx: usize,
     is_pointer_table: bool,
     sim: &mut AllocSim,
-    ops: &mut Vec<crate::journal::MetadataOp>,
+    sink: &mut S,
 ) -> Result<u64, DiskManagerError> {
     if !sim.is_data_block(parent_blk) {
         return Err(DiskManagerError::Io(std::io::Error::other(format!(
@@ -4298,24 +4332,97 @@ fn sim_child(
     }
     let blk = sim.alloc_block(backing)?;
     sim.pointers.insert((parent_blk, idx), blk);
-    ops.push(crate::journal::MetadataOp::SetDataBitmap {
-        block_id: blk,
-        allocated: true,
-    });
+    sink.alloc_block_op(blk);
     if is_pointer_table && block_has_nonzero_bytes(backing, blk) {
-        ops.push(crate::journal::MetadataOp::WriteBlockSlice {
-            block_id: blk,
-            offset: 0,
-            data: vec![0u8; BLOCK_SIZE],
-        });
+        sink.zero_block_op(blk);
     }
-    // Record the pointer write into the parent pointer block.
-    ops.push(crate::journal::MetadataOp::WriteBlockSlice {
-        block_id: parent_blk,
-        offset: (idx * 8) as u32,
-        data: blk.to_le_bytes().to_vec(),
-    });
+    sink.write_u64_ptr_op(parent_blk, (idx * 8) as u32, blk);
     Ok(blk)
+}
+
+fn sim_ensure_root(
+    backing: &ImageBacking,
+    slot: &mut u64,
+    sim: &mut AllocSim,
+    ops: &mut Vec<crate::journal::MetadataOp>,
+) -> Result<u64, DiskManagerError> {
+    sim_ensure_root_with(backing, slot, sim, ops)
+}
+
+fn sim_child(
+    backing: &ImageBacking,
+    parent_blk: u64,
+    idx: usize,
+    is_pointer_table: bool,
+    sim: &mut AllocSim,
+    ops: &mut Vec<crate::journal::MetadataOp>,
+) -> Result<u64, DiskManagerError> {
+    sim_child_with(backing, parent_blk, idx, is_pointer_table, sim, ops)
+}
+
+#[inline]
+fn sim_get_or_alloc_block_with<S: SimOpSink>(
+    backing: &ImageBacking,
+    inode: &mut Inode,
+    logical_idx: usize,
+    sim: &mut AllocSim,
+    sink: &mut S,
+) -> Result<u64, DiskManagerError> {
+    use crate::inode::BlockPath;
+
+    match BlockPath::from_logical(logical_idx) {
+        Some(BlockPath::Direct(i)) => {
+            if inode.blocks[i] == 0 {
+                let blk = sim.alloc_block(backing)?;
+                sink.alloc_block_op(blk);
+                inode.blocks[i] = blk;
+            }
+            if inode.blocks[i] != 0 && !sim.is_data_block(inode.blocks[i]) {
+                return Err(DiskManagerError::Io(std::io::Error::other(format!(
+                    "Block pointer {} is outside the data area",
+                    inode.blocks[i]
+                ))));
+            }
+            Ok(inode.blocks[i])
+        }
+        Some(BlockPath::Single(i)) => {
+            let sib = sim_ensure_root_with(backing, &mut inode.blocks[10], sim, sink)?;
+            if sib == 0 {
+                return Ok(0);
+            }
+            sim_child_with(backing, sib, i, false, sim, sink)
+        }
+        Some(BlockPath::Double(a, b)) => {
+            let dib = sim_ensure_root_with(backing, &mut inode.blocks[11], sim, sink)?;
+            if dib == 0 {
+                return Ok(0);
+            }
+            let sib = sim_child_with(backing, dib, a, true, sim, sink)?;
+            if sib == 0 {
+                return Ok(0);
+            }
+            sim_child_with(backing, sib, b, false, sim, sink)
+        }
+        Some(BlockPath::Triple(a, b, c)) => {
+            let tib = sim_ensure_root_with(backing, &mut inode.triple_indirect, sim, sink)?;
+            if tib == 0 {
+                return Ok(0);
+            }
+            let dib = sim_child_with(backing, tib, a, true, sim, sink)?;
+            if dib == 0 {
+                return Ok(0);
+            }
+            let sib = sim_child_with(backing, dib, b, true, sim, sink)?;
+            if sib == 0 {
+                return Ok(0);
+            }
+            sim_child_with(backing, sib, c, false, sim, sink)
+        }
+        None => Err(DiskManagerError::Io(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "File too large (max 513GB)",
+        ))),
+    }
 }
 
 /// Mirror of [`DiskManager::get_or_alloc_block`] that allocates against [`AllocSim`].
@@ -4330,130 +4437,7 @@ pub(crate) fn sim_get_or_alloc_block(
     sim: &mut AllocSim,
     ops: &mut Vec<crate::journal::MetadataOp>,
 ) -> Result<u64, DiskManagerError> {
-    use crate::inode::BlockPath;
-
-    match BlockPath::from_logical(logical_idx) {
-        Some(BlockPath::Direct(i)) => {
-            if inode.blocks[i] == 0 {
-                let blk = sim.alloc_block(backing)?;
-                ops.push(crate::journal::MetadataOp::SetDataBitmap {
-                    block_id: blk,
-                    allocated: true,
-                });
-                inode.blocks[i] = blk;
-            }
-            if inode.blocks[i] != 0 && !sim.is_data_block(inode.blocks[i]) {
-                return Err(DiskManagerError::Io(std::io::Error::other(format!(
-                    "Block pointer {} is outside the data area",
-                    inode.blocks[i]
-                ))));
-            }
-            Ok(inode.blocks[i])
-        }
-        Some(BlockPath::Single(i)) => {
-            let sib = sim_ensure_root(backing, &mut inode.blocks[10], sim, ops)?;
-            if sib == 0 {
-                return Ok(0);
-            }
-            sim_child(backing, sib, i, false, sim, ops)
-        }
-        Some(BlockPath::Double(a, b)) => {
-            let dib = sim_ensure_root(backing, &mut inode.blocks[11], sim, ops)?;
-            if dib == 0 {
-                return Ok(0);
-            }
-            let sib = sim_child(backing, dib, a, true, sim, ops)?;
-            if sib == 0 {
-                return Ok(0);
-            }
-            sim_child(backing, sib, b, false, sim, ops)
-        }
-        Some(BlockPath::Triple(a, b, c)) => {
-            let tib = sim_ensure_root(backing, &mut inode.triple_indirect, sim, ops)?;
-            if tib == 0 {
-                return Ok(0);
-            }
-            let dib = sim_child(backing, tib, a, true, sim, ops)?;
-            if dib == 0 {
-                return Ok(0);
-            }
-            let sib = sim_child(backing, dib, b, true, sim, ops)?;
-            if sib == 0 {
-                return Ok(0);
-            }
-            sim_child(backing, sib, c, false, sim, ops)
-        }
-        None => Err(DiskManagerError::Io(std::io::Error::new(
-            std::io::ErrorKind::FileTooLarge,
-            "File too large (max 513GB)",
-        ))),
-    }
-}
-
-fn sim_ensure_root_coalesced(
-    backing: &ImageBacking,
-    slot: &mut u64,
-    sim: &mut AllocSim,
-    bitmap_ops: &mut Vec<MetadataOp>,
-    slice_ops: &mut Vec<MetadataOp>,
-) -> Result<u64, DiskManagerError> {
-    if *slot == 0 {
-        let blk = sim.alloc_block(backing)?;
-        push_data_bitmap_op(bitmap_ops, blk, 1, true);
-        if block_has_nonzero_bytes(backing, blk) {
-            push_block_slice_op(slice_ops, blk, 0, &[0u8; BLOCK_SIZE]);
-        }
-        *slot = blk;
-    }
-    if *slot != 0 && !sim.is_data_block(*slot) {
-        return Err(DiskManagerError::Io(std::io::Error::other(format!(
-            "Indirect root {} is outside the data area",
-            *slot
-        ))));
-    }
-    Ok(*slot)
-}
-
-fn sim_child_coalesced(
-    backing: &ImageBacking,
-    parent_blk: u64,
-    idx: usize,
-    is_pointer_table: bool,
-    sim: &mut AllocSim,
-    bitmap_ops: &mut Vec<MetadataOp>,
-    slice_ops: &mut Vec<MetadataOp>,
-) -> Result<u64, DiskManagerError> {
-    if !sim.is_data_block(parent_blk) {
-        return Err(DiskManagerError::Io(std::io::Error::other(format!(
-            "Indirect block {} is outside the data area",
-            parent_blk
-        ))));
-    }
-    if let Some(&cached) = sim.pointers.get(&(parent_blk, idx)) {
-        return Ok(cached);
-    }
-    let existing = if sim.is_fresh(parent_blk) {
-        0
-    } else {
-        backing.read_block_ptr(parent_blk, idx)
-    };
-    if existing != 0 {
-        if !sim.is_data_block(existing) {
-            return Err(DiskManagerError::Io(std::io::Error::other(format!(
-                "Block pointer {} is outside the data area",
-                existing
-            ))));
-        }
-        return Ok(existing);
-    }
-    let blk = sim.alloc_block(backing)?;
-    sim.pointers.insert((parent_blk, idx), blk);
-    push_data_bitmap_op(bitmap_ops, blk, 1, true);
-    if is_pointer_table && block_has_nonzero_bytes(backing, blk) {
-        push_block_slice_op(slice_ops, blk, 0, &[0u8; BLOCK_SIZE]);
-    }
-    push_block_slice_op(slice_ops, parent_blk, (idx * 8) as u32, &blk.to_le_bytes());
-    Ok(blk)
+    sim_get_or_alloc_block_with(backing, inode, logical_idx, sim, ops)
 }
 
 fn sim_get_or_alloc_block_coalesced(
@@ -4464,79 +4448,60 @@ fn sim_get_or_alloc_block_coalesced(
     bitmap_ops: &mut Vec<MetadataOp>,
     slice_ops: &mut Vec<MetadataOp>,
 ) -> Result<u64, DiskManagerError> {
+    let mut sink = CoalescedSimSink {
+        bitmap_ops,
+        slice_ops,
+    };
+    sim_get_or_alloc_block_with(backing, inode, logical_idx, sim, &mut sink)
+}
+
+#[inline]
+fn sim_set_indirect_slot(
+    backing: &ImageBacking,
+    inode: &mut Inode,
+    logical_idx: usize,
+    raw_val: u64,
+    sim: &mut AllocSim,
+    ops: &mut Vec<MetadataOp>,
+    out_of_range_err: (std::io::ErrorKind, &'static str),
+) -> Result<(), DiskManagerError> {
     use crate::inode::BlockPath;
 
-    match BlockPath::from_logical(logical_idx) {
-        Some(BlockPath::Direct(i)) => {
-            if inode.blocks[i] == 0 {
-                let blk = sim.alloc_block(backing)?;
-                push_data_bitmap_op(bitmap_ops, blk, 1, true);
-                inode.blocks[i] = blk;
-            }
-            if inode.blocks[i] != 0 && !sim.is_data_block(inode.blocks[i]) {
-                return Err(DiskManagerError::Io(std::io::Error::other(format!(
-                    "Block pointer {} is outside the data area",
-                    inode.blocks[i]
-                ))));
-            }
-            Ok(inode.blocks[i])
+    let Some(path) = BlockPath::from_logical(logical_idx) else {
+        return Err(DiskManagerError::Io(std::io::Error::new(
+            out_of_range_err.0,
+            out_of_range_err.1,
+        )));
+    };
+    let record_slot = |ops: &mut Vec<MetadataOp>, sim: &mut AllocSim, sib: u64, idx: usize| {
+        sim.pointers.insert((sib, idx), raw_val);
+        ops.push(MetadataOp::WriteBlockSlice {
+            block_id: sib,
+            offset: (idx * 8) as u32,
+            data: raw_val.to_le_bytes().to_vec(),
+        });
+    };
+    match path {
+        BlockPath::Direct(i) => {
+            inode.blocks[i] = raw_val;
         }
-        Some(BlockPath::Single(i)) => {
-            let sib = sim_ensure_root_coalesced(
-                backing,
-                &mut inode.blocks[10],
-                sim,
-                bitmap_ops,
-                slice_ops,
-            )?;
-            if sib == 0 {
-                return Ok(0);
-            }
-            sim_child_coalesced(backing, sib, i, false, sim, bitmap_ops, slice_ops)
+        BlockPath::Single(i) => {
+            let sib = sim_ensure_root(backing, &mut inode.blocks[10], sim, ops)?;
+            record_slot(ops, sim, sib, i);
         }
-        Some(BlockPath::Double(a, b)) => {
-            let dib = sim_ensure_root_coalesced(
-                backing,
-                &mut inode.blocks[11],
-                sim,
-                bitmap_ops,
-                slice_ops,
-            )?;
-            if dib == 0 {
-                return Ok(0);
-            }
-            let sib = sim_child_coalesced(backing, dib, a, true, sim, bitmap_ops, slice_ops)?;
-            if sib == 0 {
-                return Ok(0);
-            }
-            sim_child_coalesced(backing, sib, b, false, sim, bitmap_ops, slice_ops)
+        BlockPath::Double(a, b) => {
+            let dib = sim_ensure_root(backing, &mut inode.blocks[11], sim, ops)?;
+            let sib = sim_child(backing, dib, a, true, sim, ops)?;
+            record_slot(ops, sim, sib, b);
         }
-        Some(BlockPath::Triple(a, b, c)) => {
-            let tib = sim_ensure_root_coalesced(
-                backing,
-                &mut inode.triple_indirect,
-                sim,
-                bitmap_ops,
-                slice_ops,
-            )?;
-            if tib == 0 {
-                return Ok(0);
-            }
-            let dib = sim_child_coalesced(backing, tib, a, true, sim, bitmap_ops, slice_ops)?;
-            if dib == 0 {
-                return Ok(0);
-            }
-            let sib = sim_child_coalesced(backing, dib, b, true, sim, bitmap_ops, slice_ops)?;
-            if sib == 0 {
-                return Ok(0);
-            }
-            sim_child_coalesced(backing, sib, c, false, sim, bitmap_ops, slice_ops)
+        BlockPath::Triple(a, b, c) => {
+            let tib = sim_ensure_root(backing, &mut inode.triple_indirect, sim, ops)?;
+            let dib = sim_child(backing, tib, a, true, sim, ops)?;
+            let sib = sim_child(backing, dib, b, true, sim, ops)?;
+            record_slot(ops, sim, sib, c);
         }
-        None => Err(DiskManagerError::Io(std::io::Error::new(
-            std::io::ErrorKind::FileTooLarge,
-            "File too large (max 513GB)",
-        ))),
     }
+    Ok(())
 }
 
 /// Stages setting a raw physical block pointer (`phys_blk`) at `logical_idx` in `inode`,
@@ -4549,54 +4514,21 @@ pub(crate) fn sim_set_logical_block_ptr(
     sim: &mut AllocSim,
     ops: &mut Vec<crate::journal::MetadataOp>,
 ) -> Result<(), DiskManagerError> {
-    use crate::inode::BlockPath;
-
     if phys_blk == 0 {
         return Ok(());
     }
-    let Some(path) = BlockPath::from_logical(logical_idx) else {
-        return Err(DiskManagerError::Io(std::io::Error::new(
+    sim_set_indirect_slot(
+        backing,
+        inode,
+        logical_idx,
+        phys_blk,
+        sim,
+        ops,
+        (
             std::io::ErrorKind::InvalidInput,
             "Logical block index exceeds maximum file size",
-        )));
-    };
-    let val_bytes = phys_blk.to_le_bytes().to_vec();
-    match path {
-        BlockPath::Direct(i) => {
-            inode.blocks[i] = phys_blk;
-        }
-        BlockPath::Single(i) => {
-            let sib = sim_ensure_root(backing, &mut inode.blocks[10], sim, ops)?;
-            sim.pointers.insert((sib, i), phys_blk);
-            ops.push(MetadataOp::WriteBlockSlice {
-                block_id: sib,
-                offset: (i * 8) as u32,
-                data: val_bytes,
-            });
-        }
-        BlockPath::Double(a, b) => {
-            let dib = sim_ensure_root(backing, &mut inode.blocks[11], sim, ops)?;
-            let sib = sim_child(backing, dib, a, true, sim, ops)?;
-            sim.pointers.insert((sib, b), phys_blk);
-            ops.push(MetadataOp::WriteBlockSlice {
-                block_id: sib,
-                offset: (b * 8) as u32,
-                data: val_bytes,
-            });
-        }
-        BlockPath::Triple(a, b, c) => {
-            let tib = sim_ensure_root(backing, &mut inode.triple_indirect, sim, ops)?;
-            let dib = sim_child(backing, tib, a, true, sim, ops)?;
-            let sib = sim_child(backing, dib, b, true, sim, ops)?;
-            sim.pointers.insert((sib, c), phys_blk);
-            ops.push(MetadataOp::WriteBlockSlice {
-                block_id: sib,
-                offset: (c * 8) as u32,
-                data: val_bytes,
-            });
-        }
-    }
-    Ok(())
+        ),
+    )
 }
 
 /// Clears a logical pointer/chunk slot to `0` in `inode` against [`AllocSim`] without
@@ -4736,49 +4668,18 @@ pub(crate) fn sim_set_logical_chunk_entry(
         return Ok(());
     }
 
-    match BlockPath::from_logical(chunk_idx) {
-        Some(BlockPath::Direct(i)) => {
-            inode.blocks[i] = entry.0;
-            Ok(())
-        }
-        Some(BlockPath::Single(i)) => {
-            let sib = sim_ensure_root(backing, &mut inode.blocks[10], sim, ops)?;
-            sim.pointers.insert((sib, i), entry.0);
-            ops.push(crate::journal::MetadataOp::WriteBlockSlice {
-                block_id: sib,
-                offset: (i * 8) as u32,
-                data: entry.0.to_le_bytes().to_vec(),
-            });
-            Ok(())
-        }
-        Some(BlockPath::Double(a, b)) => {
-            let dib = sim_ensure_root(backing, &mut inode.blocks[11], sim, ops)?;
-            let sib = sim_child(backing, dib, a, true, sim, ops)?;
-            sim.pointers.insert((sib, b), entry.0);
-            ops.push(crate::journal::MetadataOp::WriteBlockSlice {
-                block_id: sib,
-                offset: (b * 8) as u32,
-                data: entry.0.to_le_bytes().to_vec(),
-            });
-            Ok(())
-        }
-        Some(BlockPath::Triple(a, b, c)) => {
-            let tib = sim_ensure_root(backing, &mut inode.triple_indirect, sim, ops)?;
-            let dib = sim_child(backing, tib, a, true, sim, ops)?;
-            let sib = sim_child(backing, dib, b, true, sim, ops)?;
-            sim.pointers.insert((sib, c), entry.0);
-            ops.push(crate::journal::MetadataOp::WriteBlockSlice {
-                block_id: sib,
-                offset: (c * 8) as u32,
-                data: entry.0.to_le_bytes().to_vec(),
-            });
-            Ok(())
-        }
-        None => Err(DiskManagerError::Io(std::io::Error::new(
+    sim_set_indirect_slot(
+        backing,
+        inode,
+        chunk_idx,
+        entry.0,
+        sim,
+        ops,
+        (
             std::io::ErrorKind::FileTooLarge,
             "Chunk index exceeds maximum addressable size",
-        ))),
-    }
+        ),
+    )
 }
 
 /// Resolves a ChunkEntry for `chunk_idx` considering both simulated pointer writes and on-disk tables.

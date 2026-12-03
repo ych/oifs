@@ -18,14 +18,13 @@
 //!   normalization, macOS Finder metadata storm filtering, and strict `--read-only`
 //!   immutable mounts (`NFS3ERR_ROFS`).
 
-use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -804,17 +803,7 @@ fn generate_session_generation() -> u64 {
     }
 }
 
-const NFS_DIR_SNAPSHOT_CAP: usize = 8;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct NfsDirSnapshotKey {
-    dir_id: u64,
-    write_gen: u64,
-    size: u64,
-    modified_at: u64,
-}
-
-type NfsSortedDirEntries = Arc<[(String, u64)]>;
+type NfsSortedDirEntries = crate::fuse::SortedDirEntries;
 
 /// Pure-Rust NFSv3 + MOUNT v3 protocol dispatcher backed by a shared [`DiskManager`].
 pub struct OifsNfsFs {
@@ -824,27 +813,15 @@ pub struct OifsNfsFs {
     write_verf: [u8; 8],
     mount_sealed: AtomicBool,
     parents: crate::directory::ParentIndex<{ crate::directory::DEFAULT_FAST_PARENT_SLOTS }>,
-    dir_snapshots: RwLock<VecDeque<(NfsDirSnapshotKey, NfsSortedDirEntries)>>,
+    dir_snapshots: crate::fuse::DirSnapshotCache,
 }
 
-/// Logical plaintext file size exposed to NFSv3 clients.
-///
-/// For non-seekable, uncompressed encrypted files (`encrypted && compressed_size == 0`),
-/// OIFS stores `plaintext_len + 16` in `inode.size` (trailing 16-byte AEAD tag), which must
-/// not be leaked as readable bytes in `GETATTR`/`WCC`/`READ`.
+/// Logical plaintext file size exposed to NFSv3 clients (directories report one block).
 #[inline]
 fn logical_file_size(inode: &Inode) -> u64 {
-    const AEAD_TAG_BYTES: u64 = 16;
     match inode.mode {
         FileType::Directory => BLOCK_SIZE as u64,
-        FileType::File => {
-            let is_seekable = (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) != 0;
-            if inode.encrypted && !is_seekable && inode.compressed_size == 0 {
-                inode.size.saturating_sub(AEAD_TAG_BYTES)
-            } else {
-                inode.size
-            }
-        }
+        FileType::File => crate::fuse::logical_regular_file_size(inode),
     }
 }
 
@@ -863,7 +840,7 @@ impl OifsNfsFs {
             write_verf,
             mount_sealed: AtomicBool::new(false),
             parents: crate::directory::ParentIndex::new(),
-            dir_snapshots: RwLock::new(VecDeque::with_capacity(NFS_DIR_SNAPSHOT_CAP)),
+            dir_snapshots: crate::fuse::DirSnapshotCache::new(),
         }
     }
 
@@ -1823,125 +1800,19 @@ impl OifsNfsFs {
         dir_id: u64,
         dir_ino: Option<&Inode>,
     ) -> Result<NfsSortedDirEntries, u32> {
-        let key_opt = dir_ino.map(|ino| NfsDirSnapshotKey {
-            dir_id,
-            write_gen: sess.inode_gen(dir_id),
-            size: ino.size,
-            modified_at: ino.modified_at,
-        });
-        if let Some(key) = key_opt {
-            let guard = crate::read_unpoisoned(&self.dir_snapshots);
-            if let Some((_, entries)) = guard.iter().rev().find(|(k, _)| *k == key) {
-                return Ok(Arc::clone(entries));
-            }
-        }
-        let mut entries = sess.list_dir(dir_id).map_err(|e| disk_error_to_nfs3(&e))?;
-        entries.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.inode.cmp(&b.inode)));
-        let snapshot: NfsSortedDirEntries = Arc::from(
-            entries
-                .into_iter()
-                .map(|e| (e.name, e.inode))
-                .collect::<Vec<_>>(),
-        );
-        if let Some(key) = key_opt {
-            let mut guard = crate::write_unpoisoned(&self.dir_snapshots);
-            if let Some((_, existing)) = guard.iter().rev().find(|(k, _)| *k == key) {
-                return Ok(Arc::clone(existing));
-            }
-            guard.retain(|(k, _)| k.dir_id != dir_id);
-            if guard.len() >= NFS_DIR_SNAPSHOT_CAP {
-                guard.pop_front();
-            }
-            guard.push_back((key, Arc::clone(&snapshot)));
-        }
-        Ok(snapshot)
+        self.dir_snapshots
+            .get_or_load(sess, dir_id, dir_ino, |e| disk_error_to_nfs3(&e))
     }
 
     fn nfs_readdir(&self, xid: u32, r: &mut XdrReader<'_>) -> Vec<u8> {
-        let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
-        let dir_id = match self.decode_handle(r) {
-            Ok(id) => id,
-            Err(status) => {
-                w.write_u32(status);
-                w.write_bool(false);
-                return w.into_bytes();
-            }
-        };
-        let Some(cookie) = r.read_u64() else {
-            return begin_accepted_reply(xid, RPC_ACCEPT_GARBAGE_ARGS).into_bytes();
-        };
-        if r.read_fixed_opaque(8).is_none() {
-            return begin_accepted_reply(xid, RPC_ACCEPT_GARBAGE_ARGS).into_bytes();
-        }
-        let Some(count) = r.read_u32() else {
-            return begin_accepted_reply(xid, RPC_ACCEPT_GARBAGE_ARGS).into_bytes();
-        };
-
-        let sess = self.dm.begin_read();
-        let dir_ino = sess.read_allocated_inode(dir_id).ok();
-        let entries = match self.sorted_dir_entries(&sess, dir_id, dir_ino.as_ref()) {
-            Ok(list) => list,
-            Err(status) => {
-                w.write_u32(status);
-                self.write_post_op_attr(&mut w, dir_id, dir_ino.as_ref());
-                return w.into_bytes();
-            }
-        };
-
-        let max_bytes = (count as usize).clamp(256, NFS_MAX_IO_SIZE as usize);
-        let start_len = w.len();
-        w.write_u32(NFS3_OK);
-        self.write_post_op_attr(&mut w, dir_id, dir_ino.as_ref());
-        w.write_fixed_opaque(&self.write_verf); // cookieverf3
-
-        let parent_id = self.parent_of_in_session(&sess, dir_id);
-        let mut eof = true;
-        let mut emitted = 0usize;
-
-        let special: [(u64, &str, u64); 2] = [(1, ".", dir_id), (2, "..", parent_id)];
-        for (entry_cookie, name, ino_id) in special {
-            if entry_cookie <= cookie {
-                continue;
-            }
-            let name_padded = xdr_padded_len(name.len()).unwrap_or(name.len());
-            let entry_bytes = 4 + 8 + 4 + name_padded + 8;
-            let used = w.len() - start_len;
-            if emitted > 0 && used + entry_bytes + 8 > max_bytes {
-                eof = false;
-                w.write_bool(false);
-                w.write_bool(eof);
-                return w.into_bytes();
-            }
-            w.write_bool(true);
-            w.write_u64(ino_id.saturating_add(1));
-            w.write_string(name);
-            w.write_u64(entry_cookie);
-            emitted += 1;
-        }
-
-        let start_idx = usize::try_from(cookie.saturating_sub(2)).unwrap_or(usize::MAX);
-        for (idx, (name, ino_id)) in entries.iter().enumerate().skip(start_idx) {
-            let entry_cookie = (idx as u64) + 3;
-            let name_padded = xdr_padded_len(name.len()).unwrap_or(name.len());
-            let entry_bytes = 4 + 8 + 4 + name_padded + 8;
-            let used = w.len() - start_len;
-            if emitted > 0 && used + entry_bytes + 8 > max_bytes {
-                eof = false;
-                break;
-            }
-            w.write_bool(true);
-            w.write_u64(ino_id.saturating_add(1));
-            w.write_string(name);
-            w.write_u64(entry_cookie);
-            emitted += 1;
-        }
-
-        w.write_bool(false); // end of entry3 list
-        w.write_bool(eof);
-        w.into_bytes()
+        self.nfs_readdir_impl::<false>(xid, r)
     }
 
     fn nfs_readdirplus(&self, xid: u32, r: &mut XdrReader<'_>) -> Vec<u8> {
+        self.nfs_readdir_impl::<true>(xid, r)
+    }
+
+    fn nfs_readdir_impl<const PLUS: bool>(&self, xid: u32, r: &mut XdrReader<'_>) -> Vec<u8> {
         let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
         let dir_id = match self.decode_handle(r) {
             Ok(id) => id,
@@ -1957,12 +1828,23 @@ impl OifsNfsFs {
         if r.read_fixed_opaque(8).is_none() {
             return begin_accepted_reply(xid, RPC_ACCEPT_GARBAGE_ARGS).into_bytes();
         }
-        let (Some(dircount), Some(maxcount)) = (r.read_u32(), r.read_u32()) else {
-            return begin_accepted_reply(xid, RPC_ACCEPT_GARBAGE_ARGS).into_bytes();
+        let (max_dir, max_total) = if PLUS {
+            let (Some(dircount), Some(maxcount)) = (r.read_u32(), r.read_u32()) else {
+                return begin_accepted_reply(xid, RPC_ACCEPT_GARBAGE_ARGS).into_bytes();
+            };
+            let max_total = (maxcount as usize).clamp(512, NFS_MAX_IO_SIZE as usize);
+            let max_dir = (dircount as usize).clamp(256, max_total);
+            (max_dir, max_total)
+        } else {
+            let Some(count) = r.read_u32() else {
+                return begin_accepted_reply(xid, RPC_ACCEPT_GARBAGE_ARGS).into_bytes();
+            };
+            let max_total = (count as usize).clamp(256, NFS_MAX_IO_SIZE as usize);
+            (max_total, max_total)
         };
 
         let sess = self.dm.begin_read();
-        let obs_epoch = self.parents.current_epoch();
+        let obs_epoch = if PLUS { self.parents.current_epoch() } else { 0 };
         let dir_ino = sess.read_allocated_inode(dir_id).ok();
         let entries = match self.sorted_dir_entries(&sess, dir_id, dir_ino.as_ref()) {
             Ok(list) => list,
@@ -1973,87 +1855,76 @@ impl OifsNfsFs {
             }
         };
 
-        let max_total = (maxcount as usize).clamp(512, NFS_MAX_IO_SIZE as usize);
-        let max_dir = (dircount as usize).clamp(256, max_total);
         let start_len = w.len();
-
         w.write_u32(NFS3_OK);
         self.write_post_op_attr(&mut w, dir_id, dir_ino.as_ref());
         w.write_fixed_opaque(&self.write_verf); // cookieverf3
 
         let parent_id = self.parent_of_in_session(&sess, dir_id);
         let mut eof = true;
-        let mut emitted = 0usize;
         let mut dir_bytes_used = 0usize;
 
         let special: [(u64, &str, u64); 2] = [(1, ".", dir_id), (2, "..", parent_id)];
-        for (entry_cookie, name, ino_id) in special {
-            if entry_cookie <= cookie {
-                continue;
-            }
-            let name_padded = xdr_padded_len(name.len()).unwrap_or(name.len());
-            let base_dir_bytes = 8 + 4 + name_padded + 8;
-            let full_entry_bytes = 136 + name_padded;
-            let total_used = w.len() - start_len;
-            if emitted > 0
-                && (total_used + full_entry_bytes + 8 > max_total
-                    || dir_bytes_used + base_dir_bytes > max_dir)
-            {
-                eof = false;
-                w.write_bool(false);
-                w.write_bool(eof);
-                return w.into_bytes();
-            }
-            let child_ino = if ino_id == dir_id {
-                dir_ino
-            } else {
-                sess.read_allocated_inode(ino_id).ok()
-            };
-            w.write_bool(true);
-            w.write_u64(ino_id.saturating_add(1));
-            w.write_string(name);
-            w.write_u64(entry_cookie);
-            self.write_post_op_attr(&mut w, ino_id, child_ino.as_ref());
-            self.write_post_op_fh(&mut w, Some(ino_id));
-
-            emitted += 1;
-            dir_bytes_used += base_dir_bytes;
-        }
-
         let start_idx = usize::try_from(cookie.saturating_sub(2)).unwrap_or(usize::MAX);
-        for (idx, (name, ino_id)) in entries.iter().enumerate().skip(start_idx) {
-            let entry_cookie = (idx as u64) + 3;
-            let name_padded = xdr_padded_len(name.len()).unwrap_or(name.len());
-            let base_dir_bytes = 8 + 4 + name_padded + 8;
-            let full_entry_bytes = 136 + name_padded;
-            let total_used = w.len() - start_len;
+        let iter_items = special
+            .into_iter()
+            .filter(|(c, _, _)| *c > cookie)
+            .map(|(c, name, id)| (c, name, id, true))
+            .chain(
+                entries
+                    .iter()
+                    .enumerate()
+                    .skip(start_idx)
+                    .map(|(idx, (name, id))| ((idx as u64) + 3, name.as_str(), *id, false)),
+            );
 
+        for (emitted, (entry_cookie, name, ino_id, is_special)) in iter_items.enumerate() {
+            let name_padded = xdr_padded_len(name.len()).unwrap_or(name.len());
+            let (base_dir_bytes, full_entry_bytes) = if PLUS {
+                (8 + 4 + name_padded + 8, 136 + name_padded)
+            } else {
+                let b = 4 + 8 + 4 + name_padded + 8;
+                (b, b)
+            };
+            let total_used = w.len() - start_len;
             if emitted > 0
                 && (total_used + full_entry_bytes + 8 > max_total
-                    || dir_bytes_used + base_dir_bytes > max_dir)
+                    || (PLUS && dir_bytes_used + base_dir_bytes > max_dir))
             {
                 eof = false;
                 break;
             }
 
-            let child_ino = sess.read_allocated_inode(*ino_id).ok();
-            if let Some(ref ino) = child_ino
-                && ino.mode == FileType::Directory
-            {
-                self.parents.record_observed(*ino_id, dir_id, obs_epoch);
-            }
+            let child_ino = if PLUS {
+                let ino = if is_special && ino_id == dir_id {
+                    dir_ino
+                } else {
+                    sess.read_allocated_inode(ino_id).ok()
+                };
+                if !is_special
+                    && let Some(ref c) = ino
+                    && c.mode == FileType::Directory
+                {
+                    self.parents.record_observed(ino_id, dir_id, obs_epoch);
+                }
+                ino
+            } else {
+                None
+            };
+
             w.write_bool(true);
             w.write_u64(ino_id.saturating_add(1));
             w.write_string(name);
             w.write_u64(entry_cookie);
-            self.write_post_op_attr(&mut w, *ino_id, child_ino.as_ref());
-            self.write_post_op_fh(&mut w, Some(*ino_id));
+            if PLUS {
+                self.write_post_op_attr(&mut w, ino_id, child_ino.as_ref());
+                self.write_post_op_fh(&mut w, Some(ino_id));
+            }
 
-            emitted += 1;
             dir_bytes_used += base_dir_bytes;
         }
 
-        w.write_bool(false); // end of entryplus3 list
+        w.write_bool(false); // end of entry list
         w.write_bool(eof);
         w.into_bytes()
     }

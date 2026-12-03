@@ -1220,8 +1220,8 @@ fn plan_write_prepared_with_dict<'a>(
         (crate::inode::MAX_LOGICAL_BLOCKS as u64).saturating_mul(BLOCK_SIZE as u64);
     if end_u64 > max_logical_bytes {
         return Err(DiskManagerError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "Write range exceeds maximum addressable file size",
+            std::io::ErrorKind::FileTooLarge,
+            "File too large (max 513GB)",
         )));
     }
     Ok(WritePlan {

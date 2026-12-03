@@ -14,7 +14,6 @@ use crate::FxHashMap;
 use crate::superblock::SuperBlock;
 use memmap2::{Mmap, MmapMut, MmapOptions};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
 use std::ops::{Deref, DerefMut};
@@ -446,273 +445,18 @@ pub(crate) fn file_write_all_at(file: &File, mut offset: u64, mut buf: &[u8]) ->
     Ok(())
 }
 
-struct MetadataCacheEntry {
+struct ShardedCacheEntry {
     data: Arc<[u8; BLOCK_SIZE]>,
     referenced: AtomicBool,
 }
 
-struct MetadataCacheShard {
-    map: FxHashMap<u64, MetadataCacheEntry>,
-    ring: VecDeque<u64>,
-}
-
-impl MetadataCacheShard {
-    fn new() -> Self {
-        Self {
-            map: FxHashMap::default(),
-            ring: VecDeque::new(),
-        }
-    }
-}
-
-/// 16-shard bounded 4 KiB metadata block cache (max 1,024 blocks = 4 MiB) for [`FileBacking`].
-///
-/// Caches indirect pointer blocks, directory blocks, and inode-table blocks accessed via
-/// `with_block` with Second-Chance Clock eviction so cold scans do not randomly evict hot
-/// root/directory/pointer blocks.
-///
-/// Entries are stored behind `Arc<[u8; BLOCK_SIZE]>` so `get()` releases its shard read lock
-/// before returning — making nested `with_block` calls (such as double-indirect traversal)
-/// strictly deadlock-free even when two blocks hash to the same shard.
-struct MetadataBlockCache {
-    shards: Box<[crate::CachePadded<RwLock<MetadataCacheShard>>]>,
-    count: crate::CachePadded<AtomicUsize>,
-}
-
-impl MetadataBlockCache {
-    const NUM_SHARDS: usize = 16;
-    const MAX_PER_SHARD: usize = 64; // 16 * 64 * 4 KiB = 4 MiB total cap
-
-    fn new() -> Self {
-        let mut shards = Vec::with_capacity(Self::NUM_SHARDS);
-        for _ in 0..Self::NUM_SHARDS {
-            shards.push(crate::CachePadded::new(RwLock::new(
-                MetadataCacheShard::new(),
-            )));
-        }
-        Self {
-            shards: shards.into_boxed_slice(),
-            count: crate::CachePadded::new(AtomicUsize::new(0)),
-        }
-    }
-
-    #[inline]
-    fn shard_idx(block_id: u64) -> usize {
-        // Fibonacci hash mix for uniform shard distribution
-        ((block_id.wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 60) as usize
-    }
-
-    #[inline]
-    fn is_empty(&self) -> bool {
-        self.count.load(Ordering::Acquire) == 0
-    }
-
-    #[inline]
-    fn get(&self, block_id: u64) -> Option<Arc<[u8; BLOCK_SIZE]>> {
-        if self.count.load(Ordering::Relaxed) == 0 {
-            return None;
-        }
-        let shard = self.shards[Self::shard_idx(block_id)]
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
-        shard.map.get(&block_id).map(|entry| {
-            if !entry.referenced.load(Ordering::Relaxed) {
-                entry.referenced.store(true, Ordering::Relaxed);
-            }
-            Arc::clone(&entry.data)
-        })
-    }
-
-    /// Reads an 8-byte little-endian `u64` directly under the leaf shard read lock without
-    /// cloning the `Arc`, eliminating atomic refcount contention on hot indirect pointer blocks.
-    #[inline]
-    fn read_u64_le(&self, block_id: u64, off: usize) -> Option<u64> {
-        if self.count.load(Ordering::Relaxed) == 0 {
-            return None;
-        }
-        let shard = self.shards[Self::shard_idx(block_id)]
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
-        shard.map.get(&block_id).map(|entry| {
-            if !entry.referenced.load(Ordering::Relaxed) {
-                entry.referenced.store(true, Ordering::Relaxed);
-            }
-            u64::from_le_bytes(entry.data[off..off + 8].try_into().unwrap())
-        })
-    }
-
-    fn evict_one_locked(shard: &mut MetadataCacheShard) -> Option<u64> {
-        if shard.map.is_empty() {
-            shard.ring.clear();
-            return None;
-        }
-        // Compact queue if stale keys accumulated after invalidations.
-        if shard.ring.len() > shard.map.len().saturating_mul(2).max(16) {
-            shard.ring.retain(|k| shard.map.contains_key(k));
-        }
-        let max_steps = shard.ring.len().saturating_mul(2).saturating_add(1);
-        for _ in 0..max_steps {
-            let Some(key) = shard.ring.pop_front() else {
-                break;
-            };
-            let Some(entry) = shard.map.get(&key) else {
-                continue;
-            };
-            if entry.referenced.swap(false, Ordering::Relaxed) {
-                shard.ring.push_back(key);
-            } else {
-                shard.map.remove(&key);
-                return Some(key);
-            }
-        }
-        if let Some(&key) = shard.map.keys().next() {
-            shard.map.remove(&key);
-            return Some(key);
-        }
-        None
-    }
-
-    fn insert(&self, block_id: u64, block: Arc<[u8; BLOCK_SIZE]>) {
-        let mut shard = self.shards[Self::shard_idx(block_id)]
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = shard.map.get_mut(&block_id) {
-            existing.data = block;
-            existing.referenced.store(true, Ordering::Relaxed);
-            return;
-        }
-        let mut net_delta: isize = 1;
-        while shard.map.len() >= Self::MAX_PER_SHARD {
-            if Self::evict_one_locked(&mut shard).is_some() {
-                net_delta -= 1;
-            } else {
-                break;
-            }
-        }
-        // Fresh inserts sit at the back of the FIFO queue and earn their Second-Chance bit on hit.
-        shard.map.insert(
-            block_id,
-            MetadataCacheEntry {
-                data: block,
-                referenced: AtomicBool::new(false),
-            },
-        );
-        shard.ring.push_back(block_id);
-        if net_delta > 0 {
-            self.count.fetch_add(net_delta as usize, Ordering::AcqRel);
-        } else if net_delta < 0 {
-            self.count
-                .fetch_sub((-net_delta) as usize, Ordering::AcqRel);
-        }
-    }
-
-    #[inline]
-    fn update_if_present(&self, block_id: u64, offset_in_block: usize, data: &[u8]) {
-        if self.count.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        let idx = Self::shard_idx(block_id);
-        {
-            let shard = self.shards[idx].read().unwrap_or_else(|e| e.into_inner());
-            if !shard.map.contains_key(&block_id) {
-                return;
-            }
-        }
-        let mut shard = self.shards[idx].write().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = shard.map.get_mut(&block_id) {
-            let end = (offset_in_block + data.len()).min(BLOCK_SIZE);
-            if offset_in_block < end {
-                let blk = Arc::make_mut(&mut entry.data);
-                blk[offset_in_block..end].copy_from_slice(&data[..end - offset_in_block]);
-            }
-        }
-    }
-
-    #[inline]
-    fn invalidate(&self, block_id: u64) {
-        if self.count.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        let idx = Self::shard_idx(block_id);
-        {
-            let shard = self.shards[idx].read().unwrap_or_else(|e| e.into_inner());
-            if !shard.map.contains_key(&block_id) {
-                return;
-            }
-        }
-        let mut shard = self.shards[idx].write().unwrap_or_else(|e| e.into_inner());
-        if shard.map.remove(&block_id).is_some() {
-            self.count.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-
-    fn invalidate_block_range(&self, first_blk: u64, last_blk: u64) {
-        if self.count.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        for lock in self.shards.iter() {
-            let mut shard = lock.write().unwrap_or_else(|e| e.into_inner());
-            if !shard.map.is_empty() {
-                let before = shard.map.len();
-                shard.map.retain(|&k, _| k < first_blk || k > last_blk);
-                let removed = before - shard.map.len();
-                if removed > 0 {
-                    self.count.fetch_sub(removed, Ordering::AcqRel);
-                }
-            }
-        }
-    }
-
-    fn clear(&self) {
-        for s in self.shards.iter() {
-            let mut shard = s.write().unwrap_or_else(|e| e.into_inner());
-            let removed = shard.map.len();
-            shard.map.clear();
-            shard.ring.clear();
-            if removed > 0 {
-                self.count.fetch_sub(removed, Ordering::AcqRel);
-            }
-        }
-    }
-}
-
-/// Synchronizes `MetadataBlockCache` entries covered by `[offset .. offset + src.len())`.
-#[inline]
-fn sync_block_cache_range(block_cache: &MetadataBlockCache, offset: u64, src: &[u8]) {
-    if src.is_empty() || block_cache.is_empty() {
-        return;
-    }
-    let write_end = offset.saturating_add(src.len() as u64);
-    let first_blk = offset / BLOCK_SIZE as u64;
-    let last_blk = (write_end - 1) / BLOCK_SIZE as u64;
-    let span = last_blk.saturating_sub(first_blk).saturating_add(1);
-    if span <= 64 {
-        for blk in first_blk..=last_blk {
-            let blk_start = blk * BLOCK_SIZE as u64;
-            let ov_start = offset.max(blk_start);
-            let ov_end = write_end.min(blk_start + BLOCK_SIZE as u64);
-            let s_off = (ov_start - offset) as usize;
-            let b_off = (ov_start - blk_start) as usize;
-            let n = (ov_end - ov_start) as usize;
-            block_cache.update_if_present(blk, b_off, &src[s_off..s_off + n]);
-        }
-    } else {
-        block_cache.invalidate_block_range(first_blk, last_blk);
-    }
-}
-
-struct DataCacheEntry {
-    data: Arc<[u8; BLOCK_SIZE]>,
-    referenced: AtomicBool,
-}
-
-struct DataCacheShard {
-    map: FxHashMap<u64, DataCacheEntry>,
+struct ShardedCacheShard {
+    map: FxHashMap<u64, ShardedCacheEntry>,
     ring: Vec<u64>,
     hand: usize,
 }
 
-impl DataCacheShard {
+impl ShardedCacheShard {
     fn new() -> Self {
         Self {
             map: FxHashMap::default(),
@@ -722,13 +466,13 @@ impl DataCacheShard {
     }
 }
 
-/// 64-shard bounded Second-Chance Clock user-space 4 KiB data page cache for [`FileBacking`].
+/// Sharded bounded Second-Chance Clock 4 KiB block cache for [`FileBacking`].
 ///
-/// Serves hot random and small-file reads straight from RAM without `pread` syscalls while
-/// staying scan-resistant (large streaming extents `> MAX_CACHED_EXTENT` bypass the cache)
-/// and strictly coherent on every write, zero, copy, and WAL replay.
-struct DataPageCache {
-    shards: Box<[crate::CachePadded<RwLock<DataCacheShard>>]>,
+/// Entries are stored behind `Arc<[u8; BLOCK_SIZE]>` so `get()` releases its shard read lock
+/// before returning — making nested `with_block` calls strictly deadlock-free even when two
+/// blocks hash to the same shard.
+struct ShardedBlockCache<const NUM_SHARDS: usize, const INITIAL_REF: bool> {
+    shards: Box<[crate::CachePadded<RwLock<ShardedCacheShard>>]>,
     /// Maximum cached blocks per shard (`0` disables the cache).
     max_per_shard: crate::CachePadded<AtomicUsize>,
     /// Total currently cached blocks across all shards; allows `O(1)` lock-free skip on writes
@@ -736,51 +480,38 @@ struct DataPageCache {
     count: crate::CachePadded<AtomicUsize>,
 }
 
-impl DataPageCache {
-    const NUM_SHARDS: usize = 64;
-    /// Extents strictly larger than 64 KiB bypass the data page cache to preserve sequential
-    /// streaming throughput and prevent large scans from evicting hot random-access pages.
-    const MAX_CACHED_EXTENT: usize = MAX_CACHED_EXTENT;
+type MetadataBlockCache = ShardedBlockCache<16, false>;
+type DataPageCache = ShardedBlockCache<64, true>;
 
-    fn default_capacity_bytes() -> usize {
-        if let Ok(val) = std::env::var(FILE_IO_CACHE_MB_ENV)
-            && let Ok(mb) = val.trim().parse::<usize>()
-        {
-            return mb.saturating_mul(1024 * 1024).min(MAX_FILE_IO_CACHE_BYTES);
-        }
-        DEFAULT_FILE_IO_CACHE_BYTES
-    }
+impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
+    ShardedBlockCache<NUM_SHARDS, INITIAL_REF>
+{
+    const NUM_SHARDS: usize = NUM_SHARDS;
 
-    fn blocks_per_shard_for_bytes(bytes: usize) -> usize {
-        let clamped = bytes.min(MAX_FILE_IO_CACHE_BYTES);
-        if clamped == 0 {
-            return 0;
-        }
-        let total_blocks = clamped / BLOCK_SIZE;
-        if total_blocks == 0 {
-            0
-        } else {
-            total_blocks.div_ceil(Self::NUM_SHARDS)
-        }
-    }
-
-    fn new(capacity_bytes: usize) -> Self {
-        let mut shards = Vec::with_capacity(Self::NUM_SHARDS);
-        for _ in 0..Self::NUM_SHARDS {
-            shards.push(crate::CachePadded::new(RwLock::new(DataCacheShard::new())));
+    fn with_max_per_shard(max_per_shard: usize) -> Self {
+        let mut shards = Vec::with_capacity(NUM_SHARDS);
+        for _ in 0..NUM_SHARDS {
+            shards.push(crate::CachePadded::new(RwLock::new(
+                ShardedCacheShard::new(),
+            )));
         }
         Self {
             shards: shards.into_boxed_slice(),
-            max_per_shard: crate::CachePadded::new(AtomicUsize::new(
-                Self::blocks_per_shard_for_bytes(capacity_bytes),
-            )),
+            max_per_shard: crate::CachePadded::new(AtomicUsize::new(max_per_shard)),
             count: crate::CachePadded::new(AtomicUsize::new(0)),
         }
     }
 
     #[inline]
     fn shard_idx(block_id: u64) -> usize {
-        ((block_id.wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 58) as usize
+        // Fibonacci hash mix for uniform shard distribution (requires NUM_SHARDS power of 2)
+        let shift = 64 - NUM_SHARDS.trailing_zeros();
+        ((block_id.wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> shift) as usize
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.count.load(Ordering::Acquire) == 0
     }
 
     #[inline]
@@ -789,47 +520,75 @@ impl DataPageCache {
     }
 
     #[inline]
-    fn capacity_bytes(&self) -> usize {
-        self.max_per_shard
-            .load(Ordering::Relaxed)
-            .saturating_mul(Self::NUM_SHARDS)
-            .saturating_mul(BLOCK_SIZE)
+    fn read_shard(&self, block_id: u64) -> std::sync::RwLockReadGuard<'_, ShardedCacheShard> {
+        self.shards[Self::shard_idx(block_id)]
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     #[inline]
-    fn used_bytes(&self) -> usize {
-        self.count
-            .load(Ordering::Relaxed)
-            .saturating_mul(BLOCK_SIZE)
+    fn get_hit_entry(shard: &ShardedCacheShard, block_id: u64) -> Option<&ShardedCacheEntry> {
+        let entry = shard.map.get(&block_id)?;
+        if !entry.referenced.load(Ordering::Relaxed) {
+            entry.referenced.store(true, Ordering::Relaxed);
+        }
+        Some(entry)
     }
 
-    fn set_capacity_bytes(&self, bytes: usize) {
-        let new_limit = Self::blocks_per_shard_for_bytes(bytes);
-        self.max_per_shard.store(new_limit, Ordering::Release);
-        if new_limit == 0 {
-            self.clear();
-            return;
+    #[inline]
+    fn get(&self, block_id: u64) -> Option<Arc<[u8; BLOCK_SIZE]>> {
+        if self.count.load(Ordering::Relaxed) == 0 {
+            return None;
         }
-        if self.count.load(Ordering::Acquire) == 0 {
-            return;
+        let shard = self.read_shard(block_id);
+        Self::get_hit_entry(&shard, block_id).map(|entry| Arc::clone(&entry.data))
+    }
+
+    /// Reads an 8-byte little-endian `u64` directly under the leaf shard read lock without
+    /// cloning the `Arc`, eliminating atomic refcount contention on hot indirect pointer blocks.
+    #[inline]
+    fn read_u64_le(&self, block_id: u64, off: usize) -> Option<u64> {
+        if self.count.load(Ordering::Relaxed) == 0 {
+            return None;
         }
-        for lock in self.shards.iter() {
-            let mut shard = lock.write().unwrap_or_else(|e| e.into_inner());
-            let mut shard_removed = 0usize;
-            while shard.map.len() > new_limit {
-                if Self::evict_one_locked(&mut shard).is_some() {
-                    shard_removed += 1;
-                } else {
-                    break;
-                }
-            }
-            if shard_removed > 0 {
-                self.count.fetch_sub(shard_removed, Ordering::AcqRel);
-            }
+        let shard = self.read_shard(block_id);
+        Self::get_hit_entry(&shard, block_id)
+            .map(|entry| u64::from_le_bytes(entry.data[off..off + 8].try_into().unwrap()))
+    }
+
+    /// Returns `true` if `block_id` is currently cached (shared shard read lock only).
+    #[inline]
+    fn contains(&self, block_id: u64) -> bool {
+        if self.count.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        self.read_shard(block_id).map.contains_key(&block_id)
+    }
+
+    /// Attempts to copy `[in_blk_off..in_blk_off + dst.len()]` from a cached block.
+    /// Returns `true` on hit (under a shared shard read lock with lock-free clock bit update).
+    #[inline]
+    fn try_copy_into(&self, block_id: u64, in_blk_off: usize, dst: &mut [u8]) -> bool {
+        if self.count.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        let shard = self.read_shard(block_id);
+        if let Some(entry) = Self::get_hit_entry(&shard, block_id) {
+            dst.copy_from_slice(&entry.data[in_blk_off..in_blk_off + dst.len()]);
+            true
+        } else {
+            false
         }
     }
 
-    fn evict_one_locked(shard: &mut DataCacheShard) -> Option<u64> {
+    /// Returns an `Arc`-pinned handle to a cached 4 KiB block on hit (under a shared shard read
+    /// lock with lock-free clock bit update).
+    #[inline]
+    fn get_arc(&self, block_id: u64) -> Option<Arc<[u8; BLOCK_SIZE]>> {
+        self.get(block_id)
+    }
+
+    fn evict_one_locked(shard: &mut ShardedCacheShard) -> Option<u64> {
         if shard.map.is_empty() {
             shard.ring.clear();
             shard.hand = 0;
@@ -863,7 +622,6 @@ impl DataPageCache {
             }
             shard.hand += 1;
         }
-        // Fallback if ring somehow emptied while map non-empty.
         if let Some(&key) = shard.map.keys().next() {
             shard.map.remove(&key);
             return Some(key);
@@ -871,57 +629,7 @@ impl DataPageCache {
         None
     }
 
-    /// Returns `true` if `block_id` is currently cached (shared shard read lock only).
     #[inline]
-    fn contains(&self, block_id: u64) -> bool {
-        if self.count.load(Ordering::Relaxed) == 0 {
-            return false;
-        }
-        self.shards[Self::shard_idx(block_id)]
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .map
-            .contains_key(&block_id)
-    }
-
-    /// Attempts to copy `[in_blk_off..in_blk_off + dst.len()]` from a cached block.
-    /// Returns `true` on hit (under a shared shard read lock with lock-free clock bit update).
-    #[inline]
-    fn try_copy_into(&self, block_id: u64, in_blk_off: usize, dst: &mut [u8]) -> bool {
-        if self.count.load(Ordering::Relaxed) == 0 {
-            return false;
-        }
-        let shard = self.shards[Self::shard_idx(block_id)]
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = shard.map.get(&block_id) {
-            if !entry.referenced.load(Ordering::Relaxed) {
-                entry.referenced.store(true, Ordering::Relaxed);
-            }
-            dst.copy_from_slice(&entry.data[in_blk_off..in_blk_off + dst.len()]);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Returns an `Arc`-pinned handle to a cached 4 KiB block on hit (under a shared shard read
-    /// lock with lock-free clock bit update).
-    #[inline]
-    fn get_arc(&self, block_id: u64) -> Option<Arc<[u8; BLOCK_SIZE]>> {
-        if self.count.load(Ordering::Relaxed) == 0 {
-            return None;
-        }
-        let shard = self.shards[Self::shard_idx(block_id)]
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
-        let entry = shard.map.get(&block_id)?;
-        if !entry.referenced.load(Ordering::Relaxed) {
-            entry.referenced.store(true, Ordering::Relaxed);
-        }
-        Some(Arc::clone(&entry.data))
-    }
-
     fn insert(&self, block_id: u64, block: Arc<[u8; BLOCK_SIZE]>) {
         if self.max_per_shard.load(Ordering::Acquire) == 0 {
             return;
@@ -948,9 +656,9 @@ impl DataPageCache {
         }
         shard.map.insert(
             block_id,
-            DataCacheEntry {
+            ShardedCacheEntry {
                 data: block,
-                referenced: AtomicBool::new(true),
+                referenced: AtomicBool::new(INITIAL_REF),
             },
         );
         shard.ring.push(block_id);
@@ -980,8 +688,8 @@ impl DataPageCache {
             if offset_in_block < end {
                 // `Arc::make_mut` mutates in place when uniquely owned, or clones into a new page
                 // (COW isolation) if a reader holds a pinned `Arc<[u8; BLOCK_SIZE]>`.
-                let page = Arc::make_mut(&mut entry.data);
-                page[offset_in_block..end].copy_from_slice(&data[..end - offset_in_block]);
+                let blk = Arc::make_mut(&mut entry.data);
+                blk[offset_in_block..end].copy_from_slice(&data[..end - offset_in_block]);
             }
         }
     }
@@ -1022,10 +730,35 @@ impl DataPageCache {
             }
             let before = shard.map.len();
             shard.map.retain(|&k, _| k < first_blk || k > last_blk);
-            let shard_removed = before - shard.map.len();
-            if shard_removed > 0 {
-                self.count.fetch_sub(shard_removed, Ordering::AcqRel);
+            let removed = before - shard.map.len();
+            if removed > 0 {
+                self.count.fetch_sub(removed, Ordering::AcqRel);
             }
+        }
+    }
+
+    /// Synchronizes cached entries covered by `[offset .. offset + src.len())`.
+    #[inline]
+    fn sync_write_range(&self, offset: u64, src: &[u8]) {
+        if src.is_empty() || self.is_empty() {
+            return;
+        }
+        let write_end = offset.saturating_add(src.len() as u64);
+        let first_blk = offset / BLOCK_SIZE as u64;
+        let last_blk = (write_end - 1) / BLOCK_SIZE as u64;
+        let span = last_blk.saturating_sub(first_blk).saturating_add(1);
+        if span <= 64 {
+            for blk in first_blk..=last_blk {
+                let blk_start = blk * BLOCK_SIZE as u64;
+                let ov_start = offset.max(blk_start);
+                let ov_end = write_end.min(blk_start + BLOCK_SIZE as u64);
+                let s_off = (ov_start - offset) as usize;
+                let b_off = (ov_start - blk_start) as usize;
+                let n = (ov_end - ov_start) as usize;
+                self.update_if_present(blk, b_off, &src[s_off..s_off + n]);
+            }
+        } else {
+            self.invalidate_block_range(first_blk, last_blk);
         }
     }
 
@@ -1038,6 +771,93 @@ impl DataPageCache {
             shard.hand = 0;
             if removed > 0 {
                 self.count.fetch_sub(removed, Ordering::AcqRel);
+            }
+        }
+    }
+}
+
+impl MetadataBlockCache {
+    const MAX_PER_SHARD: usize = 64; // 16 * 64 * 4 KiB = 4 MiB total cap
+
+    fn new() -> Self {
+        Self::with_max_per_shard(Self::MAX_PER_SHARD)
+    }
+}
+
+/// Synchronizes `MetadataBlockCache` entries covered by `[offset .. offset + src.len())`.
+#[inline]
+fn sync_block_cache_range(block_cache: &MetadataBlockCache, offset: u64, src: &[u8]) {
+    block_cache.sync_write_range(offset, src);
+}
+
+impl DataPageCache {
+    /// Extents strictly larger than 64 KiB bypass the data page cache to preserve sequential
+    /// streaming throughput and prevent large scans from evicting hot random-access pages.
+    const MAX_CACHED_EXTENT: usize = MAX_CACHED_EXTENT;
+
+    fn default_capacity_bytes() -> usize {
+        if let Ok(val) = std::env::var(FILE_IO_CACHE_MB_ENV)
+            && let Ok(mb) = val.trim().parse::<usize>()
+        {
+            return mb.saturating_mul(1024 * 1024).min(MAX_FILE_IO_CACHE_BYTES);
+        }
+        DEFAULT_FILE_IO_CACHE_BYTES
+    }
+
+    fn blocks_per_shard_for_bytes(bytes: usize) -> usize {
+        let clamped = bytes.min(MAX_FILE_IO_CACHE_BYTES);
+        if clamped == 0 {
+            return 0;
+        }
+        let total_blocks = clamped / BLOCK_SIZE;
+        if total_blocks == 0 {
+            0
+        } else {
+            total_blocks.div_ceil(Self::NUM_SHARDS)
+        }
+    }
+
+    fn new(capacity_bytes: usize) -> Self {
+        Self::with_max_per_shard(Self::blocks_per_shard_for_bytes(capacity_bytes))
+    }
+
+    #[inline]
+    fn capacity_bytes(&self) -> usize {
+        self.max_per_shard
+            .load(Ordering::Relaxed)
+            .saturating_mul(Self::NUM_SHARDS)
+            .saturating_mul(BLOCK_SIZE)
+    }
+
+    #[inline]
+    fn used_bytes(&self) -> usize {
+        self.count
+            .load(Ordering::Relaxed)
+            .saturating_mul(BLOCK_SIZE)
+    }
+
+    fn set_capacity_bytes(&self, bytes: usize) {
+        let new_limit = Self::blocks_per_shard_for_bytes(bytes);
+        self.max_per_shard.store(new_limit, Ordering::Release);
+        if new_limit == 0 {
+            self.clear();
+            return;
+        }
+        if self.count.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        for lock in self.shards.iter() {
+            let mut shard = lock.write().unwrap_or_else(|e| e.into_inner());
+            let mut shard_removed = 0usize;
+            while shard.map.len() > new_limit {
+                if Self::evict_one_locked(&mut shard).is_some() {
+                    shard_removed += 1;
+                } else {
+                    break;
+                }
+            }
+            if shard_removed > 0 {
+                self.count.fetch_sub(shard_removed, Ordering::AcqRel);
             }
         }
     }
@@ -1280,78 +1100,61 @@ impl FileBacking {
         }
     }
 
+    fn init_bitmap_mirror(
+        file: &File,
+        file_len: usize,
+        start_block: u64,
+        blocks: u64,
+        read_only: bool,
+        threshold_bytes: usize,
+        label: &str,
+    ) -> io::Result<LazyBitmapMirror> {
+        let off = start_block
+            .checked_mul(BLOCK_SIZE as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{label} bitmap offset overflow")))?;
+        let len = (blocks as usize)
+            .checked_mul(BLOCK_SIZE)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{label} bitmap length overflow")))?;
+        let end = usize::try_from(off)
+            .ok()
+            .and_then(|o| o.checked_add(len))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{label} bitmap range overflow")))?;
+        if end > file_len {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("{label} bitmap region exceeds image size"),
+            ));
+        }
+        if should_preload_bitmap_eagerly(read_only, len, threshold_bytes) {
+            let mut buf = vec![0u8; len];
+            file_read_exact_at(file, off, &mut buf)?;
+            Ok(LazyBitmapMirror::new_eager(start_block, off, buf))
+        } else {
+            Ok(LazyBitmapMirror::new_lazy(start_block, off, len))
+        }
+    }
+
     /// Configures bitmap regions (eager or lazy on-demand 4 KiB paged) and the optional journal
     /// mirror from disk.
     pub(crate) fn configure_regions(&mut self, sb: &SuperBlock) -> io::Result<()> {
-        let ib_off = sb
-            .inode_bitmap_block
-            .checked_mul(BLOCK_SIZE as u64)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "inode bitmap offset overflow")
-            })?;
-        let ib_len = (sb.inode_bitmap_blocks() as usize)
-            .checked_mul(BLOCK_SIZE)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "inode bitmap length overflow")
-            })?;
-        let ib_end = usize::try_from(ib_off)
-            .ok()
-            .and_then(|o| o.checked_add(ib_len))
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "inode bitmap range overflow")
-            })?;
-        if ib_end > self.len {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "inode bitmap region exceeds image size",
-            ));
-        }
-        let ib_mirror = if should_preload_bitmap_eagerly(
+        let ib_mirror = Self::init_bitmap_mirror(
+            &self.file,
+            self.len,
+            sb.inode_bitmap_block,
+            sb.inode_bitmap_blocks(),
             self.read_only,
-            ib_len,
             self.lazy_bitmap_threshold_bytes,
-        ) {
-            let mut ib = vec![0u8; ib_len];
-            file_read_exact_at(&self.file, ib_off, &mut ib)?;
-            LazyBitmapMirror::new_eager(sb.inode_bitmap_block, ib_off, ib)
-        } else {
-            LazyBitmapMirror::new_lazy(sb.inode_bitmap_block, ib_off, ib_len)
-        };
-
-        let db_off = sb
-            .data_bitmap_block
-            .checked_mul(BLOCK_SIZE as u64)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "data bitmap offset overflow")
-            })?;
-        let db_len = (sb.data_bitmap_blocks() as usize)
-            .checked_mul(BLOCK_SIZE)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "data bitmap length overflow")
-            })?;
-        let db_end = usize::try_from(db_off)
-            .ok()
-            .and_then(|o| o.checked_add(db_len))
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "data bitmap range overflow")
-            })?;
-        if db_end > self.len {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "data bitmap region exceeds image size",
-            ));
-        }
-        let db_mirror = if should_preload_bitmap_eagerly(
+            "inode",
+        )?;
+        let db_mirror = Self::init_bitmap_mirror(
+            &self.file,
+            self.len,
+            sb.data_bitmap_block,
+            sb.data_bitmap_blocks(),
             self.read_only,
-            db_len,
             self.lazy_bitmap_threshold_bytes,
-        ) {
-            let mut db = vec![0u8; db_len];
-            file_read_exact_at(&self.file, db_off, &mut db)?;
-            LazyBitmapMirror::new_eager(sb.data_bitmap_block, db_off, db)
-        } else {
-            LazyBitmapMirror::new_lazy(sb.data_bitmap_block, db_off, db_len)
-        };
+            "data",
+        )?;
 
         let (j_off, jb) = if sb.has_journal_layout() {
             let off = sb
@@ -1419,26 +1222,8 @@ impl FileBacking {
 
         // Keep cached 4 KiB metadata and data blocks coherent with [offset..write_end).
         if !src.is_empty() {
-            sync_block_cache_range(&self.block_cache, offset, src);
-            let first_blk = offset / BLOCK_SIZE as u64;
-            let last_blk = (write_end - 1) / BLOCK_SIZE as u64;
-            let span = last_blk.saturating_sub(first_blk).saturating_add(1);
-            if span <= 64 {
-                for blk in first_blk..=last_blk {
-                    let blk_start = blk * BLOCK_SIZE as u64;
-                    let ov_start = offset.max(blk_start);
-                    let ov_end = write_end.min(blk_start + BLOCK_SIZE as u64);
-                    let s_off = (ov_start - offset) as usize;
-                    let b_off = (ov_start - blk_start) as usize;
-                    let n = (ov_end - ov_start) as usize;
-                    self.data_cache
-                        .update_if_present(blk, b_off, &src[s_off..s_off + n]);
-                }
-            } else {
-                // Large streaming write (e.g. multi-MiB contiguous payload): avoid O(blocks)
-                // per-block shard lock traffic on caches.
-                self.data_cache.invalidate_block_range(first_blk, last_blk);
-            }
+            self.block_cache.sync_write_range(offset, src);
+            self.data_cache.sync_write_range(offset, src);
         }
     }
 }
@@ -1971,6 +1756,34 @@ pub(crate) enum ImageBacking {
     Mmap(MmapMut),
     MmapReadOnly(Mmap),
     File(Box<FileBacking>),
+}
+
+enum ValidatedFileJournalOp<'a> {
+    SetInodeBit {
+        byte_idx: usize,
+        mask: u8,
+        allocated: bool,
+    },
+    SetDataBit {
+        byte_idx: usize,
+        mask: u8,
+        allocated: bool,
+    },
+    SetDataBitRange {
+        start_bit: usize,
+        count: usize,
+        allocated: bool,
+    },
+    WriteInode {
+        abs_off: usize,
+        data: &'a [u8],
+    },
+    WriteBlockSlice {
+        abs_off: usize,
+        block_id: u64,
+        slice_off: usize,
+        data: &'a [u8],
+    },
 }
 
 impl ImageBacking {
@@ -2705,6 +2518,43 @@ impl ImageBacking {
         Ok(Some(page))
     }
 
+    #[inline]
+    fn mmap_bitmap_range(
+        slice_len: usize,
+        start_block: u64,
+        blocks: u64,
+    ) -> Option<(usize, usize)> {
+        let start = usize::try_from(start_block).ok()?.checked_mul(BLOCK_SIZE)?;
+        let len = usize::try_from(blocks).ok()?.checked_mul(BLOCK_SIZE)?;
+        let end = start.checked_add(len)?;
+        (end <= slice_len).then_some((start, end))
+    }
+
+    #[inline]
+    fn journal_byte_bounds(
+        sb: &SuperBlock,
+        total_len: usize,
+    ) -> Result<(usize, usize, usize), crate::journal::JournalError> {
+        let bs = sb.block_size as usize;
+        let needed_u64 =
+            crate::journal::JOURNAL_RESERVED_BLOCKS.saturating_mul(sb.block_size as u64);
+        let too_small = || crate::journal::JournalError::RegionTooSmall {
+            needed: needed_u64,
+            available: total_len as u64,
+        };
+        let start = (sb.journal_header_block() as usize)
+            .checked_mul(bs)
+            .ok_or_else(too_small)?;
+        let len = (crate::journal::JOURNAL_RESERVED_BLOCKS as usize)
+            .checked_mul(bs)
+            .ok_or_else(too_small)?;
+        let end = start.checked_add(len).ok_or_else(too_small)?;
+        if end > total_len {
+            return Err(too_small());
+        }
+        Ok((start, end, len))
+    }
+
     /// Reads the inode bitmap span as a contiguous slice (materializing on demand under lazy
     /// `FileIo` if not already loaded).
     #[inline]
@@ -2714,26 +2564,14 @@ impl ImageBacking {
             StorageOpKind::BitmapRead
         ));
         if let Some(m) = self.as_mmap_slice() {
-            let start = usize::try_from(sb.inode_bitmap_block)
-                .ok()?
-                .checked_mul(BLOCK_SIZE)?;
-            let len = usize::try_from(sb.inode_bitmap_blocks())
-                .ok()?
-                .checked_mul(BLOCK_SIZE)?;
-            let end = start.checked_add(len)?;
-            if end > m.len() {
-                return None;
-            }
+            let (start, end) =
+                Self::mmap_bitmap_range(m.len(), sb.inode_bitmap_block, sb.inode_bitmap_blocks())?;
             return Some(&m[start..end]);
         }
         match self {
-            Self::File(fb) => {
-                if fb.inode_bitmap.is_empty() {
-                    None
-                } else {
-                    fb.inode_bitmap.get_or_load(&fb.file).ok()
-                }
-            }
+            Self::File(fb) => (!fb.inode_bitmap.is_empty())
+                .then(|| fb.inode_bitmap.get_or_load(&fb.file).ok())
+                .flatten(),
             Self::Mmap(_) | Self::MmapReadOnly(_) => unreachable!(),
         }
     }
@@ -2743,26 +2581,14 @@ impl ImageBacking {
     #[inline]
     pub(crate) fn data_bitmap_slice(&self, sb: &SuperBlock) -> Option<&[u8]> {
         if let Some(m) = self.as_mmap_slice() {
-            let start = usize::try_from(sb.data_bitmap_block)
-                .ok()?
-                .checked_mul(BLOCK_SIZE)?;
-            let len = usize::try_from(sb.data_bitmap_blocks())
-                .ok()?
-                .checked_mul(BLOCK_SIZE)?;
-            let end = start.checked_add(len)?;
-            if end > m.len() {
-                return None;
-            }
+            let (start, end) =
+                Self::mmap_bitmap_range(m.len(), sb.data_bitmap_block, sb.data_bitmap_blocks())?;
             return Some(&m[start..end]);
         }
         match self {
-            Self::File(fb) => {
-                if fb.data_bitmap.is_empty() {
-                    None
-                } else {
-                    fb.data_bitmap.get_or_load(&fb.file).ok()
-                }
-            }
+            Self::File(fb) => (!fb.data_bitmap.is_empty())
+                .then(|| fb.data_bitmap.get_or_load(&fb.file).ok())
+                .flatten(),
             Self::Mmap(_) | Self::MmapReadOnly(_) => unreachable!(),
         }
     }
@@ -2775,16 +2601,11 @@ impl ImageBacking {
         }
         match self {
             Self::Mmap(m) => {
-                let start = usize::try_from(sb.inode_bitmap_block)
-                    .ok()?
-                    .checked_mul(BLOCK_SIZE)?;
-                let len = usize::try_from(sb.inode_bitmap_blocks())
-                    .ok()?
-                    .checked_mul(BLOCK_SIZE)?;
-                let end = start.checked_add(len)?;
-                if end > m.len() {
-                    return None;
-                }
+                let (start, end) = Self::mmap_bitmap_range(
+                    m.len(),
+                    sb.inode_bitmap_block,
+                    sb.inode_bitmap_blocks(),
+                )?;
                 Some(BitmapSliceMut {
                     slice: &mut m[start..end],
                     file_writeback: None,
@@ -2815,16 +2636,11 @@ impl ImageBacking {
         }
         match self {
             Self::Mmap(m) => {
-                let start = usize::try_from(sb.data_bitmap_block)
-                    .ok()?
-                    .checked_mul(BLOCK_SIZE)?;
-                let len = usize::try_from(sb.data_bitmap_blocks())
-                    .ok()?
-                    .checked_mul(BLOCK_SIZE)?;
-                let end = start.checked_add(len)?;
-                if end > m.len() {
-                    return None;
-                }
+                let (start, end) = Self::mmap_bitmap_range(
+                    m.len(),
+                    sb.data_bitmap_block,
+                    sb.data_bitmap_blocks(),
+                )?;
                 Some(BitmapSliceMut {
                     slice: &mut m[start..end],
                     file_writeback: None,
@@ -2854,24 +2670,11 @@ impl ImageBacking {
             return false;
         };
         if let Some(m) = self.as_mmap_slice() {
-            let Some(start) = usize::try_from(sb.inode_bitmap_block)
-                .ok()
-                .and_then(|b| b.checked_mul(BLOCK_SIZE))
+            let Some((start, end)) =
+                Self::mmap_bitmap_range(m.len(), sb.inode_bitmap_block, sb.inode_bitmap_blocks())
             else {
                 return false;
             };
-            let Some(len) = usize::try_from(sb.inode_bitmap_blocks())
-                .ok()
-                .and_then(|b| b.checked_mul(BLOCK_SIZE))
-            else {
-                return false;
-            };
-            let Some(end) = start.checked_add(len) else {
-                return false;
-            };
-            if end > m.len() {
-                return false;
-            }
             return crate::bitmap::BitmapRef::new(&m[start..end]).get(bit);
         }
         match self {
@@ -2888,24 +2691,11 @@ impl ImageBacking {
     pub(crate) fn count_allocated_inodes(&self, sb: &SuperBlock) -> u64 {
         let total = usize::try_from(sb.inode_count).unwrap_or(usize::MAX);
         if let Some(m) = self.as_mmap_slice() {
-            let Some(start) = usize::try_from(sb.inode_bitmap_block)
-                .ok()
-                .and_then(|b| b.checked_mul(BLOCK_SIZE))
+            let Some((start, end)) =
+                Self::mmap_bitmap_range(m.len(), sb.inode_bitmap_block, sb.inode_bitmap_blocks())
             else {
                 return 0;
             };
-            let Some(len) = usize::try_from(sb.inode_bitmap_blocks())
-                .ok()
-                .and_then(|b| b.checked_mul(BLOCK_SIZE))
-            else {
-                return 0;
-            };
-            let Some(end) = start.checked_add(len) else {
-                return 0;
-            };
-            if end > m.len() {
-                return 0;
-            }
             return crate::bitmap::BitmapRef::new(&m[start..end]).count_ones_bounded(total);
         }
         match self {
@@ -2982,7 +2772,6 @@ impl ImageBacking {
         &mut self,
         sb: &SuperBlock,
     ) -> Result<JournalRegionMut<'_>, crate::journal::JournalError> {
-        let bs = sb.block_size as usize;
         let needed_u64 =
             crate::journal::JOURNAL_RESERVED_BLOCKS.saturating_mul(sb.block_size as u64);
         if !storage_op_permitted(self.is_read_only(), StorageOpKind::JournalWrite) {
@@ -2991,21 +2780,7 @@ impl ImageBacking {
                 available: 0,
             });
         }
-        let available_u64 = self.len() as u64;
-        let too_small = || crate::journal::JournalError::RegionTooSmall {
-            needed: needed_u64,
-            available: available_u64,
-        };
-        let start = (sb.journal_header_block() as usize)
-            .checked_mul(bs)
-            .ok_or_else(too_small)?;
-        let len = (crate::journal::JOURNAL_RESERVED_BLOCKS as usize)
-            .checked_mul(bs)
-            .ok_or_else(too_small)?;
-        let end = start.checked_add(len).ok_or_else(too_small)?;
-        if end > self.len() {
-            return Err(too_small());
-        }
+        let (start, end, len) = Self::journal_byte_bounds(sb, self.len())?;
         match self {
             Self::Mmap(m) => Ok(JournalRegionMut {
                 slice: &mut m[start..end],
@@ -3041,24 +2816,9 @@ impl ImageBacking {
             self.is_read_only(),
             StorageOpKind::JournalRead
         ));
-        let bs = sb.block_size as usize;
         let needed_u64 =
             crate::journal::JOURNAL_RESERVED_BLOCKS.saturating_mul(sb.block_size as u64);
-        let available_u64 = self.len() as u64;
-        let too_small = || crate::journal::JournalError::RegionTooSmall {
-            needed: needed_u64,
-            available: available_u64,
-        };
-        let start = (sb.journal_header_block() as usize)
-            .checked_mul(bs)
-            .ok_or_else(too_small)?;
-        let len = (crate::journal::JOURNAL_RESERVED_BLOCKS as usize)
-            .checked_mul(bs)
-            .ok_or_else(too_small)?;
-        let end = start.checked_add(len).ok_or_else(too_small)?;
-        if end > self.len() {
-            return Err(too_small());
-        }
+        let (start, end, len) = Self::journal_byte_bounds(sb, self.len())?;
         match self {
             Self::Mmap(m) => Ok(&m[start..end]),
             Self::MmapReadOnly(m) => Ok(&m[start..end]),
@@ -3163,249 +2923,275 @@ impl ImageBacking {
         match self {
             Self::Mmap(m) => Ok(crate::journal::apply_op_in_place(m, sb, op)?),
             Self::MmapReadOnly(_) => Err(Self::read_only_error().into()),
-            Self::File(fb) => {
-                use crate::journal::{JournalError, MetadataOp};
-                let bs = sb.block_size as u64;
-                match op {
-                    MetadataOp::SetInodeBitmap {
-                        inode_id,
-                        allocated,
-                    } => {
-                        if *inode_id >= sb.usable_inode_count() {
-                            return Err(JournalError::BlockOutOfRange {
-                                block_id: *inode_id,
-                            }
-                            .into());
-                        }
-                        let bit = usize::try_from(*inode_id).map_err(|_| {
-                            JournalError::BlockOutOfRange {
-                                block_id: *inode_id,
-                            }
-                        })?;
-                        let byte_idx = bit / 8;
-                        if byte_idx >= fb.inode_bitmap.len() {
-                            return Err(JournalError::BlockOutOfRange {
-                                block_id: *inode_id,
-                            }
-                            .into());
-                        }
-                        let mask = 1u8 << (bit % 8);
-                        let ib_off = fb.inode_bitmap.offset();
-                        let ib = fb.inode_bitmap.get_mut_or_load(&fb.file)?;
-                        let new_byte = if *allocated {
-                            ib[byte_idx] | mask
-                        } else {
-                            ib[byte_idx] & !mask
-                        };
-                        file_write_all_at(&fb.file, ib_off + byte_idx as u64, &[new_byte])?;
-                        ib[byte_idx] = new_byte;
-                        sync_block_cache_range(
-                            &fb.block_cache,
-                            ib_off + byte_idx as u64,
-                            &ib[byte_idx..byte_idx + 1],
-                        );
-                        Ok(())
-                    }
-                    MetadataOp::SetDataBitmap {
-                        block_id,
-                        allocated,
-                    } => {
-                        if *block_id < sb.data_block_start || *block_id >= sb.block_count {
-                            return Err(JournalError::BlockOutOfRange {
-                                block_id: *block_id,
-                            }
-                            .into());
-                        }
-                        let bit = block_id.saturating_sub(sb.data_block_start);
-                        let byte_idx = (bit / 8) as usize;
-                        if byte_idx >= fb.data_bitmap.len() {
-                            return Err(JournalError::BlockOutOfRange {
-                                block_id: *block_id,
-                            }
-                            .into());
-                        }
-                        let mask = 1u8 << (bit % 8);
-                        let db_off = fb.data_bitmap.offset();
-                        let db = fb.data_bitmap.get_mut_or_load(&fb.file)?;
-                        let new_byte = if *allocated {
-                            db[byte_idx] | mask
-                        } else {
-                            db[byte_idx] & !mask
-                        };
-                        file_write_all_at(&fb.file, db_off + byte_idx as u64, &[new_byte])?;
-                        db[byte_idx] = new_byte;
-                        sync_block_cache_range(
-                            &fb.block_cache,
-                            db_off + byte_idx as u64,
-                            &db[byte_idx..byte_idx + 1],
-                        );
-                        Ok(())
-                    }
-                    MetadataOp::SetDataBitmapRange {
-                        start_block,
-                        count,
-                        allocated,
-                    } => {
-                        let end_block = start_block.checked_add(*count as u64).ok_or(
-                            JournalError::BlockOutOfRange {
-                                block_id: *start_block,
-                            },
-                        )?;
-                        if *start_block < sb.data_block_start || end_block > sb.block_count {
-                            return Err(JournalError::BlockOutOfRange {
-                                block_id: *start_block,
-                            }
-                            .into());
-                        }
-                        let start_bit =
-                            usize::try_from(start_block.saturating_sub(sb.data_block_start))
-                                .map_err(|_| JournalError::BlockOutOfRange {
-                                    block_id: *start_block,
-                                })?;
-                        let count_usize =
-                            usize::try_from(*count).map_err(|_| JournalError::BlockOutOfRange {
-                                block_id: *start_block,
-                            })?;
-                        let end_bit = start_bit.checked_add(count_usize).ok_or(
-                            JournalError::BlockOutOfRange {
-                                block_id: *start_block,
-                            },
-                        )?;
-                        if end_bit > fb.data_bitmap.len().saturating_mul(8) {
-                            return Err(JournalError::BlockOutOfRange {
-                                block_id: *start_block,
-                            }
-                            .into());
-                        }
-                        if count_usize == 0 {
-                            return Ok(());
-                        }
-                        let byte_start = start_bit / 8;
-                        let byte_end = end_bit.div_ceil(8);
-                        let db_off = fb.data_bitmap.offset();
-                        let db = fb.data_bitmap.get_mut_or_load(&fb.file)?;
-                        let prev = db[byte_start..byte_end].to_vec();
-                        {
-                            let mut bm = crate::bitmap::Bitmap::new(db);
-                            if *allocated {
-                                bm.set_range(start_bit, count_usize);
-                            } else {
-                                bm.clear_range(start_bit, count_usize);
-                            }
-                        }
-                        if let Err(e) = file_write_all_at(
-                            &fb.file,
-                            db_off + byte_start as u64,
-                            &db[byte_start..byte_end],
-                        ) {
-                            db[byte_start..byte_end].copy_from_slice(&prev);
-                            return Err(e.into());
-                        }
-                        sync_block_cache_range(
-                            &fb.block_cache,
-                            db_off + byte_start as u64,
-                            &db[byte_start..byte_end],
-                        );
-                        Ok(())
-                    }
-                    MetadataOp::WriteInode {
-                        inode_id,
-                        inode_bytes,
-                    } => {
-                        if *inode_id >= sb.usable_inode_count() {
-                            return Err(JournalError::BlockOutOfRange {
-                                block_id: *inode_id,
-                            }
-                            .into());
-                        }
-                        let table_start = sb.inode_table_block.checked_mul(bs).ok_or(
-                            JournalError::BlockOutOfRange {
-                                block_id: sb.inode_table_block,
-                            },
-                        )?;
-                        let rel = inode_id
-                            .checked_mul(crate::inode_format::INODE_SLOT_SIZE as u64)
-                            .ok_or(JournalError::BlockOutOfRange {
-                                block_id: *inode_id,
-                            })?;
-                        let off = table_start
-                            .checked_add(rel)
-                            .and_then(|v| usize::try_from(v).ok())
-                            .ok_or(JournalError::BlockOutOfRange {
-                                block_id: *inode_id,
-                            })?;
-                        let end = off
-                            .checked_add(crate::inode_format::INODE_SLOT_SIZE)
-                            .ok_or(JournalError::BlockOutOfRange {
-                                block_id: *inode_id,
-                            })?;
-                        if end > fb.len {
-                            return Err(JournalError::BlockOutOfRange {
-                                block_id: *inode_id,
-                            }
-                            .into());
-                        }
-                        file_write_all_at(&fb.file, off as u64, &inode_bytes[..])?;
-                        fb.sync_mirrors_on_write(off as u64, &inode_bytes[..]);
-                        Ok(())
-                    }
-                    MetadataOp::WriteBlockSlice {
-                        block_id,
-                        offset,
-                        data,
-                    } => {
-                        if *block_id < sb.data_block_start || *block_id >= sb.block_count {
-                            return Err(JournalError::BlockOutOfRange {
-                                block_id: *block_id,
-                            }
-                            .into());
-                        }
-                        let slice_off = usize::try_from(*offset).map_err(|_| {
-                            JournalError::BlockOutOfRange {
-                                block_id: *block_id,
-                            }
-                        })?;
-                        let slice_end = slice_off.checked_add(data.len()).ok_or(
-                            JournalError::BlockOutOfRange {
-                                block_id: *block_id,
-                            },
-                        )?;
-                        if slice_end > bs as usize {
-                            return Err(JournalError::BlockOutOfRange {
-                                block_id: *block_id,
-                            }
-                            .into());
-                        }
-                        let blk_start = block_id
-                            .checked_mul(bs)
-                            .and_then(|v| usize::try_from(v).ok())
-                            .ok_or(JournalError::BlockOutOfRange {
-                                block_id: *block_id,
-                            })?;
-                        let abs_start = blk_start.checked_add(slice_off).ok_or(
-                            JournalError::BlockOutOfRange {
-                                block_id: *block_id,
-                            },
-                        )?;
-                        let abs_end = abs_start.checked_add(data.len()).ok_or(
-                            JournalError::BlockOutOfRange {
-                                block_id: *block_id,
-                            },
-                        )?;
-                        if abs_end > fb.len {
-                            return Err(JournalError::BlockOutOfRange {
-                                block_id: *block_id,
-                            }
-                            .into());
-                        }
-                        file_write_all_at(&fb.file, abs_start as u64, data)?;
-                        fb.block_cache.update_if_present(*block_id, slice_off, data);
-                        fb.data_cache.update_if_present(*block_id, slice_off, data);
-                        Ok(())
-                    }
+            Self::File(fb) => match Self::validate_file_journal_op(
+                sb,
+                fb.inode_bitmap.len(),
+                fb.data_bitmap.len(),
+                fb.len,
+                op,
+            )? {
+                ValidatedFileJournalOp::SetInodeBit {
+                    byte_idx,
+                    mask,
+                    allocated,
+                } => {
+                    let ib_off = fb.inode_bitmap.offset();
+                    let ib = fb.inode_bitmap.get_mut_or_load(&fb.file)?;
+                    let new_byte = if allocated {
+                        ib[byte_idx] | mask
+                    } else {
+                        ib[byte_idx] & !mask
+                    };
+                    file_write_all_at(&fb.file, ib_off + byte_idx as u64, &[new_byte])?;
+                    ib[byte_idx] = new_byte;
+                    sync_block_cache_range(
+                        &fb.block_cache,
+                        ib_off + byte_idx as u64,
+                        &ib[byte_idx..byte_idx + 1],
+                    );
+                    Ok(())
                 }
+                ValidatedFileJournalOp::SetDataBit {
+                    byte_idx,
+                    mask,
+                    allocated,
+                } => {
+                    let db_off = fb.data_bitmap.offset();
+                    let db = fb.data_bitmap.get_mut_or_load(&fb.file)?;
+                    let new_byte = if allocated {
+                        db[byte_idx] | mask
+                    } else {
+                        db[byte_idx] & !mask
+                    };
+                    file_write_all_at(&fb.file, db_off + byte_idx as u64, &[new_byte])?;
+                    db[byte_idx] = new_byte;
+                    sync_block_cache_range(
+                        &fb.block_cache,
+                        db_off + byte_idx as u64,
+                        &db[byte_idx..byte_idx + 1],
+                    );
+                    Ok(())
+                }
+                ValidatedFileJournalOp::SetDataBitRange {
+                    start_bit,
+                    count,
+                    allocated,
+                } => {
+                    if count == 0 {
+                        return Ok(());
+                    }
+                    let byte_start = start_bit / 8;
+                    let byte_end = (start_bit + count).div_ceil(8);
+                    let db_off = fb.data_bitmap.offset();
+                    let db = fb.data_bitmap.get_mut_or_load(&fb.file)?;
+                    let prev = db[byte_start..byte_end].to_vec();
+                    {
+                        let mut bm = crate::bitmap::Bitmap::new(db);
+                        if allocated {
+                            bm.set_range(start_bit, count);
+                        } else {
+                            bm.clear_range(start_bit, count);
+                        }
+                    }
+                    if let Err(e) = file_write_all_at(
+                        &fb.file,
+                        db_off + byte_start as u64,
+                        &db[byte_start..byte_end],
+                    ) {
+                        db[byte_start..byte_end].copy_from_slice(&prev);
+                        return Err(e.into());
+                    }
+                    sync_block_cache_range(
+                        &fb.block_cache,
+                        db_off + byte_start as u64,
+                        &db[byte_start..byte_end],
+                    );
+                    Ok(())
+                }
+                ValidatedFileJournalOp::WriteInode { abs_off, data } => {
+                    file_write_all_at(&fb.file, abs_off as u64, data)?;
+                    fb.sync_mirrors_on_write(abs_off as u64, data);
+                    Ok(())
+                }
+                ValidatedFileJournalOp::WriteBlockSlice {
+                    abs_off,
+                    block_id,
+                    slice_off,
+                    data,
+                } => {
+                    file_write_all_at(&fb.file, abs_off as u64, data)?;
+                    fb.block_cache.update_if_present(block_id, slice_off, data);
+                    fb.data_cache.update_if_present(block_id, slice_off, data);
+                    Ok(())
+                }
+            },
+        }
+    }
+
+    fn validate_file_journal_op<'a>(
+        sb: &SuperBlock,
+        inode_bitmap_len: usize,
+        data_bitmap_len: usize,
+        file_len: usize,
+        op: &'a crate::journal::MetadataOp,
+    ) -> Result<ValidatedFileJournalOp<'a>, crate::journal::JournalError> {
+        use crate::journal::{JournalError, MetadataOp};
+        let bs = sb.block_size as u64;
+        match op {
+            MetadataOp::SetInodeBitmap {
+                inode_id,
+                allocated,
+            } => {
+                let err = || JournalError::BlockOutOfRange {
+                    block_id: *inode_id,
+                };
+                if *inode_id >= sb.usable_inode_count() {
+                    return Err(err());
+                }
+                let bit = usize::try_from(*inode_id).map_err(|_| err())?;
+                let byte_idx = bit / 8;
+                if byte_idx >= inode_bitmap_len {
+                    return Err(err());
+                }
+                Ok(ValidatedFileJournalOp::SetInodeBit {
+                    byte_idx,
+                    mask: 1u8 << (bit % 8),
+                    allocated: *allocated,
+                })
+            }
+            MetadataOp::SetDataBitmap {
+                block_id,
+                allocated,
+            } => {
+                let err = || JournalError::BlockOutOfRange {
+                    block_id: *block_id,
+                };
+                if *block_id < sb.data_block_start || *block_id >= sb.block_count {
+                    return Err(err());
+                }
+                let bit = block_id.saturating_sub(sb.data_block_start);
+                let byte_idx = (bit / 8) as usize;
+                if byte_idx >= data_bitmap_len {
+                    return Err(err());
+                }
+                Ok(ValidatedFileJournalOp::SetDataBit {
+                    byte_idx,
+                    mask: 1u8 << (bit % 8),
+                    allocated: *allocated,
+                })
+            }
+            MetadataOp::SetDataBitmapRange {
+                start_block,
+                count,
+                allocated,
+            } => {
+                let err = || JournalError::BlockOutOfRange {
+                    block_id: *start_block,
+                };
+                let end_block = start_block.checked_add(*count as u64).ok_or_else(err)?;
+                if *start_block < sb.data_block_start || end_block > sb.block_count {
+                    return Err(err());
+                }
+                let start_bit = usize::try_from(start_block.saturating_sub(sb.data_block_start))
+                    .map_err(|_| err())?;
+                let count_usize = usize::try_from(*count).map_err(|_| err())?;
+                let end_bit = start_bit.checked_add(count_usize).ok_or_else(err)?;
+                if end_bit > data_bitmap_len.saturating_mul(8) {
+                    return Err(err());
+                }
+                Ok(ValidatedFileJournalOp::SetDataBitRange {
+                    start_bit,
+                    count: count_usize,
+                    allocated: *allocated,
+                })
+            }
+            MetadataOp::WriteInode {
+                inode_id,
+                inode_bytes,
+            } => {
+                let err = || JournalError::BlockOutOfRange {
+                    block_id: *inode_id,
+                };
+                if *inode_id >= sb.usable_inode_count() {
+                    return Err(err());
+                }
+                let table_start = sb.inode_table_block.checked_mul(bs).ok_or(
+                    JournalError::BlockOutOfRange {
+                        block_id: sb.inode_table_block,
+                    },
+                )?;
+                let rel = inode_id
+                    .checked_mul(crate::inode_format::INODE_SLOT_SIZE as u64)
+                    .ok_or_else(err)?;
+                let abs_off = table_start
+                    .checked_add(rel)
+                    .and_then(|v| usize::try_from(v).ok())
+                    .ok_or_else(err)?;
+                let end = abs_off
+                    .checked_add(crate::inode_format::INODE_SLOT_SIZE)
+                    .ok_or_else(err)?;
+                if end > file_len {
+                    return Err(err());
+                }
+                Ok(ValidatedFileJournalOp::WriteInode {
+                    abs_off,
+                    data: &inode_bytes[..],
+                })
+            }
+            MetadataOp::WriteBlockSlice {
+                block_id,
+                offset,
+                data,
+            } => {
+                let err = || JournalError::BlockOutOfRange {
+                    block_id: *block_id,
+                };
+                if *block_id < sb.data_block_start || *block_id >= sb.block_count {
+                    return Err(err());
+                }
+                let slice_off = usize::try_from(*offset).map_err(|_| err())?;
+                let slice_end = slice_off.checked_add(data.len()).ok_or_else(err)?;
+                if slice_end > bs as usize {
+                    return Err(err());
+                }
+                let blk_start = block_id
+                    .checked_mul(bs)
+                    .and_then(|v| usize::try_from(v).ok())
+                    .ok_or_else(err)?;
+                let abs_off = blk_start.checked_add(slice_off).ok_or_else(err)?;
+                let abs_end = abs_off.checked_add(data.len()).ok_or_else(err)?;
+                if abs_end > file_len {
+                    return Err(err());
+                }
+                Ok(ValidatedFileJournalOp::WriteBlockSlice {
+                    abs_off,
+                    block_id: *block_id,
+                    slice_off,
+                    data: data.as_slice(),
+                })
             }
         }
+    }
+
+    fn flush_dirty_bitmap_spans(
+        file: &File,
+        block_cache: &MetadataBlockCache,
+        base_off: u64,
+        bitmap_buf: &mut [u8],
+        spans: &mut Vec<(usize, usize)>,
+        merge_gap: usize,
+    ) -> io::Result<()> {
+        Self::coalesce_dirty_byte_spans(spans, merge_gap);
+        for &(s, e) in spans.iter() {
+            if let Err(err) = file_write_all_at(file, base_off + s as u64, &bitmap_buf[s..e]) {
+                for &(rs, re) in spans.iter() {
+                    let _ = file_read_exact_at(file, base_off + rs as u64, &mut bitmap_buf[rs..re]);
+                }
+                return Err(err);
+            }
+            sync_block_cache_range(block_cache, base_off + s as u64, &bitmap_buf[s..e]);
+        }
+        Ok(())
     }
 
     /// Merges sorted non-empty half-open byte intervals `[start, end)` in place whenever
@@ -3463,182 +3249,38 @@ impl ImageBacking {
             Self::File(_) if ops.is_empty() => Ok(()),
             Self::File(_) if ops.len() == 1 => self.apply_journal_op(sb, &ops[0]),
             Self::File(fb) => {
-                use crate::journal::{JournalError, MetadataOp};
                 const BITMAP_MERGE_GAP_BYTES: usize = 64;
-                let bs = sb.block_size as u64;
-
                 let mut has_inode_bitmap_ops = false;
                 let mut has_data_bitmap_ops = false;
+                let mut inode_bitmap_ops: Vec<(usize, u8, bool)> = Vec::new();
+                let mut data_bitmap_ops: Vec<ValidatedFileJournalOp<'_>> = Vec::new();
                 let mut payload_writes: Vec<(usize, usize, &[u8])> = Vec::new();
 
                 // 1. Validate every op upfront before mutating any mirror or issuing I/O.
+                let ib_len = fb.inode_bitmap.len();
+                let db_len = fb.data_bitmap.len();
                 for (order, op) in ops.iter().enumerate() {
-                    match op {
-                        MetadataOp::SetInodeBitmap { inode_id, .. } => {
-                            if *inode_id >= sb.usable_inode_count() {
-                                return Err(JournalError::BlockOutOfRange {
-                                    block_id: *inode_id,
-                                }
-                                .into());
-                            }
-                            let bit = usize::try_from(*inode_id).map_err(|_| {
-                                JournalError::BlockOutOfRange {
-                                    block_id: *inode_id,
-                                }
-                            })?;
-                            if bit / 8 >= fb.inode_bitmap.len() {
-                                return Err(JournalError::BlockOutOfRange {
-                                    block_id: *inode_id,
-                                }
-                                .into());
-                            }
+                    match Self::validate_file_journal_op(sb, ib_len, db_len, fb.len, op)? {
+                        ValidatedFileJournalOp::SetInodeBit {
+                            byte_idx,
+                            mask,
+                            allocated,
+                        } => {
                             has_inode_bitmap_ops = true;
+                            inode_bitmap_ops.push((byte_idx, mask, allocated));
                         }
-                        MetadataOp::SetDataBitmap { block_id, .. } => {
-                            if *block_id < sb.data_block_start || *block_id >= sb.block_count {
-                                return Err(JournalError::BlockOutOfRange {
-                                    block_id: *block_id,
-                                }
-                                .into());
-                            }
-                            let bit = block_id.saturating_sub(sb.data_block_start);
-                            if (bit / 8) as usize >= fb.data_bitmap.len() {
-                                return Err(JournalError::BlockOutOfRange {
-                                    block_id: *block_id,
-                                }
-                                .into());
-                            }
-                            has_data_bitmap_ops = true;
-                        }
-                        MetadataOp::SetDataBitmapRange {
-                            start_block, count, ..
-                        } => {
-                            let end_block = start_block.checked_add(*count as u64).ok_or(
-                                JournalError::BlockOutOfRange {
-                                    block_id: *start_block,
-                                },
-                            )?;
-                            if *start_block < sb.data_block_start || end_block > sb.block_count {
-                                return Err(JournalError::BlockOutOfRange {
-                                    block_id: *start_block,
-                                }
-                                .into());
-                            }
-                            let start_bit =
-                                usize::try_from(start_block.saturating_sub(sb.data_block_start))
-                                    .map_err(|_| JournalError::BlockOutOfRange {
-                                        block_id: *start_block,
-                                    })?;
-                            let count_usize = usize::try_from(*count).map_err(|_| {
-                                JournalError::BlockOutOfRange {
-                                    block_id: *start_block,
-                                }
-                            })?;
-                            let end_bit = start_bit.checked_add(count_usize).ok_or(
-                                JournalError::BlockOutOfRange {
-                                    block_id: *start_block,
-                                },
-                            )?;
-                            if end_bit > fb.data_bitmap.len().saturating_mul(8) {
-                                return Err(JournalError::BlockOutOfRange {
-                                    block_id: *start_block,
-                                }
-                                .into());
-                            }
-                            if count_usize > 0 {
+                        v @ (ValidatedFileJournalOp::SetDataBit { .. }
+                        | ValidatedFileJournalOp::SetDataBitRange { .. }) => {
+                            if !matches!(v, ValidatedFileJournalOp::SetDataBitRange { count: 0, .. })
+                            {
                                 has_data_bitmap_ops = true;
+                                data_bitmap_ops.push(v);
                             }
                         }
-                        MetadataOp::WriteInode {
-                            inode_id,
-                            inode_bytes,
-                        } => {
-                            if *inode_id >= sb.usable_inode_count() {
-                                return Err(JournalError::BlockOutOfRange {
-                                    block_id: *inode_id,
-                                }
-                                .into());
-                            }
-                            let table_start = sb.inode_table_block.checked_mul(bs).ok_or(
-                                JournalError::BlockOutOfRange {
-                                    block_id: sb.inode_table_block,
-                                },
-                            )?;
-                            let rel = inode_id
-                                .checked_mul(crate::inode_format::INODE_SLOT_SIZE as u64)
-                                .ok_or(JournalError::BlockOutOfRange {
-                                    block_id: *inode_id,
-                                })?;
-                            let off = table_start
-                                .checked_add(rel)
-                                .and_then(|v| usize::try_from(v).ok())
-                                .ok_or(JournalError::BlockOutOfRange {
-                                    block_id: *inode_id,
-                                })?;
-                            let end = off
-                                .checked_add(crate::inode_format::INODE_SLOT_SIZE)
-                                .ok_or(JournalError::BlockOutOfRange {
-                                    block_id: *inode_id,
-                                })?;
-                            if end > fb.len {
-                                return Err(JournalError::BlockOutOfRange {
-                                    block_id: *inode_id,
-                                }
-                                .into());
-                            }
-                            payload_writes.push((off, order, &inode_bytes[..]));
-                        }
-                        MetadataOp::WriteBlockSlice {
-                            block_id,
-                            offset,
-                            data,
-                        } => {
-                            if *block_id < sb.data_block_start || *block_id >= sb.block_count {
-                                return Err(JournalError::BlockOutOfRange {
-                                    block_id: *block_id,
-                                }
-                                .into());
-                            }
-                            let slice_off = usize::try_from(*offset).map_err(|_| {
-                                JournalError::BlockOutOfRange {
-                                    block_id: *block_id,
-                                }
-                            })?;
-                            let slice_end = slice_off.checked_add(data.len()).ok_or(
-                                JournalError::BlockOutOfRange {
-                                    block_id: *block_id,
-                                },
-                            )?;
-                            if slice_end > bs as usize {
-                                return Err(JournalError::BlockOutOfRange {
-                                    block_id: *block_id,
-                                }
-                                .into());
-                            }
-                            let blk_start = block_id
-                                .checked_mul(bs)
-                                .and_then(|v| usize::try_from(v).ok())
-                                .ok_or(JournalError::BlockOutOfRange {
-                                    block_id: *block_id,
-                                })?;
-                            let abs_start = blk_start.checked_add(slice_off).ok_or(
-                                JournalError::BlockOutOfRange {
-                                    block_id: *block_id,
-                                },
-                            )?;
-                            let abs_end = abs_start.checked_add(data.len()).ok_or(
-                                JournalError::BlockOutOfRange {
-                                    block_id: *block_id,
-                                },
-                            )?;
-                            if abs_end > fb.len {
-                                return Err(JournalError::BlockOutOfRange {
-                                    block_id: *block_id,
-                                }
-                                .into());
-                            }
+                        ValidatedFileJournalOp::WriteInode { abs_off, data }
+                        | ValidatedFileJournalOp::WriteBlockSlice { abs_off, data, .. } => {
                             if !data.is_empty() {
-                                payload_writes.push((abs_start, order, data.as_slice()));
+                                payload_writes.push((abs_off, order, data));
                             }
                         }
                     }
@@ -3648,98 +3290,70 @@ impl ImageBacking {
                 if has_inode_bitmap_ops {
                     let ib_off = fb.inode_bitmap.offset();
                     let ib = fb.inode_bitmap.get_mut_or_load(&fb.file)?;
-                    let mut spans = Vec::new();
-                    for op in ops {
-                        if let MetadataOp::SetInodeBitmap {
-                            inode_id,
-                            allocated,
-                        } = op
-                        {
-                            let bit = *inode_id as usize;
-                            let byte_idx = bit / 8;
-                            let mask = 1u8 << (bit % 8);
-                            if *allocated {
-                                ib[byte_idx] |= mask;
-                            } else {
-                                ib[byte_idx] &= !mask;
-                            }
-                            spans.push((byte_idx, byte_idx + 1));
+                    let mut spans = Vec::with_capacity(inode_bitmap_ops.len());
+                    for (byte_idx, mask, allocated) in inode_bitmap_ops {
+                        if allocated {
+                            ib[byte_idx] |= mask;
+                        } else {
+                            ib[byte_idx] &= !mask;
                         }
+                        spans.push((byte_idx, byte_idx + 1));
                     }
-                    Self::coalesce_dirty_byte_spans(&mut spans, BITMAP_MERGE_GAP_BYTES);
-                    for &(s, e) in &spans {
-                        if let Err(err) = file_write_all_at(&fb.file, ib_off + s as u64, &ib[s..e])
-                        {
-                            for &(rs, re) in &spans {
-                                let _ = file_read_exact_at(
-                                    &fb.file,
-                                    ib_off + rs as u64,
-                                    &mut ib[rs..re],
-                                );
-                            }
-                            return Err(err.into());
-                        }
-                        sync_block_cache_range(&fb.block_cache, ib_off + s as u64, &ib[s..e]);
-                    }
+                    Self::flush_dirty_bitmap_spans(
+                        &fb.file,
+                        &fb.block_cache,
+                        ib_off,
+                        ib,
+                        &mut spans,
+                        BITMAP_MERGE_GAP_BYTES,
+                    )?;
                 }
 
                 // 3. Apply and coalesce data bitmap updates.
                 if has_data_bitmap_ops {
                     let db_off = fb.data_bitmap.offset();
                     let db = fb.data_bitmap.get_mut_or_load(&fb.file)?;
-                    let mut spans = Vec::new();
-                    for op in ops {
+                    let mut spans = Vec::with_capacity(data_bitmap_ops.len());
+                    for op in data_bitmap_ops {
                         match op {
-                            MetadataOp::SetDataBitmap {
-                                block_id,
+                            ValidatedFileJournalOp::SetDataBit {
+                                byte_idx,
+                                mask,
                                 allocated,
                             } => {
-                                let bit = (block_id - sb.data_block_start) as usize;
-                                let byte_idx = bit / 8;
-                                let mask = 1u8 << (bit % 8);
-                                if *allocated {
+                                if allocated {
                                     db[byte_idx] |= mask;
                                 } else {
                                     db[byte_idx] &= !mask;
                                 }
                                 spans.push((byte_idx, byte_idx + 1));
                             }
-                            MetadataOp::SetDataBitmapRange {
-                                start_block,
+                            ValidatedFileJournalOp::SetDataBitRange {
+                                start_bit,
                                 count,
                                 allocated,
-                            } if *count > 0 => {
-                                let start_bit = (start_block - sb.data_block_start) as usize;
-                                let count_usize = *count as usize;
-                                let end_bit = start_bit + count_usize;
+                            } => {
                                 {
                                     let mut bm = crate::bitmap::Bitmap::new(db);
-                                    if *allocated {
-                                        bm.set_range(start_bit, count_usize);
+                                    if allocated {
+                                        bm.set_range(start_bit, count);
                                     } else {
-                                        bm.clear_range(start_bit, count_usize);
+                                        bm.clear_range(start_bit, count);
                                     }
                                 }
-                                spans.push((start_bit / 8, end_bit.div_ceil(8)));
+                                spans.push((start_bit / 8, (start_bit + count).div_ceil(8)));
                             }
-                            _ => {}
+                            _ => unreachable!(),
                         }
                     }
-                    Self::coalesce_dirty_byte_spans(&mut spans, BITMAP_MERGE_GAP_BYTES);
-                    for &(s, e) in &spans {
-                        if let Err(err) = file_write_all_at(&fb.file, db_off + s as u64, &db[s..e])
-                        {
-                            for &(rs, re) in &spans {
-                                let _ = file_read_exact_at(
-                                    &fb.file,
-                                    db_off + rs as u64,
-                                    &mut db[rs..re],
-                                );
-                            }
-                            return Err(err.into());
-                        }
-                        sync_block_cache_range(&fb.block_cache, db_off + s as u64, &db[s..e]);
-                    }
+                    Self::flush_dirty_bitmap_spans(
+                        &fb.file,
+                        &fb.block_cache,
+                        db_off,
+                        db,
+                        &mut spans,
+                        BITMAP_MERGE_GAP_BYTES,
+                    )?;
                 }
 
                 // 4. Coalesce adjacent/overlapping WriteInode and WriteBlockSlice writes while

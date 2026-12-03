@@ -49,6 +49,27 @@ inline std::string to_c_string(std::string_view sv) {
     return std::string(sv);
 }
 
+inline const char* optional_c_str(const std::string& s) noexcept {
+    return s.empty() ? nullptr : s.c_str();
+}
+
+template <std::size_t BufSize = 512, typename Ptr, typename Getter>
+inline std::string fetch_c_error(Ptr* ptr,
+                                 Getter getter,
+                                 const char* closed_msg,
+                                 const char* unknown_msg,
+                                 bool allow_empty = false) {
+    if (ptr == nullptr) {
+        return std::string(closed_msg);
+    }
+    char buf[BufSize] = {0};
+    if (getter(ptr, buf, static_cast<uint32_t>(sizeof(buf))) == 0 &&
+        (allow_empty || buf[0] != '\0')) {
+        return std::string(buf);
+    }
+    return std::string(unknown_msg);
+}
+
 }  // namespace detail
 
 /**
@@ -671,10 +692,7 @@ public:
                               : (other.size_ > 0 ? fallback_buf_.data() : nullptr)),
           size_(other.size_),
           pinned_(other.pinned_) {
-        other.page_pin_ = nullptr;
-        other.data_ = nullptr;
-        other.size_ = 0;
-        other.pinned_ = false;
+        other.clear_fields();
     }
 
     PinnableSlice& operator=(PinnableSlice&& other) noexcept {
@@ -692,10 +710,7 @@ public:
             size_ = sz;
             pinned_ = was_pinned;
 
-            other.page_pin_ = nullptr;
-            other.data_ = nullptr;
-            other.size_ = 0;
-            other.pinned_ = false;
+            other.clear_fields();
         }
         return *this;
     }
@@ -733,17 +748,22 @@ public:
      * internal vector capacity for future fallback reads.
      */
     void reset() noexcept {
-        data_ = nullptr;
-        size_ = 0;
-        pinned_ = false;
         release_page_pin();
         pin_holder_.reset();
+        clear_fields();
     }
 
     void Reset() noexcept { reset(); }
 
 private:
     friend class FileReadHandle;
+
+    void clear_fields() noexcept {
+        page_pin_ = nullptr;
+        data_ = nullptr;
+        size_ = 0;
+        pinned_ = false;
+    }
 
     void release_page_pin() noexcept {
         if (page_pin_ != nullptr) {
@@ -847,9 +867,7 @@ public:
      * Positional read into a caller-supplied mutable buffer without lock or inode-lookup overhead.
      */
     std::size_t read_at(uint64_t offset, MutableByteSpan dst) const {
-        if (!handle_) {
-            throw Error("FileReadHandle::read_at called on closed handle");
-        }
+        ensure_open("read_at");
         int64_t n = oifs_file_read_at(handle_.get(), offset, dst.data(), dst.size());
         if (n < 0) {
             throw Error("oifs_file_read_at failed");
@@ -863,9 +881,7 @@ public:
      * sparse hole, or non-contiguous block boundary).
      */
     std::optional<ByteView> try_mmap_view(uint64_t offset, uint64_t max_len) const {
-        if (!handle_) {
-            throw Error("FileReadHandle::try_mmap_view called on closed handle");
-        }
+        ensure_open("try_mmap_view");
         const uint8_t* ptr = nullptr;
         uint64_t len = 0;
         int32_t rc = oifs_file_mmap_slice(handle_.get(), offset, max_len, &ptr, &len);
@@ -885,9 +901,7 @@ public:
      * Returns the number of bytes available in `out`.
      */
     std::size_t read_pinnable(uint64_t offset, uint64_t max_len, PinnableSlice& out) const {
-        if (!handle_) {
-            throw Error("FileReadHandle::read_pinnable called on closed handle");
-        }
+        ensure_open("read_pinnable");
         const uint8_t* ptr = nullptr;
         uint64_t len = 0;
         OIFSPinnedBlock* pin = nullptr;
@@ -933,6 +947,12 @@ public:
     void close() noexcept { handle_.reset(); }
 
 private:
+    void ensure_open(const char* op) const {
+        if (!handle_) {
+            throw Error(std::string("FileReadHandle::") + op + " called on closed handle");
+        }
+    }
+
     std::shared_ptr<OIFSFileHandle> handle_{};
 };
 
@@ -1067,14 +1087,8 @@ public:
      * Retrieves the diagnostic error message from a failed future.
      */
     std::string last_error() const {
-        if (fut_ == nullptr) {
-            return "Empty AsyncFuture";
-        }
-        char buf[512] = {0};
-        if (oifs_async_last_error(fut_.get(), buf, sizeof(buf)) == 0) {
-            return std::string(buf);
-        }
-        return "Unknown async error";
+        return detail::fetch_c_error(
+            fut_.get(), oifs_async_last_error, "Empty AsyncFuture", "Unknown async error", true);
     }
 
 #if defined(OIFS_HAS_CPP20_COROUTINE)
@@ -1134,11 +1148,8 @@ public:
                 if (st->fut != nullptr) {
                     res = oifs_async_wait(st->fut.get());
                     if (res < 0) {
-                        std::array<char, 1024> buf{};
-                        if (oifs_async_last_error(st->fut.get(), buf.data(),
-                                                  static_cast<uint32_t>(buf.size())) == 0) {
-                            err_msg = buf.data();
-                        }
+                        err_msg = detail::fetch_c_error<1024>(
+                            st->fut.get(), oifs_async_last_error, "", "", true);
                     }
                     st->fut.reset();
                 }
@@ -1341,13 +1352,7 @@ private:
 
     std::string fetch_error(const char* fallback) const {
         auto sp = owner_handle_.lock();
-        if (sp && *sp != nullptr) {
-            char buf[512] = {0};
-            if (oifs_last_error(*sp, buf, sizeof(buf)) == 0 && buf[0] != '\0') {
-                return std::string(buf);
-            }
-        }
-        return std::string(fallback);
+        return detail::fetch_c_error(sp ? *sp : nullptr, oifs_last_error, fallback, fallback, false);
     }
 
     OIFSWriteBatch* batch_ = nullptr;
@@ -1405,11 +1410,7 @@ public:
 
     static FileSystem open(std::string_view path, uint64_t size = 0) {
         std::string c_path = detail::to_c_string(path);
-        OIFSHandle* h = oifs_open(c_path.c_str(), size);
-        if (h == nullptr) {
-            throw Error("oifs_open failed for path: " + c_path);
-        }
-        return FileSystem(h);
+        return wrap_opened(oifs_open(c_path.c_str(), size), "oifs_open", c_path);
     }
 
     static FileSystem open_with_password(std::string_view path,
@@ -1417,28 +1418,23 @@ public:
                                          std::string_view password) {
         std::string c_path = detail::to_c_string(path);
         std::string c_pwd = detail::to_c_string(password);
-        OIFSHandle* h = oifs_open_with_password(
-            c_path.c_str(), size, c_pwd.empty() ? nullptr : c_pwd.c_str());
-        if (h == nullptr) {
-            throw Error("oifs_open_with_password failed for path: " + c_path);
-        }
-        return FileSystem(h);
+        return wrap_opened(
+            oifs_open_with_password(c_path.c_str(), size, detail::optional_c_str(c_pwd)),
+            "oifs_open_with_password",
+            c_path);
     }
 
     static FileSystem open_with_options(std::string_view path, const OpenOptions& opts) {
         std::string c_path = detail::to_c_string(path);
         std::string c_pwd = detail::to_c_string(opts.password);
-        const char* pwd_ptr = c_pwd.empty() ? nullptr : c_pwd.c_str();
-        OIFSHandle* h = oifs_open_with_cipher(c_path.c_str(),
-                                              opts.size,
-                                              pwd_ptr,
-                                              static_cast<uint8_t>(opts.storage_mode),
-                                              opts.journaled ? 1 : 0,
-                                              static_cast<uint8_t>(opts.cipher));
-        if (h == nullptr) {
-            throw Error("oifs_open_with_cipher failed for path: " + c_path);
-        }
-        return FileSystem(h);
+        return wrap_opened(oifs_open_with_cipher(c_path.c_str(),
+                                                 opts.size,
+                                                 detail::optional_c_str(c_pwd),
+                                                 static_cast<uint8_t>(opts.storage_mode),
+                                                 opts.journaled ? 1 : 0,
+                                                 static_cast<uint8_t>(opts.cipher)),
+                           "oifs_open_with_cipher",
+                           c_path);
     }
 
     static FileSystem open_with_options(std::string_view path,
@@ -1460,21 +1456,15 @@ public:
                                         uint8_t storage_mode,
                                         bool journaled = false) {
         std::string c_path = detail::to_c_string(path);
-        OIFSHandle* h = oifs_open_with_options(
-            c_path.c_str(), size, password, storage_mode, journaled ? 1 : 0);
-        if (h == nullptr) {
-            throw Error("oifs_open_with_options failed for path: " + c_path);
-        }
-        return FileSystem(h);
+        return wrap_opened(
+            oifs_open_with_options(c_path.c_str(), size, password, storage_mode, journaled ? 1 : 0),
+            "oifs_open_with_options",
+            c_path);
     }
 
     static FileSystem get_or_open(std::string_view path, uint64_t size = 0) {
         std::string c_path = detail::to_c_string(path);
-        OIFSHandle* h = oifs_get_or_open(c_path.c_str(), size);
-        if (h == nullptr) {
-            throw Error("oifs_get_or_open failed for path: " + c_path);
-        }
-        return FileSystem(h);
+        return wrap_opened(oifs_get_or_open(c_path.c_str(), size), "oifs_get_or_open", c_path);
     }
 
     static FileSystem get_or_open_with_password(std::string_view path,
@@ -1482,12 +1472,10 @@ public:
                                                 std::string_view password) {
         std::string c_path = detail::to_c_string(path);
         std::string c_pwd = detail::to_c_string(password);
-        OIFSHandle* h = oifs_get_or_open_with_password(
-            c_path.c_str(), size, c_pwd.empty() ? nullptr : c_pwd.c_str());
-        if (h == nullptr) {
-            throw Error("oifs_get_or_open_with_password failed for path: " + c_path);
-        }
-        return FileSystem(h);
+        return wrap_opened(
+            oifs_get_or_open_with_password(c_path.c_str(), size, detail::optional_c_str(c_pwd)),
+            "oifs_get_or_open_with_password",
+            c_path);
     }
 
     /**
@@ -1499,13 +1487,11 @@ public:
                                      StorageMode mode = StorageMode::Mmap) {
         std::string c_path = detail::to_c_string(path);
         std::string c_pwd = detail::to_c_string(password);
-        const char* pwd_ptr = c_pwd.empty() ? nullptr : c_pwd.c_str();
-        OIFSHandle* h = oifs_open_read_only(
-            c_path.c_str(), pwd_ptr, static_cast<uint8_t>(mode));
-        if (h == nullptr) {
-            throw Error("oifs_open_read_only failed for path: " + c_path);
-        }
-        return FileSystem(h);
+        return wrap_opened(oifs_open_read_only(c_path.c_str(),
+                                               detail::optional_c_str(c_pwd),
+                                               static_cast<uint8_t>(mode)),
+                           "oifs_open_read_only",
+                           c_path);
     }
 
     /**
@@ -1542,21 +1528,13 @@ public:
     }
 
     std::string last_error() const {
-        if (handle_ == nullptr) {
-            return "Closed FileSystem handle";
-        }
-        char buf[512] = {0};
-        if (oifs_last_error(handle_, buf, sizeof(buf)) == 0) {
-            return std::string(buf);
-        }
-        return "Unknown OIFS error";
+        return detail::fetch_c_error(
+            handle_, oifs_last_error, "Closed FileSystem handle", "Unknown OIFS error", true);
     }
 
     void flush() {
         ensure_open();
-        if (oifs_flush(handle_) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_flush(handle_));
     }
 
     void set_durability_mode(DurabilityMode mode) {
@@ -1579,81 +1557,52 @@ public:
 
     IoBackend set_io_backend(IoBackend backend) {
         ensure_open();
-        int32_t eff = oifs_set_io_backend(handle_, static_cast<uint8_t>(backend));
-        if (eff < 0) {
-            throw Error(last_error());
-        }
-        return static_cast<IoBackend>(eff);
+        return static_cast<IoBackend>(
+            check_nonneg<uint8_t>(oifs_set_io_backend(handle_, static_cast<uint8_t>(backend))));
     }
 
     IoBackend get_io_backend() const {
         ensure_open();
-        int32_t b = oifs_get_io_backend(handle_);
-        if (b < 0) {
-            throw Error(last_error());
-        }
-        return static_cast<IoBackend>(b);
+        return static_cast<IoBackend>(check_nonneg<uint8_t>(oifs_get_io_backend(handle_)));
     }
 
     void mkdir(std::string_view path) {
         ensure_open();
         std::string c_path = detail::to_c_string(path);
-        if (oifs_mkdir(handle_, c_path.c_str()) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_mkdir(handle_, c_path.c_str()));
     }
 
     void delete_file(std::string_view path) {
         ensure_open();
         std::string c_path = detail::to_c_string(path);
-        if (oifs_delete_file(handle_, c_path.c_str()) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_delete_file(handle_, c_path.c_str()));
     }
 
     void rename(std::string_view old_path, std::string_view new_path) {
         ensure_open();
         std::string c_old = detail::to_c_string(old_path);
         std::string c_new = detail::to_c_string(new_path);
-        if (oifs_rename(handle_, c_old.c_str(), c_new.c_str()) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_rename(handle_, c_old.c_str(), c_new.c_str()));
     }
 
     void truncate_file(std::string_view path, uint64_t new_size) {
         ensure_open();
         std::string c_path = detail::to_c_string(path);
-        if (oifs_truncate_file(handle_, c_path.c_str(), new_size) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_truncate_file(handle_, c_path.c_str(), new_size));
     }
 
-    std::vector<DirEntry> ls() const {
-        ensure_open();
-        std::vector<DirEntry> entries;
-        if (oifs_ls(handle_, &FileSystem::ls_callback, &entries) != 0) {
-            throw Error(last_error());
-        }
-        return entries;
-    }
+    std::vector<DirEntry> ls() const { return ls_impl(nullptr); }
 
     std::vector<DirEntry> ls(std::string_view path) const {
-        ensure_open();
-        std::vector<DirEntry> entries;
         std::string c_path = detail::to_c_string(path);
-        if (oifs_ls_dir(handle_, c_path.c_str(), &FileSystem::ls_callback, &entries) != 0) {
-            throw Error(last_error());
-        }
-        return entries;
+        return ls_impl(c_path.c_str());
     }
 
     FileStat stat(std::string_view path) const {
         ensure_open();
         std::string c_path = detail::to_c_string(path);
         OIFSFileStat raw{};
-        if (oifs_stat(handle_, c_path.c_str(), &raw) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_stat(handle_, c_path.c_str(), &raw));
         FileStat out;
         out.inode_id = raw.inode_id;
         out.size = raw.size;
@@ -1673,21 +1622,13 @@ public:
     bool exists(std::string_view path) const {
         ensure_open();
         std::string c_path = detail::to_c_string(path);
-        int32_t rc = oifs_exists(handle_, c_path.c_str());
-        if (rc < 0) {
-            throw Error(last_error());
-        }
-        return rc != 0;
+        return check_nonneg<int32_t>(oifs_exists(handle_, c_path.c_str())) != 0;
     }
 
     uint64_t resolve_path(std::string_view path) const {
         ensure_open();
         std::string c_path = detail::to_c_string(path);
-        int64_t id = oifs_resolve_path(handle_, c_path.c_str());
-        if (id < 0) {
-            throw Error(last_error());
-        }
-        return static_cast<uint64_t>(id);
+        return check_nonneg<uint64_t>(oifs_resolve_path(handle_, c_path.c_str()));
     }
 
     static constexpr std::size_t MAX_READ_FILE_BYTES =
@@ -1717,14 +1658,8 @@ public:
                                    ByteView data,
                                    uint32_t policy_flags = OIFS_WRITE_POLICY_DEFAULT,
                                    int32_t zstd_level = 0) {
-        ensure_open();
-        std::string c_path = detail::to_c_string(path);
-        int64_t id = oifs_create_file_with_data(
-            handle_, c_path.c_str(), data.data(), data.size(), policy_flags, zstd_level);
-        if (id < 0) {
-            throw Error(last_error());
-        }
-        return static_cast<uint64_t>(id);
+        return create_file_with_data(
+            path, data, policy_flags, zstd_level, FilterConfig::none());
     }
 
     uint64_t create_file_with_data(std::string_view path,
@@ -1742,17 +1677,9 @@ public:
         ensure_open();
         std::string c_path = detail::to_c_string(path);
         OIFSFilterConfig raw_filter = filter.to_c();
-        int64_t id = oifs_create_file_with_data_filtered(handle_,
-                                                         c_path.c_str(),
-                                                         data.data(),
-                                                         data.size(),
-                                                         policy_flags,
-                                                         zstd_level,
-                                                         &raw_filter);
-        if (id < 0) {
-            throw Error(last_error());
-        }
-        return static_cast<uint64_t>(id);
+        return check_nonneg<uint64_t>(oifs_create_file_with_data_filtered(
+            handle_, c_path.c_str(), data.data(), data.size(), policy_flags, zstd_level,
+            &raw_filter));
     }
 
     uint64_t create_file_with_data(std::string_view path,
@@ -1814,9 +1741,7 @@ public:
     void write_file(std::string_view path, ByteView data) {
         ensure_open();
         std::string c_path = detail::to_c_string(path);
-        if (oifs_write_file(handle_, c_path.c_str(), data.data(), data.size()) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_write_file(handle_, c_path.c_str(), data.data(), data.size()));
     }
 
     void write_file(std::string_view path,
@@ -1824,17 +1749,7 @@ public:
                     ByteView data,
                     uint32_t policy_flags = OIFS_WRITE_POLICY_DEFAULT,
                     int32_t zstd_level = 0) {
-        ensure_open();
-        std::string c_path = detail::to_c_string(path);
-        if (oifs_write_file_with_policy(handle_,
-                                        c_path.c_str(),
-                                        offset,
-                                        data.data(),
-                                        data.size(),
-                                        policy_flags,
-                                        zstd_level) != 0) {
-            throw Error(last_error());
-        }
+        write_file(path, offset, data, policy_flags, zstd_level, FilterConfig::none());
     }
 
     void write_file(std::string_view path,
@@ -1854,16 +1769,14 @@ public:
         ensure_open();
         std::string c_path = detail::to_c_string(path);
         OIFSFilterConfig raw_filter = filter.to_c();
-        if (oifs_write_file_with_filters(handle_,
-                                         c_path.c_str(),
-                                         offset,
-                                         data.data(),
-                                         data.size(),
-                                         policy_flags,
-                                         zstd_level,
-                                         &raw_filter) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_write_file_with_filters(handle_,
+                                                c_path.c_str(),
+                                                offset,
+                                                data.data(),
+                                                data.size(),
+                                                policy_flags,
+                                                zstd_level,
+                                                &raw_filter));
     }
 
     void write_file(std::string_view path,
@@ -1943,10 +1856,8 @@ public:
             flags |= OIFS_TRANSFER_FLAG_OVERWRITE;
         }
         OIFSTransferStats raw{};
-        if (oifs_transfer_file_to(
-                handle_, c_src.c_str(), dst.handle_, c_dst.c_str(), flags, &raw) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_transfer_file_to(
+            handle_, c_src.c_str(), dst.handle_, c_dst.c_str(), flags, &raw));
         TransferStats out;
         out.src_inode = raw.src_inode;
         out.dst_inode = raw.dst_inode;
@@ -1967,17 +1878,15 @@ public:
         ensure_open();
         dst.ensure_open();
         OIFSSpliceStats raw{};
-        if (oifs_splice_range_to(handle_,
-                                 src_inode,
-                                 src_off,
-                                 dst.handle_,
-                                 dst_inode,
-                                 dst_off,
-                                 len,
-                                 static_cast<uint8_t>(opts.trim_mode),
-                                 &raw) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_splice_range_to(handle_,
+                                        src_inode,
+                                        src_off,
+                                        dst.handle_,
+                                        dst_inode,
+                                        dst_off,
+                                        len,
+                                        static_cast<uint8_t>(opts.trim_mode),
+                                        &raw));
         SpliceStats out;
         out.src_inode = raw.src_inode;
         out.dst_inode = raw.dst_inode;
@@ -1994,9 +1903,7 @@ public:
     FsckReport verify_integrity() const {
         ensure_open();
         OIFSFsckReport raw{};
-        if (oifs_verify_integrity(handle_, &raw) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_verify_integrity(handle_, &raw));
         FsckReport out;
         out.is_clean = (raw.is_clean != 0);
         out.orphan_inodes = raw.orphan_inodes;
@@ -2009,9 +1916,7 @@ public:
     FragmentationStats analyze_fragmentation() const {
         ensure_open();
         OIFSFragmentationStats raw{};
-        if (oifs_analyze_fragmentation(handle_, &raw) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_analyze_fragmentation(handle_, &raw));
         FragmentationStats out;
         out.total_blocks = raw.total_blocks;
         out.used_blocks = raw.used_blocks;
@@ -2026,9 +1931,7 @@ public:
     DefragStats defragment() {
         ensure_open();
         OIFSDefragStats raw{};
-        if (oifs_defragment(handle_, &raw) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_defragment(handle_, &raw));
         DefragStats out;
         out.files_processed = raw.files_processed;
         out.bytes_moved = raw.bytes_moved;
@@ -2040,45 +1943,33 @@ public:
 
     uint64_t image_size_bytes() const {
         ensure_open();
-        int64_t sz = oifs_image_size_bytes(handle_);
-        if (sz < 0) {
-            throw Error(last_error());
-        }
-        return static_cast<uint64_t>(sz);
+        return check_nonneg<uint64_t>(oifs_image_size_bytes(handle_));
     }
 
     void set_auto_grow(const AutoGrowConfig& config) {
         ensure_open();
         OIFSAutoGrowConfig raw = config.to_c();
-        if (oifs_set_auto_grow(handle_, &raw) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_set_auto_grow(handle_, &raw));
     }
 
     AutoGrowConfig auto_grow_config() const {
         ensure_open();
         OIFSAutoGrowConfig raw{};
-        if (oifs_get_auto_grow(handle_, &raw) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_get_auto_grow(handle_, &raw));
         return AutoGrowConfig::from_c(raw);
     }
 
     ResizeStats grow(uint64_t new_size_bytes) {
         ensure_open();
         OIFSResizeStats raw{};
-        if (oifs_grow(handle_, new_size_bytes, &raw) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_grow(handle_, new_size_bytes, &raw));
         return to_resize_stats(raw);
     }
 
     ResizeStats resize(uint64_t new_size_bytes) {
         ensure_open();
         OIFSResizeStats raw{};
-        if (oifs_resize(handle_, new_size_bytes, &raw) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_resize(handle_, new_size_bytes, &raw));
         return to_resize_stats(raw);
     }
 
@@ -2086,9 +1977,7 @@ public:
         ensure_open();
         OIFSVacuumOptions raw_opts = options.to_c();
         OIFSVacuumStats raw{};
-        if (oifs_vacuum(handle_, &raw_opts, &raw) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_vacuum(handle_, &raw_opts, &raw));
         VacuumStats out;
         out.bytes_before = raw.bytes_before;
         out.bytes_after = raw.bytes_after;
@@ -2110,23 +1999,11 @@ public:
     }
 
     uint32_t register_zstd_dict(ByteView dict_bytes) {
-        ensure_open();
-        int64_t id =
-            oifs_register_zstd_dict(handle_, dict_bytes.data(), dict_bytes.size(), 0);
-        if (id < 0) {
-            throw Error(last_error());
-        }
-        return static_cast<uint32_t>(id);
+        return register_zstd_dict_impl(dict_bytes, 0);
     }
 
     uint32_t register_and_use_zstd_dict(ByteView dict_bytes) {
-        ensure_open();
-        int64_t id =
-            oifs_register_zstd_dict(handle_, dict_bytes.data(), dict_bytes.size(), 1);
-        if (id < 0) {
-            throw Error(last_error());
-        }
-        return static_cast<uint32_t>(id);
+        return register_zstd_dict_impl(dict_bytes, 1);
     }
 
     void set_default_zstd_dict(std::optional<uint32_t> dict_id) {
@@ -2134,18 +2011,12 @@ public:
         if (dict_id.has_value() && *dict_id == 0) {
             throw Error("Zstd dict_id must be non-zero");
         }
-        uint32_t raw_id = dict_id.value_or(0);
-        if (oifs_set_default_zstd_dict(handle_, raw_id) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_set_default_zstd_dict(handle_, dict_id.value_or(0)));
     }
 
     std::optional<uint32_t> default_zstd_dict_id() const {
         ensure_open();
-        int64_t id = oifs_default_zstd_dict_id(handle_);
-        if (id < 0) {
-            throw Error(last_error());
-        }
+        int64_t id = check_nonneg<int64_t>(oifs_default_zstd_dict_id(handle_));
         if (id == 0) {
             return std::nullopt;
         }
@@ -2154,28 +2025,19 @@ public:
 
     bool unregister_zstd_dict(uint32_t dict_id) {
         ensure_open();
-        int32_t rc = oifs_unregister_zstd_dict(handle_, dict_id);
-        if (rc < 0) {
-            throw Error(last_error());
-        }
-        return rc != 0;
+        return check_nonneg<int32_t>(oifs_unregister_zstd_dict(handle_, dict_id)) != 0;
     }
 
     std::vector<uint32_t> registered_zstd_dict_ids() const {
         ensure_open();
-        int64_t count = oifs_registered_zstd_dict_ids(handle_, nullptr, 0);
-        if (count < 0) {
-            throw Error(last_error());
-        }
+        int64_t count = check_nonneg<int64_t>(oifs_registered_zstd_dict_ids(handle_, nullptr, 0));
         if (count == 0) {
             return {};
         }
         std::vector<uint32_t> ids(static_cast<std::size_t>(count));
         for (;;) {
-            int64_t total = oifs_registered_zstd_dict_ids(handle_, ids.data(), ids.size());
-            if (total < 0) {
-                throw Error(last_error());
-            }
+            int64_t total =
+                check_nonneg<int64_t>(oifs_registered_zstd_dict_ids(handle_, ids.data(), ids.size()));
             if (total <= static_cast<int64_t>(ids.size())) {
                 ids.resize(static_cast<std::size_t>(total));
                 return ids;
@@ -2186,9 +2048,7 @@ public:
 
     void clear_zstd_dicts() {
         ensure_open();
-        if (oifs_clear_zstd_dicts(handle_) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_clear_zstd_dicts(handle_));
     }
 
     static std::vector<uint8_t> train_zstd_dict(const std::vector<ByteView>& samples,
@@ -2230,11 +2090,8 @@ public:
         }
         std::string c_dir = detail::to_c_string(dir_path);
         std::vector<uint8_t> out(max_dict_bytes);
-        int64_t written = oifs_train_zstd_dict_from_dir(
-            handle_, c_dir.c_str(), max_dict_bytes, max_samples, out.data(), out.size());
-        if (written < 0) {
-            throw Error(last_error());
-        }
+        int64_t written = check_nonneg<int64_t>(oifs_train_zstd_dict_from_dir(
+            handle_, c_dir.c_str(), max_dict_bytes, max_samples, out.data(), out.size()));
         out.resize(static_cast<std::size_t>(written));
         return out;
     }
@@ -2242,20 +2099,14 @@ public:
     std::size_t read_at(std::string_view path, uint64_t offset, MutableByteSpan dst) const {
         ensure_open();
         std::string c_path = detail::to_c_string(path);
-        int64_t n = oifs_read_at(handle_, c_path.c_str(), offset, dst.data(), dst.size());
-        if (n < 0) {
-            throw Error(last_error());
-        }
-        return static_cast<std::size_t>(n);
+        return check_nonneg<std::size_t>(
+            oifs_read_at(handle_, c_path.c_str(), offset, dst.data(), dst.size()));
     }
 
     std::size_t read_at_inode(uint64_t inode_id, uint64_t offset, MutableByteSpan dst) const {
         ensure_open();
-        int64_t n = oifs_read_at_inode(handle_, inode_id, offset, dst.data(), dst.size());
-        if (n < 0) {
-            throw Error(last_error());
-        }
-        return static_cast<std::size_t>(n);
+        return check_nonneg<std::size_t>(
+            oifs_read_at_inode(handle_, inode_id, offset, dst.data(), dst.size()));
     }
 
     void read_at_batch(OIFSReadBatchItem* items, std::size_t count) const {
@@ -2263,9 +2114,7 @@ public:
         if (count == 0) {
             return;
         }
-        if (oifs_read_at_batch(handle_, items, count) != 0) {
-            throw Error(last_error());
-        }
+        check_zero(oifs_read_at_batch(handle_, items, count));
     }
 
     void read_at_batch(std::vector<OIFSReadBatchItem>& items) const {
@@ -2283,12 +2132,9 @@ public:
 
     AsyncFuture read_at_async(uint64_t inode_id, uint64_t offset, MutableByteSpan dst) const {
         ensure_open();
-        OIFSAsyncFuture* fut =
-            oifs_read_at_async(handle_, inode_id, offset, dst.data(), dst.size());
-        if (fut == nullptr) {
-            throw Error("oifs_read_at_async failed");
-        }
-        return AsyncFuture(fut);
+        return make_async_future(
+            oifs_read_at_async(handle_, inode_id, offset, dst.data(), dst.size()),
+            "oifs_read_at_async failed");
     }
 
     AsyncFuture create_file_with_data_async(std::string_view path,
@@ -2297,12 +2143,10 @@ public:
                                             int32_t zstd_level = 0) {
         ensure_open();
         std::string c_path = detail::to_c_string(path);
-        OIFSAsyncFuture* fut = oifs_create_file_with_data_async(
-            handle_, c_path.c_str(), data.data(), data.size(), policy_flags, zstd_level);
-        if (fut == nullptr) {
-            throw Error("oifs_create_file_with_data_async failed");
-        }
-        return AsyncFuture(fut);
+        return make_async_future(
+            oifs_create_file_with_data_async(
+                handle_, c_path.c_str(), data.data(), data.size(), policy_flags, zstd_level),
+            "oifs_create_file_with_data_async failed");
     }
 
     AsyncFuture create_file_with_data_async(std::string_view path,
@@ -2320,12 +2164,10 @@ public:
                                  int32_t zstd_level = 0) {
         ensure_open();
         std::string c_path = detail::to_c_string(path);
-        OIFSAsyncFuture* fut = oifs_write_file_async(
-            handle_, c_path.c_str(), offset, data.data(), data.size(), policy_flags, zstd_level);
-        if (fut == nullptr) {
-            throw Error("oifs_write_file_async failed");
-        }
-        return AsyncFuture(fut);
+        return make_async_future(
+            oifs_write_file_async(
+                handle_, c_path.c_str(), offset, data.data(), data.size(), policy_flags, zstd_level),
+            "oifs_write_file_async failed");
     }
 
     AsyncFuture write_file_async(std::string_view path,
@@ -2342,11 +2184,7 @@ public:
 
     AsyncFuture flush_async() {
         ensure_open();
-        OIFSAsyncFuture* fut = oifs_flush_async(handle_);
-        if (fut == nullptr) {
-            throw Error("oifs_flush_async failed");
-        }
-        return AsyncFuture(fut);
+        return make_async_future(oifs_flush_async(handle_), "oifs_flush_async failed");
     }
 
     /**
@@ -2443,12 +2281,8 @@ public:
      */
     std::size_t fuse_dispatch_frame(ByteView req_frame, MutableByteSpan resp_buf) const {
         ensure_open();
-        int64_t n = oifs_fuse_dispatch_frame(
-            handle_, req_frame.data(), req_frame.size(), resp_buf.data(), resp_buf.size());
-        if (n < 0) {
-            throw Error(last_error());
-        }
-        return static_cast<std::size_t>(n);
+        return check_nonneg<std::size_t>(oifs_fuse_dispatch_frame(
+            handle_, req_frame.data(), req_frame.size(), resp_buf.data(), resp_buf.size()));
     }
 
     /**
@@ -2500,6 +2334,50 @@ private:
         out.inodes_after = raw.inodes_after;
         out.method = static_cast<ResizeMethod>(raw.method);
         return out;
+    }
+
+    static FileSystem wrap_opened(OIFSHandle* h, const char* fn, const std::string& path) {
+        if (h == nullptr) {
+            throw Error(std::string(fn) + " failed for path: " + path);
+        }
+        return FileSystem(h);
+    }
+
+    static AsyncFuture make_async_future(OIFSAsyncFuture* fut, const char* err_msg) {
+        if (fut == nullptr) {
+            throw Error(err_msg);
+        }
+        return AsyncFuture(fut);
+    }
+
+    void check_zero(int32_t rc) const {
+        if (rc != 0) {
+            throw Error(last_error());
+        }
+    }
+
+    template <typename T>
+    T check_nonneg(int64_t val) const {
+        if (val < 0) {
+            throw Error(last_error());
+        }
+        return static_cast<T>(val);
+    }
+
+    std::vector<DirEntry> ls_impl(const char* c_path_or_null) const {
+        ensure_open();
+        std::vector<DirEntry> entries;
+        int32_t rc = c_path_or_null == nullptr
+                         ? oifs_ls(handle_, &FileSystem::ls_callback, &entries)
+                         : oifs_ls_dir(handle_, c_path_or_null, &FileSystem::ls_callback, &entries);
+        check_zero(rc);
+        return entries;
+    }
+
+    uint32_t register_zstd_dict_impl(ByteView dict_bytes, uint8_t set_as_default) {
+        ensure_open();
+        return check_nonneg<uint32_t>(
+            oifs_register_zstd_dict(handle_, dict_bytes.data(), dict_bytes.size(), set_as_default));
     }
 
     void ensure_open() const {

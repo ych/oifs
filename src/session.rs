@@ -206,6 +206,18 @@ pub(crate) fn canonicalize_path<P: AsRef<Path>>(path: P) -> PathBuf {
     normalize_lexical(&resolved)
 }
 
+macro_rules! dispatch_rpc {
+    ($self:expr, $dm:ident => $direct:expr, $req:expr, $pat:pat => $ok:expr) => {
+        match $self {
+            OifsSession::Direct { dm: $dm, .. } => $direct,
+            OifsSession::Remote { .. } => match $self.send_request($req)? {
+                $pat => $ok,
+                _ => Err(SessionError::UnexpectedResponse),
+            },
+        }
+    };
+}
+
 impl OifsSession {
     /// Gets an existing session for the given path from the process-wide registry, or opens a new one in Standalone mode (IPC disabled).
     ///
@@ -437,7 +449,6 @@ impl OifsSession {
             true,
             journal,
             cipher,
-            0,
         )
     }
 
@@ -598,11 +609,35 @@ impl OifsSession {
             create_encrypted,
             journal,
             crate::encryption::EncryptionCipher::default(),
-            0,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn open_local_dm(
+        path_ref: &Path,
+        total_size: u64,
+        password: Option<&str>,
+        create_encrypted: bool,
+        journal: bool,
+        cipher: crate::encryption::EncryptionCipher,
+    ) -> Result<DiskManager, DiskManagerError> {
+        if create_encrypted {
+            DiskManager::create_encrypted_with_cipher(
+                path_ref,
+                total_size,
+                password.unwrap_or_default(),
+                journal,
+                crate::storage::StorageMode::Mmap,
+                cipher,
+            )
+        } else if let Some(pwd) = password {
+            DiskManager::open_with_password(path_ref, total_size, Some(pwd))
+        } else if journal {
+            DiskManager::open_journaled(path_ref, total_size)
+        } else {
+            DiskManager::open(path_ref, total_size)
+        }
+    }
+
     fn open_with_mode_retry(
         path_ref: &Path,
         total_size: u64,
@@ -611,27 +646,16 @@ impl OifsSession {
         create_encrypted: bool,
         journal: bool,
         cipher: crate::encryption::EncryptionCipher,
-        retry_count: usize,
     ) -> Result<Self, SessionError> {
         if mode == SessionMode::Standalone {
-            let dm = if create_encrypted {
-                let pwd = password.unwrap_or_default();
-                DiskManager::create_encrypted_with_cipher(
-                    path_ref,
-                    total_size,
-                    pwd,
-                    journal,
-                    crate::storage::StorageMode::Mmap,
-                    cipher,
-                )?
-            } else if let Some(pwd) = password {
-                DiskManager::open_with_password(path_ref, total_size, Some(pwd))?
-            } else if journal {
-                DiskManager::open_journaled(path_ref, total_size)?
-            } else {
-                DiskManager::open(path_ref, total_size)?
-            };
-
+            let dm = Self::open_local_dm(
+                path_ref,
+                total_size,
+                password,
+                create_encrypted,
+                journal,
+                cipher,
+            )?;
             return Ok(OifsSession::Direct {
                 dm: Arc::new(dm),
                 server: None,
@@ -640,145 +664,110 @@ impl OifsSession {
             });
         }
 
-        let master_or_client = match bind_or_connect(path_ref, &mode) {
-            Ok(res) => res,
-            Err(_e) if retry_count < 5 => {
-                std::thread::sleep(std::time::Duration::from_millis(
-                    20 * (retry_count + 1) as u64,
-                ));
-                return Self::open_with_mode_retry(
-                    path_ref,
-                    total_size,
-                    mode,
-                    password,
-                    create_encrypted,
-                    journal,
-                    cipher,
-                    retry_count + 1,
-                );
-            }
-            Err(e) => return Err(e.into()),
-        };
+        for retry_count in 0usize..=5 {
+            let master_or_client = match bind_or_connect(path_ref, &mode) {
+                Ok(res) => res,
+                Err(_e) if retry_count < 5 => {
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        20 * (retry_count + 1) as u64,
+                    ));
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
 
-        match master_or_client {
-            MasterOrClient::Master(listener) => {
-                let dm_res = if create_encrypted {
-                    let pwd = password.unwrap_or_default();
-                    DiskManager::create_encrypted_with_cipher(
+            match master_or_client {
+                MasterOrClient::Master(listener) => {
+                    let dm = match Self::open_local_dm(
                         path_ref,
                         total_size,
-                        pwd,
+                        password,
+                        create_encrypted,
                         journal,
-                        crate::storage::StorageMode::Mmap,
                         cipher,
-                    )
-                } else if let Some(pwd) = password {
-                    DiskManager::open_with_password(path_ref, total_size, Some(pwd))
-                } else if journal {
-                    DiskManager::open_journaled(path_ref, total_size)
-                } else {
-                    DiskManager::open(path_ref, total_size)
-                };
+                    ) {
+                        Ok(d) => d,
+                        Err(DiskManagerError::Locking(errno)) => {
+                            drop(listener);
+                            if retry_count < 5 {
+                                std::thread::sleep(std::time::Duration::from_millis(
+                                    25 * (retry_count + 1) as u64,
+                                ));
+                                continue;
+                            }
+                            return Err(DiskManagerError::Locking(errno).into());
+                        }
+                        Err(e) => return Err(e.into()),
+                    };
 
-                let dm = match dm_res {
-                    Ok(d) => d,
-                    Err(DiskManagerError::Locking(errno)) => {
-                        drop(listener);
-                        if retry_count < 5 {
+                    let dm_arc = Arc::new(dm);
+                    // Bound the event queue so a Master session whose caller
+                    // never drains `take_event_receiver()` does not accumulate events
+                    // without bound.
+                    let (tx, rx) = sync_channel(crate::ipc::MAX_PENDING_SESSION_EVENTS);
+                    let server = IpcServer::start(listener, dm_arc.clone(), Some(tx));
+
+                    return Ok(OifsSession::Direct {
+                        dm: dm_arc,
+                        server: Some(Arc::new(server)),
+                        event_rx: Arc::new(Mutex::new(Some(rx))),
+                        mode,
+                    });
+                }
+                MasterOrClient::Client {
+                    stream,
+                    target_path,
+                    auth_secret,
+                } => {
+                    let client = IpcClient::new(stream, target_path);
+                    // The credential is the filesystem password when the client
+                    // knows it, and the session secret published by the master
+                    // otherwise. The master decides which one it expects during
+                    // the handshake.
+                    let credential = match password {
+                        Some(pwd) => AuthCredential::Password(pwd.to_string()),
+                        None => match auth_secret {
+                            Some(secret) => AuthCredential::Secret(secret),
+                            None => AuthCredential::Secret([0u8; 32]),
+                        },
+                    };
+                    if let Err(e) = client.authenticate(&credential) {
+                        let msg = e.to_string();
+                        if msg.contains("Password required") {
+                            return Err(DiskManagerError::PasswordRequired.into());
+                        } else if msg.contains("unencrypted filesystem") {
+                            return Err(DiskManagerError::NotEncrypted.into());
+                        } else if msg.contains("check password") || msg.contains("Decryption failed")
+                        {
+                            return Err(DiskManagerError::DecryptionFailed.into());
+                        } else if (Self::is_connection_error(&e)
+                            || msg.contains("Authentication failed"))
+                            && retry_count < 5
+                        {
+                            // The session secret of a master that is still binding
+                            // its socket may not be readable yet, or a stale secret
+                            // from a previous run may be in the way. Both clear up
+                            // after a short retry.
                             std::thread::sleep(std::time::Duration::from_millis(
                                 25 * (retry_count + 1) as u64,
                             ));
-                            return Self::open_with_mode_retry(
-                                path_ref,
-                                total_size,
-                                mode,
-                                password,
-                                create_encrypted,
-                                journal,
-                                cipher,
-                                retry_count + 1,
-                            );
+                            continue;
                         } else {
-                            return Err(DiskManagerError::Locking(errno).into());
+                            return Err(SessionError::Remote(msg));
                         }
                     }
-                    Err(e) => return Err(e.into()),
-                };
-
-                let dm_arc = Arc::new(dm);
-                // Bound the event queue so a Master session whose caller
-                // never drains `take_event_receiver()` does not accumulate events
-                // without bound.
-                let (tx, rx) = sync_channel(crate::ipc::MAX_PENDING_SESSION_EVENTS);
-                let server = IpcServer::start(listener, dm_arc.clone(), Some(tx));
-
-                Ok(OifsSession::Direct {
-                    dm: dm_arc,
-                    server: Some(Arc::new(server)),
-                    event_rx: Arc::new(Mutex::new(Some(rx))),
-                    mode,
-                })
-            }
-            MasterOrClient::Client {
-                stream,
-                target_path,
-                auth_secret,
-            } => {
-                let client = IpcClient::new(stream, target_path);
-                // The credential is the filesystem password when the client
-                // knows it, and the session secret published by the master
-                // otherwise. The master decides which one it expects during
-                // the handshake.
-                let credential = match password {
-                    Some(pwd) => AuthCredential::Password(pwd.to_string()),
-                    None => match auth_secret {
-                        Some(secret) => AuthCredential::Secret(secret),
-                        None => AuthCredential::Secret([0u8; 32]),
-                    },
-                };
-                if let Err(e) = client.authenticate(&credential) {
-                    let msg = e.to_string();
-                    if msg.contains("Password required") {
-                        return Err(DiskManagerError::PasswordRequired.into());
-                    } else if msg.contains("unencrypted filesystem") {
-                        return Err(DiskManagerError::NotEncrypted.into());
-                    } else if msg.contains("check password") || msg.contains("Decryption failed") {
-                        return Err(DiskManagerError::DecryptionFailed.into());
-                    } else if (Self::is_connection_error(&e)
-                        || msg.contains("Authentication failed"))
-                        && retry_count < 5
-                    {
-                        // The session secret of a master that is still binding
-                        // its socket may not be readable yet, or a stale secret
-                        // from a previous run may be in the way. Both clear up
-                        // after a short retry.
-                        std::thread::sleep(std::time::Duration::from_millis(
-                            25 * (retry_count + 1) as u64,
-                        ));
-                        return Self::open_with_mode_retry(
-                            path_ref,
-                            total_size,
-                            mode,
-                            password,
-                            create_encrypted,
-                            journal,
-                            cipher,
-                            retry_count + 1,
-                        );
-                    } else {
-                        return Err(SessionError::Remote(msg));
-                    }
+                    return Ok(OifsSession::Remote {
+                        client: Arc::new(std::sync::RwLock::new(Arc::new(client))),
+                        image_path: path_ref.to_path_buf(),
+                        mode,
+                        password: password.map(|s| zeroize::Zeroizing::new(s.to_string())),
+                        dm_fallback: Arc::new(Mutex::new(None)),
+                        has_fallback: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    });
                 }
-                Ok(OifsSession::Remote {
-                    client: Arc::new(std::sync::RwLock::new(Arc::new(client))),
-                    image_path: path_ref.to_path_buf(),
-                    mode,
-                    password: password.map(|s| zeroize::Zeroizing::new(s.to_string())),
-                    dm_fallback: Arc::new(Mutex::new(None)),
-                    has_fallback: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                })
             }
         }
+        unreachable!("open_with_mode_retry loop always returns on final iteration")
     }
 
     /// Returns `true` if this session is the Master (Direct mode), `false` if Client (Remote mode)
@@ -979,22 +968,27 @@ impl OifsSession {
             || msg.contains("Connection refused")
     }
 
+    #[inline]
+    fn require_direct(&self, feature: &str) -> Result<&DiskManager, SessionError> {
+        match self {
+            OifsSession::Direct { dm, .. } => Ok(dm),
+            OifsSession::Remote { .. } => Err(SessionError::Remote(format!(
+                "{feature} is only supported in Direct/Standalone sessions"
+            ))),
+        }
+    }
+
     /// Creates a new file in a directory
     pub fn create_file(&self, parent_inode_id: u64, name: &str) -> Result<u64, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.create_file(parent_inode_id, name)?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::CreateFile {
-                    parent_inode_id,
-                    name: name.to_string(),
-                })?;
-
-                match resp {
-                    IpcResponseData::InodeId(id) => Ok(id),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.create_file(parent_inode_id, name)?),
+            IpcRequest::CreateFile {
+                parent_inode_id,
+                name: name.to_string(),
+            },
+            IpcResponseData::InodeId(id) => Ok(id)
+        )
     }
 
     /// Creates a file if it does not exist, or opens (looks up) the existing file.
@@ -1038,53 +1032,38 @@ impl OifsSession {
 
     /// Creates a new directory in a parent directory
     pub fn create_directory(&self, parent_inode_id: u64, name: &str) -> Result<u64, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.create_directory(parent_inode_id, name)?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::CreateDirectory {
-                    parent_inode_id,
-                    name: name.to_string(),
-                })?;
-
-                match resp {
-                    IpcResponseData::InodeId(id) => Ok(id),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.create_directory(parent_inode_id, name)?),
+            IpcRequest::CreateDirectory {
+                parent_inode_id,
+                name: name.to_string(),
+            },
+            IpcResponseData::InodeId(id) => Ok(id)
+        )
     }
 
     /// Looks up a file/directory by name within a parent directory
     pub fn lookup(&self, parent_inode_id: u64, name: &str) -> Result<u64, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.lookup(parent_inode_id, name)?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::Lookup {
-                    parent_inode_id,
-                    name: name.to_string(),
-                })?;
-
-                match resp {
-                    IpcResponseData::InodeId(id) => Ok(id),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.lookup(parent_inode_id, name)?),
+            IpcRequest::Lookup {
+                parent_inode_id,
+                name: name.to_string(),
+            },
+            IpcResponseData::InodeId(id) => Ok(id)
+        )
     }
 
     /// Reads data from a file
     pub fn read_data(&self, inode_id: u64) -> Result<Vec<u8>, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.read_data(inode_id)?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::ReadData { inode_id })?;
-
-                match resp {
-                    IpcResponseData::Data(data) => Ok(data),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.read_data(inode_id)?),
+            IpcRequest::ReadData { inode_id },
+            IpcResponseData::Data(data) => Ok(data)
+        )
     }
 
     /// Reads up to `buf.len()` bytes at `file_offset` from a file.
@@ -1094,25 +1073,20 @@ impl OifsSession {
         file_offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.read_at(inode_id, file_offset, buf)?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::ReadAt {
-                    inode_id,
-                    file_offset,
-                    len: buf.len(),
-                })?;
-
-                match resp {
-                    IpcResponseData::Data(data) => {
-                        let to_copy = data.len().min(buf.len());
-                        buf[..to_copy].copy_from_slice(&data[..to_copy]);
-                        Ok(to_copy)
-                    }
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.read_at(inode_id, file_offset, buf)?),
+            IpcRequest::ReadAt {
+                inode_id,
+                file_offset,
+                len: buf.len(),
+            },
+            IpcResponseData::Data(data) => {
+                let to_copy = data.len().min(buf.len());
+                buf[..to_copy].copy_from_slice(&data[..to_copy]);
+                Ok(to_copy)
             }
-        }
+        )
     }
 
     /// Writes data to a file (default: no pre-compression filters)
@@ -1141,62 +1115,47 @@ impl OifsSession {
         compression_mode: CompressionMode,
         filter_config: crate::filters::FilterConfig,
     ) -> Result<(), SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.write_data_with_filters(
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.write_data_with_filters(
                 inode_id,
                 file_offset,
                 data,
                 compression_mode,
                 filter_config,
             )?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::WriteData {
-                    inode_id,
-                    file_offset,
-                    data: data.to_vec(),
-                    compression_mode,
-                    filter_config,
-                })?;
-
-                match resp {
-                    IpcResponseData::Unit => Ok(()),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+            IpcRequest::WriteData {
+                inode_id,
+                file_offset,
+                data: data.to_vec(),
+                compression_mode,
+                filter_config,
+            },
+            IpcResponseData::Unit => Ok(())
+        )
     }
 
     /// Deletes a file from a directory
     pub fn delete_file(&self, parent_inode_id: u64, name: &str) -> Result<(), SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.delete_file(parent_inode_id, name)?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::DeleteFile {
-                    parent_inode_id,
-                    name: name.to_string(),
-                })?;
-
-                match resp {
-                    IpcResponseData::Unit => Ok(()),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.delete_file(parent_inode_id, name)?),
+            IpcRequest::DeleteFile {
+                parent_inode_id,
+                name: name.to_string(),
+            },
+            IpcResponseData::Unit => Ok(())
+        )
     }
 
     /// Truncates or extends a file to the specified size in bytes
     pub fn truncate(&self, inode_id: u64, new_size: u64) -> Result<(), SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.truncate(inode_id, new_size)?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::Truncate { inode_id, new_size })?;
-
-                match resp {
-                    IpcResponseData::Unit => Ok(()),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.truncate(inode_id, new_size)?),
+            IpcRequest::Truncate { inode_id, new_size },
+            IpcResponseData::Unit => Ok(())
+        )
     }
 
     /// Truncates or extends a file by path
@@ -1207,81 +1166,56 @@ impl OifsSession {
 
     /// Resolves a path (e.g. "docs/file.txt") to an Inode ID
     pub fn resolve_path(&self, path: &str) -> Result<u64, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.resolve_path(path)?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::ResolvePath {
-                    path: path.to_string(),
-                })?;
-
-                match resp {
-                    IpcResponseData::InodeId(id) => Ok(id),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.resolve_path(path)?),
+            IpcRequest::ResolvePath {
+                path: path.to_string(),
+            },
+            IpcResponseData::InodeId(id) => Ok(id)
+        )
     }
 
     /// Resolves the parent directory inode ID and filename component for a path
     pub fn resolve_parent(&self, path: &str) -> Result<(u64, String), SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.resolve_parent(path)?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::ResolveParent {
-                    path: path.to_string(),
-                })?;
-
-                match resp {
-                    IpcResponseData::ResolveParent { parent_id, name } => Ok((parent_id, name)),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.resolve_parent(path)?),
+            IpcRequest::ResolveParent {
+                path: path.to_string(),
+            },
+            IpcResponseData::ResolveParent { parent_id, name } => Ok((parent_id, name))
+        )
     }
 
     /// Reads an inode from the inode table
     pub fn read_inode(&self, inode_id: u64) -> Result<Inode, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.read_inode(inode_id)?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::ReadInode { inode_id })?;
-
-                match resp {
-                    IpcResponseData::Inode(inode) => Ok(inode),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.read_inode(inode_id)?),
+            IpcRequest::ReadInode { inode_id },
+            IpcResponseData::Inode(inode) => Ok(inode)
+        )
     }
 
     /// Lists all entries in a directory
     pub fn list_dir(&self, dir_inode_id: u64) -> Result<Vec<DirectoryEntry>, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.list_dir(dir_inode_id)?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::ListDir { dir_inode_id })?;
-
-                match resp {
-                    IpcResponseData::DirectoryEntries(entries) => Ok(entries),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.list_dir(dir_inode_id)?),
+            IpcRequest::ListDir { dir_inode_id },
+            IpcResponseData::DirectoryEntries(entries) => Ok(entries)
+        )
     }
 
     /// Gets a copy of the SuperBlock
     pub fn superblock(&self) -> Result<SuperBlock, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.superblock()),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::GetSuperblock)?;
-
-                match resp {
-                    IpcResponseData::Superblock(sb) => Ok(sb),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.superblock()),
+            IpcRequest::GetSuperblock,
+            IpcResponseData::Superblock(sb) => Ok(sb)
+        )
     }
 
     /// `true` when this image still uses the legacy inode format.
@@ -1299,46 +1233,32 @@ impl OifsSession {
     /// Idempotent and resumable; see [`crate::disk::DiskManager::migrate`] for the
     /// crash-safety argument.
     pub fn migrate(&self) -> Result<MigrationStats, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.migrate()?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::Migrate)?;
-                match resp {
-                    IpcResponseData::Migration(stats) => Ok(stats),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.migrate()?),
+            IpcRequest::Migrate,
+            IpcResponseData::Migration(stats) => Ok(stats)
+        )
     }
 
     /// Flushes any pending memory-mapped changes to disk
     pub fn flush(&self) -> Result<(), SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.flush()?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::Flush)?;
-
-                match resp {
-                    IpcResponseData::Unit => Ok(()),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.flush()?),
+            IpcRequest::Flush,
+            IpcResponseData::Unit => Ok(())
+        )
     }
 
     /// Analyzes disk fragmentation
     pub fn analyze_fragmentation(&self) -> Result<FragmentationStats, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.analyze_fragmentation()?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::AnalyzeFragmentation)?;
-
-                match resp {
-                    IpcResponseData::Fragmentation(stats) => Ok(stats),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.analyze_fragmentation()?),
+            IpcRequest::AnalyzeFragmentation,
+            IpcResponseData::Fragmentation(stats) => Ok(stats)
+        )
     }
 
     /// Defragments the filesystem
@@ -1348,69 +1268,47 @@ impl OifsSession {
         mode: DefragMode,
         output_path: Option<&str>,
     ) -> Result<DefragStats, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.defragment(source_path, mode, output_path)?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::Defragment {
-                    source_path: source_path.to_string(),
-                    mode,
-                    output_path: output_path.map(|s| s.to_string()),
-                })?;
-
-                match resp {
-                    IpcResponseData::Defrag(stats) => Ok(stats),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.defragment(source_path, mode, output_path)?),
+            IpcRequest::Defragment {
+                source_path: source_path.to_string(),
+                mode,
+                output_path: output_path.map(|s| s.to_string()),
+            },
+            IpcResponseData::Defrag(stats) => Ok(stats)
+        )
     }
 
     /// Verifies structural filesystem integrity (fsck)
     pub fn verify_integrity(&self) -> Result<FsckReport, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.verify_integrity()?),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::VerifyIntegrity)?;
-
-                match resp {
-                    IpcResponseData::Fsck(report) => Ok(report),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.verify_integrity()?),
+            IpcRequest::VerifyIntegrity,
+            IpcResponseData::Fsck(report) => Ok(report)
+        )
     }
 
     /// Registers a trained Zstd dictionary on this mount and returns its `dict_id` (`Direct` mode).
     pub fn register_zstd_dict(&self, dict_bytes: &[u8]) -> Result<u32, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.register_zstd_dict(dict_bytes)?),
-            OifsSession::Remote { .. } => Err(SessionError::Remote(
-                "Zstd dictionary registration is only supported in Direct/Standalone sessions"
-                    .into(),
-            )),
-        }
+        Ok(self
+            .require_direct("Zstd dictionary registration")?
+            .register_zstd_dict(dict_bytes)?)
     }
 
     /// Registers a trained Zstd dictionary and sets it as the default compression dictionary.
     pub fn register_and_use_zstd_dict(&self, dict_bytes: &[u8]) -> Result<u32, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.register_and_use_zstd_dict(dict_bytes)?),
-            OifsSession::Remote { .. } => Err(SessionError::Remote(
-                "Zstd dictionary registration is only supported in Direct/Standalone sessions"
-                    .into(),
-            )),
-        }
+        Ok(self
+            .require_direct("Zstd dictionary registration")?
+            .register_and_use_zstd_dict(dict_bytes)?)
     }
 
     /// Sets or clears (`None`) the active default compression dictionary ID (`Direct` mode).
     pub fn set_default_zstd_dict(&self, dict_id: Option<u32>) -> Result<(), SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.set_default_zstd_dict(dict_id)?),
-            OifsSession::Remote { .. } => Err(SessionError::Remote(
-                "Zstd dictionary configuration is only supported in Direct/Standalone sessions"
-                    .into(),
-            )),
-        }
+        Ok(self
+            .require_direct("Zstd dictionary configuration")?
+            .set_default_zstd_dict(dict_id)?)
     }
 
     /// Trains a Zstd dictionary from regular files inside `dir_inode_id` (`Direct` mode).
@@ -1420,67 +1318,35 @@ impl OifsSession {
         max_dict_bytes: usize,
         max_samples: usize,
     ) -> Result<Vec<u8>, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => {
-                Ok(dm.train_zstd_dict_from_dir(dir_inode_id, max_dict_bytes, max_samples)?)
-            }
-            OifsSession::Remote { .. } => Err(SessionError::Remote(
-                "Zstd dictionary training is only supported in Direct/Standalone sessions".into(),
-            )),
-        }
+        Ok(self
+            .require_direct("Zstd dictionary training")?
+            .train_zstd_dict_from_dir(dir_inode_id, max_dict_bytes, max_samples)?)
     }
 
     /// Returns the total byte size of the mounted image (`Direct` mode).
     pub fn image_size_bytes(&self) -> Result<u64, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.image_size_bytes()),
-            OifsSession::Remote { .. } => Err(SessionError::Remote(
-                "image_size_bytes is only supported in Direct/Standalone sessions".into(),
-            )),
-        }
+        Ok(self.require_direct("image_size_bytes")?.image_size_bytes())
     }
 
     /// Configures automatic container expansion on capacity exhaustion (`Direct` mode).
     pub fn set_auto_grow(&self, config: crate::disk::AutoGrowConfig) -> Result<(), SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => {
-                dm.set_auto_grow(config);
-                Ok(())
-            }
-            OifsSession::Remote { .. } => Err(SessionError::Remote(
-                "auto_grow is only supported in Direct/Standalone sessions".into(),
-            )),
-        }
+        self.require_direct("auto_grow")?.set_auto_grow(config);
+        Ok(())
     }
 
     /// Returns the active [`crate::disk::AutoGrowConfig`] (`Direct` mode).
     pub fn auto_grow_config(&self) -> Result<crate::disk::AutoGrowConfig, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.auto_grow_config()),
-            OifsSession::Remote { .. } => Err(SessionError::Remote(
-                "auto_grow_config is only supported in Direct/Standalone sessions".into(),
-            )),
-        }
+        Ok(self.require_direct("auto_grow_config")?.auto_grow_config())
     }
 
     /// Explicitly grows the container to at least `new_size_bytes` (`Direct` mode).
     pub fn grow(&self, new_size_bytes: u64) -> Result<crate::disk::ResizeStats, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.grow(new_size_bytes)?),
-            OifsSession::Remote { .. } => Err(SessionError::Remote(
-                "grow is only supported in Direct/Standalone sessions".into(),
-            )),
-        }
+        Ok(self.require_direct("grow")?.grow(new_size_bytes)?)
     }
 
     /// Resizes (grows or shrinks) the container to `new_size_bytes` (`Direct` mode).
     pub fn resize(&self, new_size_bytes: u64) -> Result<crate::disk::ResizeStats, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.resize(new_size_bytes)?),
-            OifsSession::Remote { .. } => Err(SessionError::Remote(
-                "resize is only supported in Direct/Standalone sessions".into(),
-            )),
-        }
+        Ok(self.require_direct("resize")?.resize(new_size_bytes)?)
     }
 
     /// Compacts allocated blocks and reclaims unused space (`Direct` mode).
@@ -1488,27 +1354,17 @@ impl OifsSession {
         &self,
         options: crate::disk::VacuumOptions,
     ) -> Result<crate::disk::VacuumStats, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.vacuum(options)?),
-            OifsSession::Remote { .. } => Err(SessionError::Remote(
-                "vacuum is only supported in Direct/Standalone sessions".into(),
-            )),
-        }
+        Ok(self.require_direct("vacuum")?.vacuum(options)?)
     }
 
     /// Reads a copy of a raw block (used by debug and low level tools)
     pub fn get_block_copy(&self, block_id: u64) -> Result<Option<Vec<u8>>, SessionError> {
-        match self {
-            OifsSession::Direct { dm, .. } => Ok(dm.get_block_copy(block_id)),
-            OifsSession::Remote { .. } => {
-                let resp = self.send_request(IpcRequest::GetBlockCopy { block_id })?;
-
-                match resp {
-                    IpcResponseData::BlockCopy(copy) => Ok(copy),
-                    _ => Err(SessionError::UnexpectedResponse),
-                }
-            }
-        }
+        dispatch_rpc!(
+            self,
+            dm => Ok(dm.get_block_copy(block_id)),
+            IpcRequest::GetBlockCopy { block_id },
+            IpcResponseData::BlockCopy(copy) => Ok(copy)
+        )
     }
 }
 

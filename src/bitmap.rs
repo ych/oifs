@@ -103,18 +103,17 @@ impl<'a> BitmapRef<'a> {
             return Some(bit);
         }
         // Wrap around inside the bounded range.
-        self.find_first_free_from(0).filter(|&bit| bit < start)
-    }
-
-    /// Finds next free bit starting from `hint`. If not found after `hint`, wraps around to 0.
-    pub fn find_next_free_wrapped(&self, hint: usize) -> Option<usize> {
-        if let Some(idx) = self.find_first_free_from(hint) {
-            Some(idx)
-        } else if hint > 0 {
-            self.find_first_free_from(0).filter(|&idx| idx < hint)
+        if start > 0 {
+            self.find_first_free_from(0).filter(|&bit| bit < start)
         } else {
             None
         }
+    }
+
+    /// Finds next free bit starting from `hint`. If not found after `hint`, wraps around to 0.
+    #[inline]
+    pub fn find_next_free_wrapped(&self, hint: usize) -> Option<usize> {
+        self.find_next_free_bounded(hint, self.data.len() * 8)
     }
 
     /// Find first range of `count` contiguous free bits (0s) starting from `start_bit` strictly below `limit`.
@@ -141,26 +140,6 @@ impl<'a> BitmapRef<'a> {
                 .filter(|&b| b < total_bits);
         }
 
-        let (chunks, remainder) = self.data.as_chunks::<8>();
-        let chunk_count = chunks.len();
-
-        let is_bit_free = |idx: usize| -> bool {
-            let chunk_idx = idx / 64;
-            let bit_idx = idx % 64;
-            if chunk_idx < chunk_count {
-                let word = u64::from_le_bytes(chunks[chunk_idx]);
-                (word & (1u64 << bit_idx)) == 0
-            } else {
-                let rem_idx = (idx - chunk_count * 64) / 8;
-                let rem_bit = idx % 8;
-                if rem_idx < remainder.len() {
-                    (remainder[rem_idx] & (1u8 << rem_bit)) == 0
-                } else {
-                    false
-                }
-            }
-        };
-
         while start_bit.saturating_add(count) <= total_bits {
             let candidate = self.find_first_free_from(start_bit)?;
             if candidate.saturating_add(count) > total_bits {
@@ -171,7 +150,7 @@ impl<'a> BitmapRef<'a> {
             let mut i = 1;
             while i < count {
                 let check_bit = candidate + i;
-                if !is_bit_free(check_bit) {
+                if self.get(check_bit) {
                     start_bit = check_bit + 1;
                     all_free = false;
                     break;
@@ -332,144 +311,126 @@ impl<'a> Bitmap<'a> {
         }
     }
 
+    /// Returns a read-only view of this bitmap.
+    #[inline]
+    pub fn as_ref(&self) -> BitmapRef<'_> {
+        BitmapRef::new(self.data)
+    }
+
     /// Check if bit is set (used)
     #[inline]
     pub fn get(&self, index: usize) -> bool {
-        BitmapRef::new(self.data).get(index)
+        self.as_ref().get(index)
+    }
+
+    #[inline]
+    fn write_range<const SET: bool>(&mut self, start_bit: usize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let total_bits = self.data.len() * 8;
+        let end_bit = match start_bit.checked_add(count) {
+            Some(e) => e.min(total_bits),
+            None => total_bits,
+        };
+        if start_bit >= end_bit {
+            return;
+        }
+
+        let start_byte = start_bit / 8;
+        let end_byte = end_bit / 8;
+
+        if start_byte == end_byte {
+            let num_bits = end_bit - start_bit;
+            let mask = (((1u16 << num_bits) - 1) as u8) << (start_bit % 8);
+            if SET {
+                self.data[start_byte] |= mask;
+            } else {
+                self.data[start_byte] &= !mask;
+            }
+            return;
+        }
+
+        let head_rem = start_bit % 8;
+        if head_rem != 0 {
+            let mask = 0xFFu8 << head_rem;
+            if SET {
+                self.data[start_byte] |= mask;
+            } else {
+                self.data[start_byte] &= !mask;
+            }
+        }
+
+        let mid_start = if head_rem != 0 {
+            start_byte + 1
+        } else {
+            start_byte
+        };
+        if mid_start < end_byte {
+            self.data[mid_start..end_byte].fill(if SET { 0xFF } else { 0x00 });
+        }
+
+        let tail_rem = end_bit % 8;
+        if tail_rem != 0 && end_byte < self.data.len() {
+            let mask = (1u8 << tail_rem) - 1;
+            if SET {
+                self.data[end_byte] |= mask;
+            } else {
+                self.data[end_byte] &= !mask;
+            }
+        }
     }
 
     /// Set a contiguous range of `count` bits starting at `start_bit` to 1 (used).
     pub fn set_range(&mut self, start_bit: usize, count: usize) {
-        if count == 0 {
-            return;
-        }
-        let total_bits = self.data.len() * 8;
-        let end_bit = match start_bit.checked_add(count) {
-            Some(e) => e.min(total_bits),
-            None => total_bits,
-        };
-        if start_bit >= end_bit {
-            return;
-        }
-
-        let start_byte = start_bit / 8;
-        let end_byte = end_bit / 8;
-
-        if start_byte == end_byte {
-            let num_bits = end_bit - start_bit;
-            let mask = (((1u16 << num_bits) - 1) as u8) << (start_bit % 8);
-            self.data[start_byte] |= mask;
-            return;
-        }
-
-        let head_rem = start_bit % 8;
-        if head_rem != 0 {
-            let mask = 0xFFu8 << head_rem;
-            self.data[start_byte] |= mask;
-        }
-
-        let mid_start = if head_rem != 0 {
-            start_byte + 1
-        } else {
-            start_byte
-        };
-        if mid_start < end_byte {
-            self.data[mid_start..end_byte].fill(0xFF);
-        }
-
-        let tail_rem = end_bit % 8;
-        if tail_rem != 0 && end_byte < self.data.len() {
-            let mask = (1u8 << tail_rem) - 1;
-            self.data[end_byte] |= mask;
-        }
+        self.write_range::<true>(start_bit, count);
     }
 
     /// Clear a contiguous range of `count` bits starting at `start_bit` to 0 (free).
     pub fn clear_range(&mut self, start_bit: usize, count: usize) {
-        if count == 0 {
-            return;
-        }
-        let total_bits = self.data.len() * 8;
-        let end_bit = match start_bit.checked_add(count) {
-            Some(e) => e.min(total_bits),
-            None => total_bits,
-        };
-        if start_bit >= end_bit {
-            return;
-        }
-
-        let start_byte = start_bit / 8;
-        let end_byte = end_bit / 8;
-
-        if start_byte == end_byte {
-            let num_bits = end_bit - start_bit;
-            let mask = (((1u16 << num_bits) - 1) as u8) << (start_bit % 8);
-            self.data[start_byte] &= !mask;
-            return;
-        }
-
-        let head_rem = start_bit % 8;
-        if head_rem != 0 {
-            let mask = 0xFFu8 << head_rem;
-            self.data[start_byte] &= !mask;
-        }
-
-        let mid_start = if head_rem != 0 {
-            start_byte + 1
-        } else {
-            start_byte
-        };
-        if mid_start < end_byte {
-            self.data[mid_start..end_byte].fill(0x00);
-        }
-
-        let tail_rem = end_bit % 8;
-        if tail_rem != 0 && end_byte < self.data.len() {
-            let mask = (1u8 << tail_rem) - 1;
-            self.data[end_byte] &= !mask;
-        }
+        self.write_range::<false>(start_bit, count);
     }
 
     /// Find first bit that is 0 (free)
     #[inline]
     pub fn find_first_free(&self) -> Option<usize> {
-        BitmapRef::new(self.data).find_first_free()
+        self.as_ref().find_first_free()
     }
 
     /// Find first bit that is 0 (free) starting from `start_bit`
     #[inline]
     pub fn find_first_free_from(&self, start_bit: usize) -> Option<usize> {
-        BitmapRef::new(self.data).find_first_free_from(start_bit)
+        self.as_ref().find_first_free_from(start_bit)
     }
 
     /// Finds next free bit in `[start, limit)`, wrapping around inside that range.
     #[inline]
     pub fn find_next_free_bounded(&self, start: usize, limit: usize) -> Option<usize> {
-        BitmapRef::new(self.data).find_next_free_bounded(start, limit)
+        self.as_ref().find_next_free_bounded(start, limit)
     }
 
     /// Finds next free bit starting from `hint`. If not found, wraps around to 0.
     #[inline]
     pub fn find_next_free_wrapped(&self, hint: usize) -> Option<usize> {
-        BitmapRef::new(self.data).find_next_free_wrapped(hint)
+        self.as_ref().find_next_free_wrapped(hint)
     }
 
     /// Find first range of `count` contiguous free bits starting from 0.
     #[inline]
     pub fn find_contiguous_free(&self, count: usize) -> Option<usize> {
-        BitmapRef::new(self.data).find_contiguous_free(count)
+        self.as_ref().find_contiguous_free(count)
     }
 
     /// Find first range of `count` contiguous free bits starting from `start_bit`.
     #[inline]
     pub fn find_contiguous_free_from(&self, start_bit: usize, count: usize) -> Option<usize> {
-        BitmapRef::new(self.data).find_contiguous_free_from(start_bit, count)
+        self.as_ref().find_contiguous_free_from(start_bit, count)
     }
 
     /// Find `count` contiguous free bits starting from `hint`. If not found after `hint`, wraps around to 0.
     #[inline]
     pub fn find_contiguous_free_wrapped(&self, hint: usize, count: usize) -> Option<usize> {
-        BitmapRef::new(self.data).find_contiguous_free_wrapped(hint, count)
+        self.as_ref().find_contiguous_free_wrapped(hint, count)
     }
 
     /// Find `count` contiguous free bits in `[0, limit)`, searching from `start` and wrapping around.
@@ -480,13 +441,13 @@ impl<'a> Bitmap<'a> {
         count: usize,
         limit: usize,
     ) -> Option<usize> {
-        BitmapRef::new(self.data).find_contiguous_free_bounded(start, count, limit)
+        self.as_ref().find_contiguous_free_bounded(start, count, limit)
     }
 
     /// Fast 64-bit word iterator over all set bits
     #[inline]
     pub fn for_each_set_bit<F: FnMut(usize)>(&self, max_bits: usize, f: F) {
-        BitmapRef::new(self.data).for_each_set_bit(max_bits, f);
+        self.as_ref().for_each_set_bit(max_bits, f);
     }
 }
 

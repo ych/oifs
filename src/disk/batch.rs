@@ -10,12 +10,11 @@
 use super::*;
 use crate::directory::{
     DirectoryEntry, find_insert_offset_in_block, hash_filename, remove_entry_in_block_bytes,
-    validate_filename,
 };
-use crate::inode::{BlockPath, CHUNK_SIZE_64K, ChunkEntry, FileType, INODE_FLAG_SEEKABLE_64K};
+use crate::inode::{CHUNK_SIZE_64K, ChunkEntry, FileType, INODE_FLAG_SEEKABLE_64K};
 use crate::journal::{
-    AllocSim, MetadataOp, coalesce_ops, is_already_coalesced, push_data_bitmap_op,
-    sim_get_or_alloc_block, sim_set_logical_chunk_entry, stage_payload_write,
+    AllocSim, MetadataOp, push_data_bitmap_op, sim_get_or_alloc_block,
+    sim_set_logical_chunk_entry, stage_payload_write,
 };
 use std::collections::BTreeMap;
 
@@ -187,12 +186,12 @@ impl<'a> WriteBatch<'a> {
             match op {
                 BatchOp::CreateFileWithData { name, .. }
                 | BatchOp::Mkdir { name, .. }
-                | BatchOp::Delete { name, .. } => validate_name_arg(name)?,
+                | BatchOp::Delete { name, .. } => validate_filename_arg(name)?,
                 BatchOp::Rename {
                     old_name, new_name, ..
                 } => {
-                    validate_name_arg(old_name)?;
-                    validate_name_arg(new_name)?;
+                    validate_filename_arg(old_name)?;
+                    validate_filename_arg(new_name)?;
                 }
             }
         }
@@ -200,9 +199,7 @@ impl<'a> WriteBatch<'a> {
         // --- STAGE 1 + STAGE 2: Lock-Free Compression ---
         let (dicts, has_encryption) = {
             let guard = self.dm.inner.read().unwrap();
-            if guard.read_only {
-                return Err(DiskManagerError::ReadOnly);
-            }
+            guard.ensure_writable()?;
             (
                 Arc::clone(&guard.zstd_dicts),
                 guard.encryption_key.is_some(),
@@ -250,17 +247,20 @@ impl<'a> WriteBatch<'a> {
 
         // --- STAGE 3: Exclusive Write Lock, Atomic Pre-Validation, & Commit ---
         let mut guard = self.dm.inner.write().unwrap();
-        if guard.read_only {
-            return Err(DiskManagerError::ReadOnly);
-        }
+        guard.ensure_writable()?;
 
         validate_batch_semantics(&guard, &mut prepared_ops)?;
 
         let (created_inodes, wal_transactions) = if guard.superblock.has_journal_layout() {
-            execute_batch_journaled(&mut guard, prepared_ops)?
+            let overlay = JournalBatchOverlay::new(&guard)?;
+            execute_batch_with(&mut guard, prepared_ops, overlay)?
         } else {
-            let created = execute_batch_in_place(&mut guard, prepared_ops)?;
-            (created, 0)
+            let track_ranges = guard.durability_mode().is_range_based();
+            execute_batch_with(
+                &mut guard,
+                prepared_ops,
+                InPlaceBatchState::new(track_ranges),
+            )?
         };
 
         drop(guard);
@@ -271,16 +271,6 @@ impl<'a> WriteBatch<'a> {
             wal_transactions,
         })
     }
-}
-
-#[inline]
-fn validate_name_arg(name: &str) -> Result<(), DiskManagerError> {
-    validate_filename(name).map_err(|e| {
-        DiskManagerError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            e.to_string(),
-        ))
-    })
 }
 
 enum PreparedSeekableChunk {
@@ -357,26 +347,7 @@ fn prepare_op_stage2(
                     data.len().div_ceil(CHUNK_SIZE_64K)
                 };
                 let chunks = if total_chunks > 1 {
-                    let slots: Vec<
-                        std::cell::UnsafeCell<
-                            Option<Result<PreparedSeekableChunk, DiskManagerError>>,
-                        >,
-                    > = (0..total_chunks)
-                        .map(|_| std::cell::UnsafeCell::new(None))
-                        .collect();
-                    struct SyncSlots<T>(Vec<std::cell::UnsafeCell<Option<T>>>);
-                    // SAFETY: `par_for_index` assigns each index `i` at most once cleanly.
-                    unsafe impl<T: Send> Sync for SyncSlots<T> {}
-                    impl<T> SyncSlots<T> {
-                        #[inline]
-                        unsafe fn set(&self, i: usize, val: T) {
-                            unsafe {
-                                *self.0[i].get() = Some(val);
-                            }
-                        }
-                    }
-
-                    let sync_slots = SyncSlots(slots);
+                    let sync_slots = SyncSlots::new(total_chunks);
                     let data_ref = &data;
                     let cd_ref = cdict.as_deref();
                     crate::zstd_pool::par_for_index(total_chunks, |c_idx| {
@@ -395,12 +366,10 @@ fn prepare_op_stage2(
                             sync_slots.set(c_idx, res);
                         }
                     });
-
-                    let mut out = Vec::with_capacity(total_chunks);
-                    for cell in sync_slots.0 {
-                        out.push(cell.into_inner().expect("every chunk slot populated")?);
-                    }
-                    out
+                    sync_slots
+                        .into_vec("every chunk slot populated")
+                        .into_iter()
+                        .collect::<Result<Vec<_>, _>>()?
                 } else if total_chunks == 1 {
                     let valid_len = data.len();
                     vec![prepare_single_seekable_stage2(
@@ -733,7 +702,7 @@ fn validate_batch_semantics(
                 }
                 let stored =
                     DiskManager::stored_filename(guard, *parent_inode_id, name)?.into_owned();
-                validate_name_arg(&stored)?;
+                validate_filename_arg(&stored)?;
                 *stored_hash = hash_filename(&stored);
                 *stored_name = stored;
                 let sid = sim.alloc_synth_id();
@@ -755,7 +724,7 @@ fn validate_batch_semantics(
                 }
                 let stored =
                     DiskManager::stored_filename(guard, *parent_inode_id, name)?.into_owned();
-                validate_name_arg(&stored)?;
+                validate_filename_arg(&stored)?;
                 *stored_hash = hash_filename(&stored);
                 *stored_name = stored;
                 let sid = sim.alloc_synth_id();
@@ -815,7 +784,7 @@ fn validate_batch_semantics(
                 let new_stored =
                     DiskManager::stored_filename(guard, *new_parent_inode_id, new_name)?
                         .into_owned();
-                validate_name_arg(&new_stored)?;
+                validate_filename_arg(&new_stored)?;
                 *old_stored_hash = hash_filename(&old_stored);
                 *old_stored_name = old_stored;
                 *new_stored_hash = hash_filename(&new_stored);
@@ -871,25 +840,9 @@ fn validate_batch_semantics(
             .inode_bitmap_slice()
             .ok_or_else(|| DiskManagerError::Io(std::io::Error::other("inode bitmap not found")))?;
         let usable = guard.superblock.usable_inode_count() as usize;
-        let allocated_cnt: usize = ib_slice
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .take(usable / 64)
-            .map(|w| u64::from_le_bytes(*w).count_ones() as usize)
-            .sum();
-        let rem_bits = usable % 64;
-        let tail_allocated = if rem_bits > 0 {
-            let start = (usable / 64) * 8;
-            let mut buf = [0u8; 8];
-            let avail = (ib_slice.len().saturating_sub(start)).min(8);
-            buf[..avail].copy_from_slice(&ib_slice[start..start + avail]);
-            let mask = (1u64 << rem_bits) - 1;
-            (u64::from_le_bytes(buf) & mask).count_ones() as usize
-        } else {
-            0
-        };
-        let free_inodes = usable.saturating_sub(allocated_cnt + tail_allocated);
+        let allocated_cnt =
+            crate::bitmap::BitmapRef::new(ib_slice).count_ones_bounded(usable) as usize;
+        let free_inodes = usable.saturating_sub(allocated_cnt);
         if (delta_inodes as usize) > free_inodes {
             return Err(DiskManagerError::Allocator(
                 crate::allocator::AllocatorError::NoSpace,
@@ -950,24 +903,16 @@ impl JournalBatchOverlay {
 
     #[inline]
     fn resolve_block(&self, backing: &ImageBacking, inode: &Inode, blk_idx: usize) -> u64 {
-        let follow = |parent: u64, slot: usize| -> u64 {
-            if parent == 0 {
-                0
-            } else if let Some(&v) = self.sim.pointers.get(&(parent, slot)) {
-                v
-            } else {
-                backing.read_block_ptr(parent, slot)
-            }
-        };
-        match BlockPath::from_logical(blk_idx) {
-            Some(BlockPath::Direct(i)) => inode.blocks[i],
-            Some(BlockPath::Single(i)) => follow(inode.blocks[10], i),
-            Some(BlockPath::Double(a, b)) => follow(follow(inode.blocks[11], a), b),
-            Some(BlockPath::Triple(a, b, c)) => {
-                follow(follow(follow(inode.triple_indirect, a), b), c)
-            }
-            None => 0,
-        }
+        DiskManager::walk_block_path_with(inode, blk_idx, |parent, slot| {
+            Some(
+                self.sim
+                    .pointers
+                    .get(&(parent, slot))
+                    .copied()
+                    .unwrap_or_else(|| backing.read_block_ptr(parent, slot)),
+            )
+        })
+        .unwrap_or(0)
     }
 
     fn load_dir_block_mut(
@@ -1017,154 +962,41 @@ impl JournalBatchOverlay {
         None
     }
 
-    fn insert_dir_entry(
-        &mut self,
-        guard: &DiskManagerInner,
-        parent_inode_id: u64,
-        parent_inode: &mut Inode,
-        child_inode_id: u64,
-        stored_name: &str,
-        stored_hash: u64,
-    ) -> Result<(), DiskManagerError> {
-        let entry = DirectoryEntry {
-            inode: child_inode_id,
-            hash: stored_hash,
-            name: stored_name.to_string(),
-        };
-        let mut entry_bytes = Vec::with_capacity(20 + entry.name.len());
-        {
-            let mut cursor = std::io::Cursor::new(&mut entry_bytes);
-            entry
-                .serialize_into(&mut cursor)
-                .map_err(|e| DiskManagerError::Io(std::io::Error::other(e.to_string())))?;
-        }
-        let needed_space = 20 + entry.name.len();
-        let num_blocks = DiskManager::dir_num_blocks(parent_inode);
-
-        let mut slot: Option<(u64, usize)> = None;
-        for blk_idx in 0..num_blocks {
-            let phys_blk = self.resolve_block(&guard.backing, parent_inode, blk_idx);
-            if !self.sim.is_data_block(phys_blk) {
-                continue;
-            }
-            let insert_off = if let Some(staged) = self.dir_blocks.get(&phys_blk) {
-                find_insert_offset_in_block(staged)
-            } else {
-                guard
-                    .backing
-                    .with_block(phys_blk, find_insert_offset_in_block)
-                    .unwrap_or(BLOCK_SIZE)
-            };
-            if insert_off + needed_space <= BLOCK_SIZE {
-                slot = Some((phys_blk, insert_off));
-                break;
-            }
-        }
-
-        if let Some((phys_blk, insert_off)) = slot {
-            let blk_buf = self.load_dir_block_mut(&guard.backing, phys_blk)?;
-            blk_buf[insert_off..insert_off + entry_bytes.len()].copy_from_slice(&entry_bytes);
-            let end = insert_off + entry_bytes.len();
-            if end + 18 <= BLOCK_SIZE {
-                blk_buf[end..end + 18].fill(0);
-            }
-        } else {
-            let new_blk_idx = num_blocks;
-            let pre_len = self.ops.len();
-            let phys_blk = sim_get_or_alloc_block(
-                &guard.backing,
-                parent_inode,
-                new_blk_idx,
-                &mut self.sim,
-                &mut self.ops,
-            )?;
-            self.est_wal_bytes += (self.ops.len() - pre_len) * 32;
-            let mut block_image = vec![0u8; BLOCK_SIZE];
-            block_image[..entry_bytes.len()].copy_from_slice(&entry_bytes);
-            self.dir_blocks.insert(phys_blk, block_image);
-            self.est_wal_bytes += BLOCK_SIZE + 32;
-            parent_inode.size = (new_blk_idx + 1) as u64 * BLOCK_SIZE as u64;
-        }
-        self.touched_dirs.insert(parent_inode_id);
-        Ok(())
-    }
-
     fn collect_inode_blocks_with_sim(&self, backing: &ImageBacking, inode: &Inode) -> Vec<u64> {
         let mut blks = Vec::new();
-        let read_ptr = |parent: u64, slot: usize| -> u64 {
-            if parent == 0 {
-                0
-            } else if let Some(&v) = self.sim.pointers.get(&(parent, slot)) {
-                v
-            } else {
-                backing.read_block_ptr(parent, slot)
-            }
-        };
-        let is_seekable = (inode.flags & INODE_FLAG_SEEKABLE_64K) != 0;
-
-        fn push_leaf(blks: &mut Vec<u64>, is_seekable: bool, sim: &AllocSim, raw: u64) {
-            if raw == 0 {
-                return;
-            }
-            if is_seekable {
-                let ce = ChunkEntry(raw);
-                let sb = ce.start_block() as u64;
-                let cnt = ce.block_count() as u64;
-                if !ce.is_empty() && cnt > 0 && sim.is_data_block(sb) {
-                    for off in 0..cnt {
-                        blks.push(sb + off);
-                    }
+        let sim = &self.sim;
+        DiskManager::for_each_inode_block_with_reader(
+            backing,
+            inode,
+            |bk, blk_id, max_entries, out| {
+                let n = bk
+                    .with_block(blk_id, |slice| {
+                        let count = max_entries.min(slice.len() / 8);
+                        for (dst, chunk) in out[..count]
+                            .iter_mut()
+                            .zip(slice[..count * 8].as_chunks::<8>().0)
+                        {
+                            *dst = u64::from_le_bytes(*chunk);
+                        }
+                        count
+                    })
+                    .unwrap_or(0);
+                let count = n.max(if sim.pointers.is_empty() { 0 } else { max_entries });
+                if n < count {
+                    out[n..count].fill(0);
                 }
-            } else if sim.is_data_block(raw) {
-                blks.push(raw);
-            }
-        }
-
-        for i in 0..10 {
-            push_leaf(&mut blks, is_seekable, &self.sim, inode.blocks[i]);
-        }
-
-        let sib_id = inode.blocks[10];
-        if sib_id != 0 {
-            blks.push(sib_id);
-            for slot in 0..512 {
-                push_leaf(&mut blks, is_seekable, &self.sim, read_ptr(sib_id, slot));
-            }
-        }
-
-        let dib_id = inode.blocks[11];
-        if dib_id != 0 {
-            blks.push(dib_id);
-            for a in 0..512 {
-                let sib = read_ptr(dib_id, a);
-                if sib != 0 {
-                    blks.push(sib);
-                    for b in 0..512 {
-                        push_leaf(&mut blks, is_seekable, &self.sim, read_ptr(sib, b));
-                    }
-                }
-            }
-        }
-
-        let tib_id = inode.triple_indirect;
-        if tib_id != 0 {
-            blks.push(tib_id);
-            for a in 0..512 {
-                let dib = read_ptr(tib_id, a);
-                if dib != 0 {
-                    blks.push(dib);
-                    for b in 0..512 {
-                        let sib = read_ptr(dib, b);
-                        if sib != 0 {
-                            blks.push(sib);
-                            for c in 0..512 {
-                                push_leaf(&mut blks, is_seekable, &self.sim, read_ptr(sib, c));
-                            }
+                if !sim.pointers.is_empty() {
+                    for (slot, item) in out.iter_mut().enumerate().take(count) {
+                        if let Some(&v) = sim.pointers.get(&(blk_id, slot)) {
+                            *item = v;
                         }
                     }
                 }
-            }
-        }
+                count
+            },
+            |data_blk| sim.is_data_block(data_blk),
+            |blk| blks.push(blk),
+        );
         blks
     }
 
@@ -1199,9 +1031,7 @@ impl JournalBatchOverlay {
 
         let mut ops = std::mem::take(&mut self.ops);
         let dir_blocks = std::mem::take(&mut self.dir_blocks);
-        let mut touched_block_ids: Vec<u64> = Vec::with_capacity(dir_blocks.len());
         for (block_id, data) in dir_blocks {
-            touched_block_ids.push(block_id);
             ops.push(MetadataOp::WriteBlockSlice {
                 block_id,
                 offset: 0,
@@ -1211,79 +1041,57 @@ impl JournalBatchOverlay {
 
         let updated_inodes = std::mem::take(&mut self.inodes);
         let mut updated_inode_records = Vec::with_capacity(updated_inodes.len());
+        let mut sync_inode_ids = Vec::with_capacity(updated_inodes.len());
         for (inode_id, inode) in updated_inodes {
             let img = DiskManager::build_inode_post_image(guard, inode_id, &inode)?;
             ops.push(MetadataOp::WriteInode {
                 inode_id,
                 inode_bytes: Box::new(img),
             });
+            sync_inode_ids.push(inode_id);
             updated_inode_records.push((inode_id, inode));
         }
 
-        let coalesced = if is_already_coalesced(&ops) {
-            ops
-        } else {
-            coalesce_ops(ops)
-        };
-
-        // Ordered mode: flush direct payload blocks before committing WAL metadata.
-        if guard.durability_mode() == DurabilityMode::Strict
-            && !is_strict_sync_deferred()
-            && !self.payload_ranges.is_empty()
-        {
-            if guard.backing.as_mmap_slice().is_some() {
-                let coalesced_payload =
-                    DiskManagerInner::coalesce_ranges(&self.payload_ranges, guard.backing.len());
-                for (off, actual) in coalesced_payload {
-                    guard.backing.flush_range(off, actual)?;
-                }
-            } else {
-                guard.backing.flush()?;
-            }
-        }
-
-        DiskManager::commit_journal_tx(guard, &coalesced)?;
-        DiskManager::apply_journal_ops(guard, &coalesced)?;
-
-        guard.free_inode_hint = self.sim.free_inode_hint;
-        guard.free_block_hint = self.sim.free_block_hint;
-
+        let next_free_inode_hint = self.sim.free_inode_hint;
+        let next_free_block_hint = self.sim.free_block_hint;
         let freed = std::mem::take(&mut self.freed_inodes);
-        for id in &freed {
-            guard.inode_cache.remove(*id);
-            guard.dir_cache.remove(*id);
-            guard.invalidate_payload_caches(*id);
-            guard.bump_inode_gen(*id);
-        }
-        for (id, inode) in &updated_inode_records {
-            if !freed.contains(id) {
-                guard.cache_inode(*id, *inode);
-                guard.invalidate_payload_caches(*id);
-                guard.bump_inode_gen(*id);
-            }
-        }
-        for dir_id in self.touched_dirs.drain() {
-            guard.dir_cache.remove(dir_id);
-        }
+        let touched_dirs: Vec<u64> = self.touched_dirs.drain().collect();
+        let payload_ranges = std::mem::take(&mut self.payload_ranges);
 
-        if guard.durability_mode() == DurabilityMode::RangeAsync {
-            let mut ranges = vec![
-                guard.inode_bitmap_byte_range(),
-                guard.data_bitmap_byte_range(),
-            ];
-            ranges.append(&mut self.payload_ranges);
-            for (id, _) in &updated_inode_records {
-                ranges.push(guard.inode_byte_range(*id));
-            }
-            for blk in touched_block_ids {
-                ranges.push(guard.block_byte_range(blk));
-            }
-            guard.sync_mutation_ranges(&ranges)?;
-        } else if guard.durability_mode() == DurabilityMode::LegacyWholeMmapAsync {
-            guard.sync_mutation_ranges(&[])?;
-        }
-        self.payload_ranges.clear();
-        DiskManager::maybe_checkpoint(guard)?;
+        DiskManager::commit_and_sync_journal_tx(
+            guard,
+            ops,
+            JournalTxSync {
+                sync_inode_bitmap: true,
+                sync_data_bitmap: true,
+                inode_ids: &sync_inode_ids,
+                payload_ranges: &payload_ranges,
+                flush_strict_payloads: true,
+                sync_range_async: true,
+                sync_legacy_whole_mmap: true,
+            },
+            |guard| {
+                guard.free_inode_hint = next_free_inode_hint;
+                guard.free_block_hint = next_free_block_hint;
+
+                for id in &freed {
+                    guard.inode_cache.remove(*id);
+                    guard.dir_cache.remove(*id);
+                    guard.invalidate_payload_caches(*id);
+                    guard.bump_inode_gen(*id);
+                }
+                for (id, inode) in updated_inode_records {
+                    if !freed.contains(&id) {
+                        guard.cache_inode(id, inode);
+                        guard.invalidate_payload_caches(id);
+                        guard.bump_inode_gen(id);
+                    }
+                }
+                for dir_id in touched_dirs {
+                    guard.dir_cache.remove(dir_id);
+                }
+            },
+        )?;
 
         self.wal_transactions += 1;
         self.est_wal_bytes = 0;
@@ -1324,22 +1132,648 @@ fn estimate_op_wal_bytes(op: &PreparedBatchOp) -> usize {
     }
 }
 
-fn execute_batch_journaled(
+trait BatchBackend {
+    fn pre_op(
+        &mut self,
+        _guard: &mut DiskManagerInner,
+        _est_wal_bytes: usize,
+    ) -> Result<(), DiskManagerError> {
+        Ok(())
+    }
+    fn read_inode(&self, guard: &DiskManagerInner, id: u64) -> Result<Inode, DiskManagerError>;
+    fn write_inode(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        id: u64,
+        inode: Inode,
+    ) -> Result<(), DiskManagerError>;
+    fn alloc_inode(&mut self, guard: &mut DiskManagerInner) -> Result<u64, DiskManagerError>;
+    fn free_deleted_inode(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        id: u64,
+        blocks: &[u64],
+    ) -> Result<(), DiskManagerError>;
+    fn alloc_empty_dir_block(
+        &mut self,
+        guard: &mut DiskManagerInner,
+    ) -> Result<u64, DiskManagerError>;
+    fn write_standard_payload(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        inode: &mut Inode,
+        bytes: &[u8],
+    ) -> Result<(), DiskManagerError>;
+    #[allow(clippy::too_many_arguments)]
+    fn write_seekable_chunk(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        inode: &mut Inode,
+        chunk_idx: usize,
+        payload: &[u8],
+        flag: u8,
+        comp_len: u16,
+        blocks_needed: usize,
+    ) -> Result<(), DiskManagerError>;
+    fn locate_entry(
+        &self,
+        guard: &DiskManagerInner,
+        dir_inode: &Inode,
+        stored_name: &str,
+        stored_hash: u64,
+    ) -> Option<(u64, u64)>;
+    fn collect_inode_blocks(&self, guard: &DiskManagerInner, inode: &Inode) -> Vec<u64>;
+    fn remove_dir_entry(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        phys_blk: u64,
+        stored_name: &str,
+        stored_hash: u64,
+    ) -> Result<(), DiskManagerError>;
+    fn resolve_dir_block(&self, guard: &DiskManagerInner, inode: &Inode, blk_idx: usize) -> u64;
+    fn is_valid_dir_block(&self, guard: &DiskManagerInner, phys_blk: u64) -> bool;
+    fn dir_block_insert_offset(&self, guard: &DiskManagerInner, phys_blk: u64) -> usize;
+    fn splice_dir_entry_in_block(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        phys_blk: u64,
+        insert_off: usize,
+        entry_bytes: &[u8],
+    ) -> Result<(), DiskManagerError>;
+    fn append_dir_block_with_entry(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        parent_inode: &mut Inode,
+        new_blk_idx: usize,
+        entry_bytes: &[u8],
+    ) -> Result<(), DiskManagerError>;
+    fn touch_dir(&mut self, dir_id: u64);
+    fn finalize(self, guard: &mut DiskManagerInner) -> Result<usize, DiskManagerError>;
+}
+
+impl BatchBackend for JournalBatchOverlay {
+    fn pre_op(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        est_wal_bytes: usize,
+    ) -> Result<(), DiskManagerError> {
+        if should_flush_wal_chunk(self.est_wal_bytes, est_wal_bytes) {
+            self.flush_chunk(guard)?;
+        }
+        Ok(())
+    }
+
+    fn read_inode(&self, guard: &DiskManagerInner, id: u64) -> Result<Inode, DiskManagerError> {
+        JournalBatchOverlay::read_inode(self, guard, id)
+    }
+
+    fn write_inode(
+        &mut self,
+        _guard: &mut DiskManagerInner,
+        id: u64,
+        inode: Inode,
+    ) -> Result<(), DiskManagerError> {
+        JournalBatchOverlay::write_inode(self, id, inode);
+        Ok(())
+    }
+
+    fn alloc_inode(&mut self, _guard: &mut DiskManagerInner) -> Result<u64, DiskManagerError> {
+        let id = self.sim.alloc_inode()?;
+        self.ops.push(MetadataOp::SetInodeBitmap {
+            inode_id: id,
+            allocated: true,
+        });
+        self.est_wal_bytes += 24;
+        Ok(id)
+    }
+
+    fn free_deleted_inode(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        id: u64,
+        blocks: &[u64],
+    ) -> Result<(), DiskManagerError> {
+        self.sim.free_inode(id)?;
+        self.ops.push(MetadataOp::SetInodeBitmap {
+            inode_id: id,
+            allocated: false,
+        });
+        self.purge_freed_blocks(guard, blocks);
+        self.freed_inodes.insert(id);
+        self.inodes.remove(&id);
+        self.touched_dirs.insert(id);
+        self.est_wal_bytes += 128;
+        Ok(())
+    }
+
+    fn alloc_empty_dir_block(
+        &mut self,
+        guard: &mut DiskManagerInner,
+    ) -> Result<u64, DiskManagerError> {
+        let dir_blk = self.sim.alloc_block(&guard.backing)?;
+        push_data_bitmap_op(&mut self.ops, dir_blk, 1, true);
+        self.dir_blocks.insert(dir_blk, vec![0u8; BLOCK_SIZE]);
+        self.est_wal_bytes += BLOCK_SIZE + 64;
+        Ok(dir_blk)
+    }
+
+    fn write_standard_payload(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        inode: &mut Inode,
+        bytes: &[u8],
+    ) -> Result<(), DiskManagerError> {
+        let mut used = Vec::new();
+        let pre_ops = self.ops.len();
+        stage_payload_write(
+            guard,
+            inode,
+            0,
+            bytes,
+            &mut self.sim,
+            &mut self.ops,
+            &mut used,
+        )?;
+        self.est_wal_bytes += (self.ops.len() - pre_ops) * 40;
+        for blk in used {
+            self.payload_ranges.push(guard.block_byte_range(blk));
+        }
+        Ok(())
+    }
+
+    fn write_seekable_chunk(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        inode: &mut Inode,
+        chunk_idx: usize,
+        payload: &[u8],
+        flag: u8,
+        comp_len: u16,
+        blocks_needed: usize,
+    ) -> Result<(), DiskManagerError> {
+        let pre_ops = self.ops.len();
+        let start_blk = self.sim.alloc_contiguous(&guard.backing, blocks_needed)?;
+        push_data_bitmap_op(&mut self.ops, start_blk, blocks_needed as u32, true);
+        DiskManager::write_chunk_blocks(&mut guard.backing, start_blk, blocks_needed, payload)?;
+        for b_off in 0..blocks_needed {
+            self.payload_ranges
+                .push(guard.block_byte_range(start_blk + b_off as u64));
+        }
+        let entry = ChunkEntry::new(start_blk as u32, blocks_needed as u8, flag, comp_len);
+        sim_set_logical_chunk_entry(
+            &guard.backing,
+            inode,
+            chunk_idx,
+            entry,
+            &mut self.sim,
+            &mut self.ops,
+        )?;
+        self.est_wal_bytes += (self.ops.len() - pre_ops) * 48;
+        Ok(())
+    }
+
+    fn locate_entry(
+        &self,
+        guard: &DiskManagerInner,
+        dir_inode: &Inode,
+        stored_name: &str,
+        stored_hash: u64,
+    ) -> Option<(u64, u64)> {
+        JournalBatchOverlay::locate_entry(self, &guard.backing, dir_inode, stored_name, stored_hash)
+    }
+
+    fn collect_inode_blocks(&self, guard: &DiskManagerInner, inode: &Inode) -> Vec<u64> {
+        self.collect_inode_blocks_with_sim(&guard.backing, inode)
+    }
+
+    fn remove_dir_entry(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        phys_blk: u64,
+        stored_name: &str,
+        stored_hash: u64,
+    ) -> Result<(), DiskManagerError> {
+        let blk_buf = self.load_dir_block_mut(&guard.backing, phys_blk)?;
+        remove_entry_in_block_bytes(blk_buf, stored_name, stored_hash);
+        Ok(())
+    }
+
+    fn resolve_dir_block(&self, guard: &DiskManagerInner, inode: &Inode, blk_idx: usize) -> u64 {
+        self.resolve_block(&guard.backing, inode, blk_idx)
+    }
+
+    fn is_valid_dir_block(&self, _guard: &DiskManagerInner, phys_blk: u64) -> bool {
+        self.sim.is_data_block(phys_blk)
+    }
+
+    fn dir_block_insert_offset(&self, guard: &DiskManagerInner, phys_blk: u64) -> usize {
+        if let Some(staged) = self.dir_blocks.get(&phys_blk) {
+            find_insert_offset_in_block(staged)
+        } else {
+            guard
+                .backing
+                .with_block(phys_blk, find_insert_offset_in_block)
+                .unwrap_or(BLOCK_SIZE)
+        }
+    }
+
+    fn splice_dir_entry_in_block(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        phys_blk: u64,
+        insert_off: usize,
+        entry_bytes: &[u8],
+    ) -> Result<(), DiskManagerError> {
+        let blk_buf = self.load_dir_block_mut(&guard.backing, phys_blk)?;
+        blk_buf[insert_off..insert_off + entry_bytes.len()].copy_from_slice(entry_bytes);
+        let end = insert_off + entry_bytes.len();
+        if end + 18 <= BLOCK_SIZE {
+            blk_buf[end..end + 18].fill(0);
+        }
+        Ok(())
+    }
+
+    fn append_dir_block_with_entry(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        parent_inode: &mut Inode,
+        new_blk_idx: usize,
+        entry_bytes: &[u8],
+    ) -> Result<(), DiskManagerError> {
+        let pre_len = self.ops.len();
+        let phys_blk = sim_get_or_alloc_block(
+            &guard.backing,
+            parent_inode,
+            new_blk_idx,
+            &mut self.sim,
+            &mut self.ops,
+        )?;
+        self.est_wal_bytes += (self.ops.len() - pre_len) * 32;
+        let mut block_image = vec![0u8; BLOCK_SIZE];
+        block_image[..entry_bytes.len()].copy_from_slice(entry_bytes);
+        self.dir_blocks.insert(phys_blk, block_image);
+        self.est_wal_bytes += BLOCK_SIZE + 32;
+        Ok(())
+    }
+
+    fn touch_dir(&mut self, dir_id: u64) {
+        self.touched_dirs.insert(dir_id);
+    }
+
+    fn finalize(mut self, guard: &mut DiskManagerInner) -> Result<usize, DiskManagerError> {
+        self.flush_chunk(guard)?;
+        Ok(self.wal_transactions)
+    }
+}
+
+struct InPlaceBatchState {
+    dirty_ranges: Vec<(usize, usize)>,
+    touched_inode_bm: bool,
+    touched_data_bm: bool,
+    touched_dirs: FxHashSet<u64>,
+    track_ranges: bool,
+}
+
+impl InPlaceBatchState {
+    fn new(track_ranges: bool) -> Self {
+        Self {
+            dirty_ranges: Vec::new(),
+            touched_inode_bm: false,
+            touched_data_bm: false,
+            touched_dirs: FxHashSet::default(),
+            track_ranges,
+        }
+    }
+
+    #[inline]
+    fn record_block_dirty(&mut self, guard: &DiskManagerInner, blk: u64) {
+        if self.track_ranges {
+            self.dirty_ranges.push(guard.block_byte_range(blk));
+        }
+    }
+}
+
+impl BatchBackend for InPlaceBatchState {
+    fn read_inode(&self, guard: &DiskManagerInner, id: u64) -> Result<Inode, DiskManagerError> {
+        DiskManager::read_inode_internal(guard, id)
+    }
+
+    fn write_inode(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        id: u64,
+        inode: Inode,
+    ) -> Result<(), DiskManagerError> {
+        DiskManager::write_inode_internal(guard, id, &inode)?;
+        if self.track_ranges {
+            self.dirty_ranges.push(guard.inode_byte_range(id));
+        }
+        Ok(())
+    }
+
+    fn alloc_inode(&mut self, guard: &mut DiskManagerInner) -> Result<u64, DiskManagerError> {
+        let id = DiskManager::allocate_inode_internal(guard)?;
+        self.touched_inode_bm = true;
+        Ok(id)
+    }
+
+    fn free_deleted_inode(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        id: u64,
+        blocks: &[u64],
+    ) -> Result<(), DiskManagerError> {
+        DiskManager::free_inode_internal(guard, id, false)?;
+        self.touched_inode_bm = true;
+        if !blocks.is_empty() {
+            DiskManager::free_data_blocks_internal(guard, blocks, false)?;
+            self.touched_data_bm = true;
+        }
+        guard.inode_cache.remove(id);
+        guard.dir_cache.remove(id);
+        guard.invalidate_payload_caches(id);
+        guard.bump_inode_gen(id);
+        self.touched_dirs.insert(id);
+        Ok(())
+    }
+
+    fn alloc_empty_dir_block(
+        &mut self,
+        guard: &mut DiskManagerInner,
+    ) -> Result<u64, DiskManagerError> {
+        let dir_blk = DiskManager::allocate_block_unzeroed(guard)?;
+        self.touched_data_bm = true;
+        let zero_blk = [0u8; BLOCK_SIZE];
+        guard
+            .backing
+            .write_all_at(dir_blk * BLOCK_SIZE as u64, &zero_blk)?;
+        self.record_block_dirty(guard, dir_blk);
+        Ok(dir_blk)
+    }
+
+    fn write_standard_payload(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        inode: &mut Inode,
+        bytes: &[u8],
+    ) -> Result<(), DiskManagerError> {
+        self.touched_data_bm = true;
+        let mut touched_blks = if self.track_ranges {
+            Some(Vec::new())
+        } else {
+            None
+        };
+        DiskManager::write_buffer_at_offset(guard, inode, 0, bytes, touched_blks.as_mut())?;
+        if let Some(blks) = touched_blks {
+            for blk in blks {
+                self.dirty_ranges.push(guard.block_byte_range(blk));
+            }
+        }
+        Ok(())
+    }
+
+    fn write_seekable_chunk(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        inode: &mut Inode,
+        chunk_idx: usize,
+        payload: &[u8],
+        flag: u8,
+        comp_len: u16,
+        blocks_needed: usize,
+    ) -> Result<(), DiskManagerError> {
+        self.touched_data_bm = true;
+        let start_blk = DiskManager::allocate_contiguous_blocks_internal(guard, blocks_needed)?;
+        DiskManager::write_chunk_blocks(&mut guard.backing, start_blk, blocks_needed, payload)?;
+        if self.track_ranges {
+            for off in 0..blocks_needed {
+                self.dirty_ranges
+                    .push(guard.block_byte_range(start_blk + off as u64));
+            }
+        }
+        let entry = ChunkEntry::new(start_blk as u32, blocks_needed as u8, flag, comp_len);
+        DiskManager::set_logical_chunk_entry(guard, inode, chunk_idx, entry, None)?;
+        Ok(())
+    }
+
+    fn locate_entry(
+        &self,
+        guard: &DiskManagerInner,
+        dir_inode: &Inode,
+        stored_name: &str,
+        stored_hash: u64,
+    ) -> Option<(u64, u64)> {
+        DiskManager::locate_entry_in_dir(&guard.backing, dir_inode, stored_name, stored_hash)
+    }
+
+    fn collect_inode_blocks(&self, guard: &DiskManagerInner, inode: &Inode) -> Vec<u64> {
+        DiskManager::collect_inode_blocks(&guard.backing, inode)
+    }
+
+    fn remove_dir_entry(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        phys_blk: u64,
+        stored_name: &str,
+        stored_hash: u64,
+    ) -> Result<(), DiskManagerError> {
+        let mut blk_buf = guard
+            .backing
+            .with_block(phys_blk, |s| s.to_vec())
+            .map_err(|_| {
+                DiskManagerError::Io(std::io::Error::other("Directory block not found"))
+            })?;
+        remove_entry_in_block_bytes(&mut blk_buf, stored_name, stored_hash);
+        guard
+            .backing
+            .write_all_at(phys_blk * BLOCK_SIZE as u64, &blk_buf)?;
+        self.record_block_dirty(guard, phys_blk);
+        Ok(())
+    }
+
+    fn resolve_dir_block(&self, guard: &DiskManagerInner, inode: &Inode, blk_idx: usize) -> u64 {
+        DiskManager::resolve_logical_block_id(&guard.backing, inode, blk_idx)
+    }
+
+    fn is_valid_dir_block(&self, guard: &DiskManagerInner, phys_blk: u64) -> bool {
+        guard.is_data_block(phys_blk)
+    }
+
+    fn dir_block_insert_offset(&self, guard: &DiskManagerInner, phys_blk: u64) -> usize {
+        guard
+            .backing
+            .with_block(phys_blk, find_insert_offset_in_block)
+            .unwrap_or(BLOCK_SIZE)
+    }
+
+    fn splice_dir_entry_in_block(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        phys_blk: u64,
+        insert_off: usize,
+        entry_bytes: &[u8],
+    ) -> Result<(), DiskManagerError> {
+        let mut blk_buf = guard
+            .backing
+            .with_block(phys_blk, |s| s.to_vec())
+            .map_err(|_| {
+                DiskManagerError::Io(std::io::Error::other("Directory block not found"))
+            })?;
+        blk_buf[insert_off..insert_off + entry_bytes.len()].copy_from_slice(entry_bytes);
+        let end = insert_off + entry_bytes.len();
+        if end + 18 <= BLOCK_SIZE {
+            blk_buf[end..end + 18].fill(0);
+        }
+        guard
+            .backing
+            .write_all_at(phys_blk * BLOCK_SIZE as u64, &blk_buf)?;
+        self.record_block_dirty(guard, phys_blk);
+        Ok(())
+    }
+
+    fn append_dir_block_with_entry(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        parent_inode: &mut Inode,
+        new_blk_idx: usize,
+        entry_bytes: &[u8],
+    ) -> Result<(), DiskManagerError> {
+        let phys_blk = DiskManager::get_or_alloc_block(guard, parent_inode, new_blk_idx, true)?;
+        self.touched_data_bm = true;
+        let mut blk_img = vec![0u8; BLOCK_SIZE];
+        blk_img[..entry_bytes.len()].copy_from_slice(entry_bytes);
+        guard
+            .backing
+            .write_all_at(phys_blk * BLOCK_SIZE as u64, &blk_img)?;
+        self.record_block_dirty(guard, phys_blk);
+        Ok(())
+    }
+
+    fn touch_dir(&mut self, dir_id: u64) {
+        self.touched_dirs.insert(dir_id);
+    }
+
+    fn finalize(mut self, guard: &mut DiskManagerInner) -> Result<usize, DiskManagerError> {
+        for dir_id in self.touched_dirs {
+            guard.dir_cache.remove(dir_id);
+        }
+        if self.track_ranges {
+            if self.touched_inode_bm {
+                self.dirty_ranges.push(guard.inode_bitmap_byte_range());
+            }
+            if self.touched_data_bm {
+                self.dirty_ranges.push(guard.data_bitmap_byte_range());
+            }
+            guard.sync_mutation_ranges(&self.dirty_ranges)?;
+        } else if guard.durability_mode() == DurabilityMode::LegacyWholeMmapAsync {
+            guard.sync_mutation_ranges(&[])?;
+        }
+        Ok(0)
+    }
+}
+
+fn prepare_standard_file_inode_and_buf(
+    guard: &DiskManagerInner,
+    new_inode_id: u64,
+    new_inode: &mut Inode,
+    bytes: Vec<u8>,
+    is_compressed: bool,
+    orig_len: u64,
+    filter_config: &crate::filters::FilterConfig,
+) -> Result<Vec<u8>, DiskManagerError> {
+    new_inode.filter_typesize = filter_config.typesize;
+    new_inode.filter_delta = filter_config.delta;
+    new_inode.filter_shuffle = filter_config.shuffle;
+    new_inode.filter_bitshuffle = filter_config.bitshuffle;
+
+    let final_buf = if let Some(key) = guard.encryption_key.as_ref() {
+        let enc_scheme = guard.superblock.encryption_version;
+        let (aad_buf, aad_len) =
+            crate::encryption::file_aad_for_scheme_stack(new_inode_id, enc_scheme);
+        let nonce = crate::encryption::generate_nonce();
+        let mut enc = bytes;
+        enc.reserve(16);
+        crate::encryption::encrypt_data_in_place_for_scheme(
+            &mut enc,
+            key,
+            &nonce,
+            &aad_buf[..aad_len],
+            enc_scheme,
+        )?;
+        new_inode.encrypted = true;
+        new_inode.encryption_nonce = nonce;
+        enc
+    } else {
+        bytes
+    };
+
+    new_inode.size = if is_compressed {
+        orig_len
+    } else {
+        final_buf.len() as u64
+    };
+    new_inode.compressed_size = if is_compressed {
+        final_buf.len() as u64
+    } else {
+        0
+    };
+    Ok(final_buf)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_dir_entry_via_backend<B: BatchBackend>(
+    backend: &mut B,
+    guard: &mut DiskManagerInner,
+    parent_inode_id: u64,
+    parent_inode: &mut Inode,
+    child_inode_id: u64,
+    stored_name: &str,
+    stored_hash: u64,
+) -> Result<(), DiskManagerError> {
+    let entry = DirectoryEntry {
+        inode: child_inode_id,
+        hash: stored_hash,
+        name: stored_name.to_string(),
+    };
+    let (stack_buf, entry_len) = serialize_dir_entry_stack(&entry)?;
+    let entry_bytes = &stack_buf[..entry_len];
+    let needed_space = 20 + entry.name.len();
+    let num_blocks = DiskManager::dir_num_blocks(parent_inode);
+
+    let mut slot: Option<(u64, usize)> = None;
+    for blk_idx in 0..num_blocks {
+        let phys_blk = backend.resolve_dir_block(guard, parent_inode, blk_idx);
+        if !backend.is_valid_dir_block(guard, phys_blk) {
+            continue;
+        }
+        let insert_off = backend.dir_block_insert_offset(guard, phys_blk);
+        if insert_off + needed_space <= BLOCK_SIZE {
+            slot = Some((phys_blk, insert_off));
+            break;
+        }
+    }
+
+    if let Some((phys_blk, insert_off)) = slot {
+        backend.splice_dir_entry_in_block(guard, phys_blk, insert_off, entry_bytes)?;
+    } else {
+        backend.append_dir_block_with_entry(guard, parent_inode, num_blocks, entry_bytes)?;
+        parent_inode.size = (num_blocks + 1) as u64 * BLOCK_SIZE as u64;
+    }
+    backend.touch_dir(parent_inode_id);
+    Ok(())
+}
+
+fn execute_batch_with<B: BatchBackend>(
     guard: &mut DiskManagerInner,
     ops: Vec<PreparedBatchOp>,
+    mut backend: B,
 ) -> Result<(Vec<u64>, usize), DiskManagerError> {
-    let mut overlay = JournalBatchOverlay::new(guard)?;
     let mut created_inodes = Vec::new();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
+    let now = unix_now_secs();
 
     for op in ops {
         let est = estimate_op_wal_bytes(&op);
-        if should_flush_wal_chunk(overlay.est_wal_bytes, est) {
-            overlay.flush_chunk(guard)?;
-        }
+        backend.pre_op(guard, est)?;
 
         match op {
             PreparedBatchOp::CreateFileWithData {
@@ -1349,13 +1783,8 @@ fn execute_batch_journaled(
                 stored_hash,
                 payload,
             } => {
-                let mut parent_inode = overlay.read_inode(guard, parent_inode_id)?;
-                let new_inode_id = overlay.sim.alloc_inode()?;
-                overlay.ops.push(MetadataOp::SetInodeBitmap {
-                    inode_id: new_inode_id,
-                    allocated: true,
-                });
-                overlay.est_wal_bytes += 24;
+                let mut parent_inode = backend.read_inode(guard, parent_inode_id)?;
+                let new_inode_id = backend.alloc_inode(guard)?;
 
                 let mut new_inode = Inode::new(FileType::File);
                 new_inode.created_at = now;
@@ -1368,61 +1797,17 @@ fn execute_batch_journaled(
                         orig_len,
                         filter_config,
                     } => {
-                        new_inode.filter_typesize = filter_config.typesize;
-                        new_inode.filter_delta = filter_config.delta;
-                        new_inode.filter_shuffle = filter_config.shuffle;
-                        new_inode.filter_bitshuffle = filter_config.bitshuffle;
-
-                        let final_buf = if let Some(key) = guard.encryption_key.as_ref() {
-                            let enc_scheme = guard.superblock.encryption_version;
-                            let (aad_buf, aad_len) = crate::encryption::file_aad_for_scheme_stack(
-                                new_inode_id,
-                                enc_scheme,
-                            );
-                            let nonce = crate::encryption::generate_nonce();
-                            let mut enc = bytes;
-                            enc.reserve(16);
-                            crate::encryption::encrypt_data_in_place_for_scheme(
-                                &mut enc,
-                                key,
-                                &nonce,
-                                &aad_buf[..aad_len],
-                                enc_scheme,
-                            )?;
-                            new_inode.encrypted = true;
-                            new_inode.encryption_nonce = nonce;
-                            enc
-                        } else {
-                            bytes
-                        };
-
-                        new_inode.size = if is_compressed {
-                            orig_len
-                        } else {
-                            final_buf.len() as u64
-                        };
-                        new_inode.compressed_size = if is_compressed {
-                            final_buf.len() as u64
-                        } else {
-                            0
-                        };
-
+                        let final_buf = prepare_standard_file_inode_and_buf(
+                            guard,
+                            new_inode_id,
+                            &mut new_inode,
+                            bytes,
+                            is_compressed,
+                            orig_len,
+                            &filter_config,
+                        )?;
                         if !final_buf.is_empty() {
-                            let mut used = Vec::new();
-                            let pre_ops = overlay.ops.len();
-                            stage_payload_write(
-                                guard,
-                                &mut new_inode,
-                                0,
-                                &final_buf,
-                                &mut overlay.sim,
-                                &mut overlay.ops,
-                                &mut used,
-                            )?;
-                            overlay.est_wal_bytes += (overlay.ops.len() - pre_ops) * 40;
-                            for blk in used {
-                                overlay.payload_ranges.push(guard.block_byte_range(blk));
-                            }
+                            backend.write_standard_payload(guard, &mut new_inode, &final_buf)?;
                         }
                     }
                     PreparedPayload::Seekable { orig_data, chunks } => {
@@ -1446,49 +1831,22 @@ fn execute_batch_journaled(
                                     enc_scheme,
                                 )?;
                             total_comp_bytes = total_comp_bytes.saturating_add(comp_len as u64);
-
-                            let pre_ops = overlay.ops.len();
-                            let start_blk = overlay
-                                .sim
-                                .alloc_contiguous(&guard.backing, blocks_needed)?;
-                            push_data_bitmap_op(
-                                &mut overlay.ops,
-                                start_blk,
-                                blocks_needed as u32,
-                                true,
-                            );
-                            DiskManager::write_chunk_blocks(
-                                &mut guard.backing,
-                                start_blk,
-                                blocks_needed,
-                                &payload,
-                            )?;
-                            for b_off in 0..blocks_needed {
-                                overlay
-                                    .payload_ranges
-                                    .push(guard.block_byte_range(start_blk + b_off as u64));
-                            }
-                            let entry = ChunkEntry::new(
-                                start_blk as u32,
-                                blocks_needed as u8,
-                                flag,
-                                comp_len,
-                            );
-                            sim_set_logical_chunk_entry(
-                                &guard.backing,
+                            backend.write_seekable_chunk(
+                                guard,
                                 &mut new_inode,
                                 chunk_idx,
-                                entry,
-                                &mut overlay.sim,
-                                &mut overlay.ops,
+                                &payload,
+                                flag,
+                                comp_len,
+                                blocks_needed,
                             )?;
-                            overlay.est_wal_bytes += (overlay.ops.len() - pre_ops) * 48;
                         }
                         new_inode.compressed_size = total_comp_bytes;
                     }
                 }
 
-                overlay.insert_dir_entry(
+                insert_dir_entry_via_backend(
+                    &mut backend,
                     guard,
                     parent_inode_id,
                     &mut parent_inode,
@@ -1497,8 +1855,8 @@ fn execute_batch_journaled(
                     stored_hash,
                 )?;
                 parent_inode.modified_at = now;
-                overlay.write_inode(new_inode_id, new_inode);
-                overlay.write_inode(parent_inode_id, parent_inode);
+                backend.write_inode(guard, new_inode_id, new_inode)?;
+                backend.write_inode(guard, parent_inode_id, parent_inode)?;
                 created_inodes.push(new_inode_id);
             }
             PreparedBatchOp::Mkdir {
@@ -1507,17 +1865,9 @@ fn execute_batch_journaled(
                 stored_name,
                 stored_hash,
             } => {
-                let mut parent_inode = overlay.read_inode(guard, parent_inode_id)?;
-                let new_inode_id = overlay.sim.alloc_inode()?;
-                overlay.ops.push(MetadataOp::SetInodeBitmap {
-                    inode_id: new_inode_id,
-                    allocated: true,
-                });
-
-                let dir_blk = overlay.sim.alloc_block(&guard.backing)?;
-                push_data_bitmap_op(&mut overlay.ops, dir_blk, 1, true);
-                overlay.dir_blocks.insert(dir_blk, vec![0u8; BLOCK_SIZE]);
-                overlay.est_wal_bytes += BLOCK_SIZE + 64;
+                let mut parent_inode = backend.read_inode(guard, parent_inode_id)?;
+                let new_inode_id = backend.alloc_inode(guard)?;
+                let dir_blk = backend.alloc_empty_dir_block(guard)?;
 
                 let mut new_dir = Inode::new(FileType::Directory);
                 new_dir.created_at = now;
@@ -1525,7 +1875,8 @@ fn execute_batch_journaled(
                 new_dir.blocks[0] = dir_blk;
                 new_dir.size = BLOCK_SIZE as u64;
 
-                overlay.insert_dir_entry(
+                insert_dir_entry_via_backend(
+                    &mut backend,
                     guard,
                     parent_inode_id,
                     &mut parent_inode,
@@ -1534,9 +1885,9 @@ fn execute_batch_journaled(
                     stored_hash,
                 )?;
                 parent_inode.modified_at = now;
-                overlay.write_inode(new_inode_id, new_dir);
-                overlay.write_inode(parent_inode_id, parent_inode);
-                overlay.touched_dirs.insert(new_inode_id);
+                backend.write_inode(guard, new_inode_id, new_dir)?;
+                backend.write_inode(guard, parent_inode_id, parent_inode)?;
+                backend.touch_dir(new_inode_id);
                 created_inodes.push(new_inode_id);
             }
             PreparedBatchOp::Delete {
@@ -1545,9 +1896,9 @@ fn execute_batch_journaled(
                 stored_name,
                 stored_hash,
             } => {
-                let mut parent_inode = overlay.read_inode(guard, parent_inode_id)?;
-                let (target_id, phys_blk) = overlay
-                    .locate_entry(&guard.backing, &parent_inode, &stored_name, stored_hash)
+                let mut parent_inode = backend.read_inode(guard, parent_inode_id)?;
+                let (target_id, phys_blk) = backend
+                    .locate_entry(guard, &parent_inode, &stored_name, stored_hash)
                     .ok_or_else(|| {
                         DiskManagerError::Io(std::io::Error::new(
                             std::io::ErrorKind::NotFound,
@@ -1555,29 +1906,15 @@ fn execute_batch_journaled(
                         ))
                     })?;
 
-                let target_inode = overlay.read_inode(guard, target_id)?;
-                let blocks_to_free =
-                    overlay.collect_inode_blocks_with_sim(&guard.backing, &target_inode);
+                let target_inode = backend.read_inode(guard, target_id)?;
+                let blocks_to_free = backend.collect_inode_blocks(guard, &target_inode);
 
-                {
-                    let dir_blk_buf = overlay.load_dir_block_mut(&guard.backing, phys_blk)?;
-                    remove_entry_in_block_bytes(dir_blk_buf, &stored_name, stored_hash);
-                }
-
-                overlay.sim.free_inode(target_id)?;
-                overlay.ops.push(MetadataOp::SetInodeBitmap {
-                    inode_id: target_id,
-                    allocated: false,
-                });
-                overlay.purge_freed_blocks(guard, &blocks_to_free);
-                overlay.freed_inodes.insert(target_id);
-                overlay.inodes.remove(&target_id);
-                overlay.touched_dirs.insert(parent_inode_id);
-                overlay.touched_dirs.insert(target_id);
+                backend.remove_dir_entry(guard, phys_blk, &stored_name, stored_hash)?;
+                backend.free_deleted_inode(guard, target_id, &blocks_to_free)?;
+                backend.touch_dir(parent_inode_id);
 
                 parent_inode.modified_at = now;
-                overlay.write_inode(parent_inode_id, parent_inode);
-                overlay.est_wal_bytes += 128;
+                backend.write_inode(guard, parent_inode_id, parent_inode)?;
             }
             PreparedBatchOp::Rename {
                 old_parent_inode_id,
@@ -1592,16 +1929,16 @@ fn execute_batch_journaled(
                 if old_parent_inode_id == new_parent_inode_id && old_name == new_name {
                     continue;
                 }
-                let mut old_parent = overlay.read_inode(guard, old_parent_inode_id)?;
+                let mut old_parent = backend.read_inode(guard, old_parent_inode_id)?;
                 let same_parent = old_parent_inode_id == new_parent_inode_id;
                 let mut new_parent_opt = if same_parent {
                     None
                 } else {
-                    Some(overlay.read_inode(guard, new_parent_inode_id)?)
+                    Some(backend.read_inode(guard, new_parent_inode_id)?)
                 };
 
-                let (src_id, src_phys_blk) = overlay
-                    .locate_entry(&guard.backing, &old_parent, &old_stored, old_hash)
+                let (src_id, src_phys_blk) = backend
+                    .locate_entry(guard, &old_parent, &old_stored, old_hash)
                     .ok_or_else(|| {
                         DiskManagerError::Io(std::io::Error::new(
                             std::io::ErrorKind::NotFound,
@@ -1611,7 +1948,7 @@ fn execute_batch_journaled(
 
                 let dst_loc = {
                     let np_ref = new_parent_opt.as_ref().unwrap_or(&old_parent);
-                    overlay.locate_entry(&guard.backing, np_ref, &new_stored, new_hash)
+                    backend.locate_entry(guard, np_ref, &new_stored, new_hash)
                 };
                 if let Some((dst_id, _)) = dst_loc
                     && dst_id == src_id
@@ -1619,36 +1956,19 @@ fn execute_batch_journaled(
                     continue;
                 }
 
-                // 1. Remove old entry
-                {
-                    let src_buf = overlay.load_dir_block_mut(&guard.backing, src_phys_blk)?;
-                    remove_entry_in_block_bytes(src_buf, &old_stored, old_hash);
-                }
+                backend.remove_dir_entry(guard, src_phys_blk, &old_stored, old_hash)?;
 
-                // 2. If overwriting existing target, unlink + free its resources.
                 if let Some((dst_id, dst_phys_blk)) = dst_loc {
-                    let dst_inode = overlay.read_inode(guard, dst_id)?;
-                    let dst_blocks =
-                        overlay.collect_inode_blocks_with_sim(&guard.backing, &dst_inode);
-                    {
-                        let dst_buf = overlay.load_dir_block_mut(&guard.backing, dst_phys_blk)?;
-                        remove_entry_in_block_bytes(dst_buf, &new_stored, new_hash);
-                    }
-                    overlay.sim.free_inode(dst_id)?;
-                    overlay.ops.push(MetadataOp::SetInodeBitmap {
-                        inode_id: dst_id,
-                        allocated: false,
-                    });
-                    overlay.purge_freed_blocks(guard, &dst_blocks);
-                    overlay.freed_inodes.insert(dst_id);
-                    overlay.inodes.remove(&dst_id);
-                    overlay.touched_dirs.insert(dst_id);
+                    let dst_inode = backend.read_inode(guard, dst_id)?;
+                    let dst_blocks = backend.collect_inode_blocks(guard, &dst_inode);
+                    backend.remove_dir_entry(guard, dst_phys_blk, &new_stored, new_hash)?;
+                    backend.free_deleted_inode(guard, dst_id, &dst_blocks)?;
                 }
 
-                // 3. Insert new entry
                 {
                     let np_mut = new_parent_opt.as_mut().unwrap_or(&mut old_parent);
-                    overlay.insert_dir_entry(
+                    insert_dir_entry_via_backend(
+                        &mut backend,
                         guard,
                         new_parent_inode_id,
                         np_mut,
@@ -1659,19 +1979,19 @@ fn execute_batch_journaled(
                 }
 
                 old_parent.modified_at = now;
-                overlay.write_inode(old_parent_inode_id, old_parent);
+                backend.write_inode(guard, old_parent_inode_id, old_parent)?;
                 if let Some(mut np) = new_parent_opt {
                     np.modified_at = now;
-                    overlay.write_inode(new_parent_inode_id, np);
+                    backend.write_inode(guard, new_parent_inode_id, np)?;
                 }
-                overlay.touched_dirs.insert(old_parent_inode_id);
-                overlay.touched_dirs.insert(new_parent_inode_id);
+                backend.touch_dir(old_parent_inode_id);
+                backend.touch_dir(new_parent_inode_id);
             }
         }
     }
 
-    overlay.flush_chunk(guard)?;
-    Ok((created_inodes, overlay.wal_transactions))
+    let wal_transactions = backend.finalize(guard)?;
+    Ok((created_inodes, wal_transactions))
 }
 
 fn finalize_seekable_chunk_stage3(
@@ -1682,659 +2002,36 @@ fn finalize_seekable_chunk_stage3(
     chunk_idx: u64,
     scheme: u8,
 ) -> Result<(Vec<u8>, u8, u16, usize), DiskManagerError> {
-    match (stage, encryption_key) {
-        (PreparedSeekableChunk::Compressed(compressed), Some(key)) => {
-            let nonce = crate::encryption::generate_nonce();
-            let (aad_buf, aad_len) = crate::encryption::chunk_aad_for_scheme_stack(
-                inode_id,
-                chunk_idx,
-                ChunkEntry::FLAG_COMPRESSED,
-                scheme,
-            );
-            let payload = crate::encryption::encrypt_with_nonce_prefix_for_scheme(
-                &compressed,
-                key,
-                &nonce,
-                &aad_buf[..aad_len],
-                scheme,
-            )?;
-            let blks = payload.len().div_ceil(BLOCK_SIZE);
-            let comp_len = payload.len() as u16;
-            Ok((payload, ChunkEntry::FLAG_COMPRESSED, comp_len, blks))
+    let (raw_bytes, flag): (std::borrow::Cow<'_, [u8]>, u8) = match stage {
+        PreparedSeekableChunk::Compressed(compressed) => {
+            (std::borrow::Cow::Owned(compressed), ChunkEntry::FLAG_COMPRESSED)
         }
-        (PreparedSeekableChunk::Raw { start, valid_len }, Some(key)) => {
-            let nonce = crate::encryption::generate_nonce();
-            let (aad_buf, aad_len) = crate::encryption::chunk_aad_for_scheme_stack(
-                inode_id,
-                chunk_idx,
-                ChunkEntry::FLAG_RAW,
-                scheme,
-            );
-            let payload = crate::encryption::encrypt_with_nonce_prefix_for_scheme(
-                &orig_data[start..start + valid_len],
-                key,
-                &nonce,
-                &aad_buf[..aad_len],
-                scheme,
-            )?;
-            let blks = payload.len().div_ceil(BLOCK_SIZE);
-            let comp_len = (payload.len().min(65535)) as u16;
-            Ok((payload, ChunkEntry::FLAG_RAW, comp_len, blks))
-        }
-        (PreparedSeekableChunk::Compressed(compressed), None) => {
-            let blks = compressed.len().div_ceil(BLOCK_SIZE);
-            let comp_len = compressed.len() as u16;
-            Ok((compressed, ChunkEntry::FLAG_COMPRESSED, comp_len, blks))
-        }
-        (PreparedSeekableChunk::Raw { start, valid_len }, None) => {
-            let blks = valid_len.div_ceil(BLOCK_SIZE);
-            Ok((
-                orig_data[start..start + valid_len].to_vec(),
-                ChunkEntry::FLAG_RAW,
-                valid_len as u16,
-                blks,
-            ))
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Non-Journaled In-Place Execution (Single Write Lock + Single Sync)
-// ---------------------------------------------------------------------------
-
-fn execute_batch_in_place(
-    guard: &mut DiskManagerInner,
-    ops: Vec<PreparedBatchOp>,
-) -> Result<Vec<u64>, DiskManagerError> {
-    let mut created_inodes = Vec::new();
-    let mut dirty_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut touched_inode_bm = false;
-    let mut touched_data_bm = false;
-    let mut touched_dirs: FxHashSet<u64> = FxHashSet::default();
-    let track_ranges = guard.durability_mode().is_range_based();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-
-    for op in ops {
-        match op {
-            PreparedBatchOp::CreateFileWithData {
-                parent_inode_id,
-                name: _,
-                stored_name,
-                stored_hash,
-                payload,
-            } => {
-                let mut parent_inode = DiskManager::read_inode_internal(guard, parent_inode_id)?;
-
-                let new_inode_id = allocate_inode_in_place(guard)?;
-                touched_inode_bm = true;
-
-                let mut new_inode = Inode::new(FileType::File);
-                new_inode.created_at = now;
-                new_inode.modified_at = now;
-
-                match payload {
-                    PreparedPayload::Standard {
-                        bytes,
-                        is_compressed,
-                        orig_len,
-                        filter_config,
-                    } => {
-                        new_inode.filter_typesize = filter_config.typesize;
-                        new_inode.filter_delta = filter_config.delta;
-                        new_inode.filter_shuffle = filter_config.shuffle;
-                        new_inode.filter_bitshuffle = filter_config.bitshuffle;
-
-                        let final_buf = if let Some(key) = guard.encryption_key.as_ref() {
-                            let enc_scheme = guard.superblock.encryption_version;
-                            let (aad_buf, aad_len) = crate::encryption::file_aad_for_scheme_stack(
-                                new_inode_id,
-                                enc_scheme,
-                            );
-                            let nonce = crate::encryption::generate_nonce();
-                            let mut enc = bytes;
-                            enc.reserve(16);
-                            crate::encryption::encrypt_data_in_place_for_scheme(
-                                &mut enc,
-                                key,
-                                &nonce,
-                                &aad_buf[..aad_len],
-                                enc_scheme,
-                            )?;
-                            new_inode.encrypted = true;
-                            new_inode.encryption_nonce = nonce;
-                            enc
-                        } else {
-                            bytes
-                        };
-
-                        new_inode.size = if is_compressed {
-                            orig_len
-                        } else {
-                            final_buf.len() as u64
-                        };
-                        new_inode.compressed_size = if is_compressed {
-                            final_buf.len() as u64
-                        } else {
-                            0
-                        };
-
-                        if !final_buf.is_empty() {
-                            touched_data_bm = true;
-                            let mut touched_blks =
-                                if track_ranges { Some(Vec::new()) } else { None };
-                            DiskManager::write_buffer_at_offset(
-                                guard,
-                                &mut new_inode,
-                                0,
-                                &final_buf,
-                                touched_blks.as_mut(),
-                            )?;
-                            if let Some(blks) = touched_blks {
-                                for blk in blks {
-                                    dirty_ranges.push(guard.block_byte_range(blk));
-                                }
-                            }
-                        }
-                    }
-                    PreparedPayload::Seekable { orig_data, chunks } => {
-                        new_inode.flags |= INODE_FLAG_SEEKABLE_64K;
-                        new_inode.size = orig_data.len() as u64;
-                        let enc_scheme = guard.superblock.encryption_version;
-                        if guard.encryption_key.is_some() {
-                            new_inode.encrypted = true;
-                            new_inode.encryption_nonce = crate::encryption::generate_nonce();
-                        }
-                        if !chunks.is_empty() {
-                            touched_data_bm = true;
-                        }
-                        let mut total_comp_bytes: u64 = 0;
-                        for (chunk_idx, chunk_stage) in chunks.into_iter().enumerate() {
-                            let (payload, flag, comp_len, blocks_needed) =
-                                finalize_seekable_chunk_stage3(
-                                    chunk_stage,
-                                    &orig_data,
-                                    guard.encryption_key.as_ref(),
-                                    new_inode_id,
-                                    chunk_idx as u64,
-                                    enc_scheme,
-                                )?;
-                            total_comp_bytes = total_comp_bytes.saturating_add(comp_len as u64);
-
-                            let start_blk = DiskManager::allocate_contiguous_blocks_internal(
-                                guard,
-                                blocks_needed,
-                            )?;
-                            DiskManager::write_chunk_blocks(
-                                &mut guard.backing,
-                                start_blk,
-                                blocks_needed,
-                                &payload,
-                            )?;
-                            if track_ranges {
-                                for off in 0..blocks_needed {
-                                    dirty_ranges
-                                        .push(guard.block_byte_range(start_blk + off as u64));
-                                }
-                            }
-                            let entry = ChunkEntry::new(
-                                start_blk as u32,
-                                blocks_needed as u8,
-                                flag,
-                                comp_len,
-                            );
-                            DiskManager::set_logical_chunk_entry(
-                                guard,
-                                &mut new_inode,
-                                chunk_idx,
-                                entry,
-                                None,
-                            )?;
-                        }
-                        new_inode.compressed_size = total_comp_bytes;
-                    }
-                }
-
-                insert_dir_entry_in_place(
-                    guard,
-                    parent_inode_id,
-                    &mut parent_inode,
-                    new_inode_id,
-                    &stored_name,
-                    stored_hash,
-                    &mut touched_data_bm,
-                    track_ranges.then_some(&mut dirty_ranges),
-                )?;
-                parent_inode.modified_at = now;
-                DiskManager::write_inode_internal(guard, new_inode_id, &new_inode)?;
-                DiskManager::write_inode_internal(guard, parent_inode_id, &parent_inode)?;
-                if track_ranges {
-                    dirty_ranges.push(guard.inode_byte_range(new_inode_id));
-                    dirty_ranges.push(guard.inode_byte_range(parent_inode_id));
-                }
-                touched_dirs.insert(parent_inode_id);
-                created_inodes.push(new_inode_id);
-            }
-            PreparedBatchOp::Mkdir {
-                parent_inode_id,
-                name: _,
-                stored_name,
-                stored_hash,
-            } => {
-                let mut parent_inode = DiskManager::read_inode_internal(guard, parent_inode_id)?;
-
-                let new_inode_id = allocate_inode_in_place(guard)?;
-                touched_inode_bm = true;
-
-                let dir_blk = allocate_single_block_in_place(guard)?;
-                touched_data_bm = true;
-                let zero_blk = [0u8; BLOCK_SIZE];
-                guard
-                    .backing
-                    .write_all_at(dir_blk * BLOCK_SIZE as u64, &zero_blk)?;
-                if track_ranges {
-                    dirty_ranges.push(guard.block_byte_range(dir_blk));
-                }
-
-                let mut new_dir = Inode::new(FileType::Directory);
-                new_dir.created_at = now;
-                new_dir.modified_at = now;
-                new_dir.blocks[0] = dir_blk;
-                new_dir.size = BLOCK_SIZE as u64;
-
-                insert_dir_entry_in_place(
-                    guard,
-                    parent_inode_id,
-                    &mut parent_inode,
-                    new_inode_id,
-                    &stored_name,
-                    stored_hash,
-                    &mut touched_data_bm,
-                    track_ranges.then_some(&mut dirty_ranges),
-                )?;
-                parent_inode.modified_at = now;
-                DiskManager::write_inode_internal(guard, new_inode_id, &new_dir)?;
-                DiskManager::write_inode_internal(guard, parent_inode_id, &parent_inode)?;
-                if track_ranges {
-                    dirty_ranges.push(guard.inode_byte_range(new_inode_id));
-                    dirty_ranges.push(guard.inode_byte_range(parent_inode_id));
-                }
-                touched_dirs.insert(parent_inode_id);
-                touched_dirs.insert(new_inode_id);
-                created_inodes.push(new_inode_id);
-            }
-            PreparedBatchOp::Delete {
-                parent_inode_id,
-                name: _,
-                stored_name,
-                stored_hash,
-            } => {
-                let mut parent_inode = DiskManager::read_inode_internal(guard, parent_inode_id)?;
-                let (target_id, phys_blk) = DiskManager::locate_entry_in_dir(
-                    &guard.backing,
-                    &parent_inode,
-                    &stored_name,
-                    stored_hash,
-                )
-                .ok_or_else(|| {
-                    DiskManagerError::Io(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "File not found",
-                    ))
-                })?;
-
-                let target_inode = DiskManager::read_inode_internal(guard, target_id)?;
-                let blocks_to_free =
-                    DiskManager::collect_inode_blocks(&guard.backing, &target_inode);
-
-                let mut blk_buf =
-                    guard
-                        .backing
-                        .with_block(phys_blk, |s| s.to_vec())
-                        .map_err(|_| {
-                            DiskManagerError::Io(std::io::Error::other("Directory block not found"))
-                        })?;
-                remove_entry_in_block_bytes(&mut blk_buf, &stored_name, stored_hash);
-                guard
-                    .backing
-                    .write_all_at(phys_blk * BLOCK_SIZE as u64, &blk_buf)?;
-
-                free_inode_in_place(guard, target_id)?;
-                touched_inode_bm = true;
-                if !blocks_to_free.is_empty() {
-                    free_blocks_in_place(guard, &blocks_to_free)?;
-                    touched_data_bm = true;
-                }
-                guard.inode_cache.remove(target_id);
-                guard.dir_cache.remove(target_id);
-                touched_dirs.insert(parent_inode_id);
-                touched_dirs.insert(target_id);
-
-                parent_inode.modified_at = now;
-                DiskManager::write_inode_internal(guard, parent_inode_id, &parent_inode)?;
-                if track_ranges {
-                    dirty_ranges.push(guard.block_byte_range(phys_blk));
-                    dirty_ranges.push(guard.inode_byte_range(parent_inode_id));
-                }
-            }
-            PreparedBatchOp::Rename {
-                old_parent_inode_id,
-                old_name,
-                old_stored_name: old_stored,
-                old_stored_hash: old_hash,
-                new_parent_inode_id,
-                new_name,
-                new_stored_name: new_stored,
-                new_stored_hash: new_hash,
-            } => {
-                if old_parent_inode_id == new_parent_inode_id && old_name == new_name {
-                    continue;
-                }
-                let mut old_parent = DiskManager::read_inode_internal(guard, old_parent_inode_id)?;
-                let same_parent = old_parent_inode_id == new_parent_inode_id;
-                let mut new_parent_opt = if same_parent {
-                    None
-                } else {
-                    Some(DiskManager::read_inode_internal(
-                        guard,
-                        new_parent_inode_id,
-                    )?)
-                };
-
-                let (src_id, src_phys_blk) = DiskManager::locate_entry_in_dir(
-                    &guard.backing,
-                    &old_parent,
-                    &old_stored,
-                    old_hash,
-                )
-                .ok_or_else(|| {
-                    DiskManagerError::Io(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "File not found",
-                    ))
-                })?;
-
-                let dst_loc = {
-                    let np_ref = new_parent_opt.as_ref().unwrap_or(&old_parent);
-                    DiskManager::locate_entry_in_dir(&guard.backing, np_ref, &new_stored, new_hash)
-                };
-                if let Some((dst_id, _)) = dst_loc
-                    && dst_id == src_id
-                {
-                    continue;
-                }
-
-                // Remove old entry from source dir block.
-                let mut src_blk_buf = guard
-                    .backing
-                    .with_block(src_phys_blk, |s| s.to_vec())
-                    .map_err(|_| {
-                        DiskManagerError::Io(std::io::Error::other("Directory block not found"))
-                    })?;
-                remove_entry_in_block_bytes(&mut src_blk_buf, &old_stored, old_hash);
-                guard
-                    .backing
-                    .write_all_at(src_phys_blk * BLOCK_SIZE as u64, &src_blk_buf)?;
-                if track_ranges {
-                    dirty_ranges.push(guard.block_byte_range(src_phys_blk));
-                }
-
-                // Remove overwritten target if present.
-                if let Some((dst_id, dst_phys_blk)) = dst_loc {
-                    let dst_inode = DiskManager::read_inode_internal(guard, dst_id)?;
-                    let dst_blocks = DiskManager::collect_inode_blocks(&guard.backing, &dst_inode);
-                    let mut dst_blk_buf = guard
-                        .backing
-                        .with_block(dst_phys_blk, |s| s.to_vec())
-                        .map_err(|_| {
-                            DiskManagerError::Io(std::io::Error::other("Directory block not found"))
-                        })?;
-                    remove_entry_in_block_bytes(&mut dst_blk_buf, &new_stored, new_hash);
-                    guard
-                        .backing
-                        .write_all_at(dst_phys_blk * BLOCK_SIZE as u64, &dst_blk_buf)?;
-                    if track_ranges {
-                        dirty_ranges.push(guard.block_byte_range(dst_phys_blk));
-                    }
-                    free_inode_in_place(guard, dst_id)?;
-                    touched_inode_bm = true;
-                    if !dst_blocks.is_empty() {
-                        free_blocks_in_place(guard, &dst_blocks)?;
-                        touched_data_bm = true;
-                    }
-                    guard.inode_cache.remove(dst_id);
-                    guard.dir_cache.remove(dst_id);
-                    touched_dirs.insert(dst_id);
-                }
-
-                {
-                    let np_mut = new_parent_opt.as_mut().unwrap_or(&mut old_parent);
-                    insert_dir_entry_in_place(
-                        guard,
-                        new_parent_inode_id,
-                        np_mut,
-                        src_id,
-                        &new_stored,
-                        new_hash,
-                        &mut touched_data_bm,
-                        track_ranges.then_some(&mut dirty_ranges),
-                    )?;
-                }
-
-                old_parent.modified_at = now;
-                DiskManager::write_inode_internal(guard, old_parent_inode_id, &old_parent)?;
-                if let Some(mut np) = new_parent_opt {
-                    np.modified_at = now;
-                    DiskManager::write_inode_internal(guard, new_parent_inode_id, &np)?;
-                    if track_ranges {
-                        dirty_ranges.push(guard.inode_byte_range(new_parent_inode_id));
-                    }
-                }
-                if track_ranges {
-                    dirty_ranges.push(guard.inode_byte_range(old_parent_inode_id));
-                }
-                touched_dirs.insert(old_parent_inode_id);
-                touched_dirs.insert(new_parent_inode_id);
-            }
-        }
-    }
-
-    for dir_id in touched_dirs {
-        guard.dir_cache.remove(dir_id);
-    }
-
-    if track_ranges {
-        if touched_inode_bm {
-            dirty_ranges.push(guard.inode_bitmap_byte_range());
-        }
-        if touched_data_bm {
-            dirty_ranges.push(guard.data_bitmap_byte_range());
-        }
-        guard.sync_mutation_ranges(&dirty_ranges)?;
-    } else if guard.durability_mode() == DurabilityMode::LegacyWholeMmapAsync {
-        guard.sync_mutation_ranges(&[])?;
-    }
-
-    Ok(created_inodes)
-}
-
-fn allocate_inode_in_place(guard: &mut DiskManagerInner) -> Result<u64, DiskManagerError> {
-    let hint = guard.free_inode_hint;
-    let usable_inodes = guard.superblock.usable_inode_count();
-    let new_inode_id = {
-        let mut bitmap_slice = guard
-            .inode_bitmap_slice_mut()
-            .ok_or_else(|| DiskManagerError::Io(std::io::Error::other("inode bitmap not found")))?;
-        let mut allocator = SimpleBlockAllocator::new(&mut bitmap_slice, 0);
-        let id = allocator.allocate_bounded(Some(hint), usable_inodes)?;
-        bitmap_slice.set_dirty_bits(id as usize, 1);
-        bitmap_slice.flush_writeback()?;
-        id
+        PreparedSeekableChunk::Raw { start, valid_len } => (
+            std::borrow::Cow::Borrowed(&orig_data[start..start + valid_len]),
+            ChunkEntry::FLAG_RAW,
+        ),
     };
-    guard.free_inode_hint = if new_inode_id + 1 >= usable_inodes {
-        0
+    let payload = if let Some(key) = encryption_key {
+        let nonce = crate::encryption::generate_nonce();
+        let (aad_buf, aad_len) =
+            crate::encryption::chunk_aad_for_scheme_stack(inode_id, chunk_idx, flag, scheme);
+        crate::encryption::encrypt_with_nonce_prefix_for_scheme(
+            raw_bytes.as_ref(),
+            key,
+            &nonce,
+            &aad_buf[..aad_len],
+            scheme,
+        )?
     } else {
-        new_inode_id + 1
+        raw_bytes.into_owned()
     };
-    Ok(new_inode_id)
-}
-
-fn free_inode_in_place(
-    guard: &mut DiskManagerInner,
-    inode_id: u64,
-) -> Result<(), DiskManagerError> {
-    {
-        let mut bitmap_slice = guard
-            .inode_bitmap_slice_mut()
-            .ok_or_else(|| DiskManagerError::Io(std::io::Error::other("inode bitmap not found")))?;
-        let mut allocator = SimpleBlockAllocator::new(&mut bitmap_slice, 0);
-        allocator.free(inode_id)?;
-        bitmap_slice.set_dirty_bits(inode_id as usize, 1);
-        bitmap_slice.flush_writeback()?;
-    }
-    if inode_id < guard.free_inode_hint {
-        guard.free_inode_hint = inode_id;
-    }
-    Ok(())
-}
-
-fn allocate_single_block_in_place(guard: &mut DiskManagerInner) -> Result<u64, DiskManagerError> {
-    let hint = guard.free_block_hint;
-    let data_start = guard.superblock.data_block_start;
-    let block_count = guard.superblock.block_count;
-    let blk = {
-        let mut slice = guard
-            .data_bitmap_slice_mut()
-            .ok_or_else(|| DiskManagerError::Io(std::io::Error::other("data bitmap not found")))?;
-        let mut allocator = SimpleBlockAllocator::new(&mut slice, data_start);
-        let blk = allocator.allocate_bounded(Some(hint), block_count)?;
-        slice.set_dirty_bits((blk - data_start) as usize, 1);
-        slice.flush_writeback()?;
-        blk
-    };
-    guard.free_block_hint = if blk + 1 >= block_count {
-        data_start
+    let blks = payload.len().div_ceil(BLOCK_SIZE);
+    let comp_len = if flag == ChunkEntry::FLAG_RAW && encryption_key.is_some() {
+        payload.len().min(u16::MAX as usize) as u16
     } else {
-        blk + 1
+        payload.len() as u16
     };
-    Ok(blk)
-}
-
-fn free_blocks_in_place(
-    guard: &mut DiskManagerInner,
-    blocks: &[u64],
-) -> Result<(), DiskManagerError> {
-    if blocks.is_empty() {
-        return Ok(());
-    }
-    let db_start = guard.superblock.data_block_start;
-    let mut min_freed = u64::MAX;
-    let mut max_freed = 0u64;
-    {
-        let mut slice = guard
-            .data_bitmap_slice_mut()
-            .ok_or_else(|| DiskManagerError::Io(std::io::Error::other("data bitmap not found")))?;
-        {
-            let mut da = SimpleBlockAllocator::new(&mut slice, db_start);
-            for &blk in blocks {
-                da.free(blk)?;
-                min_freed = min_freed.min(blk);
-                max_freed = max_freed.max(blk);
-            }
-        }
-        if min_freed <= max_freed && min_freed >= db_start {
-            slice.set_dirty_bits(
-                (min_freed - db_start) as usize,
-                (max_freed - min_freed + 1) as usize,
-            );
-        } else {
-            slice.set_dirty_bits(0, 0);
-        }
-        slice.flush_writeback()?;
-    }
-    if min_freed < guard.free_block_hint {
-        guard.free_block_hint = min_freed;
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn insert_dir_entry_in_place(
-    guard: &mut DiskManagerInner,
-    _parent_inode_id: u64,
-    parent_inode: &mut Inode,
-    child_inode_id: u64,
-    stored_name: &str,
-    stored_hash: u64,
-    touched_data_bm: &mut bool,
-    mut dirty_ranges: Option<&mut Vec<(usize, usize)>>,
-) -> Result<(), DiskManagerError> {
-    let entry = DirectoryEntry {
-        inode: child_inode_id,
-        hash: stored_hash,
-        name: stored_name.to_string(),
-    };
-    let mut entry_bytes = Vec::with_capacity(20 + entry.name.len());
-    {
-        let mut cursor = std::io::Cursor::new(&mut entry_bytes);
-        entry
-            .serialize_into(&mut cursor)
-            .map_err(|e| DiskManagerError::Io(std::io::Error::other(e.to_string())))?;
-    }
-    let needed_space = 20 + entry.name.len();
-    let num_blocks = DiskManager::dir_num_blocks(parent_inode);
-
-    let mut slot: Option<(u64, usize)> = None;
-    for blk_idx in 0..num_blocks {
-        let phys_blk = DiskManager::resolve_logical_block_id(&guard.backing, parent_inode, blk_idx);
-        if !guard.is_data_block(phys_blk) {
-            continue;
-        }
-        let insert_off = guard
-            .backing
-            .with_block(phys_blk, find_insert_offset_in_block)
-            .unwrap_or(BLOCK_SIZE);
-        if insert_off + needed_space <= BLOCK_SIZE {
-            slot = Some((phys_blk, insert_off));
-            break;
-        }
-    }
-
-    if let Some((phys_blk, insert_off)) = slot {
-        let mut blk_buf = guard
-            .backing
-            .with_block(phys_blk, |s| s.to_vec())
-            .map_err(|_| {
-                DiskManagerError::Io(std::io::Error::other("Directory block not found"))
-            })?;
-        blk_buf[insert_off..insert_off + entry_bytes.len()].copy_from_slice(&entry_bytes);
-        let end = insert_off + entry_bytes.len();
-        if end + 18 <= BLOCK_SIZE {
-            blk_buf[end..end + 18].fill(0);
-        }
-        guard
-            .backing
-            .write_all_at(phys_blk * BLOCK_SIZE as u64, &blk_buf)?;
-        if let Some(ranges) = dirty_ranges.as_deref_mut() {
-            ranges.push(guard.block_byte_range(phys_blk));
-        }
-    } else {
-        let new_blk_idx = num_blocks;
-        let phys_blk = DiskManager::get_or_alloc_block(guard, parent_inode, new_blk_idx, true)?;
-        *touched_data_bm = true;
-        let mut blk_img = vec![0u8; BLOCK_SIZE];
-        blk_img[..entry_bytes.len()].copy_from_slice(&entry_bytes);
-        guard
-            .backing
-            .write_all_at(phys_blk * BLOCK_SIZE as u64, &blk_img)?;
-        parent_inode.size = (new_blk_idx + 1) as u64 * BLOCK_SIZE as u64;
-        if let Some(ranges) = dirty_ranges {
-            ranges.push(guard.block_byte_range(phys_blk));
-        }
-    }
-    Ok(())
+    Ok((payload, flag, comp_len, blks))
 }
 
 #[cfg(kani)]

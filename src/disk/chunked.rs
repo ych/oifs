@@ -15,43 +15,6 @@ pub(super) struct ChunkedStage1<'a> {
     cdict: Option<Arc<zstd::zstd_safe::CDict<'static>>>,
 }
 
-struct SyncSlots<T>(Vec<std::cell::UnsafeCell<Option<T>>>);
-
-// SAFETY: Parallel workers write strictly to disjoint slot indices `0..len`.
-unsafe impl<T: Send> Sync for SyncSlots<T> {}
-
-impl<T> SyncSlots<T> {
-    #[inline]
-    fn new(len: usize) -> Self {
-        Self((0..len).map(|_| std::cell::UnsafeCell::new(None)).collect())
-    }
-
-    #[inline]
-    unsafe fn set(&self, i: usize, val: T) {
-        unsafe {
-            *self.0[i].get() = Some(val);
-        }
-    }
-
-    #[inline]
-    fn into_vec(self, msg: &str) -> Vec<T> {
-        self.0
-            .into_iter()
-            .map(|c| c.into_inner().expect(msg))
-            .collect()
-    }
-}
-
-pub(super) struct JournalTxSync<'a> {
-    pub sync_inode_bitmap: bool,
-    pub sync_data_bitmap: bool,
-    pub inode_ids: &'a [u64],
-    pub payload_ranges: &'a [(usize, usize)],
-    pub flush_strict_payloads: bool,
-    pub sync_range_async: bool,
-    pub sync_legacy_whole_mmap: bool,
-}
-
 impl DiskManager {
     /// Writes data to a Seekable 64K Chunked file.
     pub fn write_chunked_64k(
@@ -1550,63 +1513,6 @@ impl DiskManager {
         Self::commit_prepared_chunked_write(guard, inode_id, stage1.new_file_size, prepared_chunks)
     }
 
-    pub(super) fn commit_and_sync_journal_tx(
-        guard: &mut DiskManagerInner,
-        journal_ops: Vec<crate::journal::MetadataOp>,
-        sync: JournalTxSync<'_>,
-        on_applied: impl FnOnce(&mut DiskManagerInner),
-    ) -> Result<(), DiskManagerError> {
-        let ops = if crate::journal::is_already_coalesced(&journal_ops) {
-            journal_ops
-        } else {
-            crate::journal::coalesce_ops(journal_ops)
-        };
-        if sync.flush_strict_payloads
-            && guard.durability_mode() == DurabilityMode::Strict
-            && !is_strict_sync_deferred()
-        {
-            let coalesced_payload =
-                DiskManagerInner::coalesce_ranges(sync.payload_ranges, guard.backing.len());
-            for (off, actual) in &coalesced_payload {
-                guard.backing.flush_range(*off, *actual)?;
-            }
-        }
-        Self::commit_journal_tx(guard, &ops)?;
-        Self::apply_journal_ops(guard, &ops)?;
-        on_applied(guard);
-        if sync.sync_range_async && guard.durability_mode() == DurabilityMode::RangeAsync {
-            let mut ranges = Vec::with_capacity(
-                usize::from(sync.sync_inode_bitmap)
-                    + usize::from(sync.sync_data_bitmap)
-                    + sync.inode_ids.len()
-                    + sync.payload_ranges.len()
-                    + 8,
-            );
-            if sync.sync_inode_bitmap {
-                ranges.push(guard.inode_bitmap_byte_range());
-            }
-            if sync.sync_data_bitmap {
-                ranges.push(guard.data_bitmap_byte_range());
-            }
-            for &id in sync.inode_ids {
-                ranges.push(guard.inode_byte_range(id));
-            }
-            ranges.extend_from_slice(sync.payload_ranges);
-            for op in &ops {
-                if let crate::journal::MetadataOp::WriteBlockSlice { block_id, .. } = op {
-                    ranges.push(guard.block_byte_range(*block_id));
-                }
-            }
-            guard.sync_mutation_ranges(&ranges)?;
-        } else if sync.sync_legacy_whole_mmap
-            && guard.durability_mode() == DurabilityMode::LegacyWholeMmapAsync
-        {
-            guard.sync_mutation_ranges(&[])?;
-        }
-        Self::maybe_checkpoint(guard)?;
-        Ok(())
-    }
-
     pub(super) fn commit_prepared_chunked_write(
         guard: &mut DiskManagerInner,
         inode_id: u64,
@@ -2279,11 +2185,23 @@ impl DiskManager {
                     inode_id,
                     inode_bytes: Box::new(post_image),
                 }];
-                Self::commit_journal_tx(guard, &ops)?;
-                Self::apply_journal_ops(guard, &ops)?;
-                guard.invalidate_payload_caches(inode_id);
-                guard.cache_inode(inode_id, inode);
-                Self::maybe_checkpoint(guard)?;
+                Self::commit_and_sync_journal_tx(
+                    guard,
+                    ops,
+                    JournalTxSync {
+                        sync_inode_bitmap: false,
+                        sync_data_bitmap: false,
+                        inode_ids: &[],
+                        payload_ranges: &[],
+                        flush_strict_payloads: false,
+                        sync_range_async: false,
+                        sync_legacy_whole_mmap: false,
+                    },
+                    |guard| {
+                        guard.invalidate_payload_caches(inode_id);
+                        guard.cache_inode(inode_id, inode);
+                    },
+                )?;
             } else {
                 Self::write_inode_internal(guard, inode_id, &inode)?;
                 if guard.durability_mode().is_range_based() {

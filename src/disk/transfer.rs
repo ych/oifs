@@ -1873,7 +1873,7 @@ impl DiskManager {
                         Self::commit_and_sync_journal_tx(
                             &mut dst_guard,
                             ops,
-                            crate::disk::chunked::JournalTxSync {
+                            super::JournalTxSync {
                                 sync_inode_bitmap: true,
                                 sync_data_bitmap: true,
                                 inode_ids: &inode_ids,
@@ -2782,7 +2782,7 @@ impl DiskManager {
                                 Self::commit_and_sync_journal_tx(
                                     &mut dst_guard,
                                     ops,
-                                    crate::disk::chunked::JournalTxSync {
+                                    super::JournalTxSync {
                                         sync_inode_bitmap: false,
                                         sync_data_bitmap: true,
                                         inode_ids: &inode_ids,
@@ -3165,7 +3165,7 @@ impl DiskManager {
                             Self::commit_and_sync_journal_tx(
                                 &mut guard,
                                 ops,
-                                crate::disk::chunked::JournalTxSync {
+                                super::JournalTxSync {
                                     sync_inode_bitmap: false,
                                     sync_data_bitmap: false,
                                     inode_ids: &[],
@@ -3407,7 +3407,7 @@ impl DiskManager {
                     Self::commit_and_sync_journal_tx(
                         &mut guard,
                         ops,
-                        crate::disk::chunked::JournalTxSync {
+                        super::JournalTxSync {
                             sync_inode_bitmap: false,
                             sync_data_bitmap: false,
                             inode_ids: &[],

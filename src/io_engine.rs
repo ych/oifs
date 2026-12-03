@@ -128,11 +128,16 @@ pub const MIN_RECOMMENDED_KERNEL: (u32, u32) = (5, 15);
 ///   `IoEngine` cleanly falls back to `Pread`.
 pub const MIN_RHEL9_BUILD_FOR_IO_URING: u32 = 362;
 
+#[inline]
+fn kernel_release_nums(release: &str) -> impl Iterator<Item = &str> {
+    release
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+}
+
 /// Parses major and minor numbers from a kernel release string (e.g. "5.15.0-76-generic" -> (5, 15)).
 pub fn parse_kernel_version(release: &str) -> Option<(u32, u32)> {
-    let mut numbers = release
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|s| !s.is_empty());
+    let mut numbers = kernel_release_nums(release);
     let major = numbers.next()?.parse::<u32>().ok()?;
     let minor = numbers.next()?.parse::<u32>().ok()?;
     Some((major, minor))
@@ -141,9 +146,7 @@ pub fn parse_kernel_version(release: &str) -> Option<(u32, u32)> {
 /// Parses the 4th numeric component in a release string, corresponding to RHEL's build number
 /// (e.g. "5.14.0-362.8.1.el9_3.x86_64" -> Some(362)).
 pub fn parse_rhel_build(release: &str) -> Option<u32> {
-    let mut numbers = release
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|s| !s.is_empty());
+    let mut numbers = kernel_release_nums(release);
     let _maj = numbers.next()?;
     let _min = numbers.next()?;
     let _patch = numbers.next()?;
@@ -294,6 +297,14 @@ pub struct ReadTarget<'a> {
     pub extents: &'a [ReadExtent],
 }
 
+impl ReadTarget<'_> {
+    /// Sum of all extent byte lengths in this target.
+    #[inline]
+    pub fn total_bytes(&self) -> usize {
+        self.extents.iter().map(|e| e.len).sum()
+    }
+}
+
 /// Rejects any extent that falls outside its buffer or outside the image.
 ///
 /// This is the safety precondition for the `io_uring` backend, which hands raw buffer
@@ -334,6 +345,22 @@ pub(crate) struct IoEngine {
     effective: IoBackend,
     #[cfg(all(target_os = "linux", feature = "io_uring"))]
     rings: Option<uring::RingPool>,
+}
+
+macro_rules! dispatch_uring {
+    ($self:expr, $pool:ident => $uring_expr:expr, $fallback_expr:expr) => {{
+        #[cfg(all(target_os = "linux", feature = "io_uring"))]
+        {
+            match &$self.rings {
+                Some($pool) => $uring_expr,
+                None => $fallback_expr,
+            }
+        }
+        #[cfg(not(all(target_os = "linux", feature = "io_uring")))]
+        {
+            $fallback_expr
+        }
+    }};
 }
 
 impl IoEngine {
@@ -394,19 +421,11 @@ impl IoEngine {
                 Ok(())
             }
             IoBackend::Pread => read_pread(file, targets),
-            IoBackend::IoUring => {
-                #[cfg(all(target_os = "linux", feature = "io_uring"))]
-                {
-                    match &self.rings {
-                        Some(pool) => pool.read(file, targets),
-                        None => read_pread(file, targets),
-                    }
-                }
-                #[cfg(not(all(target_os = "linux", feature = "io_uring")))]
-                {
-                    read_pread(file, targets)
-                }
-            }
+            IoBackend::IoUring => dispatch_uring!(
+                self,
+                pool => pool.read(file, targets),
+                read_pread(file, targets)
+            ),
         }
     }
 
@@ -426,21 +445,11 @@ impl IoEngine {
             (IoBackend::Mmap, None) | (IoBackend::Pread, _) => {
                 read_backing_cached_or_pread(file, backing, targets)
             }
-            (IoBackend::IoUring, _) => {
-                #[cfg(all(target_os = "linux", feature = "io_uring"))]
-                {
-                    match &self.rings {
-                        Some(pool) => read_backing_cached_async(backing, targets, |ops| {
-                            pool.read_ops(file, ops)
-                        }),
-                        None => read_backing_cached_or_pread(file, backing, targets),
-                    }
-                }
-                #[cfg(not(all(target_os = "linux", feature = "io_uring")))]
-                {
-                    read_backing_cached_or_pread(file, backing, targets)
-                }
-            }
+            (IoBackend::IoUring, _) => dispatch_uring!(
+                self,
+                pool => read_backing_cached_async(backing, targets, |ops| pool.read_ops(file, ops)),
+                read_backing_cached_or_pread(file, backing, targets)
+            ),
         }
     }
 }
@@ -482,6 +491,53 @@ struct CachedFillCopy {
     len: usize,
 }
 
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "io_uring")),
+    allow(dead_code)
+)]
+struct DirectSpan {
+    target_idx: usize,
+    buf_off: usize,
+    len: usize,
+    disk_off: u64,
+}
+
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "io_uring")),
+    allow(dead_code)
+)]
+#[inline]
+fn for_each_extent_chunk(e: &ReadExtent, mut f: impl FnMut(usize, usize, u64)) {
+    let mut done = 0usize;
+    while done < e.len {
+        let len = (e.len - done).min(MAX_OP_BYTES);
+        f(e.buf_offset + done, len, e.disk_offset + done as u64);
+        done += len;
+    }
+}
+
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "io_uring")),
+    allow(dead_code)
+)]
+fn build_raw_read_ops(targets: &mut [ReadTarget<'_>]) -> Vec<RawReadOp> {
+    let mut ops = Vec::new();
+    for t in targets.iter_mut() {
+        let base = t.buf.as_mut_ptr();
+        for e in t.extents {
+            for_each_extent_chunk(e, |buf_off, len, disk_off| {
+                ops.push(RawReadOp {
+                    // SAFETY: caller validated `e.buf_offset + e.len <= t.buf.len()`.
+                    ptr: unsafe { base.add(buf_off) },
+                    len,
+                    off: disk_off,
+                });
+            });
+        }
+    }
+    ops
+}
+
 /// Executes positional/cached reads through [`crate::storage::ImageBacking::read_data_cached`]
 /// for cacheable small targets (`<= 64 KiB`) and direct `pread` otherwise.
 fn read_backing_cached_or_pread(
@@ -492,20 +548,13 @@ fn read_backing_cached_or_pread(
     let has_cache = backing.has_data_page_cache();
     if has_cache {
         for t in targets.iter_mut() {
-            let target_bytes: usize = t.extents.iter().map(|e| e.len).sum();
-            if is_uring_target_cacheable(true, target_bytes) {
-                for e in t.extents {
-                    backing.read_data_cached(
-                        e.disk_offset,
-                        &mut t.buf[e.buf_offset..e.buf_offset + e.len],
-                    )?;
-                }
-            } else {
-                for e in t.extents {
-                    backing.read_exact_at(
-                        e.disk_offset,
-                        &mut t.buf[e.buf_offset..e.buf_offset + e.len],
-                    )?;
+            let use_cache = is_uring_target_cacheable(true, t.total_bytes());
+            for e in t.extents {
+                let dst = &mut t.buf[e.buf_offset..e.buf_offset + e.len];
+                if use_cache {
+                    backing.read_data_cached(e.disk_offset, dst)?;
+                } else {
+                    backing.read_exact_at(e.disk_offset, dst)?;
                 }
             }
         }
@@ -537,45 +586,30 @@ where
 {
     let backing_len = backing.len();
     if !backing.has_data_page_cache() {
-        let mut ops = Vec::new();
-        for t in targets.iter_mut() {
-            let base = t.buf.as_mut_ptr();
-            for e in t.extents {
-                let mut done = 0usize;
-                while done < e.len {
-                    let len = (e.len - done).min(MAX_OP_BYTES);
-                    ops.push(RawReadOp {
-                        // SAFETY: caller validated `e.buf_offset + e.len <= t.buf.len()`.
-                        ptr: unsafe { base.add(e.buf_offset + done) },
-                        len,
-                        off: e.disk_offset + done as u64,
-                    });
-                    done += len;
-                }
-            }
-        }
+        let mut ops = build_raw_read_ops(targets);
         if ops.is_empty() {
             return Ok(());
         }
         return submit_ops(&mut ops);
     }
 
-    let mut direct_spans: Vec<(usize, usize, usize, u64)> = Vec::new();
+    let mut direct_spans: Vec<DirectSpan> = Vec::new();
     let mut missed_pages: Vec<(u64, Arc<[u8; BLOCK_SIZE]>)> = Vec::new();
     let mut missed_idx: FxHashMap<u64, usize> = FxHashMap::default();
     let mut copies: Vec<CachedFillCopy> = Vec::new();
 
     // Pass 1: serve hot cache hits immediately and plan direct/cached cold reads.
     for (t_idx, t) in targets.iter_mut().enumerate() {
-        let target_bytes: usize = t.extents.iter().map(|e| e.len).sum();
-        if !is_uring_target_cacheable(true, target_bytes) {
+        if !is_uring_target_cacheable(true, t.total_bytes()) {
             for e in t.extents {
-                let mut done = 0usize;
-                while done < e.len {
-                    let len = (e.len - done).min(MAX_OP_BYTES);
-                    direct_spans.push((t_idx, e.buf_offset + done, len, e.disk_offset + done as u64));
-                    done += len;
-                }
+                for_each_extent_chunk(e, |buf_off, len, disk_off| {
+                    direct_spans.push(DirectSpan {
+                        target_idx: t_idx,
+                        buf_off,
+                        len,
+                        disk_off,
+                    });
+                });
             }
             continue;
         }
@@ -620,7 +654,12 @@ where
                         len: take,
                     });
                 } else {
-                    direct_spans.push((t_idx, buf_off, take, cur_off));
+                    direct_spans.push(DirectSpan {
+                        target_idx: t_idx,
+                        buf_off,
+                        len: take,
+                        disk_off: cur_off,
+                    });
                 }
                 done += take;
                 cur_off += take as u64;
@@ -636,13 +675,13 @@ where
         let mut target_ptrs: Vec<*mut u8> =
             targets.iter_mut().map(|t| t.buf.as_mut_ptr()).collect();
         let mut ops = Vec::with_capacity(direct_spans.len() + missed_pages.len());
-        for &(t_idx, buf_off, len, disk_off) in &direct_spans {
+        for span in &direct_spans {
             ops.push(RawReadOp {
-                // SAFETY: `t_idx` and `buf_off + len` are within `targets[t_idx].buf`, and spans
-                // derived for the same target are strictly disjoint.
-                ptr: unsafe { target_ptrs[t_idx].add(buf_off) },
-                len,
-                off: disk_off,
+                // SAFETY: `span.target_idx` and `span.buf_off + span.len` are within
+                // `targets[span.target_idx].buf`, and spans derived for the same target are strictly disjoint.
+                ptr: unsafe { target_ptrs[span.target_idx].add(span.buf_off) },
+                len: span.len,
+                off: span.disk_off,
             });
         }
         let _ = &mut target_ptrs;
@@ -796,23 +835,7 @@ mod uring {
 
         /// Reads all extents. Targets must already be validated by the caller.
         pub fn read(&self, file: &File, targets: &mut [ReadTarget<'_>]) -> io::Result<()> {
-            let mut ops = Vec::new();
-            for t in targets.iter_mut() {
-                let base = t.buf.as_mut_ptr();
-                for e in t.extents {
-                    let mut done = 0usize;
-                    while done < e.len {
-                        let len = (e.len - done).min(MAX_OP_BYTES);
-                        ops.push(RawReadOp {
-                            // SAFETY: validate() guaranteed buf_offset + len <= buf.len().
-                            ptr: unsafe { base.add(e.buf_offset + done) },
-                            len,
-                            off: e.disk_offset + done as u64,
-                        });
-                        done += len;
-                    }
-                }
-            }
+            let mut ops = build_raw_read_ops(targets);
             self.read_ops(file, &mut ops)
         }
     }

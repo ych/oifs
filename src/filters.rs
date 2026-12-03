@@ -191,6 +191,12 @@ impl FilterConfig {
         self.typesize > 0 && (self.delta || self.shuffle || self.bitshuffle)
     }
 
+    /// Returns `true` when filters should transform `data` (active and supported typesize).
+    #[inline]
+    fn should_apply(&self, data: &[u8]) -> bool {
+        !data.is_empty() && self.is_active() && matches!(self.typesize, 1 | 2 | 4 | 8)
+    }
+
     /// Convert to a composite FilterPipeline
     pub fn to_pipeline(&self) -> FilterPipeline {
         let mut p = FilterPipeline::new(self.typesize);
@@ -222,6 +228,17 @@ unsafe fn sse2_deinterleave_u16_bytes(
     (_mm_packus_epi16(lo_a, lo_b), _mm_packus_epi16(hi_a, hi_b))
 }
 
+macro_rules! delta_le_fallback {
+    ($data:expr, $range:expr, $T:ty, $W:expr, $rhs:expr) => {
+        for i in $range {
+            let prev = <$T>::from_le_bytes($data[(i - 1) * $W..i * $W].try_into().unwrap());
+            let curr = <$T>::from_le_bytes($data[i * $W..i * $W + $W].try_into().unwrap());
+            let out_bytes = $rhs(prev, curr).to_le_bytes();
+            $data[i * $W..i * $W + $W].copy_from_slice(&out_bytes);
+        }
+    };
+}
+
 /// In-place first-order delta encoding with zero allocations
 #[inline]
 pub fn delta_encode_inplace(data: &mut [u8], typesize: usize) {
@@ -235,222 +252,78 @@ pub fn delta_encode_inplace(data: &mut [u8], typesize: usize) {
 
     #[cfg(target_endian = "little")]
     {
+        macro_rules! delta_encode_aligned {
+            ($ptr:expr, $n:expr, $T:ty, $lanes:expr, $vld:ident, $vst:ident, $vsub_neon:ident, $vsub_sse:ident) => {{
+                let slice = unsafe { std::slice::from_raw_parts_mut($ptr as *mut $T, $n) };
+                let stride = 2 * $lanes;
+                #[cfg(all(not(kani), target_arch = "aarch64"))]
+                if $n > stride {
+                    let simd_end = 1 + (($n - 1) / stride) * stride;
+                    for i in (simd_end..$n).rev() {
+                        slice[i] = slice[i].wrapping_sub(slice[i - 1]);
+                    }
+                    unsafe {
+                        use std::arch::aarch64::*;
+                        let p_base = slice.as_mut_ptr();
+                        let mut k = simd_end;
+                        while k > 1 {
+                            k -= stride;
+                            let p = p_base.add(k);
+                            let prev0 = $vld(p.sub(1));
+                            let cur0 = $vld(p);
+                            let prev1 = $vld(p.add($lanes - 1));
+                            let cur1 = $vld(p.add($lanes));
+                            $vst(p, $vsub_neon(cur0, prev0));
+                            $vst(p.add($lanes), $vsub_neon(cur1, prev1));
+                        }
+                    }
+                    return;
+                }
+                #[cfg(all(not(kani), target_arch = "x86_64"))]
+                if $n > stride {
+                    let simd_end = 1 + (($n - 1) / stride) * stride;
+                    for i in (simd_end..$n).rev() {
+                        slice[i] = slice[i].wrapping_sub(slice[i - 1]);
+                    }
+                    unsafe {
+                        use std::arch::x86_64::*;
+                        let p_base = slice.as_mut_ptr();
+                        let mut k = simd_end;
+                        while k > 1 {
+                            k -= stride;
+                            let p = p_base.add(k);
+                            let prev0 = _mm_loadu_si128(p.sub(1) as *const __m128i);
+                            let cur0 = _mm_loadu_si128(p as *const __m128i);
+                            let prev1 = _mm_loadu_si128(p.add($lanes - 1) as *const __m128i);
+                            let cur1 = _mm_loadu_si128(p.add($lanes) as *const __m128i);
+                            _mm_storeu_si128(p as *mut __m128i, $vsub_sse(cur0, prev0));
+                            _mm_storeu_si128(p.add($lanes) as *mut __m128i, $vsub_sse(cur1, prev1));
+                        }
+                    }
+                    return;
+                }
+                for i in (1..$n).rev() {
+                    slice[i] = slice[i].wrapping_sub(slice[i - 1]);
+                }
+                return;
+            }};
+        }
+
         // On Little-Endian architectures (x86_64, AArch64 / Apple Silicon), the in-memory
         // byte representation matches on-disk format. Because each lane in backwards-order
         // delta encoding `cur[i] -= cur[i-1]` depends only on original inputs, chunks from the
         // tail downward are 100% SIMD-parallel once the small remainder tail is handled.
         let ptr = data.as_mut_ptr();
         match typesize {
-            1 => {
-                #[allow(unused_mut)]
-                let mut simd_end = 1usize;
-                #[cfg(all(not(kani), target_arch = "aarch64"))]
-                if n > 32 {
-                    simd_end = 1 + ((n - 1) / 32) * 32;
-                    for i in (simd_end..n).rev() {
-                        data[i] = data[i].wrapping_sub(data[i - 1]);
-                    }
-                    unsafe {
-                        use std::arch::aarch64::*;
-                        let mut k = simd_end;
-                        while k > 1 {
-                            k -= 32;
-                            let p = ptr.add(k);
-                            let prev0 = vld1q_u8(p.sub(1));
-                            let cur0 = vld1q_u8(p);
-                            let prev1 = vld1q_u8(p.add(15));
-                            let cur1 = vld1q_u8(p.add(16));
-                            vst1q_u8(p, vsubq_u8(cur0, prev0));
-                            vst1q_u8(p.add(16), vsubq_u8(cur1, prev1));
-                        }
-                    }
-                    return;
-                }
-                #[cfg(all(not(kani), target_arch = "x86_64"))]
-                if n > 32 {
-                    simd_end = 1 + ((n - 1) / 32) * 32;
-                    for i in (simd_end..n).rev() {
-                        data[i] = data[i].wrapping_sub(data[i - 1]);
-                    }
-                    unsafe {
-                        use std::arch::x86_64::*;
-                        let mut k = simd_end;
-                        while k > 1 {
-                            k -= 32;
-                            let p = ptr.add(k);
-                            let prev0 = _mm_loadu_si128(p.sub(1) as *const __m128i);
-                            let cur0 = _mm_loadu_si128(p as *const __m128i);
-                            let prev1 = _mm_loadu_si128(p.add(15) as *const __m128i);
-                            let cur1 = _mm_loadu_si128(p.add(16) as *const __m128i);
-                            _mm_storeu_si128(p as *mut __m128i, _mm_sub_epi8(cur0, prev0));
-                            _mm_storeu_si128(p.add(16) as *mut __m128i, _mm_sub_epi8(cur1, prev1));
-                        }
-                    }
-                    return;
-                }
-                for i in (simd_end..n).rev() {
-                    data[i] = data[i].wrapping_sub(data[i - 1]);
-                }
-                return;
-            }
+            1 => delta_encode_aligned!(ptr, n, u8, 16, vld1q_u8, vst1q_u8, vsubq_u8, _mm_sub_epi8),
             2 if (ptr as usize).is_multiple_of(std::mem::align_of::<u16>()) => {
-                let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u16, n) };
-                #[cfg(all(not(kani), target_arch = "aarch64"))]
-                if n > 16 {
-                    let simd_end = 1 + ((n - 1) / 16) * 16;
-                    for i in (simd_end..n).rev() {
-                        slice[i] = slice[i].wrapping_sub(slice[i - 1]);
-                    }
-                    unsafe {
-                        use std::arch::aarch64::*;
-                        let p_base = slice.as_mut_ptr();
-                        let mut k = simd_end;
-                        while k > 1 {
-                            k -= 16;
-                            let p = p_base.add(k);
-                            let prev0 = vld1q_u16(p.sub(1));
-                            let cur0 = vld1q_u16(p);
-                            let prev1 = vld1q_u16(p.add(7));
-                            let cur1 = vld1q_u16(p.add(8));
-                            vst1q_u16(p, vsubq_u16(cur0, prev0));
-                            vst1q_u16(p.add(8), vsubq_u16(cur1, prev1));
-                        }
-                    }
-                    return;
-                }
-                #[cfg(all(not(kani), target_arch = "x86_64"))]
-                if n > 16 {
-                    let simd_end = 1 + ((n - 1) / 16) * 16;
-                    for i in (simd_end..n).rev() {
-                        slice[i] = slice[i].wrapping_sub(slice[i - 1]);
-                    }
-                    unsafe {
-                        use std::arch::x86_64::*;
-                        let p_base = slice.as_mut_ptr();
-                        let mut k = simd_end;
-                        while k > 1 {
-                            k -= 16;
-                            let p = p_base.add(k);
-                            let prev0 = _mm_loadu_si128(p.sub(1) as *const __m128i);
-                            let cur0 = _mm_loadu_si128(p as *const __m128i);
-                            let prev1 = _mm_loadu_si128(p.add(7) as *const __m128i);
-                            let cur1 = _mm_loadu_si128(p.add(8) as *const __m128i);
-                            _mm_storeu_si128(p as *mut __m128i, _mm_sub_epi16(cur0, prev0));
-                            _mm_storeu_si128(p.add(8) as *mut __m128i, _mm_sub_epi16(cur1, prev1));
-                        }
-                    }
-                    return;
-                }
-                for i in (1..n).rev() {
-                    slice[i] = slice[i].wrapping_sub(slice[i - 1]);
-                }
-                return;
+                delta_encode_aligned!(ptr, n, u16, 8, vld1q_u16, vst1q_u16, vsubq_u16, _mm_sub_epi16)
             }
             4 if (ptr as usize).is_multiple_of(std::mem::align_of::<u32>()) => {
-                let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u32, n) };
-                #[cfg(all(not(kani), target_arch = "aarch64"))]
-                if n > 8 {
-                    let simd_end = 1 + ((n - 1) / 8) * 8;
-                    for i in (simd_end..n).rev() {
-                        slice[i] = slice[i].wrapping_sub(slice[i - 1]);
-                    }
-                    unsafe {
-                        use std::arch::aarch64::*;
-                        let p_base = slice.as_mut_ptr();
-                        let mut k = simd_end;
-                        while k > 1 {
-                            k -= 8;
-                            let p = p_base.add(k);
-                            let prev0 = vld1q_u32(p.sub(1));
-                            let cur0 = vld1q_u32(p);
-                            let prev1 = vld1q_u32(p.add(3));
-                            let cur1 = vld1q_u32(p.add(4));
-                            vst1q_u32(p, vsubq_u32(cur0, prev0));
-                            vst1q_u32(p.add(4), vsubq_u32(cur1, prev1));
-                        }
-                    }
-                    return;
-                }
-                #[cfg(all(not(kani), target_arch = "x86_64"))]
-                if n > 8 {
-                    let simd_end = 1 + ((n - 1) / 8) * 8;
-                    for i in (simd_end..n).rev() {
-                        slice[i] = slice[i].wrapping_sub(slice[i - 1]);
-                    }
-                    unsafe {
-                        use std::arch::x86_64::*;
-                        let p_base = slice.as_mut_ptr();
-                        let mut k = simd_end;
-                        while k > 1 {
-                            k -= 8;
-                            let p = p_base.add(k);
-                            let prev0 = _mm_loadu_si128(p.sub(1) as *const __m128i);
-                            let cur0 = _mm_loadu_si128(p as *const __m128i);
-                            let prev1 = _mm_loadu_si128(p.add(3) as *const __m128i);
-                            let cur1 = _mm_loadu_si128(p.add(4) as *const __m128i);
-                            _mm_storeu_si128(p as *mut __m128i, _mm_sub_epi32(cur0, prev0));
-                            _mm_storeu_si128(p.add(4) as *mut __m128i, _mm_sub_epi32(cur1, prev1));
-                        }
-                    }
-                    return;
-                }
-                for i in (1..n).rev() {
-                    slice[i] = slice[i].wrapping_sub(slice[i - 1]);
-                }
-                return;
+                delta_encode_aligned!(ptr, n, u32, 4, vld1q_u32, vst1q_u32, vsubq_u32, _mm_sub_epi32)
             }
             8 if (ptr as usize).is_multiple_of(std::mem::align_of::<u64>()) => {
-                let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u64, n) };
-                #[cfg(all(not(kani), target_arch = "aarch64"))]
-                if n > 4 {
-                    let simd_end = 1 + ((n - 1) / 4) * 4;
-                    for i in (simd_end..n).rev() {
-                        slice[i] = slice[i].wrapping_sub(slice[i - 1]);
-                    }
-                    unsafe {
-                        use std::arch::aarch64::*;
-                        let p_base = slice.as_mut_ptr();
-                        let mut k = simd_end;
-                        while k > 1 {
-                            k -= 4;
-                            let p = p_base.add(k);
-                            let prev0 = vld1q_u64(p.sub(1));
-                            let cur0 = vld1q_u64(p);
-                            let prev1 = vld1q_u64(p.add(1));
-                            let cur1 = vld1q_u64(p.add(2));
-                            vst1q_u64(p, vsubq_u64(cur0, prev0));
-                            vst1q_u64(p.add(2), vsubq_u64(cur1, prev1));
-                        }
-                    }
-                    return;
-                }
-                #[cfg(all(not(kani), target_arch = "x86_64"))]
-                if n > 4 {
-                    let simd_end = 1 + ((n - 1) / 4) * 4;
-                    for i in (simd_end..n).rev() {
-                        slice[i] = slice[i].wrapping_sub(slice[i - 1]);
-                    }
-                    unsafe {
-                        use std::arch::x86_64::*;
-                        let p_base = slice.as_mut_ptr();
-                        let mut k = simd_end;
-                        while k > 1 {
-                            k -= 4;
-                            let p = p_base.add(k);
-                            let prev0 = _mm_loadu_si128(p.sub(1) as *const __m128i);
-                            let cur0 = _mm_loadu_si128(p as *const __m128i);
-                            let prev1 = _mm_loadu_si128(p.add(1) as *const __m128i);
-                            let cur1 = _mm_loadu_si128(p.add(2) as *const __m128i);
-                            _mm_storeu_si128(p as *mut __m128i, _mm_sub_epi64(cur0, prev0));
-                            _mm_storeu_si128(p.add(2) as *mut __m128i, _mm_sub_epi64(cur1, prev1));
-                        }
-                    }
-                    return;
-                }
-                for i in (1..n).rev() {
-                    slice[i] = slice[i].wrapping_sub(slice[i - 1]);
-                }
-                return;
+                delta_encode_aligned!(ptr, n, u64, 2, vld1q_u64, vst1q_u64, vsubq_u64, _mm_sub_epi64)
             }
             _ => {}
         }
@@ -464,30 +337,12 @@ pub fn delta_encode_inplace(data: &mut [u8], typesize: usize) {
                 data[i] = data[i].wrapping_sub(data[i - 1]);
             }
         }
-        2 => {
-            for i in (1..n).rev() {
-                let curr = u16::from_le_bytes(data[i * 2..i * 2 + 2].try_into().unwrap());
-                let prev = u16::from_le_bytes(data[(i - 1) * 2..i * 2].try_into().unwrap());
-                let diff = curr.wrapping_sub(prev).to_le_bytes();
-                data[i * 2..i * 2 + 2].copy_from_slice(&diff);
-            }
-        }
-        4 => {
-            for i in (1..n).rev() {
-                let curr = u32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
-                let prev = u32::from_le_bytes(data[(i - 1) * 4..i * 4].try_into().unwrap());
-                let diff = curr.wrapping_sub(prev).to_le_bytes();
-                data[i * 4..i * 4 + 4].copy_from_slice(&diff);
-            }
-        }
-        8 => {
-            for i in (1..n).rev() {
-                let curr = u64::from_le_bytes(data[i * 8..i * 8 + 8].try_into().unwrap());
-                let prev = u64::from_le_bytes(data[(i - 1) * 8..i * 8].try_into().unwrap());
-                let diff = curr.wrapping_sub(prev).to_le_bytes();
-                data[i * 8..i * 8 + 8].copy_from_slice(&diff);
-            }
-        }
+        2 => delta_le_fallback!(data, (1..n).rev(), u16, 2, |prev: u16, curr: u16| curr
+            .wrapping_sub(prev)),
+        4 => delta_le_fallback!(data, (1..n).rev(), u32, 4, |prev: u32, curr: u32| curr
+            .wrapping_sub(prev)),
+        8 => delta_le_fallback!(data, (1..n).rev(), u64, 8, |prev: u64, curr: u64| curr
+            .wrapping_sub(prev)),
         _ => {}
     }
 }
@@ -573,218 +428,125 @@ pub fn delta_decode_inplace(data: &mut [u8], typesize: usize) {
 
     #[cfg(target_endian = "little")]
     {
+        macro_rules! delta_decode_aligned {
+            (
+                $ptr:expr, $n:expr, $T:ty, $lanes:expr,
+                $zero_id:ident = $vzero_neon:expr, $vld:ident, $vst:ident, $vadd_neon:ident,
+                $vscan_neon:expr, $vbcast_neon:expr,
+                $vadd_sse:ident, $vscan_sse:expr, $vbcast_sse:expr
+            ) => {{
+                let slice = unsafe { std::slice::from_raw_parts_mut($ptr as *mut $T, $n) };
+                #[allow(unused_mut)]
+                let mut i = 1usize;
+                #[cfg(all(not(kani), target_arch = "aarch64"))]
+                if $n >= 2 * $lanes {
+                    unsafe {
+                        use std::arch::aarch64::*;
+                        let $zero_id = $vzero_neon;
+                        delta_decode_tree_scan!(
+                            slice.as_mut_ptr(),
+                            $n,
+                            i,
+                            $lanes,
+                            $zero_id,
+                            |p| $vld(p),
+                            |p, v| $vst(p, v),
+                            |a, b| $vadd_neon(a, b),
+                            $vscan_neon,
+                            $vbcast_neon
+                        );
+                    }
+                }
+                #[cfg(all(not(kani), target_arch = "x86_64"))]
+                if $n >= 2 * $lanes {
+                    unsafe {
+                        use std::arch::x86_64::*;
+                        delta_decode_tree_scan!(
+                            slice.as_mut_ptr(),
+                            $n,
+                            i,
+                            $lanes,
+                            _mm_setzero_si128(),
+                            |p: *mut $T| _mm_loadu_si128(p as *const __m128i),
+                            |p: *mut $T, v| _mm_storeu_si128(p as *mut __m128i, v),
+                            |a, b| $vadd_sse(a, b),
+                            $vscan_sse,
+                            $vbcast_sse
+                        );
+                    }
+                }
+                for j in i.max(1)..$n {
+                    slice[j] = slice[j - 1].wrapping_add(slice[j]);
+                }
+                return;
+            }};
+        }
+
         let ptr = data.as_mut_ptr();
         match typesize {
-            1 => {
-                #[allow(unused_mut)]
-                let mut i = 1usize;
-                #[cfg(all(not(kani), target_arch = "aarch64"))]
-                if n >= 32 {
-                    unsafe {
-                        use std::arch::aarch64::*;
-                        let zero = vdupq_n_u8(0);
-                        delta_decode_tree_scan!(
-                            ptr,
-                            n,
-                            i,
-                            16,
-                            zero,
-                            |p| vld1q_u8(p),
-                            |p, v| vst1q_u8(p, v),
-                            |a, b| vaddq_u8(a, b),
-                            |v| {
-                                let s1 = vaddq_u8(v, vextq_u8::<15>(zero, v));
-                                let s2 = vaddq_u8(s1, vextq_u8::<14>(zero, s1));
-                                let s3 = vaddq_u8(s2, vextq_u8::<12>(zero, s2));
-                                vaddq_u8(s3, vextq_u8::<8>(zero, s3))
-                            },
-                            |v| vdupq_laneq_u8::<15>(v)
-                        );
-                    }
+            1 => delta_decode_aligned!(
+                ptr, n, u8, 16,
+                zero = vdupq_n_u8(0), vld1q_u8, vst1q_u8, vaddq_u8,
+                |v| {
+                    let s1 = vaddq_u8(v, vextq_u8::<15>(zero, v));
+                    let s2 = vaddq_u8(s1, vextq_u8::<14>(zero, s1));
+                    let s3 = vaddq_u8(s2, vextq_u8::<12>(zero, s2));
+                    vaddq_u8(s3, vextq_u8::<8>(zero, s3))
+                },
+                |v| vdupq_laneq_u8::<15>(v),
+                _mm_add_epi8,
+                |v| {
+                    let s1 = _mm_add_epi8(v, _mm_slli_si128::<1>(v));
+                    let s2 = _mm_add_epi8(s1, _mm_slli_si128::<2>(s1));
+                    let s3 = _mm_add_epi8(s2, _mm_slli_si128::<4>(s2));
+                    _mm_add_epi8(s3, _mm_slli_si128::<8>(s3))
+                },
+                |v| {
+                    let hi = _mm_unpackhi_epi8(v, v);
+                    _mm_shuffle_epi32::<0xFF>(_mm_shufflehi_epi16::<0xFF>(hi))
                 }
-                #[cfg(all(not(kani), target_arch = "x86_64"))]
-                if n >= 32 {
-                    unsafe {
-                        use std::arch::x86_64::*;
-                        delta_decode_tree_scan!(
-                            ptr,
-                            n,
-                            i,
-                            16,
-                            _mm_setzero_si128(),
-                            |p: *mut u8| _mm_loadu_si128(p as *const __m128i),
-                            |p: *mut u8, v| _mm_storeu_si128(p as *mut __m128i, v),
-                            |a, b| _mm_add_epi8(a, b),
-                            |v| {
-                                let s1 = _mm_add_epi8(v, _mm_slli_si128::<1>(v));
-                                let s2 = _mm_add_epi8(s1, _mm_slli_si128::<2>(s1));
-                                let s3 = _mm_add_epi8(s2, _mm_slli_si128::<4>(s2));
-                                _mm_add_epi8(s3, _mm_slli_si128::<8>(s3))
-                            },
-                            |v| {
-                                let hi = _mm_unpackhi_epi8(v, v);
-                                _mm_shuffle_epi32::<0xFF>(_mm_shufflehi_epi16::<0xFF>(hi))
-                            }
-                        );
-                    }
-                }
-                for j in i.max(1)..n {
-                    data[j] = data[j - 1].wrapping_add(data[j]);
-                }
-                return;
-            }
-            2 if (ptr as usize).is_multiple_of(std::mem::align_of::<u16>()) => {
-                let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u16, n) };
-                #[allow(unused_mut)]
-                let mut i = 1usize;
-                #[cfg(all(not(kani), target_arch = "aarch64"))]
-                if n >= 16 {
-                    unsafe {
-                        use std::arch::aarch64::*;
-                        let zero = vdupq_n_u16(0);
-                        delta_decode_tree_scan!(
-                            slice.as_mut_ptr(),
-                            n,
-                            i,
-                            8,
-                            zero,
-                            |p| vld1q_u16(p),
-                            |p, v| vst1q_u16(p, v),
-                            |a, b| vaddq_u16(a, b),
-                            |v| {
-                                let s1 = vaddq_u16(v, vextq_u16::<7>(zero, v));
-                                let s2 = vaddq_u16(s1, vextq_u16::<6>(zero, s1));
-                                vaddq_u16(s2, vextq_u16::<4>(zero, s2))
-                            },
-                            |v| vdupq_laneq_u16::<7>(v)
-                        );
-                    }
-                }
-                #[cfg(all(not(kani), target_arch = "x86_64"))]
-                if n >= 16 {
-                    unsafe {
-                        use std::arch::x86_64::*;
-                        delta_decode_tree_scan!(
-                            slice.as_mut_ptr(),
-                            n,
-                            i,
-                            8,
-                            _mm_setzero_si128(),
-                            |p: *mut u16| _mm_loadu_si128(p as *const __m128i),
-                            |p: *mut u16, v| _mm_storeu_si128(p as *mut __m128i, v),
-                            |a, b| _mm_add_epi16(a, b),
-                            |v| {
-                                let s1 = _mm_add_epi16(v, _mm_slli_si128::<2>(v));
-                                let s2 = _mm_add_epi16(s1, _mm_slli_si128::<4>(s1));
-                                _mm_add_epi16(s2, _mm_slli_si128::<8>(s2))
-                            },
-                            |v| _mm_shuffle_epi32::<0xFF>(_mm_shufflehi_epi16::<0xFF>(v))
-                        );
-                    }
-                }
-                for j in i.max(1)..n {
-                    slice[j] = slice[j - 1].wrapping_add(slice[j]);
-                }
-                return;
-            }
-            4 if (ptr as usize).is_multiple_of(std::mem::align_of::<u32>()) => {
-                let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u32, n) };
-                #[allow(unused_mut)]
-                let mut i = 1usize;
-                #[cfg(all(not(kani), target_arch = "aarch64"))]
-                if n >= 8 {
-                    unsafe {
-                        use std::arch::aarch64::*;
-                        let zero = vdupq_n_u32(0);
-                        delta_decode_tree_scan!(
-                            slice.as_mut_ptr(),
-                            n,
-                            i,
-                            4,
-                            zero,
-                            |p| vld1q_u32(p),
-                            |p, v| vst1q_u32(p, v),
-                            |a, b| vaddq_u32(a, b),
-                            |v| {
-                                let s1 = vaddq_u32(v, vextq_u32::<3>(zero, v));
-                                vaddq_u32(s1, vextq_u32::<2>(zero, s1))
-                            },
-                            |v| vdupq_laneq_u32::<3>(v)
-                        );
-                    }
-                }
-                #[cfg(all(not(kani), target_arch = "x86_64"))]
-                if n >= 8 {
-                    unsafe {
-                        use std::arch::x86_64::*;
-                        delta_decode_tree_scan!(
-                            slice.as_mut_ptr(),
-                            n,
-                            i,
-                            4,
-                            _mm_setzero_si128(),
-                            |p: *mut u32| _mm_loadu_si128(p as *const __m128i),
-                            |p: *mut u32, v| _mm_storeu_si128(p as *mut __m128i, v),
-                            |a, b| _mm_add_epi32(a, b),
-                            |v| {
-                                let s1 = _mm_add_epi32(v, _mm_slli_si128::<4>(v));
-                                _mm_add_epi32(s1, _mm_slli_si128::<8>(s1))
-                            },
-                            |v| _mm_shuffle_epi32::<0xFF>(v)
-                        );
-                    }
-                }
-                for j in i.max(1)..n {
-                    slice[j] = slice[j - 1].wrapping_add(slice[j]);
-                }
-                return;
-            }
-            8 if (ptr as usize).is_multiple_of(std::mem::align_of::<u64>()) => {
-                let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u64, n) };
-                #[allow(unused_mut)]
-                let mut i = 1usize;
-                #[cfg(all(not(kani), target_arch = "aarch64"))]
-                if n >= 4 {
-                    unsafe {
-                        use std::arch::aarch64::*;
-                        let zero = vdupq_n_u64(0);
-                        delta_decode_tree_scan!(
-                            slice.as_mut_ptr(),
-                            n,
-                            i,
-                            2,
-                            zero,
-                            |p| vld1q_u64(p),
-                            |p, v| vst1q_u64(p, v),
-                            |a, b| vaddq_u64(a, b),
-                            |v| vaddq_u64(v, vextq_u64::<1>(zero, v)),
-                            |v| vdupq_laneq_u64::<1>(v)
-                        );
-                    }
-                }
-                #[cfg(all(not(kani), target_arch = "x86_64"))]
-                if n >= 4 {
-                    unsafe {
-                        use std::arch::x86_64::*;
-                        delta_decode_tree_scan!(
-                            slice.as_mut_ptr(),
-                            n,
-                            i,
-                            2,
-                            _mm_setzero_si128(),
-                            |p: *mut u64| _mm_loadu_si128(p as *const __m128i),
-                            |p: *mut u64, v| _mm_storeu_si128(p as *mut __m128i, v),
-                            |a, b| _mm_add_epi64(a, b),
-                            |v| _mm_add_epi64(v, _mm_slli_si128::<8>(v)),
-                            |v| _mm_shuffle_epi32::<0xEE>(v)
-                        );
-                    }
-                }
-                for j in i.max(1)..n {
-                    slice[j] = slice[j - 1].wrapping_add(slice[j]);
-                }
-                return;
-            }
+            ),
+            2 if (ptr as usize).is_multiple_of(std::mem::align_of::<u16>()) => delta_decode_aligned!(
+                ptr, n, u16, 8,
+                zero = vdupq_n_u16(0), vld1q_u16, vst1q_u16, vaddq_u16,
+                |v| {
+                    let s1 = vaddq_u16(v, vextq_u16::<7>(zero, v));
+                    let s2 = vaddq_u16(s1, vextq_u16::<6>(zero, s1));
+                    vaddq_u16(s2, vextq_u16::<4>(zero, s2))
+                },
+                |v| vdupq_laneq_u16::<7>(v),
+                _mm_add_epi16,
+                |v| {
+                    let s1 = _mm_add_epi16(v, _mm_slli_si128::<2>(v));
+                    let s2 = _mm_add_epi16(s1, _mm_slli_si128::<4>(s1));
+                    _mm_add_epi16(s2, _mm_slli_si128::<8>(s2))
+                },
+                |v| _mm_shuffle_epi32::<0xFF>(_mm_shufflehi_epi16::<0xFF>(v))
+            ),
+            4 if (ptr as usize).is_multiple_of(std::mem::align_of::<u32>()) => delta_decode_aligned!(
+                ptr, n, u32, 4,
+                zero = vdupq_n_u32(0), vld1q_u32, vst1q_u32, vaddq_u32,
+                |v| {
+                    let s1 = vaddq_u32(v, vextq_u32::<3>(zero, v));
+                    vaddq_u32(s1, vextq_u32::<2>(zero, s1))
+                },
+                |v| vdupq_laneq_u32::<3>(v),
+                _mm_add_epi32,
+                |v| {
+                    let s1 = _mm_add_epi32(v, _mm_slli_si128::<4>(v));
+                    _mm_add_epi32(s1, _mm_slli_si128::<8>(s1))
+                },
+                |v| _mm_shuffle_epi32::<0xFF>(v)
+            ),
+            8 if (ptr as usize).is_multiple_of(std::mem::align_of::<u64>()) => delta_decode_aligned!(
+                ptr, n, u64, 2,
+                zero = vdupq_n_u64(0), vld1q_u64, vst1q_u64, vaddq_u64,
+                |v| vaddq_u64(v, vextq_u64::<1>(zero, v)),
+                |v| vdupq_laneq_u64::<1>(v),
+                _mm_add_epi64,
+                |v| _mm_add_epi64(v, _mm_slli_si128::<8>(v)),
+                |v| _mm_shuffle_epi32::<0xEE>(v)
+            ),
             _ => {}
         }
     }
@@ -796,30 +558,12 @@ pub fn delta_decode_inplace(data: &mut [u8], typesize: usize) {
                 data[i] = data[i - 1].wrapping_add(data[i]);
             }
         }
-        2 => {
-            for i in 1..n {
-                let prev = u16::from_le_bytes(data[(i - 1) * 2..i * 2].try_into().unwrap());
-                let curr = u16::from_le_bytes(data[i * 2..i * 2 + 2].try_into().unwrap());
-                let sum = prev.wrapping_add(curr).to_le_bytes();
-                data[i * 2..i * 2 + 2].copy_from_slice(&sum);
-            }
-        }
-        4 => {
-            for i in 1..n {
-                let prev = u32::from_le_bytes(data[(i - 1) * 4..i * 4].try_into().unwrap());
-                let curr = u32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
-                let sum = prev.wrapping_add(curr).to_le_bytes();
-                data[i * 4..i * 4 + 4].copy_from_slice(&sum);
-            }
-        }
-        8 => {
-            for i in 1..n {
-                let prev = u64::from_le_bytes(data[(i - 1) * 8..i * 8].try_into().unwrap());
-                let curr = u64::from_le_bytes(data[i * 8..i * 8 + 8].try_into().unwrap());
-                let sum = prev.wrapping_add(curr).to_le_bytes();
-                data[i * 8..i * 8 + 8].copy_from_slice(&sum);
-            }
-        }
+        2 => delta_le_fallback!(data, 1..n, u16, 2, |prev: u16, curr: u16| prev
+            .wrapping_add(curr)),
+        4 => delta_le_fallback!(data, 1..n, u32, 4, |prev: u32, curr: u32| prev
+            .wrapping_add(curr)),
+        8 => delta_le_fallback!(data, 1..n, u64, 8, |prev: u64, curr: u64| prev
+            .wrapping_add(curr)),
         _ => {}
     }
 }
@@ -836,7 +580,12 @@ pub fn delta_decode(data: &[u8], typesize: usize) -> Vec<u8> {
     out
 }
 
-pub fn shuffle_encode(data: &[u8], typesize: usize) -> Vec<u8> {
+#[inline(always)]
+fn shuffle_with_buf(
+    data: &[u8],
+    typesize: usize,
+    body: impl FnOnce(*const u8, *mut u8, usize),
+) -> Vec<u8> {
     if typesize <= 1 || data.is_empty() {
         return data.to_vec();
     }
@@ -850,8 +599,53 @@ pub fn shuffle_encode(data: &[u8], typesize: usize) -> Vec<u8> {
 
     let src = data.as_ptr();
     let dst: *mut u8 = out.as_mut_ptr();
+    body(src, dst, n);
 
-    match typesize {
+    let tail_start = n * typesize;
+    if tail_start < len {
+        // SAFETY: `tail_start < len`, `src` and `dst` are non-overlapping, and `dst` has capacity `len`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                src.add(tail_start),
+                dst.add(tail_start),
+                len - tail_start,
+            );
+        }
+    }
+
+    // SAFETY: Every byte in `0..len` (`typesize * n` element bytes plus `tail_start..len`
+    // remainder) has now been initialized via `dst`.
+    #[cfg(not(kani))]
+    unsafe {
+        out.set_len(len);
+    }
+
+    out
+}
+
+#[inline(always)]
+unsafe fn shuffle_scalar_tail<const W: usize, const ENCODE: bool>(
+    src: *const u8,
+    dst: *mut u8,
+    n: usize,
+    mut i: usize,
+) {
+    while i < n {
+        for j in 0..W {
+            unsafe {
+                if ENCODE {
+                    *dst.add(j * n + i) = *src.add(i * W + j);
+                } else {
+                    *dst.add(i * W + j) = *src.add(j * n + i);
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
+pub fn shuffle_encode(data: &[u8], typesize: usize) -> Vec<u8> {
+    shuffle_with_buf(data, typesize, |src, dst, n| match typesize {
         2 => {
             let mut i = 0usize;
             #[cfg(all(not(kani), target_arch = "aarch64"))]
@@ -880,13 +674,7 @@ pub fn shuffle_encode(data: &[u8], typesize: usize) -> Vec<u8> {
                     i += 16;
                 }
             }
-            while i < n {
-                unsafe {
-                    *dst.add(i) = *src.add(i * 2);
-                    *dst.add(n + i) = *src.add(i * 2 + 1);
-                }
-                i += 1;
-            }
+            unsafe { shuffle_scalar_tail::<2, true>(src, dst, n, i) };
         }
         4 => {
             let mut i = 0usize;
@@ -930,15 +718,7 @@ pub fn shuffle_encode(data: &[u8], typesize: usize) -> Vec<u8> {
                     i += 16;
                 }
             }
-            while i < n {
-                unsafe {
-                    *dst.add(i) = *src.add(i * 4);
-                    *dst.add(n + i) = *src.add(i * 4 + 1);
-                    *dst.add(2 * n + i) = *src.add(i * 4 + 2);
-                    *dst.add(3 * n + i) = *src.add(i * 4 + 3);
-                }
-                i += 1;
-            }
+            unsafe { shuffle_scalar_tail::<4, true>(src, dst, n, i) };
         }
         8 => {
             let mut i = 0usize;
@@ -1013,19 +793,7 @@ pub fn shuffle_encode(data: &[u8], typesize: usize) -> Vec<u8> {
                     i += 16;
                 }
             }
-            while i < n {
-                unsafe {
-                    *dst.add(i) = *src.add(i * 8);
-                    *dst.add(n + i) = *src.add(i * 8 + 1);
-                    *dst.add(2 * n + i) = *src.add(i * 8 + 2);
-                    *dst.add(3 * n + i) = *src.add(i * 8 + 3);
-                    *dst.add(4 * n + i) = *src.add(i * 8 + 4);
-                    *dst.add(5 * n + i) = *src.add(i * 8 + 5);
-                    *dst.add(6 * n + i) = *src.add(i * 8 + 6);
-                    *dst.add(7 * n + i) = *src.add(i * 8 + 7);
-                }
-                i += 1;
-            }
+            unsafe { shuffle_scalar_tail::<8, true>(src, dst, n, i) };
         }
         _ => {
             for i in 0..n {
@@ -1036,46 +804,11 @@ pub fn shuffle_encode(data: &[u8], typesize: usize) -> Vec<u8> {
                 }
             }
         }
-    }
-
-    let tail_start = n * typesize;
-    if tail_start < len {
-        // SAFETY: `tail_start < len`, `src` and `dst` are non-overlapping, and `dst` has capacity `len`.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                src.add(tail_start),
-                dst.add(tail_start),
-                len - tail_start,
-            );
-        }
-    }
-
-    // SAFETY: Every byte in `0..len` (`typesize * n` stream bytes plus `tail_start..len`
-    // remainder) has now been initialized via `dst`.
-    #[cfg(not(kani))]
-    unsafe {
-        out.set_len(len);
-    }
-
-    out
+    })
 }
 
 pub fn shuffle_decode(data: &[u8], typesize: usize) -> Vec<u8> {
-    if typesize <= 1 || data.is_empty() {
-        return data.to_vec();
-    }
-    let len = data.len();
-    let n = len / typesize;
-
-    #[cfg(not(kani))]
-    let mut out: Vec<u8> = Vec::with_capacity(len);
-    #[cfg(kani)]
-    let mut out: Vec<u8> = vec![0; len];
-
-    let src = data.as_ptr();
-    let dst: *mut u8 = out.as_mut_ptr();
-
-    match typesize {
+    shuffle_with_buf(data, typesize, |src, dst, n| match typesize {
         2 => {
             let mut i = 0usize;
             #[cfg(all(not(kani), target_arch = "aarch64"))]
@@ -1106,13 +839,7 @@ pub fn shuffle_decode(data: &[u8], typesize: usize) -> Vec<u8> {
                     i += 16;
                 }
             }
-            while i < n {
-                unsafe {
-                    *dst.add(i * 2) = *src.add(i);
-                    *dst.add(i * 2 + 1) = *src.add(n + i);
-                }
-                i += 1;
-            }
+            unsafe { shuffle_scalar_tail::<2, false>(src, dst, n, i) };
         }
         4 => {
             let mut i = 0usize;
@@ -1156,15 +883,7 @@ pub fn shuffle_decode(data: &[u8], typesize: usize) -> Vec<u8> {
                     i += 16;
                 }
             }
-            while i < n {
-                unsafe {
-                    *dst.add(i * 4) = *src.add(i);
-                    *dst.add(i * 4 + 1) = *src.add(n + i);
-                    *dst.add(i * 4 + 2) = *src.add(2 * n + i);
-                    *dst.add(i * 4 + 3) = *src.add(3 * n + i);
-                }
-                i += 1;
-            }
+            unsafe { shuffle_scalar_tail::<4, false>(src, dst, n, i) };
         }
         8 => {
             let mut i = 0usize;
@@ -1256,19 +975,7 @@ pub fn shuffle_decode(data: &[u8], typesize: usize) -> Vec<u8> {
                     i += 16;
                 }
             }
-            while i < n {
-                unsafe {
-                    *dst.add(i * 8) = *src.add(i);
-                    *dst.add(i * 8 + 1) = *src.add(n + i);
-                    *dst.add(i * 8 + 2) = *src.add(2 * n + i);
-                    *dst.add(i * 8 + 3) = *src.add(3 * n + i);
-                    *dst.add(i * 8 + 4) = *src.add(4 * n + i);
-                    *dst.add(i * 8 + 5) = *src.add(5 * n + i);
-                    *dst.add(i * 8 + 6) = *src.add(6 * n + i);
-                    *dst.add(i * 8 + 7) = *src.add(7 * n + i);
-                }
-                i += 1;
-            }
+            unsafe { shuffle_scalar_tail::<8, false>(src, dst, n, i) };
         }
         _ => {
             for i in 0..n {
@@ -1279,28 +986,7 @@ pub fn shuffle_decode(data: &[u8], typesize: usize) -> Vec<u8> {
                 }
             }
         }
-    }
-
-    let tail_start = n * typesize;
-    if tail_start < len {
-        // SAFETY: `tail_start < len`, `src` and `dst` are non-overlapping, and `dst` has capacity `len`.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                src.add(tail_start),
-                dst.add(tail_start),
-                len - tail_start,
-            );
-        }
-    }
-
-    // SAFETY: Every byte in `0..len` (`typesize * n` element bytes plus `tail_start..len`
-    // remainder) has now been initialized via `dst`.
-    #[cfg(not(kani))]
-    unsafe {
-        out.set_len(len);
-    }
-
-    out
+    })
 }
 
 /// Transposes an 8x8 bit matrix stored in a 64-bit integer using the Delta-Swap algorithm.
@@ -1374,37 +1060,11 @@ pub fn bitshuffle_decode(data: &[u8], typesize: usize) -> Vec<u8> {
     if data.is_empty() || typesize == 0 {
         return data.to_vec();
     }
+    let mut unbit = data.to_vec();
+    transpose_bit_blocks_inplace(&mut unbit);
     if typesize == 1 {
-        let mut out = data.to_vec();
-        transpose_bit_blocks_inplace(&mut out);
-        return out;
+        return unbit;
     }
-    let mut unbit = vec![0u8; data.len()];
-    let n_bytes = data.len();
-    let n_blocks = n_bytes / 8;
-
-    // Transpose 8x8 bit blocks (symmetric operation) using 64-bit word delta swap
-    let (in_chunks_16, rem_src_16) = data[..n_blocks * 8].as_chunks::<16>();
-    let (out_chunks_16, rem_dst_16) = unbit[..n_blocks * 8].as_chunks_mut::<16>();
-    for (src, dst) in in_chunks_16.iter().zip(out_chunks_16.iter_mut()) {
-        let w0 = u64::from_le_bytes(src[0..8].try_into().unwrap());
-        let w1 = u64::from_le_bytes(src[8..16].try_into().unwrap());
-        let t0 = transpose_8x8_u64(w0);
-        let t1 = transpose_8x8_u64(w1);
-        dst[0..8].copy_from_slice(&t0.to_le_bytes());
-        dst[8..16].copy_from_slice(&t1.to_le_bytes());
-    }
-    if rem_src_16.len() == 8 {
-        let w = u64::from_le_bytes(rem_src_16.try_into().unwrap());
-        let t = transpose_8x8_u64(w);
-        rem_dst_16.copy_from_slice(&t.to_le_bytes());
-    }
-
-    let rem_start = n_blocks * 8;
-    if rem_start < n_bytes {
-        unbit[rem_start..].copy_from_slice(&data[rem_start..]);
-    }
-    // Reverse byte-level shuffle
     shuffle_decode(&unbit, typesize)
 }
 
@@ -1413,55 +1073,34 @@ pub fn trunc_precision_encode_inplace(data: &mut [u8], typesize: usize, prec_bit
     if data.is_empty() || prec_bits <= 0 {
         return;
     }
+    macro_rules! trunc_precision_typed {
+        ($T:ty, $W:expr, $mantissa_bits:expr) => {{
+            let bits_to_keep = (prec_bits as usize).min($mantissa_bits);
+            let bits_to_zero = $mantissa_bits - bits_to_keep;
+            if bits_to_zero > 0 {
+                let mask = !((1 as $T << bits_to_zero) - 1);
+                let n = data.len() / $W;
+                #[cfg(target_endian = "little")]
+                {
+                    let ptr = data.as_mut_ptr();
+                    if (ptr as usize).is_multiple_of(std::mem::align_of::<$T>()) {
+                        let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut $T, n) };
+                        for val in slice.iter_mut() {
+                            *val &= mask;
+                        }
+                        return;
+                    }
+                }
+                for i in 0..n {
+                    let val = <$T>::from_le_bytes(data[i * $W..i * $W + $W].try_into().unwrap());
+                    data[i * $W..i * $W + $W].copy_from_slice(&(val & mask).to_le_bytes());
+                }
+            }
+        }};
+    }
     match typesize {
-        4 => {
-            // f32: 1 sign, 8 exponent, 23 mantissa
-            let bits_to_keep = (prec_bits as usize).min(23);
-            let bits_to_zero = 23 - bits_to_keep;
-            if bits_to_zero > 0 {
-                let mask = !((1u32 << bits_to_zero) - 1);
-                let n = data.len() / 4;
-                #[cfg(target_endian = "little")]
-                {
-                    let ptr = data.as_mut_ptr();
-                    if (ptr as usize).is_multiple_of(std::mem::align_of::<u32>()) {
-                        let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u32, n) };
-                        for val in slice.iter_mut() {
-                            *val &= mask;
-                        }
-                        return;
-                    }
-                }
-                for i in 0..n {
-                    let val = u32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
-                    data[i * 4..i * 4 + 4].copy_from_slice(&(val & mask).to_le_bytes());
-                }
-            }
-        }
-        8 => {
-            // f64: 1 sign, 11 exponent, 52 mantissa
-            let bits_to_keep = (prec_bits as usize).min(52);
-            let bits_to_zero = 52 - bits_to_keep;
-            if bits_to_zero > 0 {
-                let mask = !((1u64 << bits_to_zero) - 1);
-                let n = data.len() / 8;
-                #[cfg(target_endian = "little")]
-                {
-                    let ptr = data.as_mut_ptr();
-                    if (ptr as usize).is_multiple_of(std::mem::align_of::<u64>()) {
-                        let slice = unsafe { std::slice::from_raw_parts_mut(ptr as *mut u64, n) };
-                        for val in slice.iter_mut() {
-                            *val &= mask;
-                        }
-                        return;
-                    }
-                }
-                for i in 0..n {
-                    let val = u64::from_le_bytes(data[i * 8..i * 8 + 8].try_into().unwrap());
-                    data[i * 8..i * 8 + 8].copy_from_slice(&(val & mask).to_le_bytes());
-                }
-            }
-        }
+        4 => trunc_precision_typed!(u32, 4, 23),
+        8 => trunc_precision_typed!(u64, 8, 52),
         _ => {}
     }
 }
@@ -1475,7 +1114,7 @@ pub fn trunc_precision_encode(data: &[u8], typesize: usize, prec_bits: i8) -> Ve
 
 /// Apply the forward filter pipeline according to FilterConfig with zero allocation when inactive
 pub fn apply_filters_cow<'a>(data: &'a [u8], config: &FilterConfig) -> Cow<'a, [u8]> {
-    if data.is_empty() || !config.is_active() || !matches!(config.typesize, 1 | 2 | 4 | 8) {
+    if !config.should_apply(data) {
         return Cow::Borrowed(data);
     }
     Cow::Owned(config.to_pipeline().apply(data))
@@ -1488,7 +1127,7 @@ pub fn apply_filters(data: &[u8], config: &FilterConfig) -> Vec<u8> {
 
 /// Apply the reverse filter pipeline according to FilterConfig with zero allocation when inactive
 pub fn unapply_filters_cow<'a>(data: &'a [u8], config: &FilterConfig) -> Cow<'a, [u8]> {
-    if data.is_empty() || !config.is_active() || !matches!(config.typesize, 1 | 2 | 4 | 8) {
+    if !config.should_apply(data) {
         return Cow::Borrowed(data);
     }
     Cow::Owned(config.to_pipeline().unapply(data))
@@ -1502,7 +1141,7 @@ pub fn unapply_filters(data: &[u8], config: &FilterConfig) -> Vec<u8> {
 /// Apply the reverse filter pipeline in-place on an owned buffer, avoiding
 /// an extra allocation for in-place filters (e.g. `Delta`).
 pub fn unapply_filters_in_place(data: &mut Vec<u8>, config: &FilterConfig) {
-    if data.is_empty() || !config.is_active() || !matches!(config.typesize, 1 | 2 | 4 | 8) {
+    if !config.should_apply(data) {
         return;
     }
     config.to_pipeline().unapply_in_place(data);
@@ -1650,24 +1289,33 @@ pub fn recommend_filters(data: &[u8]) -> FilterRecommendation {
     ];
 
     let eval_slice = eval_data.as_ref();
-    let baseline_ratio = if baseline_eval_comp > 0 {
-        eval_slice.len() as f64 / baseline_eval_comp as f64
-    } else {
-        1.0
+    let build_candidate_report = |config: FilterConfig,
+                                  label: &str,
+                                  entropy: f64,
+                                  eval_comp_size: usize,
+                                  comp_size: usize| FilterCandidateReport {
+        config,
+        label: label.to_string(),
+        entropy,
+        compression_ratio: if eval_comp_size > 0 {
+            eval_slice.len() as f64 / eval_comp_size as f64
+        } else {
+            1.0
+        },
+        space_savings_percent: if !eval_slice.is_empty() {
+            (1.0 - (eval_comp_size as f64 / eval_slice.len() as f64)) * 100.0
+        } else {
+            0.0
+        },
+        compressed_size: comp_size,
     };
-    let baseline_savings = if !eval_slice.is_empty() {
-        (1.0 - (baseline_eval_comp as f64 / eval_slice.len() as f64)) * 100.0
-    } else {
-        0.0
-    };
-    let baseline_report = FilterCandidateReport {
-        config: FilterConfig::none(),
-        label: "None (Raw Zstd)".to_string(),
-        entropy: baseline_entropy,
-        compressed_size: baseline_comp,
-        compression_ratio: baseline_ratio,
-        space_savings_percent: baseline_savings,
-    };
+    let baseline_report = build_candidate_report(
+        FilterConfig::none(),
+        "None (Raw Zstd)",
+        baseline_entropy,
+        baseline_eval_comp,
+        baseline_comp,
+    );
 
     // Parallel evaluation on persistent zstd worker pool + recycled Zstd CCtxs.
     struct SyncSlots<T>(Vec<std::cell::UnsafeCell<Option<T>>>);
@@ -1702,25 +1350,7 @@ pub fn recommend_filters(data: &[u8]) -> FilterRecommendation {
             eval_comp_size
         };
 
-        let ratio = if eval_comp_size > 0 {
-            eval_slice.len() as f64 / eval_comp_size as f64
-        } else {
-            1.0
-        };
-        let savings = if !eval_slice.is_empty() {
-            (1.0 - (eval_comp_size as f64 / eval_slice.len() as f64)) * 100.0
-        } else {
-            0.0
-        };
-
-        let report = FilterCandidateReport {
-            config: *cfg,
-            label: (*label).to_string(),
-            entropy,
-            compressed_size: comp_size,
-            compression_ratio: ratio,
-            space_savings_percent: savings,
-        };
+        let report = build_candidate_report(*cfg, label, entropy, eval_comp_size, comp_size);
         // SAFETY: `idx` is uniquely assigned to this worker.
         unsafe {
             slots_ref.set(idx, report);

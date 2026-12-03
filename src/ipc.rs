@@ -64,76 +64,74 @@ pub struct MasterInfo {
     pub auth_token: String,
 }
 
+pub(crate) const ERR_PASSWORD_REQUIRED: &str = "Password required to access encrypted filesystem";
+pub(crate) const ERR_UNENCRYPTED_FS: &str =
+    "Master does not accept a password for an unencrypted filesystem";
+pub(crate) const ERR_AUTH_FAILED: &str = "Master failed to prove it holds the filesystem key";
+
+#[inline]
+fn fill_random_bytes(buf: &mut [u8]) {
+    chacha20poly1305::aead::rand_core::RngCore::fill_bytes(
+        &mut chacha20poly1305::aead::OsRng,
+        buf,
+    );
+}
+
 /// Abstract Stream supporting both Unix Domain Sockets and TCP
 pub enum IpcStream {
     Unix(UnixStream),
     Tcp(TcpStream),
 }
 
+macro_rules! dispatch_stream {
+    ($self:expr, $s:ident => $body:expr) => {
+        match $self {
+            IpcStream::Unix($s) => $body,
+            IpcStream::Tcp($s) => $body,
+        }
+    };
+}
+
 impl Read for IpcStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            IpcStream::Unix(s) => s.read(buf),
-            IpcStream::Tcp(s) => s.read(buf),
-        }
+        dispatch_stream!(self, s => s.read(buf))
     }
 }
 
 impl Write for IpcStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            IpcStream::Unix(s) => s.write(buf),
-            IpcStream::Tcp(s) => s.write(buf),
-        }
+        dispatch_stream!(self, s => s.write(buf))
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        match self {
-            IpcStream::Unix(s) => s.flush(),
-            IpcStream::Tcp(s) => s.flush(),
-        }
+        dispatch_stream!(self, s => s.flush())
     }
 }
 
 impl AsRawFd for IpcStream {
     fn as_raw_fd(&self) -> RawFd {
-        match self {
-            IpcStream::Unix(s) => s.as_raw_fd(),
-            IpcStream::Tcp(s) => s.as_raw_fd(),
-        }
+        dispatch_stream!(self, s => s.as_raw_fd())
     }
 }
 
 impl IpcStream {
     pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
-        match self {
-            IpcStream::Unix(s) => s.set_nonblocking(nonblocking),
-            IpcStream::Tcp(s) => s.set_nonblocking(nonblocking),
-        }
+        dispatch_stream!(self, s => s.set_nonblocking(nonblocking))
     }
 
     /// Sets the read timeout of the underlying socket.
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        match self {
-            IpcStream::Unix(s) => s.set_read_timeout(timeout),
-            IpcStream::Tcp(s) => s.set_read_timeout(timeout),
-        }
+        dispatch_stream!(self, s => s.set_read_timeout(timeout))
     }
 
     /// Sets the write timeout of the underlying socket.
     pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        match self {
-            IpcStream::Unix(s) => s.set_write_timeout(timeout),
-            IpcStream::Tcp(s) => s.set_write_timeout(timeout),
-        }
+        dispatch_stream!(self, s => s.set_write_timeout(timeout))
     }
 
     /// Shuts the connection down in both directions.
     pub fn shutdown(&self, how: std::net::Shutdown) -> io::Result<()> {
-        match self {
-            IpcStream::Unix(s) => s.shutdown(how),
-            IpcStream::Tcp(s) => s.shutdown(how),
-        }
+        dispatch_stream!(self, s => s.shutdown(how))
     }
 }
 
@@ -379,84 +377,76 @@ fn safe_remove_owned_file(path: &Path) {
     }
 }
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn unix_peer_uid(fd: RawFd) -> io::Result<Option<u32>> {
+    let mut peer_uid: libc::uid_t = 0;
+    let mut peer_gid: libc::gid_t = 0;
+    let rc = unsafe { libc::getpeereid(fd, &mut peer_uid, &mut peer_gid) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some(peer_uid))
+}
+
+#[cfg(target_os = "linux")]
+fn unix_peer_uid(fd: RawFd) -> io::Result<Option<u32>> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some(cred.uid))
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+    target_os = "linux"
+)))]
+fn unix_peer_uid(_fd: RawFd) -> io::Result<Option<u32>> {
+    Ok(None)
+}
+
 /// Verifies via kernel peer credentials that a connected Unix Domain Socket belongs
 /// strictly to the current effective UID.
 fn verify_unix_peer_uid(stream: &UnixStream) -> io::Result<()> {
     let expected_uid = current_euid();
-    let fd = stream.as_raw_fd();
-
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))]
+    if let Some(peer_uid) = unix_peer_uid(stream.as_raw_fd())?
+        && peer_uid != expected_uid
     {
-        let mut peer_uid: libc::uid_t = 0;
-        let mut peer_gid: libc::gid_t = 0;
-        let rc = unsafe { libc::getpeereid(fd, &mut peer_uid, &mut peer_gid) };
-        if rc != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if peer_uid != expected_uid {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "Unix IPC peer UID {} does not match owner UID {}",
-                    peer_uid, expected_uid
-                ),
-            ));
-        }
-        Ok(())
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "Unix IPC peer UID {} does not match owner UID {}",
+                peer_uid, expected_uid
+            ),
+        ));
     }
-
-    #[cfg(target_os = "linux")]
-    {
-        let mut cred = libc::ucred {
-            pid: 0,
-            uid: 0,
-            gid: 0,
-        };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        let rc = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                (&mut cred as *mut libc::ucred).cast(),
-                &mut len,
-            )
-        };
-        if rc != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if cred.uid != expected_uid {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "Unix IPC peer UID {} does not match owner UID {}",
-                    cred.uid, expected_uid
-                ),
-            ));
-        }
-        Ok(())
-    }
-
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux"
-    )))]
-    {
-        let _ = (fd, expected_uid);
-        Ok(())
-    }
+    Ok(())
 }
 
 /// Restricts a path to the given POSIX mode (best effort).
@@ -962,10 +952,7 @@ fn hex_decode(text: &str) -> Option<[u8; AUTH_SECRET_LEN]> {
 /// Generates a fresh random session secret.
 fn generate_auth_secret() -> [u8; AUTH_SECRET_LEN] {
     let mut secret = [0u8; AUTH_SECRET_LEN];
-    chacha20poly1305::aead::rand_core::RngCore::fill_bytes(
-        &mut chacha20poly1305::aead::OsRng,
-        &mut secret,
-    );
+    fill_random_bytes(&mut secret);
     secret
 }
 
@@ -1072,10 +1059,7 @@ fn write_token_file(token_path: &Path, secret: &[u8; AUTH_SECRET_LEN]) -> io::Re
     let mut file_opt = None;
     let mut tmp_path = PathBuf::new();
     for _ in 0..8 {
-        chacha20poly1305::aead::rand_core::RngCore::fill_bytes(
-            &mut chacha20poly1305::aead::OsRng,
-            &mut rng_bytes,
-        );
+        fill_random_bytes(&mut rng_bytes);
         let rand_hex = u64::from_le_bytes(rng_bytes);
         tmp_path = parent.join(format!("{base_name}.tmp.{rand_hex:016x}"));
         match OpenOptions::new()
@@ -1122,6 +1106,70 @@ fn write_token_file(token_path: &Path, secret: &[u8; AUTH_SECRET_LEN]) -> io::Re
     write_res
 }
 
+fn unix_client_from_stream(
+    stream: UnixStream,
+    socket_path: PathBuf,
+    token_path: &Path,
+) -> io::Result<MasterOrClient> {
+    verify_unix_peer_uid(&stream)?;
+    Ok(MasterOrClient::Client {
+        stream: IpcStream::Unix(stream),
+        target_path: socket_path,
+        auth_secret: read_token_file(token_path),
+    })
+}
+
+fn try_connect_unix_client(
+    socket_path: &Path,
+    token_path: &Path,
+    attempts: usize,
+    delay: Duration,
+) -> io::Result<Option<MasterOrClient>> {
+    for attempt in 0..attempts {
+        if let Ok(stream) = crate::retry_eintr(|| UnixStream::connect(socket_path)) {
+            return Ok(Some(unix_client_from_stream(
+                stream,
+                socket_path.to_path_buf(),
+                token_path,
+            )?));
+        }
+        if attempt + 1 < attempts {
+            thread::sleep(delay);
+        }
+    }
+    Ok(None)
+}
+
+fn bind_unix_master(socket_path: PathBuf, token_path: PathBuf) -> io::Result<MasterOrClient> {
+    let listener = bind_unix_listener(&socket_path)?;
+    let auth_secret = generate_auth_secret();
+    let wrapped = IpcListener::Unix {
+        listener,
+        socket_path,
+        token_path: token_path.clone(),
+        auth_secret,
+        cleanup_on_drop: true,
+    };
+    write_token_file(&token_path, &auth_secret)?;
+    Ok(MasterOrClient::Master(wrapped))
+}
+
+fn read_master_info(master_path: &Path) -> io::Result<MasterInfo> {
+    let content = read_master_file_nofollow(master_path)?;
+    serde_json::from_str::<MasterInfo>(&content)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+}
+
+fn tcp_client_from_info(master_path: PathBuf, info: &MasterInfo) -> io::Result<MasterOrClient> {
+    let stream = crate::retry_eintr(|| TcpStream::connect(&info.addr))?;
+    let _ = stream.set_nodelay(true);
+    Ok(MasterOrClient::Client {
+        stream: IpcStream::Tcp(stream),
+        target_path: master_path,
+        auth_secret: hex_decode(&info.auth_token),
+    })
+}
+
 /// Attempts to bind as Master or connect as Client according to SessionMode
 pub fn bind_or_connect<P: AsRef<Path>>(
     image_path: P,
@@ -1139,73 +1187,37 @@ pub fn bind_or_connect<P: AsRef<Path>>(
             validate_parent_private_dir(&socket_path)?;
 
             if fs::symlink_metadata(&socket_path).is_ok() {
-                for attempt in 0..10 {
-                    if let Ok(stream) = crate::retry_eintr(|| UnixStream::connect(&socket_path)) {
-                        verify_unix_peer_uid(&stream)?;
-                        return Ok(MasterOrClient::Client {
-                            stream: IpcStream::Unix(stream),
-                            target_path: socket_path,
-                            auth_secret: read_token_file(&token_path),
-                        });
-                    }
-                    if attempt < 9 {
-                        thread::sleep(Duration::from_millis(15));
-                    }
+                if let Some(client) = try_connect_unix_client(
+                    &socket_path,
+                    &token_path,
+                    10,
+                    Duration::from_millis(15),
+                )? {
+                    return Ok(client);
                 }
                 safe_remove_owned_file(&socket_path);
                 safe_remove_owned_file(&token_path);
             }
 
-            match bind_unix_listener(&socket_path) {
-                Ok(listener) => {
-                    let auth_secret = generate_auth_secret();
-                    write_token_file(&token_path, &auth_secret)?;
-                    Ok(MasterOrClient::Master(IpcListener::Unix {
-                        listener,
-                        socket_path,
-                        token_path,
-                        auth_secret,
-                        cleanup_on_drop: true,
-                    }))
-                }
+            match bind_unix_master(socket_path.clone(), token_path.clone()) {
+                Ok(master) => Ok(master),
                 Err(e) if is_addr_in_use(&e) => {
-                    for attempt in 0..15 {
-                        if let Ok(stream) = crate::retry_eintr(|| UnixStream::connect(&socket_path))
-                        {
-                            verify_unix_peer_uid(&stream)?;
-                            return Ok(MasterOrClient::Client {
-                                stream: IpcStream::Unix(stream),
-                                target_path: socket_path,
-                                auth_secret: read_token_file(&token_path),
-                            });
-                        }
-                        if attempt < 14 {
-                            thread::sleep(Duration::from_millis(15));
-                        }
+                    if let Some(client) = try_connect_unix_client(
+                        &socket_path,
+                        &token_path,
+                        15,
+                        Duration::from_millis(15),
+                    )? {
+                        return Ok(client);
                     }
                     // If connecting still fails because socket became stale/dead, remove and retry bind
                     safe_remove_owned_file(&socket_path);
                     safe_remove_owned_file(&token_path);
-                    match bind_unix_listener(&socket_path) {
-                        Ok(listener) => {
-                            let auth_secret = generate_auth_secret();
-                            write_token_file(&token_path, &auth_secret)?;
-                            Ok(MasterOrClient::Master(IpcListener::Unix {
-                                listener,
-                                socket_path,
-                                token_path,
-                                auth_secret,
-                                cleanup_on_drop: true,
-                            }))
-                        }
+                    match bind_unix_master(socket_path.clone(), token_path.clone()) {
+                        Ok(master) => Ok(master),
                         Err(_) => {
                             let stream = crate::retry_eintr(|| UnixStream::connect(&socket_path))?;
-                            verify_unix_peer_uid(&stream)?;
-                            Ok(MasterOrClient::Client {
-                                stream: IpcStream::Unix(stream),
-                                target_path: socket_path,
-                                auth_secret: read_token_file(&token_path),
-                            })
+                            unix_client_from_stream(stream, socket_path, &token_path)
                         }
                     }
                 }
@@ -1217,17 +1229,11 @@ pub fn bind_or_connect<P: AsRef<Path>>(
 
             // 1. Check if rendezvous master file exists
             if fs::symlink_metadata(&master_path).is_ok() {
-                if let Ok(content) = read_master_file_nofollow(&master_path)
-                    && let Ok(info) = serde_json::from_str::<MasterInfo>(&content)
+                if let Ok(info) = read_master_info(&master_path)
                     && is_tcp_master_alive(&info.addr)
-                    && let Ok(stream) = crate::retry_eintr(|| TcpStream::connect(&info.addr))
+                    && let Ok(client) = tcp_client_from_info(master_path.clone(), &info)
                 {
-                    let _ = stream.set_nodelay(true);
-                    return Ok(MasterOrClient::Client {
-                        stream: IpcStream::Tcp(stream),
-                        target_path: master_path,
-                        auth_secret: hex_decode(&info.auth_token),
-                    });
+                    return Ok(client);
                 }
                 // Dead master! Clean up stale rendezvous file
                 safe_remove_owned_file(&master_path);
@@ -1300,32 +1306,17 @@ pub fn bind_or_connect<P: AsRef<Path>>(
                     drop(listener);
                     // Another process won the race. Retry reading info and connecting
                     for attempt in 0..10 {
-                        if let Ok(content) = read_master_file_nofollow(&master_path)
-                            && let Ok(info) = serde_json::from_str::<MasterInfo>(&content)
-                            && let Ok(stream) =
-                                crate::retry_eintr(|| TcpStream::connect(&info.addr))
+                        if let Ok(info) = read_master_info(&master_path)
+                            && let Ok(client) = tcp_client_from_info(master_path.clone(), &info)
                         {
-                            let _ = stream.set_nodelay(true);
-                            return Ok(MasterOrClient::Client {
-                                stream: IpcStream::Tcp(stream),
-                                target_path: master_path,
-                                auth_secret: hex_decode(&info.auth_token),
-                            });
+                            return Ok(client);
                         }
                         if attempt < 9 {
                             thread::sleep(Duration::from_millis(20));
                         }
                     }
-                    let content = read_master_file_nofollow(&master_path)?;
-                    let info: MasterInfo = serde_json::from_str(&content)
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-                    let stream = crate::retry_eintr(|| TcpStream::connect(&info.addr))?;
-                    let _ = stream.set_nodelay(true);
-                    Ok(MasterOrClient::Client {
-                        stream: IpcStream::Tcp(stream),
-                        target_path: master_path,
-                        auth_secret: hex_decode(&info.auth_token),
-                    })
+                    let info = read_master_info(&master_path)?;
+                    tcp_client_from_info(master_path, &info)
                 }
                 Err(e) => Err(e),
             }
@@ -1350,6 +1341,64 @@ pub struct IpcServer {
 /// Bounds memory growth when a Direct session never calls `take_event_receiver()`.
 pub const MAX_PENDING_SESSION_EVENTS: usize = 1024;
 
+impl IpcListener {
+    fn take_server_ownership(&mut self) -> (PathBuf, Vec<PathBuf>, [u8; AUTH_SECRET_LEN]) {
+        match self {
+            IpcListener::Unix {
+                socket_path,
+                token_path,
+                auth_secret,
+                cleanup_on_drop,
+                ..
+            } => {
+                *cleanup_on_drop = false;
+                (socket_path.clone(), vec![token_path.clone()], *auth_secret)
+            }
+            IpcListener::Tcp {
+                master_file_path,
+                auth_secret,
+                cleanup_on_drop,
+                ..
+            } => {
+                *cleanup_on_drop = false;
+                (master_file_path.clone(), Vec::new(), *auth_secret)
+            }
+        }
+    }
+
+    fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+        match self {
+            IpcListener::Unix { listener, .. } => listener.set_nonblocking(nonblocking),
+            IpcListener::Tcp { listener, .. } => listener.set_nonblocking(nonblocking),
+        }
+    }
+
+    fn raw_fd(&self) -> RawFd {
+        match self {
+            IpcListener::Unix { listener, .. } => listener.as_raw_fd(),
+            IpcListener::Tcp { listener, .. } => listener.as_raw_fd(),
+        }
+    }
+
+    fn accept_verified(&self) -> io::Result<Option<IpcStream>> {
+        match self {
+            IpcListener::Unix { listener, .. } => {
+                let (stream, _) = listener.accept()?;
+                if verify_unix_peer_uid(&stream).is_err() {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return Ok(None);
+                }
+                Ok(Some(IpcStream::Unix(stream)))
+            }
+            IpcListener::Tcp { listener, .. } => {
+                let (stream, _) = listener.accept()?;
+                let _ = stream.set_nodelay(true);
+                Ok(Some(IpcStream::Tcp(stream)))
+            }
+        }
+    }
+}
+
 impl IpcServer {
     /// Starts the background IPC server supporting both Unix and TCP listeners
     pub fn start(
@@ -1366,31 +1415,7 @@ impl IpcServer {
         let active_peers_clone = active_peers.clone();
 
         // Ownership of cleanup transfers from `IpcListener::Drop` to `IpcServer::Drop`.
-        match &mut listener {
-            IpcListener::Unix {
-                cleanup_on_drop, ..
-            }
-            | IpcListener::Tcp {
-                cleanup_on_drop, ..
-            } => {
-                *cleanup_on_drop = false;
-            }
-        }
-
-        let cleanup_path = match &listener {
-            IpcListener::Unix { socket_path, .. } => socket_path.clone(),
-            IpcListener::Tcp {
-                master_file_path, ..
-            } => master_file_path.clone(),
-        };
-        let auth_secret = match &listener {
-            IpcListener::Unix { auth_secret, .. } => *auth_secret,
-            IpcListener::Tcp { auth_secret, .. } => *auth_secret,
-        };
-        let extra_cleanup_paths = match &listener {
-            IpcListener::Unix { token_path, .. } => vec![token_path.clone()],
-            IpcListener::Tcp { .. } => Vec::new(),
-        };
+        let (cleanup_path, extra_cleanup_paths, auth_secret) = listener.take_server_ownership();
 
         let server_thread = thread::spawn(move || {
             let mut client_threads: Vec<JoinHandle<()>> = Vec::new();
@@ -1406,64 +1431,29 @@ impl IpcServer {
                 ret > 0 && (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0
             }
 
-            match &listener {
-                IpcListener::Unix { listener, .. } => {
-                    let _ = listener.set_nonblocking(true);
-                    let raw_fd = listener.as_raw_fd();
-                    while !shutdown_clone.load(Ordering::Acquire) {
-                        client_threads.retain(|h| !h.is_finished());
-                        if wait_for_fd_readable(raw_fd, 50) {
-                            match listener.accept() {
-                                Ok((stream, _)) => {
-                                    if verify_unix_peer_uid(&stream).is_err() {
-                                        let _ = stream.shutdown(std::net::Shutdown::Both);
-                                        continue;
-                                    }
-                                    Self::spawn_client_worker(
-                                        IpcStream::Unix(stream),
-                                        &dm,
-                                        &event_tx,
-                                        &peer_counter_clone,
-                                        &active_peers_clone,
-                                        &shutdown_clone,
-                                        &mut client_threads,
-                                        auth_secret,
-                                    );
-                                }
-                                Err(ref e)
-                                    if e.kind() == io::ErrorKind::WouldBlock
-                                        || e.kind() == io::ErrorKind::Interrupted => {}
-                                Err(_) => break,
-                            }
+            let _ = listener.set_nonblocking(true);
+            let raw_fd = listener.raw_fd();
+            while !shutdown_clone.load(Ordering::Acquire) {
+                client_threads.retain(|h| !h.is_finished());
+                if wait_for_fd_readable(raw_fd, 50) {
+                    match listener.accept_verified() {
+                        Ok(Some(stream)) => {
+                            Self::spawn_client_worker(
+                                stream,
+                                &dm,
+                                &event_tx,
+                                &peer_counter_clone,
+                                &active_peers_clone,
+                                &shutdown_clone,
+                                &mut client_threads,
+                                auth_secret,
+                            );
                         }
-                    }
-                }
-                IpcListener::Tcp { listener, .. } => {
-                    let _ = listener.set_nonblocking(true);
-                    let raw_fd = listener.as_raw_fd();
-                    while !shutdown_clone.load(Ordering::Acquire) {
-                        client_threads.retain(|h| !h.is_finished());
-                        if wait_for_fd_readable(raw_fd, 50) {
-                            match listener.accept() {
-                                Ok((stream, _)) => {
-                                    let _ = stream.set_nodelay(true);
-                                    Self::spawn_client_worker(
-                                        IpcStream::Tcp(stream),
-                                        &dm,
-                                        &event_tx,
-                                        &peer_counter_clone,
-                                        &active_peers_clone,
-                                        &shutdown_clone,
-                                        &mut client_threads,
-                                        auth_secret,
-                                    );
-                                }
-                                Err(ref e)
-                                    if e.kind() == io::ErrorKind::WouldBlock
-                                        || e.kind() == io::ErrorKind::Interrupted => {}
-                                Err(_) => break,
-                            }
-                        }
+                        Ok(None) => continue,
+                        Err(ref e)
+                            if e.kind() == io::ErrorKind::WouldBlock
+                                || e.kind() == io::ErrorKind::Interrupted => {}
+                        Err(_) => break,
                     }
                 }
             }
@@ -1593,15 +1583,10 @@ impl IpcServer {
                         has_password,
                     } => {
                         if is_encrypted && !has_password {
-                            IpcResponse::Error(
-                                "Password required to access encrypted filesystem".to_string(),
-                            )
+                            IpcResponse::Error(ERR_PASSWORD_REQUIRED.to_string())
                         } else {
                             let mut server_nonce = [0u8; AUTH_NONCE_LEN];
-                            chacha20poly1305::aead::rand_core::RngCore::fill_bytes(
-                                &mut chacha20poly1305::aead::OsRng,
-                                &mut server_nonce,
-                            );
+                            fill_random_bytes(&mut server_nonce);
                             challenge = Some((client_nonce, server_nonce));
                             IpcResponse::Success(IpcResponseData::AuthChallenge {
                                 server_nonce,
@@ -1711,112 +1696,83 @@ impl IpcServer {
             IpcRequest::CreateFile {
                 parent_inode_id,
                 name,
-            } => {
-                let id = dm.create_file(parent_inode_id, &name)?;
-                Ok(IpcResponseData::InodeId(id))
-            }
+            } => dm
+                .create_file(parent_inode_id, &name)
+                .map(IpcResponseData::InodeId),
             IpcRequest::CreateDirectory {
                 parent_inode_id,
                 name,
-            } => {
-                let id = dm.create_directory(parent_inode_id, &name)?;
-                Ok(IpcResponseData::InodeId(id))
-            }
+            } => dm
+                .create_directory(parent_inode_id, &name)
+                .map(IpcResponseData::InodeId),
             IpcRequest::Lookup {
                 parent_inode_id,
                 name,
-            } => {
-                let id = dm.lookup(parent_inode_id, &name)?;
-                Ok(IpcResponseData::InodeId(id))
-            }
-            IpcRequest::ReadData { inode_id } => {
-                let data = dm.read_data(inode_id)?;
-                Ok(IpcResponseData::Data(data))
-            }
+            } => dm
+                .lookup(parent_inode_id, &name)
+                .map(IpcResponseData::InodeId),
+            IpcRequest::ReadData { inode_id } => dm.read_data(inode_id).map(IpcResponseData::Data),
             IpcRequest::ReadAt {
                 inode_id,
                 file_offset,
                 len,
-            } => {
+            } => dm
                 // Single shared-lock acquisition and single inode lookup via
                 // `read_at_vec` (which clamps allocation to `inode.size - file_offset`).
-                let buf = dm.read_at_vec(inode_id, file_offset, len.min(MAX_FRAME_BYTES))?;
-                Ok(IpcResponseData::Data(buf))
-            }
+                .read_at_vec(inode_id, file_offset, len.min(MAX_FRAME_BYTES))
+                .map(IpcResponseData::Data),
             IpcRequest::WriteData {
                 inode_id,
                 file_offset,
                 data,
                 compression_mode,
                 filter_config,
-            } => {
-                dm.write_data_with_filters(
+            } => dm
+                .write_data_with_filters(
                     inode_id,
                     file_offset,
                     &data,
                     compression_mode,
                     filter_config,
-                )?;
-                Ok(IpcResponseData::Unit)
-            }
+                )
+                .map(|()| IpcResponseData::Unit),
             IpcRequest::DeleteFile {
                 parent_inode_id,
                 name,
-            } => {
-                dm.delete_file(parent_inode_id, &name)?;
-                Ok(IpcResponseData::Unit)
-            }
+            } => dm
+                .delete_file(parent_inode_id, &name)
+                .map(|()| IpcResponseData::Unit),
             IpcRequest::Truncate { inode_id, new_size } => {
-                dm.truncate(inode_id, new_size)?;
-                Ok(IpcResponseData::Unit)
+                dm.truncate(inode_id, new_size).map(|()| IpcResponseData::Unit)
             }
             IpcRequest::ResolvePath { path } => {
-                let id = dm.resolve_path(&path)?;
-                Ok(IpcResponseData::InodeId(id))
+                dm.resolve_path(&path).map(IpcResponseData::InodeId)
             }
-            IpcRequest::ResolveParent { path } => {
-                let (parent_id, name) = dm.resolve_parent(&path)?;
-                Ok(IpcResponseData::ResolveParent { parent_id, name })
-            }
+            IpcRequest::ResolveParent { path } => dm
+                .resolve_parent(&path)
+                .map(|(parent_id, name)| IpcResponseData::ResolveParent { parent_id, name }),
             IpcRequest::ReadInode { inode_id } => {
-                let inode = dm.read_inode(inode_id)?;
-                Ok(IpcResponseData::Inode(inode))
+                dm.read_inode(inode_id).map(IpcResponseData::Inode)
             }
-            IpcRequest::ListDir { dir_inode_id } => {
-                let entries = dm.list_dir(dir_inode_id)?;
-                Ok(IpcResponseData::DirectoryEntries(entries))
-            }
-            IpcRequest::GetSuperblock => {
-                let sb = dm.superblock();
-                Ok(IpcResponseData::Superblock(sb))
-            }
-            IpcRequest::Flush => {
-                dm.flush()?;
-                Ok(IpcResponseData::Unit)
-            }
-            IpcRequest::AnalyzeFragmentation => {
-                let stats = dm.analyze_fragmentation()?;
-                Ok(IpcResponseData::Fragmentation(stats))
-            }
+            IpcRequest::ListDir { dir_inode_id } => dm
+                .list_dir(dir_inode_id)
+                .map(IpcResponseData::DirectoryEntries),
+            IpcRequest::GetSuperblock => Ok(IpcResponseData::Superblock(dm.superblock())),
+            IpcRequest::Flush => dm.flush().map(|()| IpcResponseData::Unit),
+            IpcRequest::AnalyzeFragmentation => dm
+                .analyze_fragmentation()
+                .map(IpcResponseData::Fragmentation),
             IpcRequest::Defragment {
                 source_path,
                 mode,
                 output_path,
-            } => {
-                let stats = dm.defragment(&source_path, mode, output_path.as_deref())?;
-                Ok(IpcResponseData::Defrag(stats))
-            }
-            IpcRequest::VerifyIntegrity => {
-                let report = dm.verify_integrity()?;
-                Ok(IpcResponseData::Fsck(report))
-            }
-            IpcRequest::Migrate => {
-                let stats = dm.migrate()?;
-                Ok(IpcResponseData::Migration(stats))
-            }
+            } => dm
+                .defragment(&source_path, mode, output_path.as_deref())
+                .map(IpcResponseData::Defrag),
+            IpcRequest::VerifyIntegrity => dm.verify_integrity().map(IpcResponseData::Fsck),
+            IpcRequest::Migrate => dm.migrate().map(IpcResponseData::Migration),
             IpcRequest::GetBlockCopy { block_id } => {
-                let copy = dm.get_block_copy(block_id);
-                Ok(IpcResponseData::BlockCopy(copy))
+                Ok(IpcResponseData::BlockCopy(dm.get_block_copy(block_id)))
             }
         }
     }
@@ -1900,13 +1856,7 @@ impl Drop for CheckedOutStream<'_> {
     fn drop(&mut self) {
         if let Some(stream) = self.stream.take() {
             drop(stream);
-            let mut guard = crate::lock_unpoisoned(&self.client.pool);
-            guard.total_streams = guard.total_streams.saturating_sub(1);
-            if guard.total_streams == 0 {
-                self.client.pool_cv.notify_all();
-            } else {
-                self.client.pool_cv.notify_one();
-            }
+            self.client.release_stream_slot();
         }
     }
 }
@@ -1926,15 +1876,20 @@ impl<'a> PendingStreamSlot<'a> {
 impl Drop for PendingStreamSlot<'_> {
     fn drop(&mut self) {
         if self.active {
-            let mut guard = crate::lock_unpoisoned(&self.client.pool);
-            guard.total_streams = guard.total_streams.saturating_sub(1);
-            if guard.total_streams == 0 {
-                self.client.pool_cv.notify_all();
-            } else {
-                self.client.pool_cv.notify_one();
-            }
+            self.client.release_stream_slot();
         }
     }
+}
+
+struct AuthHandshakeResult {
+    key: zeroize::Zeroizing<[u8; 32]>,
+    salt: [u8; 16],
+    encrypted: bool,
+}
+
+struct AuthHandshakeError {
+    err: io::Error,
+    stream_synchronized: bool,
 }
 
 /// Client IPC proxy for communicating with the Master process (with bounded
@@ -1981,6 +1936,95 @@ impl IpcClient {
         }
     }
 
+    fn release_stream_slot(&self) {
+        let mut guard = crate::lock_unpoisoned(&self.pool);
+        guard.total_streams = guard.total_streams.saturating_sub(1);
+        if guard.total_streams == 0 {
+            self.pool_cv.notify_all();
+        } else {
+            self.pool_cv.notify_one();
+        }
+    }
+
+    fn run_auth_handshake(
+        stream: &mut IpcStream,
+        has_password: bool,
+        resolve_key: impl FnOnce([u8; 16], bool) -> Result<zeroize::Zeroizing<[u8; 32]>, AuthHandshakeError>,
+    ) -> Result<AuthHandshakeResult, AuthHandshakeError> {
+        let mut client_nonce = [0u8; AUTH_NONCE_LEN];
+        fill_random_bytes(&mut client_nonce);
+
+        let challenge_resp = Self::rpc_on_stream(
+            stream,
+            &IpcRequest::AuthChallenge {
+                client_nonce,
+                has_password,
+            },
+        )
+        .map_err(|err| AuthHandshakeError {
+            err,
+            stream_synchronized: false,
+        })?;
+        let challenge = Self::decode_response(challenge_resp).map_err(|err| AuthHandshakeError {
+            err,
+            stream_synchronized: true,
+        })?;
+        let (server_nonce, salt, encrypted) = match challenge {
+            IpcResponseData::AuthChallenge {
+                server_nonce,
+                salt,
+                encrypted,
+            } => (server_nonce, salt, encrypted),
+            _ => {
+                return Err(AuthHandshakeError {
+                    err: io::Error::other("Unexpected authentication response"),
+                    stream_synchronized: true,
+                });
+            }
+        };
+
+        let key = resolve_key(salt, encrypted)?;
+        let client_mac = auth_mac(
+            &key[..],
+            &auth_transcript(0, &client_nonce, &server_nonce, &salt),
+        );
+        let verify_resp =
+            Self::rpc_on_stream(stream, &IpcRequest::AuthResponse { client_mac }).map_err(
+                |err| AuthHandshakeError {
+                    err,
+                    stream_synchronized: false,
+                },
+            )?;
+        let verified = Self::decode_response(verify_resp).map_err(|err| AuthHandshakeError {
+            err,
+            stream_synchronized: true,
+        })?;
+        match verified {
+            IpcResponseData::AuthVerify { server_mac } => {
+                let expected = auth_mac(
+                    &key[..],
+                    &auth_transcript(1, &client_nonce, &server_nonce, &salt),
+                );
+                if ct_eq(&server_mac, &expected) {
+                    Ok(AuthHandshakeResult {
+                        key,
+                        salt,
+                        encrypted,
+                    })
+                } else {
+                    Err(AuthHandshakeError {
+                        err: io::Error::other(ERR_AUTH_FAILED),
+                        stream_synchronized: false,
+                    })
+                }
+            }
+            _ => Err(AuthHandshakeError {
+                err: io::Error::other("Unexpected authentication response"),
+                stream_synchronized: false,
+            }),
+        }
+    }
+
     fn open_secondary_stream(&self) -> Result<IpcStream, io::Error> {
         let connect_res = match self.transport {
             ClientTransport::Unix => {
@@ -1993,9 +2037,7 @@ impl IpcClient {
                 let tcp_res = if let Some(addr) = peer_addr {
                     crate::retry_eintr(|| TcpStream::connect(addr))
                 } else {
-                    let content = read_master_file_nofollow(&self.target_path)?;
-                    let info: MasterInfo = serde_json::from_str(&content)
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+                    let info = read_master_info(&self.target_path)?;
                     crate::retry_eintr(|| TcpStream::connect(&info.addr))
                 };
                 tcp_res.map(|s| {
@@ -2015,57 +2057,20 @@ impl IpcClient {
 
     fn open_and_auth_secondary(&self, auth: &ClientAuthCache) -> Result<IpcStream, io::Error> {
         let mut stream = self.open_secondary_stream()?;
-        let mut client_nonce = [0u8; AUTH_NONCE_LEN];
-        chacha20poly1305::aead::rand_core::RngCore::fill_bytes(
-            &mut chacha20poly1305::aead::OsRng,
-            &mut client_nonce,
-        );
-
-        let challenge_resp = Self::rpc_on_stream(
-            &mut stream,
-            &IpcRequest::AuthChallenge {
-                client_nonce,
-                has_password: auth.has_password,
-            },
-        )?;
-        let (server_nonce, salt, encrypted) = match Self::decode_response(challenge_resp)? {
-            IpcResponseData::AuthChallenge {
-                server_nonce,
-                salt,
-                encrypted,
-            } => (server_nonce, salt, encrypted),
-            _ => return Err(io::Error::other("Unexpected authentication response")),
-        };
-
-        if encrypted != auth.expected_encrypted || (encrypted && salt != auth.salt) {
-            return Err(io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "Master authentication parameters changed",
-            ));
-        }
-
-        let client_mac = auth_mac(
-            &auth.key[..],
-            &auth_transcript(0, &client_nonce, &server_nonce, &salt),
-        );
-        let verify_resp =
-            Self::rpc_on_stream(&mut stream, &IpcRequest::AuthResponse { client_mac })?;
-        match Self::decode_response(verify_resp)? {
-            IpcResponseData::AuthVerify { server_mac } => {
-                let expected = auth_mac(
-                    &auth.key[..],
-                    &auth_transcript(1, &client_nonce, &server_nonce, &salt),
-                );
-                if ct_eq(&server_mac, &expected) {
-                    Ok(stream)
-                } else {
-                    Err(io::Error::other(
-                        "Master failed to prove it holds the filesystem key",
-                    ))
-                }
+        Self::run_auth_handshake(&mut stream, auth.has_password, |salt, encrypted| {
+            if encrypted != auth.expected_encrypted || (encrypted && salt != auth.salt) {
+                return Err(AuthHandshakeError {
+                    err: io::Error::new(
+                        io::ErrorKind::ConnectionAborted,
+                        "Master authentication parameters changed",
+                    ),
+                    stream_synchronized: false,
+                });
             }
-            _ => Err(io::Error::other("Unexpected authentication response")),
-        }
+            Ok(auth.key.clone())
+        })
+        .map_err(|e| e.err)?;
+        Ok(stream)
     }
 
     fn checkout_stream(&self) -> Result<CheckedOutStream<'_>, io::Error> {
@@ -2132,106 +2137,58 @@ impl IpcClient {
     /// impostor.
     pub fn authenticate(&self, credential: &AuthCredential) -> Result<(), io::Error> {
         let mut checked = self.checkout_stream()?;
-
-        let mut client_nonce = [0u8; AUTH_NONCE_LEN];
-        chacha20poly1305::aead::rand_core::RngCore::fill_bytes(
-            &mut chacha20poly1305::aead::OsRng,
-            &mut client_nonce,
-        );
         let has_password = matches!(credential, AuthCredential::Password(_));
 
-        let challenge_resp = Self::rpc_on_stream(
-            checked.stream_mut(),
-            &IpcRequest::AuthChallenge {
-                client_nonce,
-                has_password,
-            },
-        )?;
-        let challenge = match Self::decode_response(challenge_resp) {
-            Ok(data) => data,
-            Err(err) => {
-                checked.return_to_pool();
-                return Err(err);
-            }
-        };
-        let (server_nonce, salt, encrypted) = match challenge {
-            IpcResponseData::AuthChallenge {
-                server_nonce,
-                salt,
-                encrypted,
-            } => (server_nonce, salt, encrypted),
-            _ => {
-                checked.return_to_pool();
-                return Err(io::Error::other("Unexpected authentication response"));
-            }
-        };
-
-        // The master tells the client which credential it expects: an
-        // encrypted image requires the filesystem password, a plain image uses
-        // the published session secret.
-        let key: zeroize::Zeroizing<[u8; 32]> = match credential {
-            AuthCredential::Password(password) => {
-                if !encrypted {
-                    checked.return_to_pool();
-                    return Err(io::Error::other(
-                        "Master does not accept a password for an unencrypted filesystem",
-                    ));
-                }
-                let derived = crate::encryption::derive_key(password, &salt)
-                    .map_err(|e| io::Error::other(e.to_string()))?;
-                zeroize::Zeroizing::new(*derived.ipc_auth_key())
-            }
-            AuthCredential::Secret(secret) => {
-                if encrypted {
-                    checked.return_to_pool();
-                    return Err(io::Error::other(
-                        "Password required to access encrypted filesystem",
-                    ));
-                }
-                zeroize::Zeroizing::new(*secret)
-            }
-        };
-
-        let client_mac = auth_mac(
-            &key[..],
-            &auth_transcript(0, &client_nonce, &server_nonce, &salt),
-        );
-        let verify_resp = Self::rpc_on_stream(
-            checked.stream_mut(),
-            &IpcRequest::AuthResponse { client_mac },
-        )?;
-        let verified = match Self::decode_response(verify_resp) {
-            Ok(data) => data,
-            Err(err) => {
-                checked.return_to_pool();
-                return Err(err);
-            }
-        };
-        match verified {
-            IpcResponseData::AuthVerify { server_mac } => {
-                let expected = auth_mac(
-                    &key[..],
-                    &auth_transcript(1, &client_nonce, &server_nonce, &salt),
-                );
-                if ct_eq(&server_mac, &expected) {
-                    {
-                        let mut guard = crate::lock_unpoisoned(&self.pool);
-                        guard.auth = Some(ClientAuthCache {
-                            key,
-                            salt,
-                            has_password,
-                            expected_encrypted: encrypted,
+        match Self::run_auth_handshake(checked.stream_mut(), has_password, |salt, encrypted| {
+            // The master tells the client which credential it expects: an
+            // encrypted image requires the filesystem password, a plain image uses
+            // the published session secret.
+            match credential {
+                AuthCredential::Password(password) => {
+                    if !encrypted {
+                        return Err(AuthHandshakeError {
+                            err: io::Error::other(ERR_UNENCRYPTED_FS),
+                            stream_synchronized: true,
                         });
                     }
-                    checked.return_to_pool();
-                    Ok(())
-                } else {
-                    Err(io::Error::other(
-                        "Master failed to prove it holds the filesystem key",
-                    ))
+                    let derived = crate::encryption::derive_key(password, &salt).map_err(|e| {
+                        AuthHandshakeError {
+                            err: io::Error::other(e.to_string()),
+                            stream_synchronized: false,
+                        }
+                    })?;
+                    Ok(zeroize::Zeroizing::new(*derived.ipc_auth_key()))
+                }
+                AuthCredential::Secret(secret) => {
+                    if encrypted {
+                        return Err(AuthHandshakeError {
+                            err: io::Error::other(ERR_PASSWORD_REQUIRED),
+                            stream_synchronized: true,
+                        });
+                    }
+                    Ok(zeroize::Zeroizing::new(*secret))
                 }
             }
-            _ => Err(io::Error::other("Unexpected authentication response")),
+        }) {
+            Ok(outcome) => {
+                {
+                    let mut guard = crate::lock_unpoisoned(&self.pool);
+                    guard.auth = Some(ClientAuthCache {
+                        key: outcome.key,
+                        salt: outcome.salt,
+                        has_password,
+                        expected_encrypted: outcome.encrypted,
+                    });
+                }
+                checked.return_to_pool();
+                Ok(())
+            }
+            Err(e) => {
+                if e.stream_synchronized {
+                    checked.return_to_pool();
+                }
+                Err(e.err)
+            }
         }
     }
 

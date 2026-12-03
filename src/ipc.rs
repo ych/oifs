@@ -52,7 +52,7 @@ impl SessionMode {
 }
 
 /// Metadata stored in the `.image.master` rendezvous file for Network Mode
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct MasterInfo {
     pub addr: String,
     pub pid: u32,
@@ -62,6 +62,22 @@ pub struct MasterInfo {
     /// processes that may read the image directory can obtain it.
     #[serde(default)]
     pub auth_token: String,
+}
+
+impl std::fmt::Debug for MasterInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MasterInfo")
+            .field("addr", &self.addr)
+            .field("pid", &self.pid)
+            .field("auth_token", &"<redacted>")
+            .finish()
+    }
+}
+
+impl Drop for MasterInfo {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.auth_token);
+    }
 }
 
 pub(crate) const ERR_PASSWORD_REQUIRED: &str = "Password required to access encrypted filesystem";
@@ -540,6 +556,15 @@ pub const MAX_CONCURRENT_PEERS: usize = 256;
 /// indefinitely.
 pub const AUTH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Maximum time allowed for reading/writing a single authenticated IPC frame.
+pub const IPC_FRAME_IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Returns `true` if `key` is non-empty and not all zeros.
+#[inline]
+fn is_valid_auth_key(key: &[u8]) -> bool {
+    !key.is_empty() && key.iter().any(|&b| b != 0)
+}
+
 /// Computes the authentication MAC over a transcript with a pre-shared key.
 ///
 /// Keyed BLAKE2b (`Blake2bMac`) is used so the key is mixed into the block
@@ -580,13 +605,31 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// The credential a client presents during the authentication handshake.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum AuthCredential {
     /// The client knows the filesystem password and derives the same key the
     /// master holds from the password and the salt sent in the challenge.
     Password(String),
     /// The client holds the session secret published by the master.
     Secret([u8; AUTH_SECRET_LEN]),
+}
+
+impl std::fmt::Debug for AuthCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Password(_) => f.write_str("AuthCredential::Password(<redacted>)"),
+            Self::Secret(_) => f.write_str("AuthCredential::Secret(<redacted>)"),
+        }
+    }
+}
+
+impl Drop for AuthCredential {
+    fn drop(&mut self) {
+        match self {
+            Self::Password(pwd) => zeroize::Zeroize::zeroize(pwd),
+            Self::Secret(sec) => zeroize::Zeroize::zeroize(sec),
+        }
+    }
 }
 
 /// Request payloads sent from Client processes to the Master process
@@ -949,11 +992,15 @@ fn hex_decode(text: &str) -> Option<[u8; AUTH_SECRET_LEN]> {
     Some(out)
 }
 
-/// Generates a fresh random session secret.
+/// Generates a fresh random non-zero session secret.
 fn generate_auth_secret() -> [u8; AUTH_SECRET_LEN] {
     let mut secret = [0u8; AUTH_SECRET_LEN];
-    fill_random_bytes(&mut secret);
-    secret
+    loop {
+        fill_random_bytes(&mut secret);
+        if is_valid_auth_key(&secret) {
+            return secret;
+        }
+    }
 }
 
 /// Reads the session secret published by a local (UDS) master.
@@ -1505,24 +1552,26 @@ impl IpcServer {
         let shutdown_worker = shutdown_signal.clone();
 
         let handle = thread::spawn(move || {
-            let _ = stream.set_nonblocking(false);
-            // The handshake gets a bounded time budget; after it succeeds the
-            // connection may idle for as long as the peer keeps it open.
-            let _ = stream.set_read_timeout(Some(AUTH_HANDSHAKE_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(AUTH_HANDSHAKE_TIMEOUT));
+            let _ = stream.set_nonblocking(true);
 
             let is_encrypted = dm_worker.is_encrypted();
             let salt = dm_worker.encryption_salt();
             // The credential the master accepts: the filesystem key for an
             // encrypted image, the published session secret otherwise.
-            let master_key: Vec<u8> = if is_encrypted {
-                dm_worker.auth_key().unwrap_or_default()
+            let master_key: zeroize::Zeroizing<Vec<u8>> = zeroize::Zeroizing::new(if is_encrypted {
+                dm_worker.auth_key().map(|k| k.to_vec()).unwrap_or_default()
             } else {
                 auth_secret.to_vec()
-            };
+            });
+            if !is_valid_auth_key(&master_key) {
+                active_peers_worker.fetch_sub(1, Ordering::SeqCst);
+                if let Some(tx) = &tx_worker {
+                    let _ = tx.try_send(SessionEvent::PeerDisconnected { peer_id });
+                }
+                return;
+            }
 
             let mut authenticated = false;
-            let mut timeouts_cleared = false;
             let mut challenge: Option<([u8; AUTH_NONCE_LEN], [u8; AUTH_NONCE_LEN])> = None;
             let handshake_start = std::time::Instant::now();
             let raw_fd = stream.as_raw_fd();
@@ -1531,12 +1580,8 @@ impl IpcServer {
                 if shutdown_worker.load(Ordering::Acquire) {
                     break;
                 }
-                if !authenticated {
-                    let Some(rem) = AUTH_HANDSHAKE_TIMEOUT.checked_sub(handshake_start.elapsed())
-                    else {
-                        break;
-                    };
-                    let _ = stream.set_read_timeout(Some(rem));
+                if !authenticated && handshake_start.elapsed() >= AUTH_HANDSHAKE_TIMEOUT {
+                    break;
                 }
 
                 // Poll between requests so `IpcServer::drop` can cleanly close
@@ -1563,14 +1608,29 @@ impl IpcServer {
                     break;
                 }
 
-                let frame_limit = if authenticated {
-                    MAX_FRAME_BYTES
+                let (frame_limit, frame_deadline) = if authenticated {
+                    (
+                        MAX_FRAME_BYTES,
+                        std::time::Instant::now() + IPC_FRAME_IO_TIMEOUT,
+                    )
                 } else {
-                    PRE_AUTH_MAX_FRAME_BYTES
+                    (
+                        PRE_AUTH_MAX_FRAME_BYTES,
+                        handshake_start + AUTH_HANDSHAKE_TIMEOUT,
+                    )
                 };
-                let Ok(req) = read_framed_with_limit::<_, IpcRequest>(&mut stream, frame_limit)
-                else {
-                    break;
+                let req = {
+                    let mut io_stream = crate::sync::ShutdownAwareStream::with_deadline(
+                        &mut stream,
+                        &shutdown_worker,
+                        frame_deadline,
+                    );
+                    let Ok(req) =
+                        read_framed_with_limit::<_, IpcRequest>(&mut io_stream, frame_limit)
+                    else {
+                        break;
+                    };
+                    req
                 };
                 // The name is only materialized when there is an
                 // event listener; `req.name()` is a `&'static str`.
@@ -1578,6 +1638,11 @@ impl IpcServer {
 
                 let resp = match req {
                     IpcRequest::Ping => IpcResponse::Success(IpcResponseData::Pong),
+                    IpcRequest::AuthChallenge { .. } | IpcRequest::AuthResponse { .. }
+                        if authenticated =>
+                    {
+                        IpcResponse::Error("Already authenticated".to_string())
+                    }
                     IpcRequest::AuthChallenge {
                         client_nonce,
                         has_password,
@@ -1596,7 +1661,7 @@ impl IpcServer {
                         }
                     }
                     IpcRequest::AuthResponse { client_mac } => {
-                        match challenge {
+                        match challenge.take() {
                             Some((client_nonce, server_nonce)) => {
                                 let expected = auth_mac(
                                     &master_key,
@@ -1640,16 +1705,15 @@ impl IpcServer {
                     }
                 };
 
-                if write_framed(&mut stream, &resp).is_err() {
-                    break;
-                }
-
-                if authenticated && !timeouts_cleared {
-                    // The handshake is done: clear the timeouts once so
-                    // steady-state RPCs avoid per-request `setsockopt` syscalls.
-                    let _ = stream.set_read_timeout(None);
-                    let _ = stream.set_write_timeout(None);
-                    timeouts_cleared = true;
+                {
+                    let mut wr_stream = crate::sync::ShutdownAwareStream::new(
+                        &mut stream,
+                        &shutdown_worker,
+                        IPC_FRAME_IO_TIMEOUT,
+                    );
+                    if write_framed(&mut wr_stream, &resp).is_err() {
+                        break;
+                    }
                 }
 
                 if let Some(tx) = &tx_worker {
@@ -2295,5 +2359,150 @@ mod repro_tests {
         }
         assert!(!sock_path.exists(), "dropping unstarted Unix IpcListener leaked socket");
         assert!(!tok_path.exists(), "dropping unstarted Unix IpcListener leaked token");
+    }
+
+    #[test]
+    fn repro_m12_auth_key_validation_debug_redaction_and_nonzero_secret() {
+        assert!(!is_valid_auth_key(&[]));
+        assert!(!is_valid_auth_key(&[0u8; 32]));
+        assert!(is_valid_auth_key(&[0, 0, 1]));
+
+        let secret = generate_auth_secret();
+        assert!(is_valid_auth_key(&secret));
+
+        let cred_pw = AuthCredential::Password("SuperSecretPassword123".to_string());
+        let dbg_pw = format!("{cred_pw:?}");
+        assert!(!dbg_pw.contains("SuperSecretPassword123"), "leaked pw: {dbg_pw}");
+
+        let cred_sec = AuthCredential::Secret([0xABu8; AUTH_SECRET_LEN]);
+        let dbg_sec = format!("{cred_sec:?}");
+        assert!(!dbg_sec.contains("171"), "leaked secret bytes: {dbg_sec}");
+
+        let info = MasterInfo {
+            addr: "127.0.0.1:9000".to_string(),
+            pid: 42,
+            auth_token: "deadbeefcafebabe".to_string(),
+        };
+        let dbg_info = format!("{info:?}");
+        assert!(
+            !dbg_info.contains("deadbeefcafebabe"),
+            "leaked token in MasterInfo Debug: {dbg_info}"
+        );
+
+        // Verify challenge.take() single-use enforcement and no-reauth once authenticated.
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("m12_srv.img");
+        let dm = std::sync::Arc::new(DiskManager::open(&img, 4 * 1024 * 1024).unwrap());
+        let secret = generate_auth_secret();
+        let peer_counter = Arc::new(AtomicUsize::new(0));
+        let active_peers = Arc::new(AtomicUsize::new(0));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let mut threads = Vec::new();
+        let (srv_sock, cli_sock) = UnixStream::pair().unwrap();
+        IpcServer::spawn_client_worker(
+            IpcStream::Unix(srv_sock),
+            &dm,
+            &None,
+            &peer_counter,
+            &active_peers,
+            &shutdown,
+            &mut threads,
+            secret,
+        );
+        let mut raw = IpcStream::Unix(cli_sock);
+        // 1. Challenge, send invalid AuthResponse -> consumes challenge.
+        write_framed(
+            &mut raw,
+            &IpcRequest::AuthChallenge {
+                client_nonce: [7u8; AUTH_NONCE_LEN],
+                has_password: false,
+            },
+        )
+        .unwrap();
+        let chal_resp: IpcResponse = read_framed(&mut raw).unwrap();
+        let (server_nonce, salt) = match chal_resp {
+            IpcResponse::Success(IpcResponseData::AuthChallenge {
+                server_nonce, salt, ..
+            }) => (server_nonce, salt),
+            other => panic!("unexpected challenge resp: {other:?}"),
+        };
+
+        write_framed(
+            &mut raw,
+            &IpcRequest::AuthResponse {
+                client_mac: [0xFFu8; AUTH_MAC_LEN],
+            },
+        )
+        .unwrap();
+        let bad_resp: IpcResponse = read_framed(&mut raw).unwrap();
+        assert!(matches!(bad_resp, IpcResponse::Error(ref s) if s.contains("Authentication failed")));
+
+        // Sending even the *valid* MAC for the consumed challenge must now be rejected.
+        let valid_mac_stale = auth_mac(
+            &secret,
+            &auth_transcript(0, &[7u8; AUTH_NONCE_LEN], &server_nonce, &salt),
+        );
+        write_framed(
+            &mut raw,
+            &IpcRequest::AuthResponse {
+                client_mac: valid_mac_stale,
+            },
+        )
+        .unwrap();
+        let replay_resp: IpcResponse = read_framed(&mut raw).unwrap();
+        assert!(
+            matches!(replay_resp, IpcResponse::Error(ref s) if s.contains("Unexpected authentication response")),
+            "expected stale consumed challenge rejection, got {replay_resp:?}"
+        );
+
+        // 2. Re-challenge + valid authenticate succeeds, after which further AuthChallenge is rejected.
+        write_framed(
+            &mut raw,
+            &IpcRequest::AuthChallenge {
+                client_nonce: [8u8; AUTH_NONCE_LEN],
+                has_password: false,
+            },
+        )
+        .unwrap();
+        let (server_nonce2, salt2) = match read_framed(&mut raw).unwrap() {
+            IpcResponse::Success(IpcResponseData::AuthChallenge {
+                server_nonce, salt, ..
+            }) => (server_nonce, salt),
+            other => panic!("unexpected challenge2 resp: {other:?}"),
+        };
+        let valid_mac2 = auth_mac(
+            &secret,
+            &auth_transcript(0, &[8u8; AUTH_NONCE_LEN], &server_nonce2, &salt2),
+        );
+        write_framed(
+            &mut raw,
+            &IpcRequest::AuthResponse {
+                client_mac: valid_mac2,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            read_framed(&mut raw).unwrap(),
+            IpcResponse::Success(IpcResponseData::AuthVerify { .. })
+        ));
+
+        write_framed(
+            &mut raw,
+            &IpcRequest::AuthChallenge {
+                client_nonce: [9u8; AUTH_NONCE_LEN],
+                has_password: false,
+            },
+        )
+        .unwrap();
+        let reauth_resp: IpcResponse = read_framed(&mut raw).unwrap();
+        assert!(
+            matches!(reauth_resp, IpcResponse::Error(ref s) if s.contains("Already authenticated")),
+            "expected Already authenticated rejection, got {reauth_resp:?}"
+        );
+        drop(raw);
+        shutdown.store(true, Ordering::Release);
+        for t in threads {
+            let _ = t.join();
+        }
     }
 }

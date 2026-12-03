@@ -331,43 +331,6 @@ impl DiskManager {
         Ok(scanner.finish(total_blocks))
     }
 
-    /// Reloads the underlying image backing and locks after an external or safe-mode file replacement.
-    pub(crate) fn reload_from_disk(&self, source_path: &str) -> Result<(), DiskManagerError> {
-        let mut guard = self.inner.write().unwrap();
-        if guard.read_only {
-            return Err(DiskManagerError::ReadOnly);
-        }
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(source_path)?;
-
-        Self::try_lock_whole_file(&file)?;
-
-        let storage_mode = guard.backing.mode();
-        let mut backing = crate::storage::ImageBacking::open(&file, storage_mode)?;
-        let mut sb_buf = [0u8; BLOCK_SIZE];
-        backing.read_exact_at(0, &mut sb_buf)?;
-        let superblock: SuperBlock = bincode::deserialize(&sb_buf)?;
-        superblock
-            .validate(backing.len())
-            .map_err(DiskManagerError::CorruptedSuperblock)?;
-        backing.configure_regions(&superblock)?;
-
-        guard.file = file;
-        guard.backing_path =
-            std::fs::canonicalize(source_path).unwrap_or_else(|_| PathBuf::from(source_path));
-        guard.backing = backing;
-        guard.superblock = superblock;
-        guard.free_block_hint = superblock.data_block_start;
-        guard.free_inode_hint = 0;
-        guard.inode_cache = BoundedInodeCache::with_capacity(INODE_CACHE_CAPACITY);
-        guard.bump_all_inode_gens();
-        guard.dir_cache.clear();
-        guard.clear_payload_caches();
-        Ok(())
-    }
-
     /// Collects all physical block IDs for an inode split into:
     /// 1. `payload_blocks`: data/directory blocks in logical order
     /// 2. `indirect_blocks`: pointer table blocks (SIB, DIB, TIB)
@@ -568,49 +531,133 @@ impl DiskManager {
     }
 
     /// Safe defragmentation: creates new image with defragmented layout,
-    /// stream-rewrites files to prevent memory exhaustion (OOM), supports encrypted
-    /// images, and live-reloads the active handle after atomic swap.
+    /// stream-rewrites files under an exclusive write lock without OOM or lock gaps,
+    /// verifies integrity, and atomically swaps the live handle.
     fn defragment_safe(
         &self,
-        source_path: &str,
+        _source_path: &str,
         output_path: Option<&str>,
     ) -> Result<DefragStats, DiskManagerError> {
-        // Get fragmentation before
-        let stats_before = self.analyze_fragmentation()?;
+        use std::os::unix::fs::OpenOptionsExt;
 
-        // Determine temp path
-        let temp_path = if let Some(out) = output_path {
-            out.to_string()
+        struct DefragTempPathGuard(Option<PathBuf>);
+        impl Drop for DefragTempPathGuard {
+            fn drop(&mut self) {
+                if let Some(ref p) = self.0 {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+
+        static DEFRAG_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+        let mut guard = self.inner.write().unwrap();
+        guard.ensure_writable()?;
+
+        // Quiesce dirty ranges, backing pages, and pending WAL transactions before snapshotting.
+        guard.drain_pending_async_ranges_internal();
+        guard.backing.flush()?;
+        let sb = guard.superblock;
+        if sb.has_journal_layout() {
+            let bs = sb.block_size as u64;
+            {
+                let mut region = guard.backing.journal_region_mut(&sb)?;
+                let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
+                ring.checkpoint();
+                ring.persist();
+                region.mark_header_only();
+                region.flush_writeback()?;
+            }
+            Self::sync_journal_region(&guard)?;
+        }
+
+        let stats_before = Self::analyze_fragmentation_internal(&guard)?;
+        let enc_key = guard.encryption_key.clone();
+        let storage_mode = guard.backing.mode();
+
+        let temp_path: PathBuf = if let Some(out) = output_path {
+            PathBuf::from(out)
         } else {
-            format!("{}.defrag.tmp", source_path)
+            let seq = DEFRAG_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let name = guard
+                .backing_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("oifs.img");
+            let tmp_name = format!(".{name}.defrag.{}.{seq}.tmp", std::process::id());
+            match guard.backing_path.parent() {
+                Some(dir) if !dir.as_os_str().is_empty() => dir.join(tmp_name),
+                _ => PathBuf::from(tmp_name),
+            }
         };
 
-        // Step 1: Copy the entire image file first (safer than creating new)
-        std::fs::copy(source_path, &temp_path)?;
+        // Atomically create a private temp file (refusing existing files and symlinks).
+        let mut create_opts = OpenOptions::new();
+        create_opts.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        create_opts
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW);
+        let tmp_file = create_opts.open(&temp_path)?;
+        let mut tmp_guard = DefragTempPathGuard(Some(temp_path.clone()));
 
-        // Step 2: Open the copy with preserved encryption key and storage mode
-        let (enc_key, storage_mode) = {
-            let g = self.inner.read().unwrap();
-            (g.encryption_key.clone(), g.backing.mode())
+        #[cfg(unix)]
+        let tmp_dev_ino = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = tmp_file.metadata()?;
+            (meta.dev(), meta.ino())
         };
+
+        // Step 1: Copy quiescent bytes directly from `&guard.backing` (never by path).
+        let total_len = guard.backing.len();
+        tmp_file.set_len(total_len as u64)?;
+        let mut scratch = vec![0u8; 256 * BLOCK_SIZE];
+        let mut off = 0usize;
+        while off < total_len {
+            let step = (total_len - off).min(scratch.len());
+            guard.backing.read_exact_at(off as u64, &mut scratch[..step])?;
+            crate::storage::file_write_all_at(&tmp_file, off as u64, &scratch[..step])?;
+            off += step;
+        }
+        crate::retry_eintr(|| tmp_file.sync_data())?;
+        drop(tmp_file);
+
+        // Step 2: Open temp copy with preserved encryption key and storage mode.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::symlink_metadata(&temp_path)?;
+            if !meta.file_type().is_file() || (meta.dev(), meta.ino()) != tmp_dev_ino {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Defrag temp file identity changed",
+                )));
+            }
+        }
         let temp_dm = DiskManager::open_with_key_and_storage_mode(
             &temp_path,
             0,
-            enc_key.clone(),
+            enc_key,
             storage_mode,
         )?;
+        // Propagate registered Zstd dictionaries so dict-compressed files recompress identically.
+        {
+            let dicts = Arc::clone(&guard.zstd_dicts);
+            let mut tg = temp_dm.inner.write().unwrap();
+            tg.zstd_dicts = dicts;
+        }
 
-        // Collect all active, allocated inodes and lightweight metadata (no file data in memory!)
-        let sb = temp_dm.superblock();
+        // Collect all active, allocated inodes and lightweight metadata.
+        let temp_sb = temp_dm.superblock();
         let mut file_meta_list = Vec::new();
         let mut directory_blocks = Vec::new();
 
         let mut allocated_inodes = Vec::new();
         {
-            let guard = temp_dm.inner.read().unwrap();
-            if let Some(bitmap_slice) = guard.inode_bitmap_slice() {
+            let tguard = temp_dm.inner.read().unwrap();
+            if let Some(bitmap_slice) = tguard.inode_bitmap_slice() {
                 let bitmap = crate::bitmap::BitmapRef::new(bitmap_slice);
-                bitmap.for_each_set_bit(sb.inode_count as usize, |idx| {
+                bitmap.for_each_set_bit(temp_sb.inode_count as usize, |idx| {
                     allocated_inodes.push(idx as u64);
                 });
             }
@@ -619,8 +666,8 @@ impl DiskManager {
         for inode_id in allocated_inodes {
             if let Ok(inode) = temp_dm.read_inode(inode_id) {
                 if inode.mode == crate::inode::FileType::Directory {
-                    let guard = temp_dm.inner.read().unwrap();
-                    let dir_blks = Self::collect_inode_blocks(&guard.backing, &inode);
+                    let tguard = temp_dm.inner.read().unwrap();
+                    let dir_blks = Self::collect_inode_blocks(&tguard.backing, &inode);
                     directory_blocks.extend(dir_blks);
                 } else if inode.mode == crate::inode::FileType::File
                     && (inode.size > 0
@@ -628,10 +675,6 @@ impl DiskManager {
                         || inode.blocks.iter().any(|&b| b != 0)
                         || inode.triple_indirect != 0)
                 {
-                    // A seekable 64K file has `compressed_size == 0`
-                    // but its payload *is* chunk-compressed. Copying it as a
-                    // plain file would leave the seekable flag in place and
-                    // make the reader interpret raw bytes as chunk entries.
                     let comp_mode = if inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K != 0 {
                         CompressionMode::Seekable {
                             chunk_size: crate::inode::CHUNK_SIZE_64K as u32,
@@ -648,9 +691,8 @@ impl DiskManager {
                         shuffle: inode.filter_shuffle,
                         bitshuffle: inode.filter_bitshuffle,
                     };
-                    file_meta_list.push((inode_id, comp_mode, filter_cfg));
+                    file_meta_list.push((inode_id, inode, comp_mode, filter_cfg));
 
-                    // Reset inode on disk so write_data allocates contiguous blocks
                     let mut cleared_inode = inode;
                     cleared_inode.size = 0;
                     cleared_inode.compressed_size = 0;
@@ -663,9 +705,9 @@ impl DiskManager {
 
         // Step 3: Clear data bitmap and preserve directory blocks
         {
-            let mut guard = temp_dm.inner.write().unwrap();
-            let data_start = guard.superblock.data_block_start;
-            if let Some(mut bitmap_slice) = guard.data_bitmap_slice_mut() {
+            let mut tguard = temp_dm.inner.write().unwrap();
+            let data_start = tguard.superblock.data_block_start;
+            if let Some(mut bitmap_slice) = tguard.data_bitmap_slice_mut() {
                 bitmap_slice.fill(0);
                 let mut bitmap = crate::bitmap::Bitmap::new(&mut bitmap_slice);
                 for &dir_blk in &directory_blocks {
@@ -679,78 +721,85 @@ impl DiskManager {
             }
         }
 
-        // Step 4: Stream files one-by-one from self into temp_dm (bounded memory, no OOM)
+        // Step 4: Stream files one-by-one from locked `&guard` into `temp_dm` (bounded memory, zero lost writes).
         let mut files_processed = 0;
         let mut bytes_moved = 0u64;
-
-        for (inode_id, comp_mode, filter_cfg) in file_meta_list {
-            let data = self.read_data(inode_id)?;
+        for (inode_id, inode, comp_mode, filter_cfg) in file_meta_list {
+            let data = Self::read_data_internal(&guard, inode_id, &inode)?;
             bytes_moved += data.len() as u64;
             temp_dm.write_data_with_filters(inode_id, 0, &data, comp_mode, filter_cfg)?;
             files_processed += 1;
         }
 
-        // Step 5: Flush all changes
+        // Step 5: Flush and verify integrity BEFORE atomic swap.
         temp_dm.flush()?;
+        let stats_after = temp_dm.analyze_fragmentation()?;
+        let fsck = temp_dm.verify_integrity()?;
+        if !fsck.is_clean {
+            return Err(DiskManagerError::Io(std::io::Error::other(format!(
+                "Safe defragmentation integrity check failed: {:?}",
+                fsck
+            ))));
+        }
         drop(temp_dm);
 
-        // Step 6: Safe replacement using 3-step rename
-        let backup_path = format!("{}.old", source_path);
-
-        // 6a: Rename original to backup
-        std::fs::rename(source_path, &backup_path)?;
-
-        // 6b: Rename new defragged to original
-        match std::fs::rename(&temp_path, source_path) {
-            Ok(_) => {
-                // Verify with preserved encryption key and storage mode
-                match DiskManager::open_with_key_and_storage_mode(
-                    source_path,
-                    0,
-                    enc_key,
-                    storage_mode,
-                ) {
-                    Ok(final_dm) => {
-                        let stats_after = final_dm.analyze_fragmentation()?;
-                        let fsck = final_dm.verify_integrity()?;
-                        if !fsck.is_clean {
-                            let _ = std::fs::rename(&backup_path, source_path);
-                            return Err(DiskManagerError::Io(std::io::Error::other(format!(
-                                "Safe defragmentation integrity check failed: {:?}",
-                                fsck
-                            ))));
-                        }
-
-                        // Everything OK, drop final verification handle and delete backup
-                        drop(final_dm);
-                        let _ = std::fs::remove_file(&backup_path);
-
-                        // Live reload the active manager handle to synchronize with the new file
-                        self.reload_from_disk(source_path)?;
-
-                        Ok(DefragStats {
-                            files_processed,
-                            bytes_moved,
-                            blocks_freed: stats_before
-                                .free_runs
-                                .saturating_sub(stats_after.free_runs),
-                            frag_before: stats_before.fragmentation_ratio,
-                            frag_after: stats_after.fragmentation_ratio,
-                        })
-                    }
-                    Err(e) => {
-                        // Failed to open new file! Restore from backup
-                        let _ = std::fs::rename(&backup_path, source_path);
-                        Err(e)
-                    }
-                }
-            }
-            Err(e) => {
-                // Failed to rename new file! Restore original
-                let _ = std::fs::rename(&backup_path, source_path);
-                Err(DiskManagerError::Io(e))
+        // Step 6: Acquire exclusive lock on replacement file BEFORE rename, then atomically swap under `guard`.
+        let mut open_new = OpenOptions::new();
+        open_new.read(true).write(true);
+        #[cfg(unix)]
+        open_new.custom_flags(libc::O_NOFOLLOW);
+        let new_file = open_new.open(&temp_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = new_file.metadata()?;
+            if (meta.dev(), meta.ino()) != tmp_dev_ino {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Defrag temp file changed before atomic swap",
+                )));
             }
         }
+        Self::try_lock_whole_file(&new_file)?;
+        crate::retry_eintr(|| new_file.sync_all())?;
+
+        let mut new_backing = crate::storage::ImageBacking::open(&new_file, storage_mode)?;
+        let mut sb_buf = [0u8; BLOCK_SIZE];
+        new_backing.read_exact_at(0, &mut sb_buf)?;
+        let new_sb: SuperBlock = bincode::deserialize(&sb_buf)?;
+        new_sb
+            .validate(new_backing.len())
+            .map_err(DiskManagerError::CorruptedSuperblock)?;
+        new_backing.configure_regions(&new_sb)?;
+
+        std::fs::rename(&temp_path, &guard.backing_path)?;
+        tmp_guard.0 = None;
+        if let Some(parent) = guard.backing_path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Ok(dir_f) = File::open(parent)
+        {
+            let _ = dir_f.sync_all();
+        }
+
+        guard.file = new_file;
+        guard.backing = new_backing;
+        guard.superblock = new_sb;
+        guard.free_block_hint = new_sb.data_block_start;
+        guard.free_inode_hint = 0;
+        guard.inode_cache = BoundedInodeCache::with_capacity(INODE_CACHE_CAPACITY);
+        guard.dir_cache.clear();
+        guard.clear_payload_caches();
+        guard.bump_all_inode_gens();
+
+        Ok(DefragStats {
+            files_processed,
+            bytes_moved,
+            blocks_freed: stats_before
+                .free_runs
+                .saturating_sub(stats_after.free_runs),
+            frag_before: stats_before.fragmentation_ratio,
+            frag_after: stats_after.fragmentation_ratio,
+        })
     }
 
     /// In-place defragmentation: directly compacts and reorganizes physical data blocks
@@ -843,8 +892,8 @@ impl DiskManager {
         }
         let files_processed = file_inodes.len();
 
-        let bytes_moved = if is_journaled {
-            Self::defragment_inplace_journaled_cow(&mut guard, dir_inodes, file_inodes)?
+        let res = if is_journaled {
+            Self::defragment_inplace_journaled_cow(&mut guard, dir_inodes, file_inodes)
         } else {
             Self::defragment_inplace_legacy(
                 &mut guard,
@@ -852,7 +901,17 @@ impl DiskManager {
                 dir_inodes,
                 file_inodes,
                 other_inodes,
-            )?
+            )
+        };
+        let bytes_moved = match res {
+            Ok(n) => n,
+            Err(e) => {
+                guard.dir_cache.clear();
+                guard.clear_payload_caches();
+                guard.bump_all_inode_gens();
+                guard.free_block_hint = guard.superblock.data_block_start;
+                return Err(e);
+            }
         };
 
         // Fragmentation after
@@ -1730,6 +1789,7 @@ impl DiskManager {
             }
         });
         guard.clear_payload_caches();
+        guard.bump_all_inode_gens();
     }
 
     /// Structural consistency check (fsck) for OIFS filesystem
@@ -2024,6 +2084,34 @@ mod maintenance_tests {
             assert!(dm.read_data(zf).unwrap().is_empty());
             assert_eq!(dm.read_data(tail).unwrap(), &[0xBBu8; 4096]);
         }
+    }
+
+    #[test]
+    fn repro_m2_defrag_inplace_bumps_inode_gen_and_clears_cache_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("repro_m2_defrag.img");
+        let dm = DiskManager::open_journaled(&img, 4 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+
+        let lead = dm
+            .create_file_with_data(root, "lead.bin", &[0x11u8; 4096], CompressionMode::Never)
+            .unwrap();
+        let big = dm
+            .create_file_with_data(root, "big.bin", &[0x22u8; 48 * 1024], CompressionMode::Never)
+            .unwrap();
+        dm.delete_file(root, "lead.bin").unwrap();
+        let _ = lead;
+
+        let gen_before = dm.inner.read().unwrap().inode_gen(big);
+        let p = dm.backing_path().to_str().unwrap().to_string();
+        dm.defragment(&p, DefragMode::InPlace, None).unwrap();
+        let gen_after = dm.inner.read().unwrap().inode_gen(big);
+        assert_ne!(
+            gen_after, gen_before,
+            "defragment_inplace must bump inode_gen for indirect-leaf moves"
+        );
+        assert_eq!(dm.read_data(big).unwrap(), vec![0x22u8; 48 * 1024]);
+        assert!(dm.verify_integrity().unwrap().is_clean);
     }
 }
 

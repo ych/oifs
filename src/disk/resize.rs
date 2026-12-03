@@ -949,7 +949,10 @@ impl DiskManager {
         guard.superblock.block_count = target_blocks;
         Self::persist_superblock(guard)?;
         guard.backing.flush()?;
-        guard.backing.truncate_and_remap(&guard.file, new_bytes)?;
+        let sb = guard.superblock;
+        guard
+            .backing
+            .truncate_and_remap(&guard.file, new_bytes, &sb)?;
 
         let db_start = guard.superblock.data_block_start;
         if guard.free_block_hint >= target_blocks || guard.free_block_hint < db_start {

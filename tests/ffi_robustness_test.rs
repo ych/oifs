@@ -85,7 +85,7 @@ fn test_ffi_null_pointer_defenses() {
     let mut err_buf = [0 as std::os::raw::c_char; 64];
     assert_eq!(
         oifs_last_error(ptr::null_mut(), err_buf.as_mut_ptr(), 64),
-        -1
+        0
     );
 
     // 4. NULL argument defense with valid handle
@@ -439,4 +439,24 @@ fn test_ffi_zero_sized_and_cross_block_io() {
     assert_eq!(past_eof_read, 0);
 
     oifs_close(handle);
+}
+
+#[test]
+fn repro_m8_null_handle_last_error_and_failed_open() {
+    let bad_path = CString::new("/definitely/missing/dir/nope.img").unwrap();
+    let h = oifs_open(bad_path.as_ptr(), 0);
+    assert!(h.is_null());
+
+    let mut err_buf = [0 as std::os::raw::c_char; 256];
+    assert_eq!(
+        oifs_last_error(ptr::null_mut(), err_buf.as_mut_ptr(), 256),
+        0
+    );
+    let msg = unsafe { CStr::from_ptr(err_buf.as_ptr()) }
+        .to_str()
+        .unwrap();
+    assert!(!msg.is_empty() && msg != "No error", "got: {msg}");
+
+    assert_eq!(oifs_last_error(ptr::null_mut(), ptr::null_mut(), 64), -1);
+    assert_eq!(oifs_last_error(ptr::null_mut(), err_buf.as_mut_ptr(), 0), -1);
 }

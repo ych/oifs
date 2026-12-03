@@ -316,3 +316,21 @@ fn test_cli_rm_recursive_deep_nesting_and_ls_recursive_resists_cycle() {
     );
     let _ = fs::remove_file(image);
 }
+
+#[test]
+fn repro_m10_rm_recursive_refuses_root_and_disk_root_delete_guard() {
+    let _guard = serial();
+    let image = "test_cli_repro_m10_rm_root.img";
+    setup(image, false);
+    seed_file(image, "keep.txt");
+
+    for root_arg in ["/", "", ".", "./", "//."] {
+        let out = run(&["--image", image, "rm", "-r", root_arg]);
+        assert!(
+            !out.status.success(),
+            "rm -r {root_arg:?} must be refused"
+        );
+    }
+    assert!(ls_names(image).contains(&"keep.txt".to_string()));
+    let _ = fs::remove_file(image);
+}

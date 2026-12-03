@@ -783,3 +783,91 @@ fn test_c_ffi_session_zero_copy_out_of_order_drop_and_async_uaf_safety() {
     oifs_end_read(fio_sess2);
     oifs_close(fio_h);
 }
+
+#[test]
+fn repro_m14_ffi_session_and_file_handle_cross_thread_drop() {
+    struct SendHandle(*mut OIFSHandle);
+    unsafe impl Send for SendHandle {}
+    struct SendFileHandle(*mut OIFSFileHandle);
+    unsafe impl Send for SendFileHandle {}
+
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("m14_cross_thread.img");
+    let c_img = CString::new(img.to_str().unwrap()).unwrap();
+    let c_file = CString::new("hello.txt").unwrap();
+
+    let handle = oifs_open(c_img.as_ptr(), 4 * 1024 * 1024);
+    assert!(!handle.is_null());
+    let initial = b"initial M14 payload";
+    assert_eq!(
+        oifs_write_file(handle, c_file.as_ptr(), initial.as_ptr(), initial.len() as u64),
+        0
+    );
+
+    // 1. Open OIFSReadSession + OIFSFileHandle on Thread A, close OIFSReadSession on Thread A,
+    //    then move OIFSFileHandle across threads.
+    let fh_on_a = std::thread::spawn({
+        let sh = SendHandle(handle);
+        let c_file = c_file.clone();
+        move || {
+            let h = sh;
+            let sess = oifs_begin_read(h.0);
+            assert!(!sess.is_null());
+            let fh = oifs_session_open_file(sess, c_file.as_ptr());
+            assert!(!fh.is_null());
+            let mut buf = vec![0u8; initial.len()];
+            assert_eq!(
+                oifs_file_read_at(fh, 0, buf.as_mut_ptr(), buf.len() as u64),
+                initial.len() as i64
+            );
+            assert_eq!(&buf[..], initial);
+            // Close OIFSReadSession on Thread A while Thread C still holds `OIFSFileHandle`.
+            oifs_end_read(sess);
+            SendFileHandle(fh)
+        }
+    })
+    .join()
+    .unwrap();
+
+    // 2. Spawn a writer on Thread B; it must wait cleanly while `fh` pins the shared read lock.
+    let (w_started_tx, w_started_rx) = std::sync::mpsc::channel();
+    let (w_done_tx, w_done_rx) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn({
+        let sh = SendHandle(handle);
+        let c_file = c_file.clone();
+        move || {
+            let h = sh;
+            let _ = w_started_tx.send(());
+            let updated = b"updated after cross-thread drop!";
+            let rc = oifs_write_file(h.0, c_file.as_ptr(), updated.as_ptr(), updated.len() as u64);
+            let _ = w_done_tx.send(rc);
+        }
+    });
+
+    w_started_rx.recv().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(25));
+
+    // 3. Close the surviving OIFSFileHandle on a THIRD OS thread (Thread C)!
+    std::thread::spawn(move || {
+        let fh = fh_on_a;
+        oifs_file_close(fh.0);
+    })
+    .join()
+    .unwrap();
+
+    let write_rc = w_done_rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("blocked writer must wake when OIFSFileHandle closes on a different OS thread");
+    assert_eq!(write_rc, 0);
+    writer.join().unwrap();
+
+    let mut read_back = vec![0u8; 64];
+    let n = oifs_read_file(handle, c_file.as_ptr(), read_back.as_mut_ptr(), 64);
+    assert_eq!(n as usize, b"updated after cross-thread drop!".len());
+    assert_eq!(
+        &read_back[..n as usize],
+        b"updated after cross-thread drop!"
+    );
+
+    oifs_close(handle);
+}

@@ -941,7 +941,7 @@ impl Drop for DiskManagerInner {
 /// `DiskManagerInner` fields so reader-count atomics never false-share with them.
 pub(crate) use crate::CachePadded;
 
-pub(crate) type InnerLock = RwLock<CachePadded<DiskManagerInner>>;
+pub(crate) type InnerLock = crate::sync::SendRwLock<CachePadded<DiskManagerInner>>;
 
 /// Provides thread-safe access to the file system through an Arc<RwLock<>> wrapper.
 /// Supports:
@@ -1782,7 +1782,7 @@ impl DiskManager {
             auto_grow: AutoGrowConfig::disabled(),
         };
 
-        let inner = Arc::new(RwLock::new(CachePadded(inner)));
+        let inner = Arc::new(crate::sync::SendRwLock::new(CachePadded(inner)));
         Self {
             inner: inner.clone(),
             sync_mutex: Arc::new(Mutex::new(())),
@@ -2475,13 +2475,13 @@ impl DiskManager {
     ///
     /// `None` for an unencrypted image, which authenticates its peers with a
     /// published session secret instead.
-    pub fn auth_key(&self) -> Option<Vec<u8>> {
+    pub fn auth_key(&self) -> Option<zeroize::Zeroizing<[u8; 32]>> {
         self.inner
             .read()
             .unwrap()
             .encryption_key
             .as_ref()
-            .map(|k| k.ipc_auth_key().to_vec())
+            .map(|k| zeroize::Zeroizing::new(*k.ipc_auth_key()))
     }
 
     pub fn authenticate(&self, password: Option<&str>) -> Result<(), DiskManagerError> {
@@ -3448,7 +3448,7 @@ impl DiskManager {
         name: &str,
         cached_loc: Option<(&str, u64)>,
     ) -> Result<(String, u64, u64, u64), DiskManagerError> {
-        if let Some((mh, pb)) = cached_loc
+        let resolved = if let Some((mh, pb)) = cached_loc
             && Self::dir_owns_data_block(&guard.backing, parent_inode, pb)
             && let Some(id) = guard
                 .backing
@@ -3462,7 +3462,7 @@ impl DiskManager {
                 .ok()
                 .flatten()
         {
-            Ok((mh.to_string(), id, pb, crate::directory::hash_filename(mh)))
+            (mh.to_string(), id, pb, crate::directory::hash_filename(mh))
         } else {
             let target_name = Self::stored_filename(guard, parent_inode_id, name)?;
             let h = crate::directory::hash_filename(target_name.as_ref());
@@ -3473,8 +3473,15 @@ impl DiskManager {
                         std::io::ErrorKind::NotFound,
                         "File not found",
                     ))
-                })
+                })?
+        };
+        if resolved.1 == guard.superblock.root_inode {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Refusing to delete the root inode",
+            )));
         }
+        Ok(resolved)
     }
 
     /// Build the 256-byte post-image of an inode slot without touching the image.
@@ -3609,25 +3616,49 @@ impl DiskManager {
 
         // Non-Strict (`Lazy` / `RangeAsync` / `LegacyWholeMmapAsync`) or deferred group commit:
         // single-write append fast path without intermediate synchronous sync barriers.
-        let append_res = {
-            let mut region = guard.backing.journal_region_mut(&sb)?;
-            let hdr_len = crate::journal::JOURNAL_HEADER_LEN.min(region.len());
-            let mut prev_hdr = [0u8; crate::journal::JOURNAL_HEADER_LEN];
-            prev_hdr[..hdr_len].copy_from_slice(&region[..hdr_len]);
-            let (written, wrap_pad) = {
-                let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
-                ring.append(ops)?;
-                (ring.last_write(), ring.last_wrap_pad())
-            };
-            region.mark_append_written(bs as usize, written, wrap_pad);
-            if let Err(e) = region.flush_writeback() {
-                region[..hdr_len].copy_from_slice(&prev_hdr[..hdr_len]);
-                return Err(e.into());
+        if guard.durability_mode() == DurabilityMode::Strict {
+            if !Self::try_append_journal_tx_once(guard, &sb, bs, ops, false)? {
+                guard.backing.flush().map_err(DiskManagerError::Io)?;
+                Self::checkpoint_journal(&mut guard.backing, &sb)?;
+                let _ = Self::try_append_journal_tx_once(guard, &sb, bs, ops, true)?;
             }
-            Ok::<(), DiskManagerError>(())
-        };
-        append_res?;
+        } else {
+            let _ = Self::try_append_journal_tx_once(guard, &sb, bs, ops, true)?;
+        }
         Ok(())
+    }
+
+    fn try_append_journal_tx_once(
+        guard: &mut DiskManagerInner,
+        sb: &SuperBlock,
+        bs: u64,
+        ops: &[crate::journal::MetadataOp],
+        allow_overwrite: bool,
+    ) -> Result<bool, DiskManagerError> {
+        let mut region = guard.backing.journal_region_mut(sb)?;
+        let hdr_len = crate::journal::JOURNAL_HEADER_LEN.min(region.len());
+        let mut prev_hdr = [0u8; crate::journal::JOURNAL_HEADER_LEN];
+        prev_hdr[..hdr_len].copy_from_slice(&region[..hdr_len]);
+        let appended = {
+            let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
+            if allow_overwrite {
+                ring.append(ops)?;
+                Some((ring.last_write(), ring.last_wrap_pad()))
+            } else {
+                ring.try_append_without_overwrite(ops)?
+                    .map(|_| (ring.last_write(), ring.last_wrap_pad()))
+            }
+        };
+        let Some((written, wrap_pad)) = appended else {
+            region.mark_clean();
+            return Ok(false);
+        };
+        region.mark_append_written(bs as usize, written, wrap_pad);
+        if let Err(e) = region.flush_writeback() {
+            region[..hdr_len].copy_from_slice(&prev_hdr[..hdr_len]);
+            return Err(e.into());
+        }
+        Ok(true)
     }
 
     /// Write out the whole journal region, WAL before anything else.
@@ -4568,11 +4599,17 @@ impl DiskManager {
         Ok(new_inode_id)
     }
 
-    fn rollback_unlinked_file(guard: &mut DiskManagerInner, inode_id: u64, inode: &Inode) {
+    pub(super) fn rollback_unlinked_file(
+        guard: &mut DiskManagerInner,
+        inode_id: u64,
+        inode: &Inode,
+    ) {
         let blocks = Self::collect_inode_blocks(&guard.backing, inode);
         let _ = Self::free_data_blocks_internal(guard, &blocks, true);
         let _ = Self::free_inode_internal(guard, inode_id, true);
         guard.inode_cache.remove(inode_id);
+        guard.invalidate_payload_caches(inode_id);
+        guard.bump_inode_gen(inode_id);
     }
 
     fn finalize_create_file_payload<'a>(
@@ -7968,6 +8005,14 @@ impl DiskManager {
     }
 
     pub fn flush(&self) -> Result<(), DiskManagerError> {
+        self.flush_internal(true)
+    }
+
+    pub(crate) fn flush_for_group_commit(&self) -> Result<(), DiskManagerError> {
+        self.flush_internal(false)
+    }
+
+    fn flush_internal(&self, sync_wal_first_on_mmap: bool) -> Result<(), DiskManagerError> {
         if self.is_read_only() {
             return Ok(());
         }
@@ -7997,7 +8042,9 @@ impl DiskManager {
             // WAL first on Mmap: never let image bytes reach disk ahead of the log describing
             // them. Under `FileIo`, `guard.backing.flush()` calls `file.sync_data()` on the
             // same OS file descriptor, so an extra `sync_journal_region` syscall is redundant.
-            if guard.backing.mode() != crate::storage::StorageMode::FileIo {
+            // Group commit skips the pre-flush WAL-only sync on Mmap and retires the snapshot
+            // after `guard.backing.flush()` makes payload + WAL + metadata durable together.
+            if sync_wal_first_on_mmap && guard.backing.mode() != crate::storage::StorageMode::FileIo {
                 Self::sync_journal_region(&guard)?;
             }
             guard.backing.flush().map_err(DiskManagerError::Io)?;
@@ -9889,8 +9936,14 @@ impl DiskManager {
 /// Note: Because a `ReadSession` holds a shared read lock, concurrent writers wait until all
 /// active `ReadSession`s are dropped. Keep sessions scoped to bounded read batches.
 pub struct ReadSession<'a> {
-    guard: std::sync::RwLockReadGuard<'a, CachePadded<DiskManagerInner>>,
+    guard: crate::sync::SendRwLockReadGuard<'a, CachePadded<DiskManagerInner>>,
 }
+
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ReadSession<'static>>();
+    assert_send_sync::<FileReadHandle<'static, 'static>>();
+};
 
 impl<'a> ReadSession<'a> {
     /// Returns the root directory inode ID without re-acquiring the outer lock.
@@ -9975,12 +10028,7 @@ impl<'a> ReadSession<'a> {
                 "Cannot read non-file inode",
             )));
         }
-        if self.guard.superblock.encrypted
-            && !inode.encrypted
-            && (inode.size > 0
-                || inode.compressed_size > 0
-                || (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K != 0))
-        {
+        if DiskManager::is_forged_unencrypted_file(&self.guard, &inode) {
             return Err(DiskManagerError::DecryptionFailed);
         }
         let is_raw_fast = inode.compressed_size == 0
@@ -10286,18 +10334,22 @@ fn is_strict_sync_deferred() -> bool {
     TL_DEFER_STRICT_SYNC.with(|c| c.get())
 }
 
-struct DeferStrictSyncGuard;
+struct DeferStrictSyncGuard(bool);
 
 impl DeferStrictSyncGuard {
     fn enter() -> Self {
-        TL_DEFER_STRICT_SYNC.with(|c| c.set(true));
-        Self
+        let prev = TL_DEFER_STRICT_SYNC.with(|c| {
+            let prev = c.get();
+            c.set(true);
+            prev
+        });
+        Self(prev)
     }
 }
 
 impl Drop for DeferStrictSyncGuard {
     fn drop(&mut self) {
-        TL_DEFER_STRICT_SYNC.with(|c| c.set(false));
+        TL_DEFER_STRICT_SYNC.with(|c| c.set(self.0));
     }
 }
 
@@ -10569,6 +10621,7 @@ type GroupWriteRun =
 type GroupWriteComplete = Box<dyn FnOnce(Result<u64, DiskManagerError>) + Send + 'static>;
 type GroupWriteResultItem = (
     DiskManager,
+    bool,
     Result<u64, DiskManagerError>,
     GroupWriteComplete,
 );
@@ -10630,6 +10683,7 @@ pub(crate) fn submit_group_write_op(
                         let _defer = DeferStrictSyncGuard::enter();
                         loop {
                             for op in batch.drain(..) {
+                                let was_strict = op.dm.durability_mode() == DurabilityMode::Strict;
                                 let res =
                                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                         (op.run)(&op.dm)
@@ -10639,7 +10693,7 @@ pub(crate) fn submit_group_write_op(
                                             "panic in async write",
                                         )))
                                     });
-                                results.push((op.dm, res, op.complete));
+                                results.push((op.dm, was_strict, res, op.complete));
                             }
                             if results.len() >= 128 {
                                 break;
@@ -10656,30 +10710,47 @@ pub(crate) fn submit_group_write_op(
                         }
                     }
 
-                    // Deduplicate Strict DiskManagers by Arc pointer and flush each once.
-                    let mut flushed_ptrs: Vec<(usize, Option<String>)> = Vec::new();
-                    for (dm, res, _) in &results {
-                        if res.is_ok() && dm.durability_mode() == DurabilityMode::Strict {
+                    // Deduplicate Strict DiskManagers by Arc pointer and flush each once,
+                    // even if individual ops returned an error (so rollbacks/partial metadata are durable).
+                    let mut flushed_ptrs: Vec<(usize, Option<(std::io::ErrorKind, String)>)> =
+                        Vec::new();
+                    for (dm, was_strict, _, _) in &results {
+                        if *was_strict {
                             let ptr = Arc::as_ptr(&dm.inner) as usize;
                             if !flushed_ptrs.iter().any(|(p, _)| *p == ptr) {
-                                let flush_err = dm.flush().err().map(|e| e.to_string());
+                                let flush_err = std::panic::catch_unwind(
+                                    std::panic::AssertUnwindSafe(|| dm.flush_for_group_commit()),
+                                )
+                                .unwrap_or_else(|_| {
+                                    Err(DiskManagerError::Io(std::io::Error::other(
+                                        "panic in group-commit flush",
+                                    )))
+                                })
+                                .err()
+                                .map(|e| match &e {
+                                    DiskManagerError::Io(io_err) => (io_err.kind(), e.to_string()),
+                                    _ => (std::io::ErrorKind::Other, e.to_string()),
+                                });
                                 flushed_ptrs.push((ptr, flush_err));
                             }
                         }
                     }
 
-                    for (dm, mut res, complete) in results {
-                        if res.is_ok() && dm.durability_mode() == DurabilityMode::Strict {
+                    for (dm, was_strict, mut res, complete) in results {
+                        if was_strict && res.is_ok() {
                             let ptr = Arc::as_ptr(&dm.inner) as usize;
-                            if let Some((_, Some(err_msg))) =
+                            if let Some((_, Some((kind, err_msg)))) =
                                 flushed_ptrs.iter().find(|(p, _)| *p == ptr)
                             {
-                                res = Err(DiskManagerError::Io(std::io::Error::other(
+                                res = Err(DiskManagerError::Io(std::io::Error::new(
+                                    *kind,
                                     err_msg.clone(),
                                 )));
                             }
                         }
-                        complete(res);
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            complete(res);
+                        }));
                     }
                 }
             });
@@ -10714,6 +10785,15 @@ impl DiskManager {
                 guard.backing.try_read_block_ptr_cached_only(parent, slot)
             }
         })
+    }
+
+    #[inline]
+    pub(super) fn is_forged_unencrypted_file(guard: &DiskManagerInner, inode: &Inode) -> bool {
+        guard.superblock.encrypted
+            && !inode.encrypted
+            && (inode.size > 0
+                || inode.compressed_size > 0
+                || (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K != 0))
     }
 
     #[inline]
@@ -10789,7 +10869,7 @@ impl DiskManager {
                 "Cannot read non-file inode",
             ))));
         }
-        if guard.superblock.encrypted && !inode.encrypted {
+        if Self::is_forged_unencrypted_file(&guard, &inode) {
             return Some(Err(DiskManagerError::DecryptionFailed));
         }
         if file_offset >= inode.size || buf.is_empty() {
@@ -10949,7 +11029,7 @@ impl DiskManager {
             && let Ok(guard) = self.inner.try_read()
             && let Some(Ok(inode)) = Self::try_get_inode_nonblocking(&guard, inode_id)
             && inode.mode == crate::inode::FileType::File
-            && !(guard.superblock.encrypted && !inode.encrypted)
+            && !Self::is_forged_unencrypted_file(&guard, &inode)
         {
             if file_offset >= inode.size || len == 0 {
                 return OifsAsyncTask::ready(Ok(Vec::new()));
@@ -10974,31 +11054,18 @@ impl DiskManager {
         &self,
         inode_id: u64,
     ) -> OifsAsyncTask<Result<Vec<u8>, DiskManagerError>> {
-        if let Ok(guard) = self.inner.try_read() {
-            let inode_opt = (if guard.uses_direct_mmap_inode(inode_id) {
-                None
-            } else {
-                guard.inode_cache.get(inode_id)
-            })
-            .or_else(|| {
-                if guard.backing.as_mmap_slice().is_some() {
-                    Self::read_inode_internal(&guard, inode_id).ok()
-                } else {
-                    None
-                }
-            });
-            if let Some(inode) = inode_opt
-                && inode.mode == crate::inode::FileType::File
-                && !(guard.superblock.encrypted && !inode.encrypted)
-                && inode.size <= DecodedBlobCache::MAX_ENTRY_BYTES as u64
-            {
-                let sz = inode.size as usize;
-                if sz == 0 {
-                    return OifsAsyncTask::ready(Ok(Vec::new()));
-                }
-                if let Some(res) = Self::try_read_at_inline_vec(&guard, inode_id, &inode, 0, sz) {
-                    return OifsAsyncTask::ready(res);
-                }
+        if let Ok(guard) = self.inner.try_read()
+            && let Some(Ok(inode)) = Self::try_get_inode_nonblocking(&guard, inode_id)
+            && inode.mode == crate::inode::FileType::File
+            && !Self::is_forged_unencrypted_file(&guard, &inode)
+            && inode.size <= DecodedBlobCache::MAX_ENTRY_BYTES as u64
+        {
+            let sz = inode.size as usize;
+            if sz == 0 {
+                return OifsAsyncTask::ready(Ok(Vec::new()));
+            }
+            if let Some(res) = Self::try_read_at_inline_vec(&guard, inode_id, &inode, 0, sz) {
+                return OifsAsyncTask::ready(res);
             }
         }
         let dm = self.clone();
@@ -12541,5 +12608,158 @@ mod bugfix_repro_tests {
 
         drop(dm);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn repro_m6_encrypted_zero_byte_inline_and_forged_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("repro_m6_enc_zero.img");
+        let dm = DiskManager::create_encrypted(&path, 2 * 1024 * 1024, "pass-m6").unwrap();
+        let root = dm.superblock().root_inode;
+
+        let empty_id = dm.create_file(root, "empty.txt").unwrap();
+        let mut buf = [0xAAu8; 16];
+        assert_eq!(
+            dm.try_read_at_inline_into(empty_id, 0, &mut buf).unwrap().unwrap(),
+            0
+        );
+        let at_task = dm.read_at_async(empty_id, 0, 16);
+        assert!(at_task.is_ready(), "read_at_async on 0-byte encrypted file should finish inline");
+        assert!(at_task.wait().unwrap().is_empty());
+
+        let data_task = dm.read_data_async(empty_id);
+        assert!(data_task.is_ready(), "read_data_async on 0-byte encrypted file should finish inline");
+        assert!(data_task.wait().unwrap().is_empty());
+
+        // Security regression: forge size > 0 while encrypted == false -> must fail closed.
+        let mut forged = dm.read_inode(empty_id).unwrap();
+        forged.size = 16;
+        forged.encrypted = false;
+        dm.write_inode(empty_id, &forged).unwrap();
+
+        assert!(matches!(
+            dm.try_read_at_inline_into(empty_id, 0, &mut buf),
+            Some(Err(DiskManagerError::DecryptionFailed))
+        ));
+        assert!(matches!(
+            dm.read_at(empty_id, 0, &mut buf),
+            Err(DiskManagerError::DecryptionFailed)
+        ));
+        assert!(matches!(
+            dm.read_data(empty_id),
+            Err(DiskManagerError::DecryptionFailed)
+        ));
+    }
+
+    #[test]
+    fn repro_m4_group_commit_panic_survival_wal_wrap_and_failed_strict_flush() {
+        let img = std::env::temp_dir().join(format!(
+            "oifs_repro_m4_group_commit_{}.img",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&img);
+        let dm = DiskManager::open_journaled(&img, 16 * 1024 * 1024).unwrap();
+        dm.set_durability_mode(DurabilityMode::Strict);
+        let root = dm.superblock().root_inode;
+
+        // 1. Nested DeferStrictSyncGuard preserves prior TLS flag.
+        assert!(!super::is_strict_sync_deferred());
+        {
+            let _outer = super::DeferStrictSyncGuard::enter();
+            assert!(super::is_strict_sync_deferred());
+            {
+                let _inner = super::DeferStrictSyncGuard::enter();
+                assert!(super::is_strict_sync_deferred());
+            }
+            assert!(
+                super::is_strict_sync_deferred(),
+                "dropping inner DeferStrictSyncGuard must restore prior true state"
+            );
+        }
+        assert!(!super::is_strict_sync_deferred());
+
+        // 2. A panicking completion callback in group-commit must not kill the singleton worker.
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::submit_group_write_op(
+            dm.clone(),
+            |_d| Ok(0),
+            move |_res| {
+                let _ = tx.send(());
+                panic!("simulated panic in group-commit complete callback");
+            },
+        );
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("panic callback must execute");
+
+        let probe_id = dm.create_file(root, "after_panic.txt").unwrap();
+        dm.write_data_async(
+            probe_id,
+            0,
+            b"worker-alive".to_vec(),
+            CompressionMode::Never,
+        )
+        .wait()
+        .expect("group-commit worker must survive complete() panic");
+        assert_eq!(dm.read_data(probe_id).unwrap(), b"worker-alive");
+
+        // 3. Burst 250 concurrent Strict async creates with max-length filenames (> 128 KiB WAL ring)
+        // plus an erroring Strict async op so WAL wrap checkpoints and failed ops both flush cleanly.
+        let mut create_tasks = Vec::new();
+        for i in 0..250usize {
+            let d = dm.clone();
+            let name = format!("m4_long_wal_entry_{i:04}_{}_end.bin", "x".repeat(200));
+            let payload = vec![(i & 0xFF) as u8; 128];
+            let state = super::AsyncTaskState::new_pending();
+            let state_done = Arc::clone(&state);
+            super::submit_group_write_op(
+                d,
+                move |mgr| {
+                    let id = mgr.create_file_with_data(
+                        root,
+                        &name,
+                        &payload,
+                        CompressionMode::Never,
+                    )?;
+                    Ok(id)
+                },
+                move |res| state_done.complete(res),
+            );
+            create_tasks.push((i, state));
+        }
+
+        // Inject a concurrent failing op under Strict mode.
+        let fail_state = super::AsyncTaskState::new_pending();
+        let fail_done = Arc::clone(&fail_state);
+        super::submit_group_write_op(
+            dm.clone(),
+            move |mgr| {
+                mgr.write_data(999_999, 0, b"nope", CompressionMode::Never)
+                    .map(|()| 0u64)
+            },
+            move |res| fail_done.complete(res),
+        );
+
+        let mut ids = Vec::with_capacity(create_tasks.len());
+        for (i, state) in create_tasks {
+            let id = super::OifsAsyncTask::from_state(state, true)
+                .wait()
+                .unwrap_or_else(|e| panic!("async create {i} failed: {e}"));
+            ids.push((i, id));
+        }
+        assert!(
+            super::OifsAsyncTask::from_state(fail_state, true)
+                .wait()
+                .is_err(),
+            "failing op must still propagate error"
+        );
+
+        drop(dm);
+        let reopened = DiskManager::open(&img, 0).unwrap();
+        let fsck = reopened.verify_integrity().unwrap();
+        assert!(fsck.is_clean, "WAL wrap & rollback flush left dirty fsck: {fsck:?}");
+        for (i, id) in ids {
+            assert_eq!(reopened.read_data(id).unwrap(), vec![(i & 0xFF) as u8; 128]);
+        }
+        let _ = std::fs::remove_file(&img);
     }
 }

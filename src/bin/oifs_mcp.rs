@@ -3,6 +3,7 @@
 //! Run: `cargo run --bin oifs_mcp`
 //! Then configure your IDE (Cursor, Claude Desktop, etc.) to use it via stdio.
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -84,7 +85,22 @@ impl OifsMcpServer {
             dm.set_auto_grow(cfg.auto_grow);
         }
         if let Some(dpath) = cfg.dict_path.as_ref() {
-            let dict_bytes = std::fs::read(dpath)?;
+            let mut file = std::fs::File::open(dpath)?;
+            let mut dict_bytes = Vec::new();
+            file.by_ref()
+                .take(oifs::MAX_ZSTD_DICT_BYTES as u64 + 1)
+                .read_to_end(&mut dict_bytes)?;
+            if dict_bytes.len() > oifs::MAX_ZSTD_DICT_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "Dictionary file {} exceeds {} byte limit",
+                        dpath.display(),
+                        oifs::MAX_ZSTD_DICT_BYTES
+                    ),
+                )
+                .into());
+            }
             let _ = Self::register_dict_opt_activate(&dm, &dict_bytes, None)?;
         }
         let current_bytes = {
@@ -155,6 +171,9 @@ impl OifsMcpServer {
         activate_opt: Option<bool>,
     ) -> Result<(u32, bool)> {
         let activate = activate_opt.unwrap_or(!dm.is_read_only());
+        if activate && dm.is_read_only() {
+            return Err(DiskManagerError::ReadOnly.into());
+        }
         let dict_id = if activate {
             dm.register_and_use_zstd_dict(dict_bytes)?
         } else {
@@ -850,7 +869,7 @@ impl OifsMcpServer {
     async fn train_zstd_dict(&self, Parameters(params): Parameters<TrainZstdDictParams>) -> String {
         let dm = self.dm.clone();
         Self::run_tool(move || {
-            if params.save_path.is_some() && dm.is_read_only() {
+            if dm.is_read_only() {
                 return Err(DiskManagerError::ReadOnly.into());
             }
             let dir_inode = dm.resolve_path(&params.dir_path)?;
@@ -899,8 +918,34 @@ impl OifsMcpServer {
     async fn load_zstd_dict(&self, Parameters(params): Parameters<LoadZstdDictParams>) -> String {
         let dm = self.dm.clone();
         Self::run_tool(move || {
+            if params.activate == Some(true) && dm.is_read_only() {
+                return Err(DiskManagerError::ReadOnly.into());
+            }
             let inode_id = dm.resolve_path(&params.path)?;
-            let dict_bytes = dm.read_data(inode_id)?;
+            let dict_bytes = {
+                let sess = dm.begin_read();
+                let fh = sess.open_file(inode_id)?;
+                let inode = fh.inode();
+                if inode.size == 0 || inode.size > oifs::MAX_ZSTD_DICT_BYTES as u64 {
+                    return Err(DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!(
+                            "Dictionary file size ({}) must be between 1 and {} bytes",
+                            inode.size,
+                            oifs::MAX_ZSTD_DICT_BYTES
+                        ),
+                    ))
+                    .into());
+                }
+                if inode.compressed_size > oifs::MAX_ZSTD_DICT_BYTES as u64 + 1024 * 1024 {
+                    return Err(DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Compressed dictionary exceeds safe Zstd dictionary size limit",
+                    ))
+                    .into());
+                }
+                fh.read_all()?
+            };
             let (dict_id, activated) =
                 Self::register_dict_opt_activate(&dm, &dict_bytes, params.activate)?;
             Ok(serde_json::json!({
@@ -923,6 +968,9 @@ impl OifsMcpServer {
     ) -> String {
         let dm = self.dm.clone();
         Self::run_tool(move || {
+            if dm.is_read_only() {
+                return Err(DiskManagerError::ReadOnly.into());
+            }
             dm.set_default_zstd_dict(params.dict_id)?;
             Ok(serde_json::json!({
                 "ok": true,

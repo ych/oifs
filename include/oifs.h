@@ -299,9 +299,8 @@ int32_t oifs_read_at_batch(OIFSHandle *handle, OIFSReadBatchItem *items, size_t 
 /*
  * Shared Read Session, Pinned File Handle & True Zero-Copy Mmap View
  *
- * NOTE (POSIX thread-affinity): On POSIX platforms, `OIFSReadSession` (and the
- * last surviving `OIFSFileHandle` pinning its internal read lock) MUST be closed
- * on the same OS thread that called `oifs_begin_read`.
+ * Uses an internal thread-agnostic rwlock, so `OIFSReadSession` and
+ * `OIFSFileHandle` may be closed safely from any thread in any order.
  */
 OIFSReadSession* oifs_begin_read(OIFSHandle *handle);
 void oifs_end_read(OIFSReadSession *session);
@@ -766,6 +765,11 @@ int64_t oifs_train_zstd_dict_from_dir(
 
 /*
  * Diagnostics and Error Handling
+ *
+ * Copies the calling thread's last error message into `buf` (NUL-terminated,
+ * truncating cleanly if needed). `handle` may be NULL to query handleless or
+ * failed-open errors on the current thread. Returns 0 on success, or -1 if
+ * `buf` is NULL or `buf_size == 0`.
  */
 int32_t oifs_last_error(OIFSHandle *handle, char *buf, uint32_t buf_size);
 

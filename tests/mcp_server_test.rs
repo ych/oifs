@@ -567,3 +567,91 @@ fn repro_h12_mcp_enforces_operator_max_size_quota() {
     assert_eq!(r14["ok"], true, "resize within 6 MiB cap must succeed: {r14}");
     assert_eq!(r14["bytes_after"], cap_6mib);
 }
+
+#[test]
+fn repro_m9_mcp_dict_size_bound_and_read_only_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("mcp_dict_guard.img");
+    let img_str = img_path.to_str().unwrap();
+
+    // 1. Seed a valid trained dict AND an oversized sparse 32 MiB file inside the image.
+    {
+        let dm = oifs::disk::DiskManager::open(&img_path, 4 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+        let samples: Vec<Vec<u8>> = (0..16)
+            .map(|i| format!("{{\"k\":\"val_{i}\",\"msg\":\"dictionary training payload sample\"}}").into_bytes())
+            .collect();
+        let sample_slices: Vec<&[u8]> = samples.iter().map(|s| s.as_slice()).collect();
+        let dict = oifs::disk::DiskManager::train_zstd_dict(&sample_slices, 4096).unwrap();
+        dm.create_file_with_data(
+            root,
+            "good.dict",
+            &dict,
+            oifs::disk::CompressionMode::Never,
+        )
+        .unwrap();
+        let huge = dm.create_file(root, "huge_sparse.bin").unwrap();
+        dm.truncate(huge, 32 * 1024 * 1024).unwrap();
+        dm.create_directory(root, "dir_corpus").unwrap();
+        dm.create_file_with_data(
+            dm.resolve_path("dir_corpus").unwrap(),
+            "s0.json",
+            &samples[0],
+            oifs::disk::CompressionMode::Never,
+        )
+        .unwrap();
+        dm.flush().unwrap();
+    }
+
+    // 2. Oversized --dict host file must fail fast without reading unbounded data.
+    let big_host_dict = dir.path().join("oversized.dict");
+    {
+        let f = std::fs::File::create(&big_host_dict).unwrap();
+        f.set_len(oifs::MAX_ZSTD_DICT_BYTES as u64 + 64).unwrap();
+    }
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_oifs_mcp"))
+        .args(["--dict", big_host_dict.to_str().unwrap(), img_str])
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "oversized --dict host file should be rejected"
+    );
+
+    // 3. Under --read-only:
+    // - load_zstd_dict on oversized sparse file must fail BEFORE pre-allocating 32 MiB
+    // - load_zstd_dict with activate=true must fail ReadOnly
+    // - train_zstd_dict (even without save_path) and set_default_zstd_dict must fail ReadOnly
+    // - load_zstd_dict with activate=false (or omitted) on valid dict still succeeds for decoding
+    let reqs = vec![
+        serde_json::json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"load_zstd_dict","arguments":{"path":"huge_sparse.bin","activate":false}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"load_zstd_dict","arguments":{"path":"good.dict","activate":true}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"train_zstd_dict","arguments":{"dir_path":"dir_corpus","max_dict_bytes":4096}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"set_default_zstd_dict","arguments":{"dict_id":null}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"load_zstd_dict","arguments":{"path":"good.dict","activate":false}}}),
+    ];
+    let responses = send_mcp_requests(&["--read-only", img_str], &reqs);
+    let by_id = |target_id: i64| -> serde_json::Value {
+        responses
+            .iter()
+            .find(|v| v["id"].as_i64() == Some(target_id))
+            .unwrap()
+            .clone()
+    };
+
+    let r1 = parse_mcp_tool_text_json(&by_id(10).to_string());
+    assert_eq!(r1["ok"], false, "oversized sparse dict must be rejected: {r1}");
+
+    let r2 = parse_mcp_tool_text_json(&by_id(11).to_string());
+    assert_eq!(r2["ok"], false, "load_zstd_dict activate=true must fail read-only: {r2}");
+
+    let r3 = parse_mcp_tool_text_json(&by_id(12).to_string());
+    assert_eq!(r3["ok"], false, "train_zstd_dict must fail read-only: {r3}");
+
+    let r4 = parse_mcp_tool_text_json(&by_id(13).to_string());
+    assert_eq!(r4["ok"], false, "set_default_zstd_dict must fail read-only: {r4}");
+
+    let r5 = parse_mcp_tool_text_json(&by_id(14).to_string());
+    assert_eq!(r5["ok"], true, "load_zstd_dict activate=false on RO must succeed: {r5}");
+    assert_eq!(r5["activated"], false);
+}

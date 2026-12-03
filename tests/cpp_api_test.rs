@@ -2998,6 +2998,48 @@ static void test_autogrow_resize_vacuum_batch_and_zstd_dict(const std::string& i
         ro_rejected = true;
     }
     OIFS_CHECK(ro_rejected);
+
+    // 6. M8: Detached WriteBatch survives parent FileSystem close without handle_token_ race
+    // and reports actual FFI error via oifs_last_error(nullptr, ...).
+    {
+        oifs::FileSystem temp_fs = oifs::FileSystem::open(img_path, 0);
+        oifs::WriteBatch detached = temp_fs.begin_write_batch();
+        temp_fs.close();  // Drop parent handle before WriteBatch commit
+        std::string detached_payload = "detached batch ok";
+        detached.create_file_with_data("detached_m8.txt", oifs::ByteView(detached_payload));
+        auto created = detached.commit();
+        OIFS_CHECK(created.created_inodes.size() == 1);
+
+        oifs::FileSystem err_fs = oifs::FileSystem::open(img_path, 0);
+        oifs::WriteBatch fail_wb = err_fs.begin_write_batch();
+        err_fs.close();
+        fail_wb.delete_file("does_not_exist_m8.txt");
+        bool got_detailed_err = false;
+        try {
+            (void)fail_wb.commit();
+        } catch (const oifs::Error& e) {
+            std::string msg = e.what();
+            got_detailed_err =
+                !msg.empty() && msg != "Closed FileSystem handle";
+        }
+        OIFS_CHECK(got_detailed_err);
+    }
+    {
+        oifs::FileSystem verify_fs = oifs::FileSystem::open(img_path, 0);
+        auto got = verify_fs.read_file("detached_m8.txt");
+        OIFS_CHECK(std::string(got.begin(), got.end()) == "detached batch ok");
+    }
+
+    // M8: Failed open reports underlying OS detail via oifs_last_error(nullptr, ...)
+    bool open_failed_with_reason = false;
+    try {
+        (void)oifs::FileSystem::open(img_path + "_missing_dir_m8/nope.img", 0);
+    } catch (const oifs::Error& e) {
+        std::string msg = e.what();
+        open_failed_with_reason = msg.find("failed for path:") != std::string::npos &&
+                                  msg.find('(') != std::string::npos;
+    }
+    OIFS_CHECK(open_failed_with_reason);
 }
 
 #if defined(OIFS_HAS_CPP20_COROUTINE)

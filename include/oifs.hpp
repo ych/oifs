@@ -70,6 +70,15 @@ inline std::string fetch_c_error(Ptr* ptr,
     return std::string(unknown_msg);
 }
 
+template <std::size_t BufSize = 512>
+inline std::string fetch_thread_error(const char* unknown_msg) {
+    char buf[BufSize] = {0};
+    if (oifs_last_error(nullptr, buf, static_cast<uint32_t>(sizeof(buf))) == 0 && buf[0] != '\0') {
+        return std::string(buf);
+    }
+    return std::string(unknown_msg);
+}
+
 }  // namespace detail
 
 /**
@@ -825,9 +834,8 @@ private:
  *
  * Internally holds a ref-counted `OIFSFileHandle` (which in Rust holds an `Arc` to the
  * shared read session), guaranteeing out-of-order destruction safety even if the parent
- * `ReadSession` is destroyed before `FileReadHandle` or a pinned `PinnableSlice`.
- * Note: On POSIX platforms, the last reference keeping the underlying `OIFSReadSession`
- * alive must be destroyed on the same thread that began the `ReadSession`.
+ * `ReadSession` is destroyed before `FileReadHandle` or a pinned `PinnableSlice`, and may
+ * safely be moved and destroyed on another thread.
  */
 class FileReadHandle {
 public:
@@ -1217,8 +1225,8 @@ class WriteBatch {
 public:
     WriteBatch() noexcept = default;
 
-    explicit WriteBatch(OIFSWriteBatch* batch, std::weak_ptr<OIFSHandle*> owner_handle = {})
-        : batch_(batch), owner_handle_(std::move(owner_handle)) {
+    explicit WriteBatch(OIFSWriteBatch* batch)
+        : batch_(batch) {
         if (batch_ == nullptr) {
             throw Error("Failed to construct WriteBatch from null OIFSWriteBatch");
         }
@@ -1231,7 +1239,6 @@ public:
 
     WriteBatch(WriteBatch&& other) noexcept
         : batch_(other.batch_),
-          owner_handle_(std::move(other.owner_handle_)),
           expected_created_count_(other.expected_created_count_) {
         other.batch_ = nullptr;
         other.expected_created_count_ = 0;
@@ -1241,7 +1248,6 @@ public:
         if (this != &other) {
             reset();
             batch_ = other.batch_;
-            owner_handle_ = std::move(other.owner_handle_);
             expected_created_count_ = other.expected_created_count_;
             other.batch_ = nullptr;
             other.expected_created_count_ = 0;
@@ -1351,12 +1357,10 @@ private:
     }
 
     std::string fetch_error(const char* fallback) const {
-        auto sp = owner_handle_.lock();
-        return detail::fetch_c_error(sp ? *sp : nullptr, oifs_last_error, fallback, fallback, false);
+        return detail::fetch_thread_error(fallback);
     }
 
     OIFSWriteBatch* batch_ = nullptr;
-    std::weak_ptr<OIFSHandle*> owner_handle_{};
     std::size_t expected_created_count_ = 0;
 };
 
@@ -1368,7 +1372,7 @@ public:
     FileSystem() noexcept = default;
 
     explicit FileSystem(OIFSHandle* handle)
-        : handle_(handle), handle_token_(std::make_shared<OIFSHandle*>(handle)) {
+        : handle_(handle) {
         if (handle_ == nullptr) {
             throw Error("Failed to open OIFS FileSystem");
         }
@@ -1380,7 +1384,7 @@ public:
     FileSystem& operator=(const FileSystem&) = delete;
 
     FileSystem(FileSystem&& other) noexcept
-        : handle_(other.handle_), handle_token_(std::move(other.handle_token_)) {
+        : handle_(other.handle_) {
         other.handle_ = nullptr;
     }
 
@@ -1388,7 +1392,6 @@ public:
         if (this != &other) {
             close();
             handle_ = other.handle_;
-            handle_token_ = std::move(other.handle_token_);
             other.handle_ = nullptr;
         }
         return *this;
@@ -1398,10 +1401,6 @@ public:
     OIFSHandle* raw() const noexcept { return handle_; }
 
     void close() noexcept {
-        if (handle_token_) {
-            *handle_token_ = nullptr;
-            handle_token_.reset();
-        }
         if (handle_ != nullptr) {
             oifs_close(handle_);
             handle_ = nullptr;
@@ -1995,7 +1994,7 @@ public:
         if (wb == nullptr) {
             throw Error(last_error());
         }
-        return WriteBatch(wb, handle_token_);
+        return WriteBatch(wb);
     }
 
     uint32_t register_zstd_dict(ByteView dict_bytes) {
@@ -2065,7 +2064,7 @@ public:
         int64_t written = oifs_train_zstd_dict(
             raw_samples.data(), raw_samples.size(), max_dict_bytes, out.data(), out.size());
         if (written < 0) {
-            throw Error("oifs_train_zstd_dict failed");
+            throw Error(detail::fetch_thread_error("oifs_train_zstd_dict failed"));
         }
         out.resize(static_cast<std::size_t>(written));
         return out;
@@ -2338,7 +2337,11 @@ private:
 
     static FileSystem wrap_opened(OIFSHandle* h, const char* fn, const std::string& path) {
         if (h == nullptr) {
-            throw Error(std::string(fn) + " failed for path: " + path);
+            std::string detail_err = detail::fetch_thread_error("");
+            if (detail_err.empty()) {
+                throw Error(std::string(fn) + " failed for path: " + path);
+            }
+            throw Error(std::string(fn) + " failed for path: " + path + " (" + detail_err + ")");
         }
         return FileSystem(h);
     }
@@ -2387,7 +2390,6 @@ private:
     }
 
     OIFSHandle* handle_ = nullptr;
-    std::shared_ptr<OIFSHandle*> handle_token_{};
 };
 
 }  // namespace oifs

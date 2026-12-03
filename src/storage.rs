@@ -588,16 +588,31 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
         self.get(block_id)
     }
 
-    fn evict_one_locked(shard: &mut ShardedCacheShard) -> Option<u64> {
+    #[inline]
+    fn compact_ring_locked(shard: &mut ShardedCacheShard, limit: usize) {
+        if shard.map.is_empty() {
+            shard.ring.clear();
+            shard.hand = 0;
+        } else if shard.ring.len() > shard.map.len().saturating_mul(2).max(16) {
+            shard.ring.clear();
+            shard.ring.extend(shard.map.keys().copied());
+            shard.hand = 0;
+        }
+        let max_cap = limit.saturating_mul(4).max(64);
+        if shard.ring.capacity() > max_cap {
+            shard.ring.shrink_to(limit.saturating_mul(2).max(32));
+        }
+    }
+
+    fn evict_one_locked(shard: &mut ShardedCacheShard, limit: usize) -> Option<u64> {
         if shard.map.is_empty() {
             shard.ring.clear();
             shard.hand = 0;
             return None;
         }
-        // Compact ring if stale keys accumulated after invalidations.
+        // Compact and deduplicate ring if stale/duplicate keys accumulated after invalidations.
         if shard.ring.len() > shard.map.len().saturating_mul(2).max(16) {
-            shard.ring.retain(|k| shard.map.contains_key(k));
-            shard.hand = 0;
+            Self::compact_ring_locked(shard, limit);
         }
         let max_steps = shard.ring.len().saturating_mul(2).saturating_add(1);
         for _ in 0..max_steps {
@@ -648,7 +663,7 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
         }
         let mut net_delta: isize = 1;
         while shard.map.len() >= limit {
-            if Self::evict_one_locked(&mut shard).is_some() {
+            if Self::evict_one_locked(&mut shard, limit).is_some() {
                 net_delta -= 1;
             } else {
                 break;
@@ -661,6 +676,9 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
                 referenced: AtomicBool::new(INITIAL_REF),
             },
         );
+        if shard.ring.len() > shard.map.len().saturating_mul(2).max(16) {
+            Self::compact_ring_locked(&mut shard, limit);
+        }
         shard.ring.push(block_id);
         if net_delta > 0 {
             self.count.fetch_add(net_delta as usize, Ordering::AcqRel);
@@ -709,6 +727,11 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
         let mut shard = self.shards[idx].write().unwrap_or_else(|e| e.into_inner());
         if shard.map.remove(&block_id).is_some() {
             self.count.fetch_sub(1, Ordering::AcqRel);
+            let limit = self.max_per_shard.load(Ordering::Acquire);
+            if shard.map.is_empty() || shard.ring.len() > shard.map.len().saturating_mul(2).max(16)
+            {
+                Self::compact_ring_locked(&mut shard, limit);
+            }
         }
     }
 
@@ -723,6 +746,7 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
             }
             return;
         }
+        let limit = self.max_per_shard.load(Ordering::Acquire);
         for lock in self.shards.iter() {
             let mut shard = lock.write().unwrap_or_else(|e| e.into_inner());
             if shard.map.is_empty() {
@@ -733,6 +757,11 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
             let removed = before - shard.map.len();
             if removed > 0 {
                 self.count.fetch_sub(removed, Ordering::AcqRel);
+                if shard.map.is_empty()
+                    || shard.ring.len() > shard.map.len().saturating_mul(2).max(16)
+                {
+                    Self::compact_ring_locked(&mut shard, limit);
+                }
             }
         }
     }
@@ -850,7 +879,7 @@ impl DataPageCache {
             let mut shard = lock.write().unwrap_or_else(|e| e.into_inner());
             let mut shard_removed = 0usize;
             while shard.map.len() > new_limit {
-                if Self::evict_one_locked(&mut shard).is_some() {
+                if Self::evict_one_locked(&mut shard, new_limit).is_some() {
                     shard_removed += 1;
                 } else {
                     break;
@@ -858,6 +887,7 @@ impl DataPageCache {
             }
             if shard_removed > 0 {
                 self.count.fetch_sub(shard_removed, Ordering::AcqRel);
+                Self::compact_ring_locked(&mut shard, new_limit);
             }
         }
     }
@@ -3458,7 +3488,12 @@ impl ImageBacking {
     ///
     /// On `Mmap`, drops the old mapping BEFORE `file.set_len(new_len)` so virtual memory never
     /// retains out-of-range mapped pages during OS truncation.
-    pub(crate) fn truncate_and_remap(&mut self, file: &File, new_len: u64) -> io::Result<()> {
+    pub(crate) fn truncate_and_remap(
+        &mut self,
+        file: &File,
+        new_len: u64,
+        sb: &SuperBlock,
+    ) -> io::Result<()> {
         if !storage_op_permitted(self.is_read_only(), StorageOpKind::Write) {
             return Err(Self::read_only_error());
         }
@@ -3466,19 +3501,40 @@ impl ImageBacking {
             io::Error::new(io::ErrorKind::InvalidInput, "image size overflows usize")
         })?;
         match self {
-            Self::Mmap(_) => {
-                // Temporarily release the mmap only when remapping succeeds; overwrite `*self`
-                // directly after `file.set_len` if we first replace with a tiny dummy? Even better:
-                // unmap cleanly after flushing, truncate, sync, and remap.
+            Self::Mmap(m) => {
+                let old_len = m.len();
                 let cloned = file.try_clone()?;
-                let placeholder = Box::new(FileBacking::new(cloned, new_usize));
+                let placeholder = Box::new(FileBacking::new(cloned, old_len));
                 *self = Self::File(placeholder);
-                file.set_len(new_len)?;
-                file.sync_data()?;
-                // SAFETY: caller holds exclusive write lock on `file` and just truncated to `new_len`.
-                let mmap = unsafe { MmapOptions::new().map_mut(file)? };
-                *self = Self::Mmap(mmap);
-                Ok(())
+                let step = || -> io::Result<MmapMut> {
+                    file.set_len(new_len)?;
+                    crash_sim::record_set_len(file, new_len);
+                    file.sync_data()?;
+                    crash_sim::record_sync(file);
+                    // SAFETY: caller holds exclusive write lock on `file` and resized to `new_len`.
+                    unsafe { MmapOptions::new().map_mut(file) }
+                };
+                match step() {
+                    Ok(mmap) => {
+                        *self = Self::Mmap(mmap);
+                        Ok(())
+                    }
+                    Err(e) => {
+                        // Attempt to restore `Mmap` over whatever valid length `file` currently has.
+                        // SAFETY: caller holds exclusive write lock on `file`.
+                        if let Ok(restored) = unsafe { MmapOptions::new().map_mut(file) } {
+                            *self = Self::Mmap(restored);
+                        } else if let Self::File(fb) = self {
+                            fb.len = file
+                                .metadata()
+                                .ok()
+                                .and_then(|meta| usize::try_from(meta.len()).ok())
+                                .unwrap_or(old_len);
+                            let _ = fb.configure_regions(sb);
+                        }
+                        Err(e)
+                    }
+                }
             }
             Self::MmapReadOnly(_) => Err(Self::read_only_error()),
             Self::File(fb) => {
@@ -3490,8 +3546,8 @@ impl ImageBacking {
                     fb.data_cache
                         .invalidate_block_range(new_blocks, old_blocks.saturating_sub(1));
                 }
-                fb.len = new_usize;
                 file.set_len(new_len)?;
+                fb.len = new_usize;
                 crash_sim::record_set_len(file, new_len);
                 file.sync_data()?;
                 fb.synced_len.store(new_len, Ordering::Release);
@@ -4369,6 +4425,99 @@ mod read_only_backing_tests {
         }]).is_err());
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn repro_m1_sharded_block_cache_ring_bounded_under_churn() {
+        let cache = DataPageCache::new(32 * 1024 * 1024);
+        let page = Arc::new([0x5Au8; BLOCK_SIZE]);
+
+        for _ in 0..5_000 {
+            cache.insert(0, Arc::clone(&page));
+            cache.invalidate(0);
+        }
+        {
+            let shard = cache.shards[DataPageCache::shard_idx(0)].read().unwrap();
+            assert!(
+                shard.ring.len() <= 32,
+                "single-key ring leaked under churn: len={}",
+                shard.ring.len()
+            );
+        }
+
+        for cycle in 0..200u64 {
+            let base = (cycle % 4) * 512;
+            cache.insert(base, Arc::clone(&page));
+            cache.invalidate_block_range(0, 1023);
+        }
+        for lock in cache.shards.iter() {
+            let shard = lock.read().unwrap();
+            assert!(
+                shard.ring.len() <= 32,
+                "range-invalidated shard ring leaked: len={}",
+                shard.ring.len()
+            );
+        }
+
+        let shard0_keys: Vec<u64> = (0u64..100_000)
+            .filter(|&k| DataPageCache::shard_idx(k) == 0)
+            .take(cache.max_per_shard.load(Ordering::Acquire) + 2)
+            .collect();
+        let hot = shard0_keys[0];
+        for _ in 0..5_000 {
+            cache.insert(hot, Arc::clone(&page));
+            cache.invalidate(hot);
+            cache.insert(hot, Arc::clone(&page));
+        }
+        for &k in &shard0_keys[1..] {
+            cache.insert(k, Arc::clone(&page));
+        }
+        let shard0 = cache.shards[0].read().unwrap();
+        assert_eq!(shard0.ring.len(), shard0.map.len());
+    }
+
+    #[test]
+    fn repro_m5_truncate_and_remap_failure_preserves_valid_backing() {
+        for mode in [StorageMode::Mmap, StorageMode::FileIo] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(format!("m5_{mode:?}.img"));
+            let dm = crate::DiskManager::open_with_storage_mode(&path, 2 * 1024 * 1024, mode)
+                .unwrap();
+            let sb = dm.superblock();
+            drop(dm);
+
+            let rw_file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+            let mut backing = ImageBacking::open(&rw_file, mode).unwrap();
+            backing.configure_regions(&sb).unwrap();
+            let old_len = backing.len();
+
+            // Passing a read-only File handle causes both `set_len` and fallback `map_mut`
+            // to fail; verify the fallback FileBacking stays validly sized and configured.
+            let ro_file = OpenOptions::new().read(true).open(&path).unwrap();
+            let err = backing.truncate_and_remap(&ro_file, 1024 * 1024, &sb);
+            assert!(err.is_err());
+            assert_eq!(backing.len(), old_len);
+            assert!(backing.inode_bitmap_slice(&sb).is_some());
+            assert!(backing.data_bitmap_slice(&sb).is_some());
+        }
+
+        // On an RW Mmap handle where `set_len` fails (e.g. `u64::MAX` exceeding signed `off_t`),
+        // `truncate_and_remap` must restore `StorageMode::Mmap` and keep original length intact.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m5_mmap_restore.img");
+        let dm = crate::DiskManager::open_with_storage_mode(&path, 2 * 1024 * 1024, StorageMode::Mmap)
+            .unwrap();
+        let sb = dm.superblock();
+        drop(dm);
+        let rw_file = OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let mut backing = ImageBacking::open(&rw_file, StorageMode::Mmap).unwrap();
+        backing.configure_regions(&sb).unwrap();
+        let old_len = backing.len();
+        assert!(backing.truncate_and_remap(&rw_file, u64::MAX, &sb).is_err());
+        assert_eq!(backing.mode(), StorageMode::Mmap);
+        assert_eq!(backing.len(), old_len);
+        assert!(backing.inode_bitmap_slice(&sb).is_some());
+        assert!(backing.data_bitmap_slice(&sb).is_some());
     }
 }
 

@@ -1208,6 +1208,18 @@ trait BatchBackend {
         entry_bytes: &[u8],
     ) -> Result<(), DiskManagerError>;
     fn touch_dir(&mut self, dir_id: u64);
+    fn rollback_unlinked_inode(
+        &mut self,
+        _guard: &mut DiskManagerInner,
+        _inode_id: u64,
+        _inode: &Inode,
+    ) {
+    }
+    fn on_error(self, _guard: &mut DiskManagerInner)
+    where
+        Self: Sized,
+    {
+    }
     fn finalize(self, guard: &mut DiskManagerInner) -> Result<usize, DiskManagerError>;
 }
 
@@ -1544,15 +1556,22 @@ impl BatchBackend for InPlaceBatchState {
     ) -> Result<(), DiskManagerError> {
         self.touched_data_bm = true;
         let start_blk = DiskManager::allocate_contiguous_blocks_internal(guard, blocks_needed)?;
-        DiskManager::write_chunk_blocks(&mut guard.backing, start_blk, blocks_needed, payload)?;
-        if self.track_ranges {
-            for off in 0..blocks_needed {
-                self.dirty_ranges
-                    .push(guard.block_byte_range(start_blk + off as u64));
+        let res = (|| -> Result<(), DiskManagerError> {
+            DiskManager::write_chunk_blocks(&mut guard.backing, start_blk, blocks_needed, payload)?;
+            if self.track_ranges {
+                for off in 0..blocks_needed {
+                    self.dirty_ranges
+                        .push(guard.block_byte_range(start_blk + off as u64));
+                }
             }
+            let entry = ChunkEntry::new(start_blk as u32, blocks_needed as u8, flag, comp_len);
+            DiskManager::set_logical_chunk_entry(guard, inode, chunk_idx, entry, None)?;
+            Ok(())
+        })();
+        if let Err(e) = res {
+            let _ = DiskManager::free_contiguous_blocks_internal(guard, start_blk, blocks_needed);
+            return Err(e);
         }
-        let entry = ChunkEntry::new(start_blk as u32, blocks_needed as u8, flag, comp_len);
-        DiskManager::set_logical_chunk_entry(guard, inode, chunk_idx, entry, None)?;
         Ok(())
     }
 
@@ -1651,6 +1670,32 @@ impl BatchBackend for InPlaceBatchState {
 
     fn touch_dir(&mut self, dir_id: u64) {
         self.touched_dirs.insert(dir_id);
+    }
+
+    fn rollback_unlinked_inode(
+        &mut self,
+        guard: &mut DiskManagerInner,
+        inode_id: u64,
+        inode: &Inode,
+    ) {
+        DiskManager::rollback_unlinked_file(guard, inode_id, inode);
+    }
+
+    fn on_error(mut self, guard: &mut DiskManagerInner) {
+        for dir_id in self.touched_dirs {
+            guard.dir_cache.remove(dir_id);
+        }
+        if self.track_ranges {
+            if self.touched_inode_bm {
+                self.dirty_ranges.push(guard.inode_bitmap_byte_range());
+            }
+            if self.touched_data_bm {
+                self.dirty_ranges.push(guard.data_bitmap_byte_range());
+            }
+            let _ = guard.sync_mutation_ranges(&self.dirty_ranges);
+        } else if guard.durability_mode() == DurabilityMode::LegacyWholeMmapAsync {
+            let _ = guard.sync_mutation_ranges(&[]);
+        }
     }
 
     fn finalize(mut self, guard: &mut DiskManagerInner) -> Result<usize, DiskManagerError> {
@@ -1768,6 +1813,24 @@ fn execute_batch_with<B: BatchBackend>(
     ops: Vec<PreparedBatchOp>,
     mut backend: B,
 ) -> Result<(Vec<u64>, usize), DiskManagerError> {
+    let res = execute_batch_loop(guard, ops, &mut backend);
+    match res {
+        Ok(created_inodes) => {
+            let wal_transactions = backend.finalize(guard)?;
+            Ok((created_inodes, wal_transactions))
+        }
+        Err(e) => {
+            backend.on_error(guard);
+            Err(e)
+        }
+    }
+}
+
+fn execute_batch_loop<B: BatchBackend>(
+    guard: &mut DiskManagerInner,
+    ops: Vec<PreparedBatchOp>,
+    backend: &mut B,
+) -> Result<Vec<u64>, DiskManagerError> {
     let mut created_inodes = Vec::new();
     let now = unix_now_secs();
 
@@ -1790,73 +1853,80 @@ fn execute_batch_with<B: BatchBackend>(
                 new_inode.created_at = now;
                 new_inode.modified_at = now;
 
-                match payload {
-                    PreparedPayload::Standard {
-                        bytes,
-                        is_compressed,
-                        orig_len,
-                        filter_config,
-                    } => {
-                        let final_buf = prepare_standard_file_inode_and_buf(
-                            guard,
-                            new_inode_id,
-                            &mut new_inode,
+                let step_res = (|| -> Result<(), DiskManagerError> {
+                    match payload {
+                        PreparedPayload::Standard {
                             bytes,
                             is_compressed,
                             orig_len,
-                            &filter_config,
-                        )?;
-                        if !final_buf.is_empty() {
-                            backend.write_standard_payload(guard, &mut new_inode, &final_buf)?;
-                        }
-                    }
-                    PreparedPayload::Seekable { orig_data, chunks } => {
-                        new_inode.flags |= INODE_FLAG_SEEKABLE_64K;
-                        new_inode.size = orig_data.len() as u64;
-                        let enc_scheme = guard.superblock.encryption_version;
-                        if guard.encryption_key.is_some() {
-                            new_inode.encrypted = true;
-                            new_inode.encryption_nonce = crate::encryption::generate_nonce();
-                        }
-
-                        let mut total_comp_bytes: u64 = 0;
-                        for (chunk_idx, chunk_stage) in chunks.into_iter().enumerate() {
-                            let (payload, flag, comp_len, blocks_needed) =
-                                finalize_seekable_chunk_stage3(
-                                    chunk_stage,
-                                    &orig_data,
-                                    guard.encryption_key.as_ref(),
-                                    new_inode_id,
-                                    chunk_idx as u64,
-                                    enc_scheme,
-                                )?;
-                            total_comp_bytes = total_comp_bytes.saturating_add(comp_len as u64);
-                            backend.write_seekable_chunk(
+                            filter_config,
+                        } => {
+                            let final_buf = prepare_standard_file_inode_and_buf(
                                 guard,
+                                new_inode_id,
                                 &mut new_inode,
-                                chunk_idx,
-                                &payload,
-                                flag,
-                                comp_len,
-                                blocks_needed,
+                                bytes,
+                                is_compressed,
+                                orig_len,
+                                &filter_config,
                             )?;
+                            if !final_buf.is_empty() {
+                                backend.write_standard_payload(guard, &mut new_inode, &final_buf)?;
+                            }
                         }
-                        new_inode.compressed_size = total_comp_bytes;
-                    }
-                }
+                        PreparedPayload::Seekable { orig_data, chunks } => {
+                            new_inode.flags |= INODE_FLAG_SEEKABLE_64K;
+                            new_inode.size = orig_data.len() as u64;
+                            let enc_scheme = guard.superblock.encryption_version;
+                            if guard.encryption_key.is_some() {
+                                new_inode.encrypted = true;
+                                new_inode.encryption_nonce = crate::encryption::generate_nonce();
+                            }
 
-                insert_dir_entry_via_backend(
-                    &mut backend,
-                    guard,
-                    parent_inode_id,
-                    &mut parent_inode,
-                    new_inode_id,
-                    &stored_name,
-                    stored_hash,
-                )?;
-                parent_inode.modified_at = now;
-                backend.write_inode(guard, new_inode_id, new_inode)?;
-                backend.write_inode(guard, parent_inode_id, parent_inode)?;
+                            let mut total_comp_bytes: u64 = 0;
+                            for (chunk_idx, chunk_stage) in chunks.into_iter().enumerate() {
+                                let (payload, flag, comp_len, blocks_needed) =
+                                    finalize_seekable_chunk_stage3(
+                                        chunk_stage,
+                                        &orig_data,
+                                        guard.encryption_key.as_ref(),
+                                        new_inode_id,
+                                        chunk_idx as u64,
+                                        enc_scheme,
+                                    )?;
+                                total_comp_bytes = total_comp_bytes.saturating_add(comp_len as u64);
+                                backend.write_seekable_chunk(
+                                    guard,
+                                    &mut new_inode,
+                                    chunk_idx,
+                                    &payload,
+                                    flag,
+                                    comp_len,
+                                    blocks_needed,
+                                )?;
+                            }
+                            new_inode.compressed_size = total_comp_bytes;
+                        }
+                    }
+
+                    insert_dir_entry_via_backend(
+                        backend,
+                        guard,
+                        parent_inode_id,
+                        &mut parent_inode,
+                        new_inode_id,
+                        &stored_name,
+                        stored_hash,
+                    )?;
+                    parent_inode.modified_at = now;
+                    backend.write_inode(guard, new_inode_id, new_inode)?;
+                    backend.write_inode(guard, parent_inode_id, parent_inode)?;
+                    Ok(())
+                })();
+                if let Err(e) = step_res {
+                    backend.rollback_unlinked_inode(guard, new_inode_id, &new_inode);
+                    return Err(e);
+                }
                 created_inodes.push(new_inode_id);
             }
             PreparedBatchOp::Mkdir {
@@ -1867,27 +1937,34 @@ fn execute_batch_with<B: BatchBackend>(
             } => {
                 let mut parent_inode = backend.read_inode(guard, parent_inode_id)?;
                 let new_inode_id = backend.alloc_inode(guard)?;
-                let dir_blk = backend.alloc_empty_dir_block(guard)?;
-
                 let mut new_dir = Inode::new(FileType::Directory);
                 new_dir.created_at = now;
                 new_dir.modified_at = now;
-                new_dir.blocks[0] = dir_blk;
-                new_dir.size = BLOCK_SIZE as u64;
 
-                insert_dir_entry_via_backend(
-                    &mut backend,
-                    guard,
-                    parent_inode_id,
-                    &mut parent_inode,
-                    new_inode_id,
-                    &stored_name,
-                    stored_hash,
-                )?;
-                parent_inode.modified_at = now;
-                backend.write_inode(guard, new_inode_id, new_dir)?;
-                backend.write_inode(guard, parent_inode_id, parent_inode)?;
-                backend.touch_dir(new_inode_id);
+                let step_res = (|| -> Result<(), DiskManagerError> {
+                    let dir_blk = backend.alloc_empty_dir_block(guard)?;
+                    new_dir.blocks[0] = dir_blk;
+                    new_dir.size = BLOCK_SIZE as u64;
+
+                    insert_dir_entry_via_backend(
+                        backend,
+                        guard,
+                        parent_inode_id,
+                        &mut parent_inode,
+                        new_inode_id,
+                        &stored_name,
+                        stored_hash,
+                    )?;
+                    parent_inode.modified_at = now;
+                    backend.write_inode(guard, new_inode_id, new_dir)?;
+                    backend.write_inode(guard, parent_inode_id, parent_inode)?;
+                    backend.touch_dir(new_inode_id);
+                    Ok(())
+                })();
+                if let Err(e) = step_res {
+                    backend.rollback_unlinked_inode(guard, new_inode_id, &new_dir);
+                    return Err(e);
+                }
                 created_inodes.push(new_inode_id);
             }
             PreparedBatchOp::Delete {
@@ -1956,6 +2033,23 @@ fn execute_batch_with<B: BatchBackend>(
                     continue;
                 }
 
+                // When moving across distinct directories without overwriting a target, insert into
+                // the destination directory FIRST so ENOSPC allocating a new dir block cannot
+                // orphan `src_id`.
+                let inserted_first = !same_parent && dst_loc.is_none();
+                if inserted_first {
+                    let np_mut = new_parent_opt.as_mut().unwrap();
+                    insert_dir_entry_via_backend(
+                        backend,
+                        guard,
+                        new_parent_inode_id,
+                        np_mut,
+                        src_id,
+                        &new_stored,
+                        new_hash,
+                    )?;
+                }
+
                 backend.remove_dir_entry(guard, src_phys_blk, &old_stored, old_hash)?;
 
                 if let Some((dst_id, dst_phys_blk)) = dst_loc {
@@ -1965,10 +2059,10 @@ fn execute_batch_with<B: BatchBackend>(
                     backend.free_deleted_inode(guard, dst_id, &dst_blocks)?;
                 }
 
-                {
+                if !inserted_first {
                     let np_mut = new_parent_opt.as_mut().unwrap_or(&mut old_parent);
                     insert_dir_entry_via_backend(
-                        &mut backend,
+                        backend,
                         guard,
                         new_parent_inode_id,
                         np_mut,
@@ -1990,8 +2084,7 @@ fn execute_batch_with<B: BatchBackend>(
         }
     }
 
-    let wal_transactions = backend.finalize(guard)?;
-    Ok((created_inodes, wal_transactions))
+    Ok(created_inodes)
 }
 
 fn finalize_seekable_chunk_stage3(
@@ -2137,5 +2230,42 @@ mod repro_tests {
         );
         let report = dm.verify_integrity().unwrap();
         assert!(report.is_clean, "verify_integrity failed: {report:?}");
+    }
+
+    #[test]
+    fn repro_m7_inplace_batch_partial_failure_no_leak_and_cache_coherent() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("repro_m7_inplace_batch.img");
+        let dm = DiskManager::open(&img, 256 * 1024).unwrap();
+        dm.set_auto_grow(AutoGrowConfig::disabled());
+        let root = dm.superblock().root_inode;
+
+        // Prime root `dir_cache` before the batch runs.
+        assert!(dm.list_dir(root).unwrap().is_empty());
+
+        let small_payload = vec![0xA5u8; 4096];
+        let huge_payload = vec![0x5Au8; 512 * 1024];
+
+        let mut batch = dm.begin_write_batch();
+        batch.create_file_with_data(root, "small.txt", small_payload.clone(), CompressionMode::Never);
+        batch.create_file_with_data(root, "huge.bin", huge_payload, CompressionMode::Never);
+        let err = batch.commit().unwrap_err();
+        assert!(
+            matches!(err, DiskManagerError::Allocator(crate::allocator::AllocatorError::NoSpace)),
+            "expected NoSpace, got {err:?}"
+        );
+
+        let report = dm.verify_integrity().unwrap();
+        assert!(report.is_clean, "partial failure leaked blocks/inodes: {report:?}");
+
+        // `small.txt` was committed before `huge.bin` failed; `dir_cache` must reflect it.
+        let small_ino = dm.lookup(root, "small.txt").unwrap();
+        assert_eq!(dm.read_data(small_ino).unwrap(), small_payload);
+        assert!(dm.lookup(root, "huge.bin").is_err());
+
+        // Subsequent file creation must not reuse `small.txt`'s dir slot.
+        let second_ino = dm.create_file_with_data(root, "after.txt", b"ok", CompressionMode::Never).unwrap();
+        assert_eq!(dm.read_data(small_ino).unwrap(), small_payload);
+        assert_eq!(dm.read_data(second_ino).unwrap(), b"ok");
     }
 }

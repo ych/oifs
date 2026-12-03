@@ -2279,25 +2279,44 @@ pub fn recv_fd_scm_rights(sock_fd: RawFd) -> std::io::Result<OwnedFd> {
     }
 }
 
+/// Prefix a mountpoint path starting with `-` with `./` so host mount helpers
+/// that lack full `--` handling (or when invoked defensively) never parse it as a flag.
+pub(crate) fn safe_mountpoint_arg(mountpoint: &Path) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if mountpoint.as_os_str().as_bytes().starts_with(b"-") {
+            return Path::new(".").join(mountpoint);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if mountpoint.to_string_lossy().starts_with('-') {
+            return Path::new(".").join(mountpoint);
+        }
+    }
+    mountpoint.to_path_buf()
+}
+
 /// Unmounts a FUSE filesystem at `mountpoint` using host OS tooling:
 /// - **Linux**: tries `fusermount3 -u`, then `fusermount -u`, then `umount`.
 /// - **macOS**: tries `umount`, then `diskutil unmount`.
 pub fn unmount<P: AsRef<Path>>(mountpoint: P) -> std::io::Result<()> {
-    let mp = mountpoint.as_ref();
+    let mp = safe_mountpoint_arg(mountpoint.as_ref());
     #[cfg(target_os = "linux")]
     let attempts: &[(&str, &[&str])] = &[
         ("fusermount3", &["-u", "--"]),
         ("fusermount", &["-u", "--"]),
-        ("umount", &[]),
+        ("umount", &["--"]),
     ];
     #[cfg(target_os = "macos")]
-    let attempts: &[(&str, &[&str])] = &[("umount", &[]), ("diskutil", &["unmount"])];
+    let attempts: &[(&str, &[&str])] = &[("umount", &["--"]), ("diskutil", &["unmount"])];
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let attempts: &[(&str, &[&str])] = &[("umount", &[])];
+    let attempts: &[(&str, &[&str])] = &[("umount", &["--"])];
 
     let mut last_err = None;
     for &(prog, args) in attempts {
-        match std::process::Command::new(prog).args(args).arg(mp).status() {
+        match std::process::Command::new(prog).args(args).arg(&mp).status() {
             Ok(status) if status.success() => return Ok(()),
             Ok(status) => {
                 last_err = Some(std::io::Error::other(format!(
@@ -2309,6 +2328,55 @@ pub fn unmount<P: AsRef<Path>>(mountpoint: P) -> std::io::Result<()> {
         }
     }
     Err(last_err.unwrap_or_else(|| std::io::Error::other("failed to unmount FUSE mountpoint")))
+}
+
+#[cfg(unix)]
+fn create_cloexec_socketpair() -> std::io::Result<(std::os::unix::io::OwnedFd, std::os::unix::io::OwnedFd)> {
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    let mut fds = [0 as libc::c_int; 2];
+    #[cfg(target_os = "linux")]
+    let sock_type = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let sock_type = libc::SOCK_STREAM;
+    // SAFETY: `fds` is a valid two-element buffer for `socketpair(2)`.
+    if unsafe { libc::socketpair(libc::AF_UNIX, sock_type, 0, fds.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: both descriptors were freshly created by `socketpair(2)`.
+    let parent_sock = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    let child_sock = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+    #[cfg(not(target_os = "linux"))]
+    {
+        for fd in [parent_sock.as_raw_fd(), child_sock.as_raw_fd()] {
+            // SAFETY: `fd` is a valid open descriptor owned by this function.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags >= 0 {
+                    libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                }
+            }
+        }
+    }
+    Ok((parent_sock, child_sock))
+}
+
+#[cfg(unix)]
+unsafe fn pre_exec_clear_cloexec(cmd: &mut std::process::Command, child_fd: libc::c_int) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: `fcntl(F_GETFD/F_SETFD)` on the inherited comm fd is async-signal-safe and
+    // clears `FD_CLOEXEC` only inside the forked child immediately before `exec`.
+    unsafe {
+        cmd.pre_exec(move || {
+            let flags = libc::fcntl(child_fd, libc::F_GETFD);
+            if flags < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::fcntl(child_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4009,27 +4077,13 @@ impl OifsFuseFs {
 
         // macFUSE (`mount_macfuse` / `mount_osxfuse`) uses `socketpair` + `SCM_RIGHTS` via
         // `_FUSE_CALL_BY_LIB=1`, `_FUSE_COMMFD=<fd>`, `_FUSE_COMMVERS=2`, `_FUSE_DAEMON_PATH=<exe>`,
-        // and `-o <opts> <mountpoint>` (no positional device fd argument).
-        let mut fds = [0 as libc::c_int; 2];
-        // SAFETY: `fds` is a valid two-element buffer for `socketpair(2)`.
-        if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // SAFETY: both descriptors were freshly created by `socketpair(2)`.
-        let parent_sock = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-        let child_sock = unsafe { OwnedFd::from_raw_fd(fds[1]) };
-
+        // and `-o <opts> -- <mountpoint>` (no positional device fd argument).
+        let (parent_sock, child_sock) = create_cloexec_socketpair()?;
         let child_fd = child_sock.as_raw_fd();
-        // SAFETY: clearing FD_CLOEXEC so `mount_macfuse` inherits `_FUSE_COMMFD`.
-        unsafe {
-            let flags = libc::fcntl(child_fd, libc::F_GETFD);
-            if flags >= 0 {
-                libc::fcntl(child_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
-            }
-        }
+        let mp_arg = safe_mountpoint_arg(mountpoint);
 
-        let mut child = std::process::Command::new(&mount_helper)
-            .env("_FUSE_CALL_BY_LIB", "1")
+        let mut cmd = std::process::Command::new(&mount_helper);
+        cmd.env("_FUSE_CALL_BY_LIB", "1")
             .env("_FUSE_COMMFD", child_fd.to_string())
             .env("_FUSE_COMMVERS", "2")
             .env(
@@ -4038,8 +4092,11 @@ impl OifsFuseFs {
             )
             .arg("-o")
             .arg(&opts)
-            .arg(mountpoint)
-            .spawn()?;
+            .arg("--")
+            .arg(&mp_arg);
+        // SAFETY: Clears `FD_CLOEXEC` only inside the child immediately prior to `exec`.
+        unsafe { pre_exec_clear_cloexec(&mut cmd, child_fd) };
+        let mut child = cmd.spawn()?;
 
         // Close parent's copy of child_sock before reading from parent_sock.
         drop(child_sock);
@@ -4161,42 +4218,25 @@ impl OifsFuseFs {
         mountpoint: &Path,
         opts: &str,
     ) -> std::io::Result<OwnedFd> {
-        let mut fds = [0 as libc::c_int; 2];
-        // SAFETY: `fds` is a valid two-element buffer for `socketpair(2)`.
-        if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        // Wrap both ends immediately so they are always closed on every exit path.
-        // SAFETY: both descriptors were freshly created by `socketpair(2)`.
-        let parent_sock = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-        let child_sock = unsafe { OwnedFd::from_raw_fd(fds[1]) };
-
+        let (parent_sock, child_sock) = create_cloexec_socketpair()?;
         use std::os::unix::io::AsRawFd;
         let child_fd = child_sock.as_raw_fd();
-        // SAFETY: clearing FD_CLOEXEC so `fusermount3`/`fusermount` inherits `_FUSE_COMMFD`.
-        unsafe {
-            let flags = libc::fcntl(child_fd, libc::F_GETFD);
-            if flags >= 0 {
-                libc::fcntl(child_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
-            }
-        }
+        let mp_arg = safe_mountpoint_arg(mountpoint);
 
-        let mut child = std::process::Command::new("fusermount3")
-            .env("_FUSE_COMMFD", child_fd.to_string())
-            .arg("-o")
-            .arg(opts)
-            .arg("--")
-            .arg(mountpoint)
+        let build_cmd = |bin: &str| {
+            let mut cmd = std::process::Command::new(bin);
+            cmd.env("_FUSE_COMMFD", child_fd.to_string())
+                .arg("-o")
+                .arg(opts)
+                .arg("--")
+                .arg(&mp_arg);
+            // SAFETY: Clears `FD_CLOEXEC` only inside the child immediately prior to `exec`.
+            unsafe { pre_exec_clear_cloexec(&mut cmd, child_fd) };
+            cmd
+        };
+        let mut child = build_cmd("fusermount3")
             .spawn()
-            .or_else(|_| {
-                std::process::Command::new("fusermount")
-                    .env("_FUSE_COMMFD", child_fd.to_string())
-                    .arg("-o")
-                    .arg(opts)
-                    .arg("--")
-                    .arg(mountpoint)
-                    .spawn()
-            })?;
+            .or_else(|_| build_cmd("fusermount").spawn())?;
 
         // Close parent's copy of child_sock before reading from parent_sock.
         drop(child_sock);
@@ -4275,6 +4315,58 @@ mod kani_proofs {
                 let hdr = parsed.expect("exact-length 40+ byte frame must parse");
                 assert_eq!(hdr.len as usize, slice_len);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod m13_tests {
+    use super::*;
+
+    #[test]
+    fn repro_m13_safe_mountpoint_and_cloexec_socketpair_hygiene() {
+        assert_eq!(
+            safe_mountpoint_arg(Path::new("-o=evil")),
+            PathBuf::from("./-o=evil")
+        );
+        assert_eq!(
+            safe_mountpoint_arg(Path::new("/tmp/normal")),
+            PathBuf::from("/tmp/normal")
+        );
+
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::io::AsRawFd;
+            let (parent, child) = create_cloexec_socketpair().unwrap();
+            for fd in [parent.as_raw_fd(), child.as_raw_fd()] {
+                // SAFETY: `fd` is open and valid.
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                assert!(flags >= 0);
+                assert_ne!(
+                    flags & libc::FD_CLOEXEC,
+                    0,
+                    "both socketpair ends must start FD_CLOEXEC in parent"
+                );
+            }
+
+            // Spawn an unrelated child via `pre_exec_clear_cloexec` on `child_fd` and verify
+            // only `child_fd` survives exec while `parent` stays FD_CLOEXEC.
+            let cfd = child.as_raw_fd();
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", &format!("read line <&{cfd}; printf '%s' \"$line\"")]);
+            // SAFETY: clears `FD_CLOEXEC` only for `cfd` inside the child process.
+            unsafe { pre_exec_clear_cloexec(&mut cmd, cfd) };
+            let child_proc = cmd.stdout(std::process::Stdio::piped()).spawn().unwrap();
+            drop(child);
+
+            let mut parent_file = std::fs::File::from(parent);
+            parent_file.write_all(b"cloexec_ok\n").unwrap();
+            drop(parent_file);
+
+            let output = child_proc.wait_with_output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"cloexec_ok");
         }
     }
 }

@@ -2135,6 +2135,7 @@ fn verify_linux_loopback_peer_uid(stream: &TcpStream, owner_uid: u32) -> bool {
 
 fn serve_tcp_connection(mut stream: TcpStream, fs: Arc<OifsNfsFs>, shutdown: Arc<AtomicBool>) {
     let _ = stream.set_nodelay(true);
+    let _ = stream.set_nonblocking(true);
     let raw_fd = stream.as_raw_fd();
 
     loop {
@@ -2149,13 +2150,25 @@ fn serve_tcp_connection(mut stream: TcpStream, fs: Arc<OifsNfsFs>, shutdown: Arc
             Err(_) => break,
         }
 
-        let record = match read_rpc_record(&mut stream) {
-            Ok(Some(rec)) => rec,
-            Ok(None) | Err(_) => break,
+        let record = {
+            let mut io_stream = crate::sync::ShutdownAwareStream::new(
+                &mut stream,
+                &shutdown,
+                NFS_CONN_IO_TIMEOUT,
+            );
+            match read_rpc_record(&mut io_stream) {
+                Ok(Some(rec)) => rec,
+                Ok(None) | Err(_) => break,
+            }
         };
 
         let reply = fs.dispatch_rpc(&record);
-        if write_rpc_record(&mut stream, &reply).is_err() {
+        let mut wr_stream = crate::sync::ShutdownAwareStream::new(
+            &mut stream,
+            &shutdown,
+            NFS_CONN_IO_TIMEOUT,
+        );
+        if write_rpc_record(&mut wr_stream, &reply).is_err() {
             break;
         }
     }
@@ -2314,6 +2327,21 @@ impl Drop for OifsNfsServer {
     }
 }
 
+fn build_nfs_mount_args(mp: &Path, opts: &str, linux_type: bool) -> Vec<std::ffi::OsString> {
+    let safe_mp = crate::fuse::safe_mountpoint_arg(mp);
+    let mut args: Vec<std::ffi::OsString> = Vec::with_capacity(7);
+    if linux_type {
+        args.push("-t".into());
+        args.push("nfs".into());
+    }
+    args.push("-o".into());
+    args.push(opts.into());
+    args.push("--".into());
+    args.push("127.0.0.1:/".into());
+    args.push(safe_mp.into_os_string());
+    args
+}
+
 /// Mounts a running local OIFS NFSv3 server onto `mountpoint` using the host OS's built-in
 /// NFS client (`mount_nfs` on macOS, `mount -t nfs` on Linux).
 pub fn mount_os_nfs<P: AsRef<Path>>(port: u16, mountpoint: P, read_only: bool) -> io::Result<()> {
@@ -2334,8 +2362,7 @@ pub fn mount_os_nfs<P: AsRef<Path>>(port: u16, mountpoint: P, read_only: bool) -
             opts.push_str(",rdonly");
         }
         let output = Command::new("mount_nfs")
-            .args(["-o", &opts, "127.0.0.1:/"])
-            .arg(mp)
+            .args(build_nfs_mount_args(mp, &opts, false))
             .output()?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2357,8 +2384,7 @@ pub fn mount_os_nfs<P: AsRef<Path>>(port: u16, mountpoint: P, read_only: bool) -
             opts.push_str(",ro");
         }
         let output = Command::new("mount")
-            .args(["-t", "nfs", "-o", &opts, "127.0.0.1:/"])
-            .arg(mp)
+            .args(build_nfs_mount_args(mp, &opts, true))
             .output()?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2566,6 +2592,34 @@ mod repro_tests {
         assert_eq!(
             parse_proc_net_tcp_uid("", "0100007F:0801", "0100007F:C350"),
             None
+        );
+    }
+
+    #[test]
+    fn repro_m13_nfs_mount_uses_end_of_options_and_safe_mountpoint() {
+        let mac_args = build_nfs_mount_args(Path::new("-evil-mp"), "nolocks,vers=3", false);
+        assert_eq!(
+            mac_args,
+            vec![
+                std::ffi::OsString::from("-o"),
+                std::ffi::OsString::from("nolocks,vers=3"),
+                std::ffi::OsString::from("--"),
+                std::ffi::OsString::from("127.0.0.1:/"),
+                std::ffi::OsString::from("./-evil-mp"),
+            ]
+        );
+        let linux_args = build_nfs_mount_args(Path::new("-evil-mp"), "nolock,vers=3", true);
+        assert_eq!(
+            linux_args,
+            vec![
+                std::ffi::OsString::from("-t"),
+                std::ffi::OsString::from("nfs"),
+                std::ffi::OsString::from("-o"),
+                std::ffi::OsString::from("nolock,vers=3"),
+                std::ffi::OsString::from("--"),
+                std::ffi::OsString::from("127.0.0.1:/"),
+                std::ffi::OsString::from("./-evil-mp"),
+            ]
         );
     }
 }

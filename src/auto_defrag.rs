@@ -320,7 +320,8 @@ fn skip_reason(
     }
     // Read-only snapshot of the superblock: a panic here cannot leave the
     // image inconsistent, so the poison is recovered instead of propagated.
-    let journaled = crate::read_unpoisoned(inner)
+    let journaled = inner
+        .read_unpoisoned()
         .superblock
         .has_journal_layout();
     if journaled && !config.allow_journaled {

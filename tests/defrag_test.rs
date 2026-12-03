@@ -450,3 +450,76 @@ fn test_defragment_path_injection_defense() {
         err_str
     );
 }
+
+#[test]
+fn repro_m3_defrag_safe_rejects_symlinks_and_serializes_writers() {
+    let ctx = TestContext::new("repro_m3_defrag_safe");
+    let dm = std::sync::Arc::new(
+        DiskManager::open_journaled(&ctx.image_path, 8 * 1024 * 1024).expect("open dm"),
+    );
+    let root = dm.superblock().root_inode;
+
+    let lead = dm
+        .create_file_with_data(root, "lead.bin", &[0x11u8; 16 * 1024], CompressionMode::Never)
+        .unwrap();
+    let keep = dm
+        .create_file_with_data(root, "keep.bin", &[0x22u8; 32 * 1024], CompressionMode::Never)
+        .unwrap();
+    dm.delete_file(root, "lead.bin").unwrap();
+    let _ = lead;
+
+    #[cfg(unix)]
+    {
+        let dir = std::path::Path::new(&ctx.image_path).parent().unwrap();
+        let victim = dir.join("sentinel.txt");
+        std::fs::write(&victim, b"untouched").unwrap();
+        let sym_out = dir.join("sym_out.tmp");
+        std::os::unix::fs::symlink(&victim, &sym_out).unwrap();
+
+        let err = dm.defragment(
+            &ctx.image_path,
+            DefragMode::Safe,
+            Some(sym_out.to_str().unwrap()),
+        );
+        assert!(err.is_err(), "Safe defrag must reject symlink output_path");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+        let _ = std::fs::remove_file(&sym_out);
+        let _ = std::fs::remove_file(&victim);
+    }
+
+    // Concurrent writers racing with DefragMode::Safe must serialize cleanly and never lose `Ok` writes.
+    let dm_w = std::sync::Arc::clone(&dm);
+    let written_names = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let written_names_w = std::sync::Arc::clone(&written_names);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_w = std::sync::Arc::clone(&stop);
+
+    let writer = std::thread::spawn(move || {
+        let mut idx = 0usize;
+        while !stop_w.load(std::sync::atomic::Ordering::Relaxed) {
+            let name = format!("conc_{idx}.txt");
+            let payload = format!("payload-{idx}");
+            if dm_w
+                .create_file_with_data(root, &name, payload.as_bytes(), CompressionMode::Never)
+                .is_ok()
+            {
+                written_names_w.lock().unwrap().push((name, payload));
+            }
+            idx += 1;
+        }
+    });
+
+    dm.defragment(&ctx.image_path, DefragMode::Safe, None)
+        .expect("safe defrag must succeed under concurrent writer");
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    writer.join().unwrap();
+
+    assert_eq!(dm.read_data(keep).unwrap(), vec![0x22u8; 32 * 1024]);
+    for (name, payload) in written_names.lock().unwrap().iter() {
+        let id = dm
+            .lookup(root, name)
+            .expect("acknowledged concurrent write lost across safe defrag");
+        assert_eq!(dm.read_data(id).unwrap(), payload.as_bytes());
+    }
+    assert!(dm.verify_integrity().unwrap().is_clean);
+}

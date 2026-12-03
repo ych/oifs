@@ -702,10 +702,59 @@ fn open_session(
     Ok(session)
 }
 
+#[derive(Debug)]
+struct AlreadyReportedExit(i32);
+
+impl std::fmt::Display for AlreadyReportedExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Exited with status {}", self.0)
+    }
+}
+
+impl std::error::Error for AlreadyReportedExit {}
+
+fn preclaim_new_image_file(path: &std::path::Path) -> Result<CreateCleanupGuard, Box<dyn std::error::Error>> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let f = opts.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("Image {:?} already exists.", path)
+        } else {
+            e.to_string()
+        }
+    })?;
+    drop(f);
+    Ok(CreateCleanupGuard(Some(path.to_path_buf())))
+}
+
+struct CreateCleanupGuard(Option<PathBuf>);
+
+impl CreateCleanupGuard {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CreateCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
     let is_json = cli.json;
     if let Err(e) = run_cli(cli) {
+        if let Some(exit) = e.downcast_ref::<AlreadyReportedExit>() {
+            std::process::exit(exit.0);
+        }
         if is_json {
             println!("{}", json!({"ok": false, "error": e.to_string()}));
         } else {
@@ -894,8 +943,10 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if !*encrypt && cipher.is_some() {
                 return Err("--cipher requires --encrypt".into());
             }
-            if image.exists() {
-                return Err(format!("Image {:?} already exists.", image).into());
+            match std::fs::symlink_metadata(image) {
+                Ok(_) => return Err(format!("Image {:?} already exists.", image).into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
             }
             let size_bytes = size
                 .checked_mul(1024)
@@ -938,6 +989,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("⚠️  Warning: Password is shorter than 8 characters");
                 }
 
+                let cleanup = preclaim_new_image_file(image)?;
                 let _session = OifsSession::create_encrypted_with_cipher(
                     image,
                     size_bytes,
@@ -946,6 +998,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     *journal,
                     chosen_cipher,
                 )?;
+                cleanup.disarm();
                 if cli.json {
                     println!(
                         "{}",
@@ -958,6 +1011,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             } else {
+                let cleanup = preclaim_new_image_file(image)?;
                 let _session = if *journal {
                     OifsSession::open_journaled_with_mode(
                         image,
@@ -969,6 +1023,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     OifsSession::open_with_mode(image, size_bytes, session_mode, None, false)?
                 };
+                cleanup.disarm();
                 if cli.json {
                     println!(
                         "{}",
@@ -1035,6 +1090,53 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 CompressionMode::Auto
             };
 
+            // Validate `--filter` and read host file BEFORE creating any OIFS inode
+            // so errors never leave behind orphan 0-byte files.
+            let filter_lower = filter.to_lowercase();
+            match filter_lower.as_str() {
+                "auto" | "delta" | "shuffle" | "bitshuffle" | "both" | "numeric" | "none" | "" => {}
+                other => {
+                    return Err(format!(
+                        "Unknown filter mode '{}'. Supported: none, delta, shuffle, bitshuffle, both, auto",
+                        other
+                    )
+                    .into());
+                }
+            }
+            let content = std::fs::read(host_path)?;
+            let filter_config = match filter_lower.as_str() {
+                "auto" => {
+                    let rec = oifs::filters::recommend_filters(&content);
+                    if !cli.json {
+                        println!(
+                            "Auto-selected filter: {} (entropy: {:.2} -> {:.2}, saving: {:.1}%)",
+                            rec.best_report.label,
+                            rec.baseline_entropy,
+                            rec.best_report.entropy,
+                            rec.best_report.space_savings_percent
+                        );
+                    }
+                    rec.best_config
+                }
+                "delta" => {
+                    oifs::filters::FilterConfig::delta_only(if *typesize == 0 { 4 } else { *typesize })
+                }
+                "shuffle" => oifs::filters::FilterConfig::shuffle_only(if *typesize == 0 {
+                    4
+                } else {
+                    *typesize
+                }),
+                "bitshuffle" => oifs::filters::FilterConfig::bitshuffle_only(if *typesize == 0 {
+                    4
+                } else {
+                    *typesize
+                }),
+                "both" | "numeric" => {
+                    oifs::filters::FilterConfig::numeric(if *typesize == 0 { 4 } else { *typesize })
+                }
+                _ => oifs::filters::FilterConfig::none(),
+            };
+
             let dm = session_ctx.open(image, true, true)?;
 
             let dm_clone = dm.clone();
@@ -1049,28 +1151,35 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 return Err(format!("File '{}' already exists.", filename).into());
             }
 
-            let inode_id = dm.create_file(parent_id, &filename)?;
-            let content = std::fs::read(host_path)?;
-
-            let filter_config = match filter.to_lowercase().as_str() {
-                "auto" => {
-                    let rec = oifs::filters::recommend_filters(&content);
-                    if !cli.json {
-                        println!("Auto-selected filter: {} (entropy: {:.2} -> {:.2}, saving: {:.1}%)",
-                            rec.best_report.label, rec.baseline_entropy, rec.best_report.entropy, rec.best_report.space_savings_percent);
-                    }
-                    rec.best_config
+            let inode_id = match &dm {
+                OifsSession::Direct { dm: inner_dm, .. } => {
+                    let id = inner_dm.create_file_with_data_with_filters(
+                        parent_id,
+                        &filename,
+                        &content,
+                        compression_mode,
+                        filter_config,
+                    )?;
+                    inner_dm.flush()?;
+                    id
                 }
-                "delta" => oifs::filters::FilterConfig::delta_only(if *typesize == 0 { 4 } else { *typesize }),
-                "shuffle" => oifs::filters::FilterConfig::shuffle_only(if *typesize == 0 { 4 } else { *typesize }),
-                "bitshuffle" => oifs::filters::FilterConfig::bitshuffle_only(if *typesize == 0 { 4 } else { *typesize }),
-                "both" | "numeric" => oifs::filters::FilterConfig::numeric(if *typesize == 0 { 4 } else { *typesize }),
-                "none" | "" => oifs::filters::FilterConfig::none(),
-                other => return Err(format!("Unknown filter mode '{}'. Supported: none, delta, shuffle, bitshuffle, both, auto", other).into()),
+                OifsSession::Remote { .. } => {
+                    let id = dm.create_file(parent_id, &filename)?;
+                    if let Err(e) = dm.write_data_with_filters(
+                        id,
+                        0,
+                        &content,
+                        compression_mode,
+                        filter_config,
+                    ) {
+                        let _ = dm.delete_file(parent_id, &filename);
+                        let _ = dm.flush();
+                        return Err(e.into());
+                    }
+                    dm.flush()?;
+                    id
+                }
             };
-
-            dm.write_data_with_filters(inode_id, 0, &content, compression_mode, filter_config)?;
-            dm.flush()?;
 
             if cli.json {
                 println!(
@@ -1165,7 +1274,27 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&dest, &data)?;
+            if let Ok(meta) = std::fs::symlink_metadata(&dest)
+                && meta.file_type().is_symlink()
+            {
+                return Err(format!(
+                    "Refusing to write to symlink destination {:?}",
+                    dest
+                )
+                .into());
+            }
+            {
+                use std::io::Write;
+                let mut opts = std::fs::OpenOptions::new();
+                opts.write(true).create(true).truncate(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.custom_flags(libc::O_NOFOLLOW);
+                }
+                let mut f = opts.open(&dest)?;
+                f.write_all(&data)?;
+            }
 
             if cli.json {
                 println!(
@@ -1318,6 +1447,9 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Commands::Rm { path, recursive } => {
+            if path.split('/').all(|s| s.is_empty() || s == ".") {
+                return Err("Refusing to delete the filesystem root.".into());
+            }
             let dm = session_ctx.open(image, true, true)?;
             let (parent_id, filename) = dm.resolve_parent(path)?;
 
@@ -1351,6 +1483,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 fn remove_dir_contents_recursive(
                     dm: &OifsSession,
                     dir_inode: u64,
+                    root_inode: u64,
                     dir_path: &str,
                     depth: usize,
                     visited: &mut oifs::FxHashSet<u64>,
@@ -1368,12 +1501,19 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         .into());
                     }
                     for entry in dm.list_dir(dir_inode)? {
+                        if entry.inode == root_inode {
+                            return Err(format!(
+                                "Refusing to delete or traverse the filesystem root inside '{dir_path}'"
+                            )
+                            .into());
+                        }
                         let child_path = format!("{dir_path}/{}", entry.name);
                         let child_inode = dm.read_inode(entry.inode)?;
                         if child_inode.mode == oifs::inode::FileType::Directory {
                             remove_dir_contents_recursive(
                                 dm,
                                 entry.inode,
+                                root_inode,
                                 &child_path,
                                 depth + 1,
                                 visited,
@@ -1387,7 +1527,8 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 let mut visited = oifs::FxHashSet::default();
-                remove_dir_contents_recursive(&dm, target, path, 0, &mut visited)?;
+                visited.insert(root);
+                remove_dir_contents_recursive(&dm, target, root, path, 0, &mut visited)?;
             }
 
             dm.delete_file(parent_id, &filename)?;
@@ -1690,6 +1831,9 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(report) => {
                     if cli.json {
                         println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                        if !report.is_clean {
+                            return Err(Box::new(AlreadyReportedExit(1)));
+                        }
                     } else {
                         println!("\n=== Filesystem Consistency Check (fsck) ===");
                         println!(

@@ -1269,3 +1269,27 @@ fn repro_h10_mnt_enforces_require_auth_sys_and_encrypted_logical_size() {
     drop(enc_stream);
     enc_srv.stop();
 }
+
+#[test]
+fn repro_m11_nfs_slowloris_partial_record_aborts_on_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("nfs_slowloris.img");
+    let dm = DiskManager::open(&img_path, 4 * 1024 * 1024).unwrap();
+    let mut srv = OifsNfsServer::bind(std::sync::Arc::new(dm), NfsMountOptions::default()).unwrap();
+
+    // Open a slowloris connection that sends only 2 of the 4 ONC RPC record-marking header bytes
+    // and then stalls indefinitely.
+    let mut slow = TcpStream::connect(("127.0.0.1", srv.port())).unwrap();
+    slow.write_all(&[0x80, 0x00]).unwrap();
+    slow.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    let started = std::time::Instant::now();
+    srv.stop();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(1500),
+        "OifsNfsServer::stop stalled for {elapsed:?} on a slowloris client"
+    );
+    drop(slow);
+}

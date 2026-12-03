@@ -94,11 +94,15 @@ impl OIFSHandle {
     }
 
     pub fn get_last_error(&self) -> Option<String> {
-        if FFI_ACTIVE_ERROR_THREADS.load(std::sync::atomic::Ordering::Acquire) == 0 {
-            return None;
-        }
-        FFI_LAST_ERROR.with(|cell| cell.borrow().msg.clone())
+        get_thread_last_error()
     }
+}
+
+fn get_thread_last_error() -> Option<String> {
+    if FFI_ACTIVE_ERROR_THREADS.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        return None;
+    }
+    FFI_LAST_ERROR.with(|cell| cell.borrow().msg.clone())
 }
 
 /// Converts a C string pointer into a `&str`.
@@ -249,23 +253,34 @@ const fn storage_mode_from_u8(storage_mode: u8) -> crate::storage::StorageMode {
     }
 }
 
-fn ffi_open_with_path<E>(
+fn ffi_open_with_path<E: std::fmt::Display>(
     path: *const c_char,
     f: impl FnOnce(&str) -> Result<DiskManager, E>,
 ) -> *mut OIFSHandle {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if path.is_null() {
+            set_thread_last_error(Some("Null path provided".to_string()));
             return ptr::null_mut();
         }
         let Ok(path_str) = (unsafe { CStr::from_ptr(path) }).to_str() else {
+            set_thread_last_error(Some("Invalid UTF-8 path".to_string()));
             return ptr::null_mut();
         };
         match f(path_str) {
-            Ok(dm) => Box::into_raw(Box::new(OIFSHandle::new(dm))),
-            Err(_) => ptr::null_mut(),
+            Ok(dm) => {
+                set_thread_last_error(None);
+                Box::into_raw(Box::new(OIFSHandle::new(dm)))
+            }
+            Err(e) => {
+                set_thread_last_error(Some(e.to_string()));
+                ptr::null_mut()
+            }
         }
     }));
-    res.unwrap_or(ptr::null_mut())
+    res.unwrap_or_else(|_| {
+        set_thread_last_error(Some("Panic occurred while opening OIFS image".to_string()));
+        ptr::null_mut()
+    })
 }
 
 fn list_dir_to_cb(
@@ -334,7 +349,10 @@ pub extern "C" fn oifs_get_or_open(path: *const c_char, size: u64) -> *mut OIFSH
     ffi_open_with_path(path, |path_str| {
         match crate::session::OifsSession::get_or_open(path_str, size) {
             Ok(crate::session::OifsSession::Direct { dm, .. }) => Ok((*dm).clone()),
-            _ => Err(()),
+            Ok(crate::session::OifsSession::Remote { .. }) => {
+                Err("Image is locked by another Master process; remote proxy handles cannot be used directly via FFI".to_string())
+            }
+            Err(e) => Err(e.to_string()),
         }
     })
 }
@@ -346,9 +364,8 @@ pub extern "C" fn oifs_get_or_open_with_password(
     password: *const c_char,
 ) -> *mut OIFSHandle {
     ffi_open_with_path(path, |path_str| {
-        let Ok(pwd_str) = (unsafe { optional_cstr(password, false) }) else {
-            return Err(());
-        };
+        let pwd_str = unsafe { optional_cstr(password, false) }
+            .map_err(|_| "Invalid UTF-8 password".to_string())?;
         let session_res = if !std::path::Path::new(path_str).exists()
             && let Some(pwd) = pwd_str
             && !pwd.is_empty()
@@ -359,7 +376,10 @@ pub extern "C" fn oifs_get_or_open_with_password(
         };
         match session_res {
             Ok(crate::session::OifsSession::Direct { dm, .. }) => Ok((*dm).clone()),
-            _ => Err(()),
+            Ok(crate::session::OifsSession::Remote { .. }) => {
+                Err("Image is locked by another Master process; remote proxy handles cannot be used directly via FFI".to_string())
+            }
+            Err(e) => Err(e.to_string()),
         }
     })
 }
@@ -569,12 +589,15 @@ pub extern "C" fn oifs_mkdir(handle: *mut OIFSHandle, path: *const c_char) -> i3
 
 #[unsafe(no_mangle)]
 pub extern "C" fn oifs_last_error(handle: *mut OIFSHandle, buf: *mut c_char, buf_size: u32) -> i32 {
-    if handle.is_null() || buf.is_null() || buf_size == 0 {
+    if buf.is_null() || buf_size == 0 {
         return -1;
     }
-    let handle_ref = unsafe { &(*handle) };
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let err_opt = handle_ref.get_last_error();
+        let err_opt = if handle.is_null() {
+            get_thread_last_error()
+        } else {
+            unsafe { &(*handle) }.get_last_error()
+        };
         let err_str = err_opt.as_deref().unwrap_or("No error");
         unsafe { write_cstr_error(err_str, buf, buf_size) }
     }));
@@ -818,8 +841,10 @@ pub extern "C" fn oifs_open_with_cipher(
     cipher: u8,
 ) -> *mut OIFSHandle {
     ffi_open_with_path(path, |path_str| {
-        let pwd_str = unsafe { optional_cstr(password, true) }?;
-        let cipher_suite = ffi_cipher_to_rust(cipher).ok_or(())?;
+        let pwd_str = unsafe { optional_cstr(password, true) }
+            .map_err(|_| "Invalid UTF-8 or empty password".to_string())?;
+        let cipher_suite = ffi_cipher_to_rust(cipher)
+            .ok_or_else(|| "Unsupported encryption cipher id".to_string())?;
         DiskManager::open_with_options_and_cipher(
             path_str,
             size,
@@ -828,7 +853,7 @@ pub extern "C" fn oifs_open_with_cipher(
             storage_mode_from_u8(storage_mode),
             cipher_suite,
         )
-        .map_err(|_| ())
+        .map_err(|e| e.to_string())
     })
 }
 
@@ -862,13 +887,14 @@ pub extern "C" fn oifs_open_read_only(
     storage_mode: u8,
 ) -> *mut OIFSHandle {
     ffi_open_with_path(path, |path_str| {
-        let pwd_str = unsafe { optional_cstr(password, true) }?;
+        let pwd_str = unsafe { optional_cstr(password, true) }
+            .map_err(|_| "Invalid UTF-8 or empty password".to_string())?;
         DiskManager::open_read_only_with_storage_mode(
             path_str,
             pwd_str,
             storage_mode_from_u8(storage_mode),
         )
-        .map_err(|_| ())
+        .map_err(|e| e.to_string())
     })
 }
 
@@ -1154,7 +1180,6 @@ struct FfiSharedSession {
 }
 
 impl FfiSharedSession {
-    #[allow(clippy::arc_with_non_send_sync)]
     fn new(dm: DiskManager) -> std::sync::Arc<Self> {
         let boxed_dm = Box::new(dm);
         let session_ref: crate::disk::ReadSession<'_> = boxed_dm.begin_read();
@@ -1168,6 +1193,13 @@ impl FfiSharedSession {
         })
     }
 }
+
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<FfiSharedSession>();
+    assert_send_sync::<OIFSReadSession>();
+    assert_send_sync::<OIFSFileHandle>();
+};
 
 pub struct OIFSReadSession {
     shared: std::sync::Arc<FfiSharedSession>,

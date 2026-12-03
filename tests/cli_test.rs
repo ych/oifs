@@ -212,3 +212,134 @@ fn repro_h12_cli_transfer_same_image_and_read_only_guard() {
     assert!(dm.lookup(0, "dst_ro.bin").is_err());
     assert!(dm.verify_integrity().unwrap().is_clean);
 }
+
+#[test]
+fn repro_m10_cli_json_fsck_put_no_orphan_and_symlink_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("m10_cli.img");
+    let img_str = img_path.to_str().unwrap();
+    let bin_path = env!("CARGO_BIN_EXE_oifs");
+
+    // 1. Corrupt bitmap on disk -> `oifs --json fsck` must print 1 JSON object AND exit non-zero.
+    {
+        let dm = DiskManager::open(&img_path, 4 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+        let id = dm
+            .create_file_with_data(
+                root,
+                "live.bin",
+                b"live payload",
+                oifs::disk::CompressionMode::Never,
+            )
+            .unwrap();
+        let blk = dm.read_inode(id).unwrap().blocks[0];
+        dm.flush().unwrap();
+        drop(dm);
+
+        // Mark `blk` free in data bitmap while inode still references it -> missing block corruption.
+        let sb = {
+            let dm = DiskManager::open(&img_path, 0).unwrap();
+            dm.superblock()
+        };
+        let byte_idx = (blk - sb.data_block_start) as usize / 8;
+        let bit_mask = 1u8 << ((blk - sb.data_block_start) as usize % 8);
+        let bitmap_off = sb.data_bitmap_block as usize * 4096 + byte_idx;
+        let mut bytes = std::fs::read(&img_path).unwrap();
+        bytes[bitmap_off] &= !bit_mask;
+        std::fs::write(&img_path, &bytes).unwrap();
+    }
+
+    let fsck_out = Command::new(bin_path)
+        .args(["--json", "-i", img_str, "fsck"])
+        .output()
+        .unwrap();
+    assert!(
+        !fsck_out.status.success(),
+        "--json fsck on corrupt image must exit non-zero"
+    );
+    let stdout_str = String::from_utf8_lossy(&fsck_out.stdout);
+    let parsed: serde_json::Value =
+        serde_json::from_str(stdout_str.trim()).expect("must output exactly one valid JSON report");
+    assert_eq!(parsed["is_clean"], false);
+
+    // 2. `put` with missing host file or unknown `--filter` must leave NO orphan 0-byte inode.
+    let put_img = dir.path().join("m10_put.img");
+    let put_str = put_img.to_str().unwrap();
+    {
+        let _dm = DiskManager::open(&put_img, 4 * 1024 * 1024).unwrap();
+    }
+    let bad_put = Command::new(bin_path)
+        .args([
+            "-i",
+            put_str,
+            "put",
+            dir.path().join("does_not_exist_host.bin").to_str().unwrap(),
+            "orphan_candidate.bin",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_put.status.success());
+
+    let host_src = dir.path().join("real_host.bin");
+    std::fs::write(&host_src, b"hello m10").unwrap();
+    let bad_filter = Command::new(bin_path)
+        .args([
+            "-i",
+            put_str,
+            "put",
+            "--filter",
+            "bogusfilter",
+            host_src.to_str().unwrap(),
+            "orphan_filter.bin",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_filter.status.success());
+
+    {
+        let dm = DiskManager::open(&put_img, 0).unwrap();
+        assert!(dm.lookup(0, "orphan_candidate.bin").is_err());
+        assert!(dm.lookup(0, "orphan_filter.bin").is_err());
+    }
+
+    // 3. `create` & `get` symlink refusal on Unix.
+    #[cfg(unix)]
+    {
+        let sym_target = dir.path().join("secret_target.txt");
+        std::fs::write(&sym_target, b"untouched").unwrap();
+        let sym_img = dir.path().join("dangling_sym.img");
+        std::os::unix::fs::symlink(dir.path().join("missing_target.img"), &sym_img).unwrap();
+
+        let create_sym = Command::new(bin_path)
+            .args(["-i", sym_img.to_str().unwrap(), "create", "--size", "4"])
+            .output()
+            .unwrap();
+        assert!(
+            !create_sym.status.success(),
+            "create must reject dangling symlink target"
+        );
+        assert!(!dir.path().join("missing_target.img").exists());
+
+        // Seed file in put_img, then test `get` refuses symlink destination.
+        let ok_put = Command::new(bin_path)
+            .args(["-i", put_str, "put", host_src.to_str().unwrap(), "file.txt"])
+            .output()
+            .unwrap();
+        assert!(ok_put.status.success());
+
+        let sym_out = dir.path().join("sym_out.txt");
+        std::os::unix::fs::symlink(&sym_target, &sym_out).unwrap();
+        let get_sym = Command::new(bin_path)
+            .args([
+                "-i",
+                put_str,
+                "get",
+                "file.txt",
+                sym_out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(!get_sym.status.success(), "get must reject symlink destination");
+        assert_eq!(std::fs::read(&sym_target).unwrap(), b"untouched");
+    }
+}

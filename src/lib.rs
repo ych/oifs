@@ -16,6 +16,7 @@ pub mod nfs;
 pub mod session;
 pub mod storage;
 pub mod superblock;
+pub(crate) mod sync;
 pub mod zstd_pool;
 
 pub use auto_defrag::{AutoDefragConfig, AutoDefragStats};

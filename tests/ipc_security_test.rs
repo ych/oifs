@@ -268,3 +268,36 @@ fn test_session_event_channel_is_bounded() {
         oifs::ipc::MAX_PENDING_SESSION_EVENTS
     );
 }
+
+#[test]
+fn repro_m11_ipc_slowloris_partial_frame_aborts_on_shutdown() {
+    use std::io::Write;
+    let img = TestImage::new("test_m11_slowloris_ipc");
+    let master = OifsSession::open_with_mode(
+        &img.path,
+        4 * 1024 * 1024,
+        SessionMode::Network { bind_addr: None },
+        None,
+        false,
+    )
+    .expect("open network ipc master");
+
+    let master_path = oifs::ipc::get_master_info_path(&img.path);
+    let content = std::fs::read_to_string(&master_path).unwrap();
+    let info: oifs::ipc::MasterInfo = serde_json::from_str(&content).unwrap();
+
+    // Slowloris peer: sends only 2 of the 4 length-prefix bytes of an IPC frame, then stalls.
+    let mut slow = std::net::TcpStream::connect(&info.addr).unwrap();
+    slow.write_all(&[0x10, 0x00]).unwrap();
+    slow.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    let started = std::time::Instant::now();
+    drop(master);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(1500),
+        "IpcServer::drop stalled for {elapsed:?} on a slowloris client"
+    );
+    drop(slow);
+}

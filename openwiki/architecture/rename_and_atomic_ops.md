@@ -5,7 +5,7 @@ description: Documents the atomic POSIX rename implementation with WAL transacti
 tags: [rename, wal, encryption, fuse, journaling, atomic-operations]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-12-04T06:48:39.641Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
@@ -15,7 +15,7 @@ sources:
     resource: repo://src/fuse.rs
   - id: openwiki-source-813113339610c0170804687f
     resource: repo://src/journal.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
 ---
 
 # Rename & Atomic Operations
@@ -129,7 +129,7 @@ fn map_rename_flags(platform: FuseAbiPlatform, raw_flags: u32) -> Result<u32, i3
 The FUSE layer validates flags before invoking `DiskManager::rename`:
 
 ```rust
-// src/fuse.rs:3081-3110
+// src/fuse.rs:2830-2870
 pub fn rename(
     &self,
     dm: &DiskManager,
@@ -160,7 +160,7 @@ pub fn rename(
 `DiskManager::rename` is the core entry point. It validates inputs, ensures capacity, and retries once on `NoSpace` with auto-grow.
 
 ```rust
-// src/disk.rs:7750-7800
+// src/disk.rs:8620-8685
 pub fn rename(
     &self,
     old_parent_inode_id: u64,
@@ -219,15 +219,16 @@ pub fn rename(
 #### Stage 1: Validation & Resolution (read-only)
 
 ```rust
-// src/disk.rs:8012-8075
+// src/disk.rs:8709-8780
 fn rename_internal(
     guard: &mut DiskManagerInner,
     old_parent_inode_id: u64,
     old_name: &str,
     new_parent_inode_id: u64,
     new_name: &str,
-) -> Result<(), DiskManagerError> {
-    let mut old_parent = Self::read_inode_internal(guard, old_parent_inode_id)?;
+    no_replace: bool,
+) -> Result<RenameOutcome, DiskManagerError> {
+    let mut old_parent = Self::read_allocated_inode_internal(guard, old_parent_inode_id)?;
     if old_parent.mode != crate::inode::FileType::Directory {
         return Err(DiskManagerError::Io(std::io::Error::other("Not a directory")));
     }
@@ -236,7 +237,7 @@ fn rename_internal(
     let mut new_parent_opt = if same_parent {
         None
     } else {
-        let np = Self::read_inode_internal(guard, new_parent_inode_id)?;
+        let np = Self::read_allocated_inode_internal(guard, new_parent_inode_id)?;
         if np.mode != crate::inode::FileType::Directory {
             return Err(DiskManagerError::Io(std::io::Error::other("Not a directory")));
         }
@@ -255,12 +256,16 @@ fn rename_internal(
             .ok_or_else(|| DiskManagerError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound, "File not found")))?;
 
-    // POSIX no-op: renaming an entry onto itself succeeds without mutating anything
+    // POSIX no-op: renaming an entry onto itself succeeds unless NOREPLACE is requested
     if same_parent && old_name == new_name {
-        return Ok(());
+        if no_replace {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists, "Destination already exists")));
+        }
+        return Ok(RenameOutcome { ... });
     }
 
-    let src_inode = Self::read_inode_internal(guard, src_inode_id)?;
+    let src_inode = Self::read_allocated_inode_internal(guard, src_inode_id)?;
 
     // Prevent moving a directory into itself or any of its descendants
     if src_inode.mode == crate::inode::FileType::Directory
@@ -278,17 +283,21 @@ fn rename_internal(
 #### Stage 2: Destination Handling & Overwrite Semantics
 
 ```rust
-// src/disk.rs:8077-8115
+// src/disk.rs:8782-8830
 // Check whether destination already exists.
 let dst_loc = {
     let np_ref = new_parent_opt.as_ref().unwrap_or(&old_parent);
     Self::locate_entry_in_dir(&guard.backing, np_ref, &new_stored, new_hash)
 };
 let dst_info = if let Some((dst_inode_id, dst_phys_blk)) = dst_loc {
-    if dst_inode_id == src_inode_id {
-        return Ok(());
+    if no_replace {
+        return Err(DiskManagerError::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists, "Destination already exists")));
     }
-    let dst_inode = Self::read_inode_internal(guard, dst_inode_id)?;
+    if dst_inode_id == src_inode_id {
+        return Ok(RenameOutcome { ... });
+    }
+    let dst_inode = Self::read_allocated_inode_internal(guard, dst_inode_id)?;
     match (src_inode.mode, dst_inode.mode) {
         (crate::inode::FileType::Directory, m)
             if m != crate::inode::FileType::Directory =>
@@ -308,7 +317,7 @@ let dst_info = if let Some((dst_inode_id, dst_phys_blk)) = dst_loc {
         _ => {}
     }
     let dst_blocks = Self::collect_inode_blocks(&guard.backing, &dst_inode);
-    Some((dst_inode_id, dst_phys_blk, dst_blocks))
+    Some((dst_inode_id, dst_phys_blk, dst_blocks, dst_inode.mode))
 } else {
     None
 };
@@ -325,7 +334,7 @@ let dst_info = if let Some((dst_inode_id, dst_phys_blk)) = dst_loc {
 All directory block mutations are staged in a `BTreeMap<u64, Vec<u8>>` so that multiple edits to the same block compose cleanly.
 
 ```rust
-// src/disk.rs:8117-8185
+// src/disk.rs:8832-8900
 // ---- Stage directory block post-images in memory ----
 let mut modified_blocks: std::collections::BTreeMap<u64, Vec<u8>> =
     std::collections::BTreeMap::new();
@@ -352,7 +361,7 @@ fn load_block_mut<'a>(
 }
 
 // 2. If overwriting an existing destination, remove its entry from dst_phys_blk.
-if let Some((_, dst_phys_blk, _)) = &dst_info {
+if let Some((_, dst_phys_blk, _, _)) = &dst_info {
     let blk_buf = load_block_mut(&guard.backing, &mut modified_blocks, *dst_phys_blk)?;
     crate::directory::remove_entry_in_block_bytes(blk_buf, &new_stored, new_hash);
 }
@@ -378,7 +387,7 @@ let needed_space = 20 + new_entry.name.len();
 #### Stage 4: Find or Allocate Destination Slot
 
 ```rust
-// src/disk.rs:8187-8225
+// src/disk.rs:8902-8960
 // 4. Find a free slot in new_parent's existing blocks (accounting for staged removals).
 let journaled = guard.superblock.has_journal_layout();
 let mut journal_ops: Vec<crate::journal::MetadataOp> = Vec::new();
@@ -410,7 +419,6 @@ let target_slot = {
 let (inserted_phys_blk, allocated_new_block) = if let Some((phys_blk, insert_offset)) = target_slot {
     let blk_buf = load_block_mut(&guard.backing, &mut modified_blocks, phys_blk)?;
     blk_buf[insert_offset..insert_offset + entry_bytes.len()].copy_from_slice(entry_bytes);
-    // Zero-terminate trailing header bytes if room remains so scans stop cleanly.
     let end = insert_offset + entry_bytes.len();
     if end + 18 <= BLOCK_SIZE {
         blk_buf[end..end + 18].fill(0);
@@ -447,11 +455,8 @@ let (inserted_phys_blk, allocated_new_block) = if let Some((phys_blk, insert_off
 #### Stage 5: Update Parent Inode Timestamps
 
 ```rust
-// src/disk.rs:8227-8230
-let now = std::time::SystemTime::now()
-    .duration_since(std::time::UNIX_EPOCH)
-    .unwrap()
-    .as_secs();
+// src/disk.rs:8962-8966
+let now = unix_now_secs();
 old_parent.modified_at = now;
 if let Some(np) = new_parent_opt.as_mut() {
     np.modified_at = now;
@@ -463,9 +468,9 @@ if let Some(np) = new_parent_opt.as_mut() {
 On journaled images, the entire rename commits in a **single atomic WAL transaction** containing:
 
 ```rust
-// src/disk.rs:8232-8280
+// src/disk.rs:8968-9010
 if journaled {
-    if let Some((dst_inode_id, _, ref dst_blocks)) = dst_info {
+    if let Some((dst_inode_id, _, ref dst_blocks, _)) = dst_info {
         journal_ops.push(crate::journal::MetadataOp::SetInodeBitmap {
             inode_id: dst_inode_id,
             allocated: false,
@@ -475,11 +480,23 @@ if journaled {
         }
     }
     for (&blk_id, blk_data) in &modified_blocks {
-        journal_ops.push(crate::journal::MetadataOp::WriteBlockSlice {
-            block_id: blk_id,
-            offset: 0,
-            data: blk_data.clone(),
-        });
+        if allocated_new_block && blk_id == inserted_phys_blk {
+            journal_ops.push(crate::journal::minimal_fresh_block_slice_op(
+                &guard.backing,
+                blk_id,
+                entry_bytes,
+            ));
+        } else if let Ok(Some(diff_op)) = guard.backing.with_block(blk_id, |old| {
+            crate::journal::minimal_diff_block_slice_op(blk_id, old, blk_data)
+        }) {
+            journal_ops.push(diff_op);
+        } else {
+            journal_ops.push(crate::journal::MetadataOp::WriteBlockSlice {
+                block_id: blk_id,
+                offset: 0,
+                data: blk_data.clone(),
+            });
+        }
     }
     let old_parent_img =
         Self::build_inode_post_image(guard, old_parent_inode_id, &old_parent)?;
@@ -494,21 +511,30 @@ if journaled {
             inode_bytes: Box::new(new_parent_img),
         });
     }
-    let ops = if crate::journal::is_already_coalesced(&journal_ops) {
-        journal_ops
-    } else {
-        crate::journal::coalesce_ops(journal_ops)
-    };
-
-    Self::commit_journal_tx(guard, &ops)?;
-    Self::apply_journal_ops(guard, &ops)?;
-    // ...
+    let mut sync_inode_ids = vec![old_parent_inode_id];
+    if !same_parent {
+        sync_inode_ids.push(new_parent_inode_id);
+    }
+    Self::commit_and_sync_journal_tx(
+        guard,
+        journal_ops,
+        JournalTxSync {
+            sync_inode_bitmap: dst_info.is_some(),
+            sync_data_bitmap: dst_info.is_some() || sim_opt.is_some(),
+            inode_ids: &sync_inode_ids,
+            payload_ranges: &[],
+            flush_strict_payloads: false,
+            sync_range_async: true,
+            sync_legacy_whole_mmap: true,
+        },
+        |guard| { /* post-apply cache updates */ },
+    )?;
 }
 ```
 
 **Transaction composition (canonical phase order):**
-1. `SetInodeBitmap` — free victim inode (if overwriting)
-2. `SetDataBitmapRange` — free victim data blocks (coalesced runs)
+1. `SetInodeBitmap` — free victim inode (if overwriting destination exists)
+2. `SetDataBitmapRange` — free victim data blocks (coalesced runs via `push_data_bitmap_op`)
 3. `WriteBlockSlice` — all modified directory blocks (source removal, dest removal, new entry insertion)
 4. `WriteInode` — updated parent inode(s) with new `modified_at` and size
 
@@ -517,23 +543,11 @@ The `coalesce_ops` pass merges adjacent `SetDataBitmap` into `SetDataBitmapRange
 #### Stage 7: Apply & Cache Refresh
 
 ```rust
-// src/disk.rs:8282-8360
-if let Some(sim) = sim_opt {
-    guard.free_block_hint = sim.free_block_hint;
-}
-if let Some((dst_inode_id, _, ref dst_blocks)) = dst_info {
-    if let Some(min_freed) = dst_blocks.iter().copied().min()
-        && min_freed < guard.free_block_hint
-    {
-        guard.free_block_hint = min_freed;
-    }
-    if dst_inode_id < guard.free_inode_hint {
-        guard.free_inode_hint = dst_inode_id;
-    }
-}
-// Cache updates for parents and overwritten destination
+// src/disk.rs:9012-9100
+// ... commit_and_sync_journal_tx closure updates allocator hints ...
+// Refresh in-memory caches for parents and any overwritten destination in place.
 let encrypted = guard.superblock.encrypted;
-let dst_phys_blk_opt = dst_info.as_ref().map(|&(_, b, _)| b);
+let dst_phys_blk_opt = dst_info.as_ref().map(|&(_, b, _, _)| b);
 guard.cache_inode(old_parent_inode_id, old_parent);
 if same_parent {
     let mut cache = guard.dir_cache.write_shard(old_parent_inode_id);
@@ -566,7 +580,7 @@ if same_parent {
     // new parent cache updates
 }
 // Invalidate overwritten destination
-if let Some((dst_inode_id, _, _)) = dst_info {
+if let Some((dst_inode_id, _, _, _)) = dst_info {
     guard.inode_cache.remove(dst_inode_id);
     guard.dir_cache.remove(dst_inode_id);
     guard.invalidate_payload_caches(dst_inode_id);
@@ -577,26 +591,26 @@ if let Some((dst_inode_id, _, _)) = dst_info {
 #### Stage 8: Durability & Checkpoint
 
 ```rust
-// src/disk.rs:8362-8380
-if guard.durability_mode().is_range_based() {
-    let mut ranges = vec![
-        guard.inode_bitmap_byte_range(),
-        guard.data_bitmap_byte_range(),
-        guard.inode_byte_range(old_parent_inode_id),
-    ];
-    if !same_parent {
-        ranges.push(guard.inode_byte_range(new_parent_inode_id));
+// src/disk.rs:9102-9120
+if !journaled {
+    if guard.durability_mode().is_range_based() {
+        let mut ranges = vec![
+            guard.inode_bitmap_byte_range(),
+            guard.data_bitmap_byte_range(),
+            guard.inode_byte_range(old_parent_inode_id),
+        ];
+        if !same_parent {
+            ranges.push(guard.inode_byte_range(new_parent_inode_id));
+        }
+        for &blk_id in modified_blocks.keys() {
+            ranges.push(guard.block_byte_range(blk_id));
+        }
+        guard.sync_mutation_ranges(&ranges)?;
+    } else if guard.durability_mode() == DurabilityMode::LegacyWholeMmapAsync {
+        guard.sync_mutation_ranges(&[])?;
     }
-    for &blk_id in modified_blocks.keys() {
-        ranges.push(guard.block_byte_range(blk_id));
-    }
-    guard.sync_mutation_ranges(&ranges)?;
-} else if guard.durability_mode() == DurabilityMode::LegacyWholeMmapAsync {
-    guard.sync_mutation_ranges(&[])?;
 }
-if journaled {
-    Self::maybe_checkpoint(guard)?;
-}
+// For journaled case, commit_and_sync_journal_tx calls maybe_checkpoint internally
 ```
 
 ## Encrypted Filesystem Semantics
@@ -604,7 +618,7 @@ if journaled {
 On encrypted images, **only the directory entry's SIV-encrypted filename is recomputed** for the new `(parent_inode_id, new_name)` tuple. Payload blocks are never re-encrypted because AEAD is bound to the stable `inode_id`.
 
 ```rust
-// src/disk.rs:8040-8041
+// src/disk.rs:8727-8728
 let old_stored = Self::stored_filename(guard, old_parent_inode_id, old_name)?.into_owned();
 let new_stored = Self::stored_filename(guard, new_parent_inode_id, new_name)?.into_owned();
 ```
@@ -627,10 +641,11 @@ fn stored_filename<'a>(
 }
 ```
 
-The encryption implementation (`src/encryption.rs:665-710`) uses XChaCha20-Poly1305 with a SIV-derived nonce:
-- AAD = `parent_inode_id` (8 bytes LE)
-- Nonce = HMAC-SHA256(filename_key, parent_inode_id || name) truncated to 24 bytes
-- Ciphertext = `_e_` + Base64URL(nonce || ciphertext || tag)
+The encryption implementation (`src/encryption.rs:1173-1260`) uses XChaCha20-Poly1305 with a SIV-derived nonce (v2) or AES-256-GCM-SIV (v3):
+- AAD = `parent_inode_id` (8 bytes LE) via `filename_aad_stack`
+- Nonce (v2) = BLAKE2b-192(filename_key, parent_inode_id || name) truncated to 24 bytes
+- Nonce (v3) = `"OFN3" || parent_inode_id` (12 bytes deterministic)
+- Ciphertext = `_e_` + Base64URL(nonce || ciphertext || tag) for v2; `_e_` + Base64URL(ciphertext || tag) for v3
 
 Cross-directory rename therefore produces a **different on-disk directory entry name** while the payload blocks remain byte-for-byte identical.
 

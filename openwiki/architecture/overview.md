@@ -5,7 +5,7 @@ description: High-level system map showing owned subsystems, runtime domains, an
 tags: [architecture, overview, storage-engine, wal, encryption, compression, reflink, fuse, nfs, ffi, mcp, cli]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-04T06:48:39.641Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
@@ -21,11 +21,9 @@ sources:
     resource: repo://src/ipc.rs
   - id: openwiki-source-ed8bf05e307c6278442542c2
     resource: repo://src/lib.rs
-  - id: openwiki-source-c1e8d5f8bb6497980a6b4166
-    resource: repo://src/session.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
 ---
 
 # Architecture Overview
@@ -101,6 +99,21 @@ flowchart TB
 
 ---
 
+## Feature-Gated Subsystems
+
+OIFS uses Cargo features to keep the default dependency surface small:
+
+| Feature | Subsystem | Description |
+|---------|-----------|-------------|
+| `cli` (default) | CLI binary | `oifs` command-line tool with create/put/get/ls/tree/fsck/defrag/clone/transfer/mount |
+| `io_uring` (default) | `io_engine::IoBackend::IoUring` | Linux `io_uring` async payload-read backend; auto-fallback to `Pread` on unsupported kernel/seccomp/feature-disabled |
+| `mcp` | MCP server (`oifs_mcp` binary) | JSON-RPC over stdio for AI agents (Claude Desktop, Cursor); requires `rmcp` 0.16, `tokio`, `schemars` |
+| `blosc2` | `filters::blosc2_compress` / `blosc2_decompress` | Native C-Blosc2 interop for arbitrary filters/codecs; OIFS ships its own pure-Rust pipeline so C library is opt-in |
+
+The `fuse`, `nfs`, `journal`, and `encryption` subsystems are **always available** (not feature-gated).
+
+---
+
 ## Crate Structure & Public API Surface
 
 `src/lib.rs` declares **19 core subsystems** and re-exports the public API:
@@ -143,16 +156,16 @@ pub const BLOCK_SIZE: usize = 4096;
 | **C/C++ FFI** | `oifs_open`, `oifs_read_at`, `oifs_write_at`, `co_await` | Opaque `OIFSHandle`, thread-local error slots, zero-copy `PinnableSlice` |
 | **FUSE** | `OifsFuseFs::mount` / `oifs mount` CLI | ABI v7.28, Linux `/dev/fuse` + macOS `macFUSE`, NFD→NFC normalization |
 | **NFSv3** | `OifsNfsServer::start` / `oifs nfs` CLI | ONC RPC v2 / XDR, loopback TCP, 16-byte stateless handles |
-| **MCP** | `oifs_mcp` binary | JSON-RPC over stdio for AI agents (Claude Desktop, Cursor) |
-| **CLI** | `oifs` binary | Create, put, get, ls, tree, fsck, defrag, clone, transfer, mount |
+| **MCP** | `oifs_mcp` binary (`mcp` feature) | JSON-RPC over stdio for AI agents (Claude Desktop, Cursor) |
+| **CLI** | `oifs` binary (`cli` feature) | Create, put, get, ls, tree, fsck, defrag, clone, transfer, mount |
 
 ### 2. Coordination Layer (`session` + `ipc`)
 
 | Mode | Transport | Auth | Use Case |
 |------|-----------|------|----------|
 | **Standalone** | Direct mmap, zero IPC | N/A | Single-process, zero overhead (default) |
-| **Local** | Unix Domain Socket in `$XDG_RUNTIME_DIR/oifs-<uid>/oifs/` | Kernel peer credentials (`SO_PEERCRED` / `getpeereid`), owner-only 0700 dir | Multi-process on one machine |
-| **Network** | TCP + `.image.master` rendezvous file in image directory | Challenge-response with nonce + BLAKE2b-512 MAC (domain `oifs.kdf.v2.ipc.auth.blake2b`) | NFS/Lustre clusters, multi-node |
+| **Local** | Unix Domain Socket in `$XDG_RUNTIME_DIR/oifs-<uid>/oifs/` (owner-only `0700` perms) | Kernel peer credentials (`SO_PEERCRED` / `getpeereid`) | Multi-process on one machine |
+| **Network** | TCP + `.image.master` rendezvous file in the image directory (contains address, PID, auth token) | Challenge-response with 32-byte nonce + BLAKE2b-512 MAC (domain `oifs.kdf.v2.ipc.auth.blake2b`) | NFS/Lustre clusters, multi-node |
 
 **Session registry**: Process-wide `HashMap<PathBuf, OifsSession>` keyed by canonical path; `OifsSession::Direct` holds `Arc<DiskManager>` + optional `Arc<IpcServer>`, `OifsSession::Remote` holds `Arc<RwLock<Arc<IpcClient>>>` with auto-failover to local `DiskManager` fallback.
 
@@ -169,7 +182,7 @@ pub const BLOCK_SIZE: usize = 4096;
 3. **AEAD Encryption** (`encryption`): XChaCha20-Poly1305 (v1/v2) or XAES-256-GCM (v3, C2SP construction) with inode-bound AAD
 
 **Metadata WAL Journal** (`journal`):
-- CRC32C per record, 128 KiB ring buffer between data bitmap and inode table (v3 layout)
+- CRC32C per record, 128 KiB ring buffer (32 blocks × 4 KiB) between data bitmap and inode table (v3 layout)
 - Ordered mode: payload flush → journal commit → metadata checkpoint
 - Deferred checkpointing with batched `WriteInode`/`AllocBlock`/`FreeBlock` records
 
@@ -193,7 +206,7 @@ Also provides `splice_range_to` (sub-range copy/move with Sandwich Head/Body/Tai
 - `IoBackend::Mmap` (default): `memcpy` from shared mapping
 - `IoBackend::Pread`: Coalesced positional `pread(2)` per extent
 - `IoBackend::IoUring` (Linux, `io_uring` feature): Batched async submission, concurrent kernel queue depth > 1
-- Auto-fallback: `IoUring` → `Pread` on unsupported kernel/seccomp/feature-disabled
+- Auto-fallback: `IoUring` → `Pread` on unsupported kernel/seccomp/feature-disabled (kernel ≥ 5.15 standard, or RHEL 9.3+ backport 5.14.0-362+)
 - Environment variable `OIFS_IO_BACKEND` (`mmap`/`pread`/`io_uring`) or per-open override
 
 ### 4. Storage Backends (`storage`)
@@ -282,7 +295,7 @@ Source DiskManager
 
 ## Version & Compatibility
 
-- **Crate version**: 1.7.0 (Cargo.toml)
+- **Crate version**: 1.8.0 (Cargo.toml)
 - **Rust edition**: 2024
 - **On-disk format**: v3 (multi-block bitmaps + journal region)
 - **FUSE ABI**: v7.28 (Linux + macOS)
@@ -298,8 +311,6 @@ Source DiskManager
 - [Disk Manager and Persistence](disk_manager_and_persistence.md) — DiskManager internals, durability modes, flush semantics
 - [Encryption](encryption.md) — KDF, subkey hierarchy, AEAD constructions, zeroization
 - [FFI Interface](ffi_interface.md) — C/C++ bindings, opaque handles, coroutine support
-- [FUSE Engine](fuse_engine.md) — VFS facade, ABI v7.28 wire codec, macOS/Linux differences
-- [Journal](journal.md) — WAL record types, ring buffer, checkpointing, recovery
-- [MCP Server](mcp_server.md) — Tool router, sandbox bounds, AI agent integration
-- [NFS Server](nfs_server.md) — ONC RPC/XDR codec, stateless handles, mount protocol
-- [Superblock and Layout](superblock_and_layout.md) — v1/v2/v3 geometry, bitmap math, migration cursor
+- [MCP Server](mcp_server.md) — JSON-RPC over stdio, tool router, read bounds, agent memory use cases
+- [NFS Server](nfs_server.md) — ONC RPC v2/XDR, stateless handles, loopback mount
+- [Storage Engines](storage_engines.md) — Mmap, MmapReadOnly, FileIo backends, cache architecture

@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:f7d03caa80b2df65284c5d1c0ed93504bec70eac5cb400afdf4a4de8ee4e1daf",
+  "pageVersion": "sha256:defb5663cad380ce069f5d2a8df07d7d3ff4be89eefe9c16b69506b6e398cd50",
   "claims": [
     {
       "id": "claim_b64f414a380943d6b588686bea26f24e",
       "statement": "DiskManager::analyze_fragmentation uses 64-bit word scanning on the data bitmap with u64::from_le_bytes to count contiguous free runs and compute the fragmentation ratio.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L169-L274",
-          "version": "repo-lines-v1:sha256:fb0a31141105729e2e3e793514507a01ca2987bdb204f6e1ba122176a0730a7c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhZmQyNTNmZTRhMDY2ODQ1ZjFmN2RlZGEwNDY0ZGY0NDExYzk2OWMzZjg4MzExNDZhZWI0YmYyNDViYjcyNDg3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4Y2UxNDgwZmEwN2ZlMmE3NzgzN2NkNTJjYWM5MjE3NTJkNjMzZWI1NjgwMmM0YzAzZGU5YTc2N2E4YjhjMzEyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3MGM2Y2M3N2M4MDM2N2MzMzNhZjRiODMyYWI2MzZiZjZjY2IzY2E5YmI1NWY4NDY5NGIyMWM4OWI1NTU4OTM2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyMGU5MWNjMjZiODRjMGU0ZjYxMzFmYjE4OTgyNDkwZmM4MmIwNzRkNjA1OTY5ODY2YzIyNGM2OGNlN2I4YzhmIn0"
+          "resource": "repo://src/disk/maintenance.rs#L150-L255",
+          "version": "repo-lines-v1:sha256:1967b873f038ad6f3f1d7f7f0b2e290ee06c07bde2fe5c68662d2a72f8189392:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI1ZjIzYmJkMjhkODZjMzM5ZTY4MzE2M2YzYTQ5N2ZjMGQ3OGJjZjBiZDQyZmJiNmVjNGJhNDZiZTZmZmRlNGM3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhNjcyY2ZjZWVkY2FkZjI2NGJjYjY2NTBkOWE0NzM1NDk4MjM2MDU0NWExYjI1Zjk3NzdjMTkyYWMyZmI5MzFjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjODQxYzk1Yzg5NTdjYmQzOWE4OTk2MzBiYmMyMzQwMDBkNTZmMjQzNGExNjI4OGQ0M2VhMzIzNjY4MWExZmEyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1YTg2MzA3ZDc5YjY4ODJhOTMwZTVlNmM1NGEzM2EwOWIxYjhhZGE0OTg3ZWIyZGIyMjJmYzVjYmMyZGU5YmQxIn0"
         }
       ]
     },
@@ -17,32 +17,12 @@
       "statement": "DiskManager::defragment routes to defragment_safe (default) which performs an out-of-place rebuild: it copies the image, reads all active payloads preserving compression and filter config, resets the data bitmap while preserving directory blocks, and contiguously reallocates blocks via sequential hint allocation.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L511-L531",
-          "version": "repo-lines-v1:sha256:e48a5893d859bedb5918bc0409f13808aa680971ff1e15110db29c3330ccc40b:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM5MzY4NzQzNThlYjg1YzVkZTk3MmE5ODczYTUxYzRiNWMyMzU1MzdmOWZmMjVhZDIyYTVkNDkzYmMxODYyYzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlNDhmOTI4YjM0MjUyZWFhZmZhYmYzOWQ3OTJiM2QyY2ZhM2Q1ZjMzMTMyNDM5NGY5NGRlMTMzNDQ4NDZiNmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdmNDhhYzNiYzBiNDQzZTU3M2ExZTVjMGY3NGI0YWU4YWE3NmZlZTFhNWUxM2Q3MzIyZDI4YmU2OTU3ZmMyMmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMxZjgzODE4YjRlMWNiOThjMmQzMGU4M2ZkZjI4NzkxMTkwMGNjMzhiZWZkODcwMjU5YTEzMWJkMjk1MTBjN2QifQ"
+          "resource": "repo://src/disk/maintenance.rs#L460-L480",
+          "version": "repo-lines-v1:sha256:78a0467cf9a9198b2609819f502072ce1b1e56d980bdebeba921127b6176068a:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFhNTNmYzNlNTFlNjYyYjczZDM1NTE1YmUwNjZiNjUzNmFmMjYxYWE0ZGFjOTA4N2VjYzFhYzBhMjBhNmEwZGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNmOWU0YTJiYmI3YzAzMmMxODA0MmEzYjRlNDlkMWI0YzkzNDA3ZWRmMzY4OTFiOTU2YTM5MDkyZjBiNzAxOWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE1ZDExN2EzNTBiN2Y5ZTZkYmZmOTJhZDhiOGYxMmU4NjBhYjk5YWI0ZDY1MDQxZDkyMWFlOTcxNjM5YzMzODkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ2NjIyNTE1NTk4YmZlOGQ0ZDI2YjMzNmI4MWIyNTUzMDFmYzIxNjQ1MjViNmFiZWM5OTQ1YTkwYzI3MmEwYmMifQ"
         },
         {
-          "resource": "repo://src/disk/maintenance.rs#L535-L709",
-          "version": "repo-lines-v1:sha256:d1f45293cf7c2de832caab50479eae24aa9e35f4af51fdd0625c06578c0969a6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyMWU0OGExMTNlMzczMDBlZTVhODgzZDljM2VmMzM0M2I3MTY5N2FhMWJlNDNlNWQ2YzM3OWM5MmEwZGMwM2I2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzMWY4MzgxOGI0ZTFjYjk4YzJkMzBlODNmZGYyODc5MTE5MDBjYzM4YmVmZDg3MDI1OWExMzFiZDI5NTEwYzdkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmMWUwNjU0NDRhYmE0YjYyZmEzY2ExYjNhMmE5MDAzNWUyMWFkZjMyODY3NGU4ZjgwZmRjNGRiY2ViYjcwMDAwIn0"
-        }
-      ]
-    },
-    {
-      "id": "claim_2ef6e67f50fd42abab240695646e6dac",
-      "statement": "Safe defragmentation uses a transactional 3-step atomic rename protocol (original -> .old, temp -> original, verification, automatic rollback on failure) for durability and zero data loss.",
-      "evidence": [
-        {
-          "resource": "repo://src/disk/maintenance.rs#L652-L704",
-          "version": "repo-lines-v1:sha256:59d07303cd7a89c400626fe36794ba30d2e04f2514e2e2f6767d19759b8e0205:eyJzZWxlY3RlZExpbmVDb3VudCI6NTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU2MDNhYmJhYjNhYjUwNjU0ZDA0YjFiMDBhNzk5MDA0YTFkMDRkMDQ3NzgyNjk3ZWI4OWQ1Zjc2Mjg2ZjI4MDgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRhN2E1OThkMTc3ZWMwN2MxNjg5MmEyZGQ5ZDM3NmY1MjczNmFhZTJjOTVjNzAxMWQ1MmIwOTQwOTc2NDQzYzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVhM2E0YmNmMGY0YmUzODkwMThiMmYwNDYyOWE2YjE2MWExOGM4MTQ0ZjAyMmY4ODYzZWY2OTgxZmI2Y2U0YjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU2YTA0NTA0M2JiMDczY2U2NTE3YjIzNmZjMDU3MWVkMjljZjFkNGE0M2QzOGUyM2Y4YzI4OGYyNGExNjRhYTMifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_0f9bef07360b4e6e81200303d9e46e00",
-      "statement": "DiskManager::defragment_safe implements a 6-step safe compaction workflow: copy image to temp, collect inodes (preserving directory blocks), clear+rewrite data bitmap preserving directory blocks, sequentially reallocate file payloads contiguously, flush, then atomically replace the image via a 3-step rename with rollback from .old on any failure.",
-      "evidence": [
-        {
-          "resource": "repo://src/disk/maintenance.rs#L535-L709",
-          "version": "repo-lines-v1:sha256:d1f45293cf7c2de832caab50479eae24aa9e35f4af51fdd0625c06578c0969a6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyMWU0OGExMTNlMzczMDBlZTVhODgzZDljM2VmMzM0M2I3MTY5N2FhMWJlNDNlNWQ2YzM3OWM5MmEwZGMwM2I2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzMWY4MzgxOGI0ZTFjYjk4YzJkMzBlODNmZGYyODc5MTE5MDBjYzM4YmVmZDg3MDI1OWExMzFiZDI5NTEwYzdkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmMWUwNjU0NDRhYmE0YjYyZmEzY2ExYjNhMmE5MDAzNWUyMWFkZjMyODY3NGU4ZjgwZmRjNGRiY2ViYjcwMDAwIn0"
+          "resource": "repo://src/disk/maintenance.rs#L535-L810",
+          "version": "repo-lines-v1:sha256:58cca41a42c98f8ec3b7ba63af5375799eff9b3ac057d305e24f70fcaac4371d:eyJzZWxlY3RlZExpbmVDb3VudCI6Mjc2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4MDUwZDBlYWNhNzQ4ZmFhOWFkYTQ1ZmRhMmY3OTE4ZWFiZjE4Y2FjMGQzMzJlNDVmMTUwNWE5MTA3YjA4OGY3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlNDI0MzdmMDY3ZDc5OWM1OTRlNTZjMzY0YTExYTAwYTFkZjljMjRkZGExNDBmNzI3NWU2MjNkMzBjYzI2N2QwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4MTg2ZmY1MGExYWJkYTc3ZjdiZTQyNWM4NWJjOWY0ZGUwZDkyZDJkN2VjZWNjYTA2NGZjZGFlYTM1NTJmMjI3In0"
         }
       ]
     },
@@ -51,12 +31,12 @@
       "statement": "DiskManager::defragment_inplace_on performs WAL-atomic in-place defragmentation using round-based copy-on-write: each round selects relocatable units with free targets, copies payload blocks to free space, stages metadata updates (inode pointers, bitmap alloc/free, indirect block pointers, ChunkEntry rewrites) into a single bounded WAL transaction, commits, applies via apply_journal_ops, advances an in-memory allocation bitmap mirror, syncs metadata per DurabilityMode, and checkpoints the WAL ring before the next round.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L1049-L1667",
-          "version": "repo-lines-v1:sha256:65b880a85f8dba5f2ab84d5533b2b4b6e1b7ea0bf517372259fb6d5db467dcac:eyJzZWxlY3RlZExpbmVDb3VudCI6NjE5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5MDk0MGQ0OTAwYWE4MGJmODhmZDdmMTg5ODczZjY1ODNkNDM1ZWMwMDI0MDYyMzcyYWIzNTFlYWE4NTI5NTI3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4NWE2Yjk1YTY5MDNjN2MwMzZkN2VmMGE5MzllZGVlNzlkNDQ3Y2Q5YTc4Y2FjMDNlN2NlMGNjZDc0NTdkNzZlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjMGQzYjE5Y2VkNDZlMmVlMTZiOWFkYzE2MGMzNTVhNWU5MjA1NGM0YWZiNTNiMjFlNGQxYjkzMThlODJlZGU2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0Njg2OTNkNzRmMzA0ZTEwNzk3MmI1MjJhYzk4OWJhMjM2YTcxZDgzNjhjNWI0MGMzNGYxZTBjMWIzZTkyNzZhIn0"
+          "resource": "repo://src/disk/maintenance.rs#L1157-L1784",
+          "version": "repo-lines-v1:sha256:fd04a4029861753602680ea9563e623ff981115745a444ad7b303f18bdd4a006:eyJzZWxlY3RlZExpbmVDb3VudCI6NjI4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5MDk0MGQ0OTAwYWE4MGJmODhmZDdmMTg5ODczZjY1ODNkNDM1ZWMwMDI0MDYyMzcyYWIzNTFlYWE4NTI5NTI3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1NTIyYzQyY2QxOWM2ZDAzZDgwOGM0NTI3MjA1NTI4MjViN2VhMWM1YjQ5MWIyMTg1MTFjYWM3NDE1Y2Y5ZDliIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjMGQzYjE5Y2VkNDZlMmVlMTZiOWFkYzE2MGMzNTVhNWU5MjA1NGM0YWZiNTNiMjFlNGQxYjkzMThlODJlZGU2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlZjg2ZjNmNjlhMDE0M2M0MjAzYzViNDc4MDYxYTQwMTA1ZDk4MTA4ZmZiMjk2MzQxODVlOTQzN2U5MGE0YTFhIn0"
         },
         {
-          "resource": "repo://src/disk/maintenance.rs#L661-L753",
-          "version": "repo-lines-v1:sha256:2135b3fd12bd33517c45d56353e899059439f5db907bee402008fd2e1b3d3d1b:eyJzZWxlY3RlZExpbmVDb3VudCI6OTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5YTg4MmEzYzk2M2E1Y2I0N2Q5ZDVhMGI1NWQ1Y2M4NzQxNmY5MzJiYjEyNDdlNmM2MDFkZjZlMmJjNTQxYWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU1ZjExZWYzZTRjNWM5NWM5NmRhMWJmNDIxZWUxODkyMTc1MThlOGYwODJkY2RiYjM0NWJjNDMxNDFkM2E1NzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMzZGQxYmJlYjVlNGFkZDJhMzI5MDcwNDlkY2U2MWEzMTM4MDM5MWY2NTFiMDJiMWY5ZGM3ZGIwNTVhYWU0ZDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc0ZjdhMWYyNTlkYmY4OWZlMzExMjk0YzBmMjFlM2RhNTI3MTg3OTQxYTVlZWE5NTVlMDQ4YmZmYWRiZjhlOWIifQ"
+          "resource": "repo://src/disk/maintenance.rs#L817-L930",
+          "version": "repo-lines-v1:sha256:7225109e1dde64c6c586d804f93c0f92c2f396614bb39513f2b2db30cf0a9246:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmN2Y3NjY4ZGRjZjg0YWVmMzllZTg1NjEyNWUzOGYyZmYwMDAxNjM4OTdiZjBlOGJkMTU3NTY5M2MyYTI0NGE3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhOTYzZDRkNWZiNzJhOWYxMjVjNmIwMTZhNTcwZGFjNzc5NmE3ZDJlZWZiZDQzNjVhOTNkZTBhYmIwNmRkMzBlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2ZjE5MGJhMzJhZjZhMjUxOGJhZjZmNDQ4OWE2OTI4Yzc3ZmUzZjU4MGEzMWVkOWIwMzQ2MDc0YTE3OTg4NTU0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmODM0YjJlODg5NDllMjE2M2EyMmQzMTg0ZDg1ODAzZjgyNmY4NTcwODE1ZGFmZGJiZGEzNDc5YTJlYTc3NDIyIn0"
         }
       ]
     },
@@ -65,15 +45,15 @@
       "statement": "Seekable 64K chunked files (INODE_FLAG_SEEKABLE_64K) store packed ChunkEntry values in pointer slots; defragmentation handles them by expanding ChunkEntry into contiguous block runs for target planning, and rewriting the packed value with a new start_block while preserving block_count, flags, and compressed_len — implemented in collect_inode_block_layout (legacy), old_entry_to_new map (legacy), and RelocUnit.chunk_entry with WAL staging (journaled).",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L1198-L1205",
+          "resource": "repo://src/disk/maintenance.rs#L1306-L1313",
           "version": "repo-lines-v1:sha256:8826ba22881669cfa2a819f8488c4554ea1e8068a2bb9286114532f0d0fc493a:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGE4NWY2OWE1OTU2MDEzN2MwYjcyOWEyNGJjNjA5ZjU3YjJlNjYxM2ZkOTRmM2Q4ZjU3OWY5ZDJlODgxMDkzOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTUxN2I4MGVjNzIwNGU4YzkyNzVlMWU5YzUzYjA5MTgxODAxNjY1NWEzYTFkYzFkNDJiOTA0NTIzZmQ0OWRlZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWNiMjY1Y2U3OWVlZTU2ZTE1ZTFmZGNmYmZlNTY1YWJhNDhmMDA2OTc3NTZiZjdkMDRjOWE3MTVjOGRlOTBhYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDEzMTMwYzRmNzZjYWMzODkwOWE3NDU2OGI2MjhiMjIwNWM0OGNjOTA1NzkxMGYzYzIzOWEyMzQxOWE0ODU2NiJ9"
         },
         {
-          "resource": "repo://src/disk/maintenance.rs#L330-L423",
+          "resource": "repo://src/disk/maintenance.rs#L337-L430",
           "version": "repo-lines-v1:sha256:ed0152aa16727615190d29178f26540fa6b19e9d6658ad54a6406ffb5cbc878e:eyJzZWxlY3RlZExpbmVDb3VudCI6OTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRkMzlhZWExMTE3YjQ0NGY2MzI4MzA3NjAxODcyYTRhOGIyYzY3NDU2YjgzNWE1YzE5Njc2YmQ1YWY4OTUxZGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhNGNmODE2YWQ2MWRiODllYzJkNzkzNTI0MjM5MmQyMTVmNDk3MGY0MzcxZTg0ZTdiNWY0OGQwNzIxMTFjZTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNiZGIwYzc3ZjVmMGYzZGU0Y2EyMmQ3N2I3YWFmMTk5ZjM3MDgzOWQxOTc1MWIzODhjM2UxZDYyNmY4NDg1ODciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjUxNDJkM2QwNzExYmJkNDM0NWNkZTY5MDYzOTA2OGVhMjE4ODZlODMzNWM1MGI3NDJiOWIyNDA0YjUyNzM0ZTcifQ"
         },
         {
-          "resource": "repo://src/disk/maintenance.rs#L849-L873",
+          "resource": "repo://src/disk/maintenance.rs#L955-L979",
           "version": "repo-lines-v1:sha256:961b717c7199a1500f6bfba90d3371aaba06c4201fd0e4523c94febd1f0ec21f:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzNzlkN2FlYWJiOGM4M2ZmMzU4ODAzMTRiYWRjZWM3YjIzYzZhMmJjOWU1YzM1NTA2YzA1YTJhMDFkMWY1YzQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI0Y2E3N2UyZDgyNmQzNGRhZDc1OTc2ZDkzNTBiMjcwOTEyNDhkNDM4MmRmZDlhYzJjZjVmYzYzMDliNWUzNjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI0YzExN2Y0MjU3YjU0NTZlODM3ZTMzYWI5ZDc5MWUzN2I5ZjM4MWRkNTEyZDY2YjNhYjE5OWNmMTE3MmQxNDAifQ"
         },
         {
@@ -91,11 +71,11 @@
           "version": "repo-lines-v1:sha256:8c35c468ae9425f7c6bba755aeb8c4656f0c48a6560f5774679b5b12eed8c8bf:eyJzZWxlY3RlZExpbmVDb3VudCI6ODYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI0Y2U3MDc2ZmQzNTcwODY3M2YyMzhkZWQ1MDRiZjZkNThjNWFmMzA3NzQ5ZTlkZWIwZmU2MGFmOTA1ZWZjZGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUzZDdkN2IwZjFkZDAwOGMxMGE0OWM0ZjE1ZjNjZDM0MGY5NGFmODQ3YzFjNDhlMDQxYjQzOGRmOTkyMjVhYjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBkYmI5ZGZlOTc4YjUxODE4NzNmNzRlYWJlY2I0OWY1OTM2NWY5MTI1MTRiZTE2ZGNkYTZlNzJmNTllZTM3NjcifQ"
         },
         {
-          "resource": "repo://src/auto_defrag.rs#L330-L385",
+          "resource": "repo://src/auto_defrag.rs#L331-L386",
           "version": "repo-lines-v1:sha256:8e2631a2f6ede88400cd8066dc8eaf2f9dcf1c014eb0ed8b3df01b48121fc502:eyJzZWxlY3RlZExpbmVDb3VudCI6NTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFlNzVjNzBkOTQ2MzYyNWUxMDc5ZmQ4ZmM4ZWU2MmFkMmU5MmM0MmJlYWFiZmQ4NWI3OGQ4ZTBhNDk3OWI5NGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczMjM5N2Q0MDY3NjI0YTQ0NjIwZmJmZTFjZjg3OGNjZWU2OTgwMzU0NzFlMmVhOGRiZDU1Yjc0OGQ4MjBiNTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZlN2VlNWFiZGYyOWU4MmQxMTZmOWM0N2ViMjgyY2FjNTVlMWI4NGYyZDY3MTBkNTE4NTdiOTY4YWY5MWJiMjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU0YjhjNmFjMTQ1ZDU4ZWEyZDdkMmQyYjQ5OTdhZTRiYTU1ZDVkMjIxODc1ZWI0NTdlYjQzZTQ1NTZkNTdiYjMifQ"
         },
         {
-          "resource": "repo://src/auto_defrag.rs#L380-L414",
+          "resource": "repo://src/auto_defrag.rs#L381-L415",
           "version": "repo-lines-v1:sha256:e5ea06e2dfecb695a027627b5935e498fb61f500abaf6d8950fa179916885969:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRjYWMxOGI1MDAwMzEzYmExNTg1MmY5NGMwNjliMDJmMTAyYWVlM2FhNWJhYTI3NDc0MTI0ODhiMjJlNTUyMDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNlMTExZGUwOTQ3MjIzMDEyNTJmOGNjMjMyMDI3NjVkZWJmY2EzNmJlYjMyY2Y4MDU4ZjVjNDEzN2RhM2Q5MzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
@@ -105,22 +85,22 @@
       "statement": "DefragStats returned by both safe and in-place defragmentation includes files_processed (regular files relocated), bytes_moved (payload bytes copied), blocks_freed (reduction in free_runs count), frag_before, and frag_after (typically 0.0 when fully compacted).",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L200-L210",
-          "version": "repo-lines-v1:sha256:4087fb0c1df5ba5ee4b72e5c50cc695755c4ee2cccb5180fbb66607fea8cfb19:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzNmEwMWYwZmQ1ZTZhNThmODNmYTA3NTZiMzBmYjg2MjBmM2U3MDgwZjlmMTRkYjRlYTY2MDVlMjYyYjBjMjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3NjYwNTM4MTAwOWRiN2I1NzQ5ZDljMmVlMzI3YTdmMjcyYWFiMTMxYTk1ZDhlNDBmZTUzMGNlN2NkNjM1OTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJkMGRhYWI4N2IxNzE3NmVmMjFmODI4MDkyODQ0Yzg1MTFiNjk5YTA4NGIxMDJkMzM2NWE1NDMzZmFhNmE1MDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRlYmI2NjBjZGQ2ZDRjZDU0YThlZDY5NzE1MmY4NGI2M2I0ZDc5MzA2NjE5ZmVkMzdkMWZiMDU3OTgwMTdhMjcifQ"
+          "resource": "repo://src/disk.rs#L230-L245",
+          "version": "repo-lines-v1:sha256:d1b669968cea2981ae4b0bf81abc82d4c13f02720b03e4c3102973d0b235584d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzNmEwMWYwZmQ1ZTZhNThmODNmYTA3NTZiMzBmYjg2MjBmM2U3MDgwZjlmMTRkYjRlYTY2MDVlMjYyYjBjMjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY0NDc0YmI0YTRhNDZhMTAzMTA5MDEyNDFkMWI3ZmY1MjUyYjViYzc4Yjk3NGMzNWE4ZTJlMmIyYjc0NjdmYjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJkMGRhYWI4N2IxNzE3NmVmMjFmODI4MDkyODQ0Yzg1MTFiNjk5YTA4NGIxMDJkMzM2NWE1NDMzZmFhNmE1MDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZhMTM3MzY5ZjNjMTlhMTdmZDgwM2E5MWQzNDQ1NjkyN2RiMDA0MTMxZDE5N2Q0ZWI1MWViMDcyNjg1YTM3MTUifQ"
         },
         {
-          "resource": "repo://src/disk/maintenance.rs#L689-L709",
-          "version": "repo-lines-v1:sha256:9a2d73dd49c411a87f7bda4266122ad6877073b81577a5074ccab2280b679bd4:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEzYjI3NDk1NGU2NWI4N2QzOWRkZDMwOWZiMzAzMzllN2NmMGFmNGQzNzdlY2U5MTZjYzIzZTY2MzFlMjY3MzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE0YWRkZmZhOWE3NDBjYTI3YmUyOWEyMzMxMWZmYzAwMTU5ODY0ZTkxYWQwNTJlZGFlNDM3Njg0N2UzNjU5ZWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYxZTA2NTQ0NGFiYTRiNjJmYTNjYTFiM2EyYTkwMDM1ZTIxYWRmMzI4Njc0ZThmODBmZGM0ZGJjZWJiNzAwMDAifQ"
+          "resource": "repo://src/disk/maintenance.rs#L790-L810",
+          "version": "repo-lines-v1:sha256:cc4cb4d19849e751ba36e1310e7d951d9af054ace3d867afe56bf0e0d696c0a7:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYxZTY3ZGJiZjIxZmUwZDQzMjQ1MGEwNmQ1MjdhMjlmYjY2Y2Y5M2I3YzY1MDRmMjdkMmQwNzZlYmJlOGZjYzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjliZDFlZmJiZTIzZmUxODAzNzNiMTY3ZWVhYjZjYTdlNDIzNzk1MzhlZTc1YTM2ZjhmNmEyNTQyMTI4NjI1NjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgxODZmZjUwYTFhYmRhNzdmN2JlNDI1Yzg1YmM5ZjRkZTBkOTJkMmQ3ZWNlY2NhMDY0ZmNkYWVhMzU1MmYyMjcifQ"
         },
         {
-          "resource": "repo://src/disk/maintenance.rs#L807-L815",
-          "version": "repo-lines-v1:sha256:e1c79de4c02e2bd5b5e83b66b4d82dd53298e6b4fb932930c7818ebaabee64f5:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTAyMzgzZGNjYTE0ZDU5MDkyNGI0ZGNlZTVhMTdjNGM5MzRhMTA4ZWZlNTNkZjA0MDY3NmJmODQ0NzZiZDIyOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMGM5ODY3ZTgzZGYzYjllZTE1ZmYxODcxNmU3NTFiMGMxMDVhMTc0NjgwMTk0MGY3ZTA4YzJmYmZjNmFiMjQ1MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzk4MTA5ODRmMGY3MjA4YmE1MWZmMGNjZWZmM2JmZTUwZDZhNWY3NjFmYmY5NGU0ZTg3ZDk1OWFmNzEyNmU2YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOTBhYzk0M2VlNjc3NjQzZTRmYzY5MGM2ZTY3ZGMzYWJiNzViMWUyMTA5MTJiOWUwYjI5NTMwMjRiZDM1YzQwMyJ9"
+          "resource": "repo://src/disk/maintenance.rs#L930-L945",
+          "version": "repo-lines-v1:sha256:74e1e69729c7de60ebf4ed7ce2324ef3f172b4f3a8b71907b9facdd2f77c152c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5NjNkNGQ1ZmI3MmE5ZjEyNWM2YjAxNmE1NzBkYWM3Nzk2YTdkMmVlZmJkNDM2NWE5M2RlMGFiYjA2ZGQzMGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjMDNlYjQ4YzAxNWU1ODAwNmI3YWJjOTgwN2YwYmI3N2EyNjI4ZTBjZjI0Mjk0YmQyMjVmODU3ZDg3YmU2M2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU2OTFhODQyNWFmMjFjNjMwYzA0OWQ2MmRlNzMyNjAzYjZiNTI3MTkwYmI0M2RkNjM3YzMzZjkwN2YyNjNjODQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZiMzNjNjU1NGE2OWEzNGUwYTYwZDcwNzZiMGQzMmQ0YzI2NDA5N2U4ZTQxOWQzNTA3Zjk5NmQ2NDY2ZjJjNzMifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-28T16:26:56.661Z"
+    "at": "2026-12-04T06:48:39.641Z"
   }
 }

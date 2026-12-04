@@ -5,7 +5,7 @@ description: Seekable 64 KiB chunked compression (Zstd), SIMD pre-filters (Delta
 tags: [compression, zstd, filters, blosc2, entropy, cow, zero-copy, seekable-64k, caching, thread-pool, simd]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-04T06:48:39.641Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
@@ -15,18 +15,20 @@ sources:
     resource: repo://src/disk/chunked.rs
   - id: openwiki-source-115024023ade9f243c6b4ec3
     resource: repo://src/disk/maintenance.rs
+  - id: openwiki-source-7d8517379a7d69084d77cf05
+    resource: repo://src/disk/resize.rs
   - id: openwiki-source-388414179b3b4a07da1a42a4
     resource: repo://src/filters.rs
   - id: openwiki-source-cf4646d1b98d2e5c392cf784
     resource: repo://src/zstd_pool.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
 ---
 
 ## Responsibility and ownership
 
 The write, read, and filter pipeline live across several modules:
 
-- `write_data_with_filters` ([`src/disk.rs#L4432-L4728`]) orchestrates the full staging sequence — pre-compression filter → zstd compression → encryption.
+- `write_data_with_filters` ([`src/disk.rs#L4322-L4728`]) orchestrates the full staging sequence — pre-compression filter → zstd compression → encryption.
 - `filters.rs` ([`src/filters.rs`]) provides the filter primitives, `FilterConfig` stored on the inode, the native C-Blosc2 wrapper, and entropy analysis.
 - `disk/chunked.rs` ([`src/disk/chunked.rs`]) implements the seekable 64KB chunked fast path (random reads/writes, COW extent swap).
 - `disk/caches.rs` ([`src/disk/caches.rs`]) provides `DecodedBlobCache` (whole-file decoded blob cache for non-seekable compressed/encrypted files) and `ChunkReadCache` (per-chunk decompression cache for seekable files).
@@ -49,7 +51,7 @@ The ordering filter→compress→encrypt is why both `inode.compressed_size` (ph
 
 ## Zero-copy filter staging
 
-`apply_filters_cow` ([`src/filters.rs#L829-L855`]) returns a `Cow<[u8]>`: `Cow::Borrowed(data)` (zero allocation) when the filter is inactive or the typesize is not one of {1, 2, 4, 8}, and `Cow::Owned` only when a pipeline actually runs. On the common unfiltered/unencrypted path this eliminates every intermediate buffer copy — reported as up to ~28,500x speedup on 1MB payloads — and lets the uncompressed bytes flow straight into the write.
+`apply_filters_cow` ([`src/filters.rs#L1116-L1124`]) returns a `Cow<[u8]>`: `Cow::Borrowed(data)` (zero allocation) when the filter is inactive or the typesize is not one of {1, 2, 4, 8}, and `Cow::Owned` only when a pipeline actually runs. On the common unfiltered/unencrypted path this eliminates every intermediate buffer copy — reported as up to ~28,500x speedup on 1MB payloads — and lets the uncompressed bytes flow straight into the write. `unapply_filters_cow` mirrors the same strategy on the read path ([`src/filters.rs#L1129-L1137`]).
 
 ## Compression pipeline flow diagram
 
@@ -134,6 +136,13 @@ The filter family is validated by Kani formal proofs under `#[cfg(kani)]` ([`src
 - `proof_shuffle_only_roundtrip`
 - `proof_bitshuffle_roundtrip`
 - `proof_bitshuffle_8byte_roundtrip`
+- `proof_transpose_8x8_u64_involution` (proves BitShuffle is a strict mathematical involution)
+- `proof_delta_roundtrip_u16`, `proof_delta_roundtrip_u64`
+- `proof_trunc_precision_zero_bits_identity`
+- `proof_delta_zero_typesize_panic_free`
+- `proof_delta_arbitrary_typesize_panic_free`
+- `proof_pipeline_composite` (Delta + ByteShuffle pipeline)
+- `proof_unaligned_tail_roundtrip`
 
 These prove bijectivity of encode/decode for all active filter combinations, guarding against regressions when SIMD paths are updated.
 
@@ -206,24 +215,24 @@ Both caches use `CachePadded<RwLock<VecDeque<...>>>` shards with `CachePadded<At
 
 ## Cache invalidation across operations
 
-`invalidate_payload_caches(inode_id)` ([`src/disk.rs#L698-L710`]) clears both `DecodedBlobCache` and `ChunkReadCache` for a given inode. `clear_payload_caches()` clears all entries globally. Invalidation is triggered at:
+`invalidate_payload_caches(inode_id)` ([`src/disk.rs#L805-L810`]) clears both `DecodedBlobCache` and `ChunkReadCache` for a given inode. `clear_payload_caches()` clears all entries globally. Invalidation is triggered at:
 
 | Operation | Location | Invalidation call |
 |-----------|----------|-------------------|
-| Chunked write (journaled path) | [`src/disk/chunked.rs#L1815`] | `guard.invalidate_payload_caches(inode_id)` after `apply_journal_ops` |
-| Chunked write (legacy in-place) | [`src/disk/chunked.rs#L1953`], [`src/disk/chunked.rs#L2015`], [`src/disk/chunked.rs#L2033`], [`src/disk/chunked.rs#L2042`], [`src/disk/chunked.rs#L2233`], [`src/disk/chunked.rs#L2363`] | `guard.invalidate_payload_caches(inode_id)` after metadata commit |
+| Chunked write (journaled path) | [`src/disk/chunked.rs#L1660`] | `guard.invalidate_payload_caches(inode_id)` after `apply_journal_ops` |
+| Chunked write (legacy in-place) | [`src/disk/chunked.rs#L1986`], [`src/disk/chunked.rs#L2120`], [`src/disk/chunked.rs#L2172`], [`src/disk/chunked.rs#L2201`], [`src/disk/chunked.rs#L2211`], [`src/disk/chunked.rs#L2405`], [`src/disk/chunked.rs#L2570`] | `guard.invalidate_payload_caches(inode_id)` after metadata commit |
 | Truncate | [`src/disk.rs#L5841`] | `invalidate_payload_caches(inode_id)` |
 | Delete (journal replay) | [`src/disk.rs#L2783`] | `invalidate_payload_caches(inode_id)` during replay |
 | Migrate v1→v2 | [`src/disk/maintenance.rs#L113`] | `guard.clear_payload_caches()` after superblock persist |
-| Defrag safe mode (live-reload) | [`src/disk/maintenance.rs#L314`] | `guard.clear_payload_caches()` after atomic swap reload |
-| Defrag in-place | [`src/disk/maintenance.rs#L1595`] | `guard.clear_payload_caches()` in `remap_dir_cache_and_clear_payloads` |
-| Reload (after safe defrag) | [`src/disk/maintenance.rs#L314`] | `guard.clear_payload_caches()` in `reload_from_disk` |
+| Defrag safe mode | [`src/disk/maintenance.rs#L791`], [`src/disk/maintenance.rs#L1791`] | `guard.clear_payload_caches()` after atomic swap reload |
+| Defrag in-place | [`src/disk/maintenance.rs#L910`] | `guard.clear_payload_caches()` in `remap_dir_cache_and_clear_payloads` |
+| Resize | [`src/disk/resize.rs#L1322`] | `guard.clear_payload_caches()` |
 
 The `raw_entry` in `ChunkReadCache` and the `(size, compressed_size, first_block, nonce)` tuple in `DecodedBlobCache` ensure that any metadata mutation (block pointer change, compression size change, encryption nonce rotation) naturally misses the cache.
 
 ## Append fast path vs. read-modify-recompress
 
-When appending at EOF (`file_offset == inode.size`) to an unencrypted, unfiltered, non-seekable file, `may_append_zstd_frame` ([`src/disk.rs#L949-L1125`]) permits a Zstd multi-frame append:
+When appending at EOF (`file_offset == inode.size`) to an unencrypted, unfiltered, non-seekable file, `may_append_zstd_frame` ([`src/disk.rs#L1085-L1110`]) permits a Zstd multi-frame append:
 
 - Writes a new independent Zstd frame at the physical end of the stream using `compress_frame` (pooled CCtx).
 - Logical size grows by the *uncompressed* bytes; physical stream grows by the frame length.
@@ -239,7 +248,7 @@ All other cases (encrypted, random offset, active filters, seekable format) fall
 - **Actual Zstd size** — `compress_frame` at level 0 on filtered data, scaled back to full size if sampled.
 - **Parallel evaluation** — uses `par_for_index` on the persistent worker pool with thread-local Zstd contexts.
 
-Returns a `FilterRecommendation` with the smallest compressed size, backing the `filter-analyze` CLI command (`src/bin/oifs.rs#L683`, `#L970`).
+Returns a `FilterRecommendation` with the smallest compressed size, backing the `FilterAnalyze` CLI command (`src/bin/oifs.rs#L683`, `#L818`).
 
 ## Configuration and operations
 

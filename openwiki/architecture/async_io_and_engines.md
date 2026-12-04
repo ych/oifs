@@ -1,11 +1,11 @@
 ---
 type: "Reference"
-title: "Async I/O & Pluggable Engines"
-description: "Covers the pluggable I/O engine abstraction (Mmap, Pread, IoUring), extent coalescing, io_uring capability gating, async read engine with inline fast-path (Mmap, DataPageCache, ChunkReadCache, DecodedBlobCache), OifsAsyncTask, group-commit write pipeline, and ReadSession/FileReadHandle for concurrent reads."
+title: "Async I/O & Read Engines"
+description: "Documents the pluggable I/O engine abstraction (Mmap, Pread, IoUring), extent coalescing, async task submission, and the OIFS_IO_BACKEND selection logic. Covers inline fast-path, group-commit write pipeline, OifsAsyncTask, ReadSession, and FileReadHandle."
 tags: ["architecture", "io", "async", "io-uring", "group-commit", "read-session", "file-read-handle"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-04T06:48:39.641Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
@@ -13,9 +13,7 @@ sources:
     resource: repo://src/ffi.rs
   - id: openwiki-source-ea9e30b0c99ad48bf309d4ab
     resource: repo://src/io_engine.rs
-  - id: openwiki-source-62eef0b8799186dd9e2faae9
-    resource: repo://src/storage.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
 ---
 
 # Async I/O & Pluggable Engines
@@ -155,7 +153,7 @@ The per-request read loop ([src/io_engine.rs#L620-L707](repo://src/io_engine.rs#
 5. Checkin ring, return result.
 ```
 
-This invariant prevents use-after-free of the caller's buffers.
+This invariant prevents use-after-free of the caller's buffers. On a hard `io_uring_enter` failure with in-flight SQEs, the process aborts rather than risking memory corruption.
 
 ---
 
@@ -199,7 +197,7 @@ For workloads that issue many reads against the same `DiskManager`, per-call `in
 
 ### ReadSession
 
-Created via `DiskManager::begin_read()` ([src/disk.rs#L5088-L5092](repo://src/disk.rs#L5088-L5092)), a `ReadSession<'a>` holds the filesystem's shared `RwLockReadGuard<'a, DiskManagerInner>` for its entire lifetime. While held:
+Created via `DiskManager::begin_read()` ([src/disk.rs#L5831-L5832](repo://src/disk.rs#L5831-L5832)), a `ReadSession<'a>` holds the filesystem's shared `RwLockReadGuard<'a, DiskManagerInner>` for its entire lifetime. While held:
 
 - All lookup, stat, directory listing, and positional read methods operate **without re-acquiring the outer lock**.
 - Concurrent writers wait until all active `ReadSession`s are dropped.
@@ -215,30 +213,32 @@ let entries = session.list_dir(root)?;
 
 ### FileReadHandle
 
-Created via `ReadSession::open_file(inode_id)` ([src/disk.rs#L9227-L9258](repo://src/disk.rs#L9227-L9258)), a `FileReadHandle<'s, 'a>` pins a validated regular file inode, eliminating:
+Created via `ReadSession::open_file(inode_id)` ([src/disk.rs#L10142-L10180](repo://src/disk.rs#L10142-L10180)), a `FileReadHandle<'s, 'a>` pins a validated regular file inode, eliminating:
 
 1. Outer `RwLock` acquisition per read.
 2. `BoundedInodeCache` lookups per read.
 
 It additionally detects **raw fast-path** eligibility: uncompressed, unencrypted, non-seekable, no active filters, and either Mmap-backed or FileIo with no mmap slice. When eligible:
 
-- `FileReadHandle::read_at()` uses a single-block fast path: resolves the physical block, then copies from mmap or `DataPageCache` without any lock or cache lookup ([src/disk.rs#L9395-L9450](repo://src/disk.rs#L9395-L9450)).
-- `FileReadHandle::mmap_slice()` returns a zero-copy `&'s [u8]` into the mmap when the range is physically contiguous ([src/disk.rs#L9335-L9380](repo://src/disk.rs#L9335-L9380)).
+- `FileReadHandle::read_at()` uses a single-block fast path: resolves the physical block, then copies from mmap or `DataPageCache` without any lock or cache lookup ([src/disk.rs#L10335-L10380](repo://src/disk.rs#L10335-L10380)).
+- `FileReadHandle::mmap_slice()` returns a zero-copy `&'s [u8]` into the mmap when the range is physically contiguous with no sparse holes ([src/disk.rs#L10215-L10265](repo://src/disk.rs#L10215-L10265)).
+- `FileReadHandle::pinned_slice()` returns a `PinnedReadSlice` enum: `Mmap(&'s [u8])` under Mmap, or `CachedPage { page: Arc<[u8; 4096]>, offset, len }` under FileIo for single-block reads, isolated by COW if the page is written while pinned ([src/disk.rs#L10267-L10325](repo://src/disk.rs#L10267-L10325)).
 
 ```rust
 let session = dm.begin_read();
 let handle = session.open_file(file_inode)?;
 let slice = handle.mmap_slice(0, 1_000_000)?; // Option<&[u8]>, zero-copy if contiguous
+let pinned = handle.pinned_slice(4096, 4096)?;  // Option<PinnedReadSlice>, zero-copy pin
 handle.read_at(4096, &mut buf)?;               // single-block fast path
 ```
 
-Both types are exposed through FFI as `OIFSReadSession` and `OIFSFileHandle` with `Arc`-pinned lifetimes to prevent use-after-free from out-of-order destruction ([src/ffi.rs#L1461-L1510](repo://src/ffi.rs#L1461-L1510)).
+Both types are exposed through FFI as `OIFSReadSession` and `OIFSFileHandle` with `Arc`-pinned lifetimes to prevent use-after-free from out-of-order destruction ([src/ffi.rs#L1172-L1460](repo://src/ffi.rs#L1172-L1460)).
 
 ---
 
 ## 7. Async Read Engine: Inline Fast-Path
 
-`DiskManager::read_at_async` and `read_data_async` return an `OifsAsyncTask<T>` ([src/disk.rs#L10134-L10330](repo://src/disk.rs#L10134-L10330)). The task first probes the **Inline Fast-Path** on the calling thread:
+`DiskManager::read_at_async` and `read_data_async` return an `OifsAsyncTask<T>` ([src/disk.rs#L11027-L11130](repo://src/disk.rs#L11027-L11130)). The task first probes the **Inline Fast-Path** on the calling thread:
 
 1. Acquire `inner.try_read()` (non-blocking). If a writer holds or waits for the lock, fall back immediately.
 2. Look up inode (cache or mmap decode).
@@ -271,7 +271,7 @@ flowchart TD
 
 ## 8. OifsAsyncTask: Fast-Path, Future, and Completion
 
-`OifsAsyncTask<T>` ([src/disk.rs#L9495-L9700](repo://src/disk.rs#L9495-L9700)) is the unified handle for all async operations.
+`OifsAsyncTask<T>` ([src/disk.rs#L10408-L10600](repo://src/disk.rs#L10408-L10600)) is the unified handle for all async operations.
 
 ### Construction
 
@@ -302,13 +302,13 @@ OifsAsyncTask::spawn_with_drop_policy(work, wait_on_drop) -> OifsAsyncTask<T>
 
 ### FFI Drop Barrier
 
-The C FFI `oifs_read_at_async` creates a task with `wait_on_drop = true` ([src/ffi.rs#L1735-L1760](repo://src/ffi.rs#L1735-L1760)). If the caller destroys the future before completion, `OIFSAsyncFuture::drop` → `OifsAsyncTask::drop` → `wait_for_completion()` blocks until the background write into the caller's buffer finishes.
+The C FFI `oifs_read_at_async` creates a task with `wait_on_drop = true` ([src/ffi.rs#L1516-L1565](repo://src/ffi.rs#L1516-L1565)). If the caller destroys the future before completion, `OIFSAsyncFuture::drop` → `OifsAsyncTask::drop` → `wait_for_completion()` blocks until the background write into the caller's buffer finishes.
 
 ---
 
 ## 9. Async Write Engine: Group Commit
 
-`DiskManager` exposes async write operations that route through a **dedicated group-commit worker thread** ([src/disk.rs#L9701-L9850](repo://src/disk.rs#L9701-L9850)):
+`DiskManager` exposes async write operations that route through a **dedicated group-commit worker thread** ([src/disk.rs#L10601-L10800](repo://src/disk.rs#L10601-L10800)):
 
 - `create_file_with_data_async`
 - `write_data_async`
@@ -351,7 +351,7 @@ sequenceDiagram
 
 ## 10. FFI Async API Surface
 
-The C FFI exposes both **polling** and **callback-based** async interfaces ([src/ffi.rs#L1583-L1880](repo://src/ffi.rs#L1583-L1880)):
+The C FFI exposes both **polling** and **callback-based** async interfaces ([src/ffi.rs#L1781-L1955](repo://src/ffi.rs#L1781-L1955)):
 
 | Function | Mode | Purpose |
 | :--- | :--- | :--- |

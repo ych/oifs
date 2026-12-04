@@ -5,11 +5,11 @@ description: "Central coordinator for OIFS storage: image open/create, superbloc
 tags: ["disk-manager", "persistence", "storage", "durability", "encryption", "compression", "superblock", "inode"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-04T06:48:39.641Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
 ---
 
 # DiskManager & Persistence
@@ -18,9 +18,9 @@ generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
 
 ## DiskManagerInner State
 
-Internally, state is maintained by `DiskManagerInner` ([`src/disk.rs#L191-L213`](../../src/disk.rs#L191-L213)), wrapped in an `Arc<RwLock<DiskManagerInner>>` ([`src/disk.rs#L324-L327`](../../src/disk.rs#L324-L327)):
+Internally, state is maintained by `DiskManagerInner` ([`src/disk.rs#L191-L213`](../../src/disk.rs#L191-L213)), wrapped in an `Arc<SendRwLock<CachePadded<DiskManagerInner>>>` ([`src/disk.rs#L941-L944`](../../src/disk.rs#L941-L944)) using a custom writer-preferring read-write lock whose guards are `Send` + `Sync`:
 
-- **`file`**: The underlying host image file handle with an exclusive POSIX advisory lock (`F_SETLK` for read-write, `F_RDLCK` for read-only).
+- **`file`**: The underlying host image file handle with an exclusive POSIX advisory lock (`F_SETLK` with `F_WRLCK` for read-write, `F_RDLCK` for read-only).
 - **`backing`**: The active storage engine (`ImageBacking`) supporting `Mmap` (shared `PROT_READ|PROT_WRITE`), `MmapReadOnly` (shared `PROT_READ`), `Pread`, and `IoUring` backends.
 - **`superblock`**: In-memory cached copy of the deserialized `SuperBlock` ([`src/superblock.rs`](../../src/superblock.rs)).
 - **`encryption_key`**: Derived cryptographic key (`Option<EncryptionKey>`) used for authenticated AEAD encryption.
@@ -38,6 +38,7 @@ Internally, state is maintained by `DiskManagerInner` ([`src/disk.rs#L191-L213`]
 - **`read_only`**: `bool` — strictly read-only mount (`F_RDLCK`, zero disk writes).
 - **`zstd_dicts`**: `Arc<ZstdDictRegistry>` — custom Zstd dictionaries registered on this mount.
 - **`auto_grow`**: `AutoGrowConfig` — policy controlling automatic image growth on block/inode exhaustion.
+- **`sync_mutex`**: `Mutex<()>` — serializes `flush`/`flush_async` to prevent redundant writeback storms.
 
 ## Open / Create / Mount Flows
 
@@ -54,37 +55,37 @@ Internally, state is maintained by `DiskManagerInner` ([`src/disk.rs#L191-L213`]
 | `open_read_only_with_password(path, pwd)` | Encrypted read-only | N/A | Required | Default |
 | `open_read_only_with_storage_mode(path, pwd, mode)` | Encrypted read-only + explicit I/O | N/A | Optional | Explicit |
 
-### Mount Sequence
+### Mount Sequence (`init_or_open_with_key_and_cipher`)
 
-1. **File Lock Acquisition**  
+1. **File Lock Acquisition** ([`src/disk.rs#L2257-L2265`](../../src/disk.rs#L2257-L2265))  
    - Read-write: `F_SETLK` with `F_WRLCK` (exclusive) — fails if another process holds any lock.  
    - Read-only: `F_SETLK` with `F_RDLCK` (shared) — allows multiple concurrent readers; blocks writers.
 
-2. **Superblock Read & Validation**  
+2. **Superblock Read & Validation** ([`src/disk.rs#L1961-L2080`](../../src/disk.rs#L1961-L2080))  
    Reads block 0, deserializes `SuperBlock`, checks magic (`0x4F494653`), and validates geometry against image size.
 
-3. **Encryption Key Derivation**  
+3. **Encryption Key Derivation** ([`src/disk.rs#L2185-L2200`](../../src/disk.rs#L2185-L2200))  
    If `superblock.encrypted`:
    - Derives `EncryptionKey` from password + `encryption_salt` (Argon2id).
    - Computes `password_verifier` (keyed BLAKE2b) for session reuse.
 
-4. **Storage Engine Initialization**  
+4. **Storage Engine Initialization** ([`src/disk.rs#L2220-L2230`](../../src/disk.rs#L2220-L2230))  
    - `StorageMode::Mmap`: `mmap` with `PROT_READ|PROT_WRITE` (or `PROT_READ` for read-only).  
    - `StorageMode::FileIo`: `Pread`/`IoUring` with optional user-space page cache.  
    - Loads in-memory bitmap mirrors and journal region for `FileIo`.
 
-5. **Journal Recovery (journaled images, non-read-only)**  
+5. **Journal Recovery (journaled images, non-read-only)** ([`src/disk.rs#L2235-L2245`](../../src/disk.rs#L2235-L2245))  
    - Snapshots the WAL ring, decodes & validates frames (CRC32C).  
    - Redo-replays every `MetadataOp` in-place against the image.  
    - Flushes replayed metadata, then resets ring header to `cleanly_unmounted = true`.
 
-6. **Clean-shutdown Marker (non-journaled or read-only)**  
+6. **Clean-shutdown Marker (non-journaled or read-only)** ([`src/disk.rs#L2270-L2280`](../../src/disk.rs#L2270-L2280))  
    Writes `cleanly_unmounted = true` into the journal header (journaled images) so next mount skips recovery scan.
 
-7. **Root Inode Initialization (new images)**  
+7. **Root Inode Initialization (new images)** ([`src/disk.rs#L2250-L2270`](../../src/disk.rs#L2250-L2270))  
    Allocates inode 0 + one data block, writes root directory inode, flushes.
 
-The resulting `DiskManager` is `Clone` + `Send + Sync`; all public methods acquire the inner `RwLock` as needed.
+The resulting `DiskManager` is `Clone` + `Send + Sync`; all public methods acquire the inner `SendRwLock` as needed.
 
 ## Read-Only Mount Enforcement
 
@@ -131,6 +132,16 @@ pub fn set_durability_mode(&self, mode: DurabilityMode) {
     }
 }
 ```
+
+### Group Commit / Batch Flush
+
+The `flush_for_group_commit` path ([`src/disk.rs#L8011`](../../src/disk.rs#L8011)) is used by explicit batch APIs (`WriteBatch`) and higher-level callers that want to amortize `msync` across many operations. It:
+
+1. Takes the `sync_mutex` to serialize flushers.
+2. Under a **shared read lock**, snapshots the WAL cursor (`head` + `tx_seq`), drains `pending_async_ranges`, and calls `backing.flush()` — allowing concurrent readers to continue.
+3. Under an exclusive write lock, checkpoints the journal up to the snapshotted cursor (unless concurrent appends wrapped past `tx_seq`).
+
+This design lets a batch of transactions share a single `msync` while preserving the WAL-before-metadata ordering.
 
 ## Write Path: Three-Stage Pipeline
 
@@ -197,7 +208,7 @@ Returns a `WritePlan` containing `case`, `phys_off`, `buffer` (`Cow<[u8]>`), `ne
 
 ## Atomic Rename Implementation
 
-[`DiskManager::rename`](../../src/disk.rs#L7948-L7963) provides POSIX `renameat2` semantics with crash safety via the metadata WAL.
+[`DiskManager::rename`](../../src/disk.rs#L8620-L8640) provides POSIX `renameat2` semantics with crash safety via the metadata WAL.
 
 ### Semantics
 
@@ -242,9 +253,11 @@ if guard.superblock.has_journal_layout() {
 }
 ```
 
-## Read Path: `read_data_internal`
+## Read Path & ReadSession Isolation
 
-[`read_data_internal`](../../src/disk.rs#L4839-L5079) materializes a file's logical content from on-disk payload:
+### `read_data_internal` ([`src/disk.rs#L4839-L5079`](../../src/disk.rs#L4839-L5079))
+
+Materializes a file's logical content from on-disk payload:
 
 1. **Seekable 64K Fast Path**: Delegates to `read_chunked_64k_internal` (parallel chunk reads, per-chunk AEAD).
 2. **Physical Size Resolution**: `physical_size = compressed_size > 0 ? compressed_size : size`.
@@ -261,6 +274,30 @@ if guard.superblock.has_journal_layout() {
    - **Decrypt**: XChaCha20-Poly1305 (if `inode.encrypted`) with stack-staged AAD.
    - **Decompress**: Zstd streaming (concatenated frames, dictionary support) with 256 MiB hard cap.
    - **Unapply Filters**: Delta / Shuffle / Bitshuffle / Typesize (if `filter_typesize > 0` etc.).
+
+### `ReadSession` & `FileReadHandle` ([`src/disk.rs#L9931-L10200`](../../src/disk.rs#L9931-L10200))
+
+A **ReadSession** is a scoped shared-read-lock holder returned by `DiskManager::begin_read()`. It:
+
+- Acquires the outer `SendRwLock` **once** in shared mode and holds it for the session lifetime.
+- Provides lock-free (relative to the outer lock) `lookup`, `read_inode`, `list_dir`, `read_data`, `read_at`.
+- Returns a **FileReadHandle** via `open_file(inode_id)` that pins a validated regular file inode, skipping both `RwLock` acquisition and `BoundedInodeCache` lookups for subsequent reads.
+
+**FileReadHandle** optimizations:
+
+- **Mmap zero-copy**: When the file is raw (uncompressed, unencrypted, no filters) and backed by `StorageMode::Mmap`, `mmap_slice` returns a direct `&'s [u8]` into the mapping for contiguous physical runs.
+- **FileIo single-block pinning**: Under `StorageMode::FileIo`, `pinned_slice` returns a `PinnedReadSlice::CachedPage` — an `Arc<[u8; 4096]>` pinned in the user-space `DataPageCache`, isolated by copy-on-write if the block is later overwritten.
+- Falls back to full `read_at` for compressed, encrypted, filtered, sparse, or cross-block reads.
+
+```rust
+// Usage pattern
+let sess = dm.begin_read();
+let handle = sess.open_file(inode_id)?;
+let slice = handle.pinned_slice(offset, len)?; // zero-copy if possible
+// ... process slice ...
+drop(handle);
+drop(sess); // releases shared lock
+```
 
 ## Persistence Guarantees Summary
 

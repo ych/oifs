@@ -1,11 +1,11 @@
 ---
 type: "Reference"
-title: "Encryption & Filename Obfuscation"
-description: "Argon2id KDF, BLAKE2b-512 subkeys, XChaCha20-Poly1305 and XAES-256-GCM AEAD for data, 192-bit SIV and AES-256-GCM-SIV for filenames, and key management."
+title: "Encryption & Key Hierarchy"
+description: "Argon2id KDF, BLAKE2b-512 subkeys, XChaCha20-Poly1305 and C2SP XAES-256-GCM AEAD for data, 192-bit SIV and AES-256-GCM-SIV for filenames, and key management."
 tags: ["encryption", "cryptography", "security", "argon2id", "xchacha20-poly1305", "xaes-256-gcm", "aes-256-gcm-siv", "siv", "blake2b", "ipc"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-04T06:48:39.641Z
 sources:
   - id: openwiki-source-01ceb1b2a92015c2306721dc
     resource: repo://src/disk/chunked.rs
@@ -17,7 +17,7 @@ sources:
     resource: repo://src/ipc.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
 ---
 
 ## Responsibility and ownership
@@ -323,7 +323,7 @@ transcript = direction(1) || client_nonce(32) || server_nonce(32) || salt(16)
 ### Security properties
 
 - **10-second handshake timeout** (`AUTH_HANDSHAKE_TIMEOUT`) prevents Slowloris attacks ([repo://src/ipc.rs#L521](repo://src/ipc.rs#L521)).
-- **Authenticated streams are pooled** to avoid repeated handshakes ([repo://src/ipc.rs#L1407-L1412](repo://src/ipc.rs#L1407-L1412)).
+- **Authenticated streams are pooled** — the client maintains a single authenticated connection to the master and reuses it for multiple requests, avoiding repeated handshakes ([repo://src/ipc.rs#L1407-L1412](repo://src/ipc.rs#L1407-L1412)).
 - **Constant-time tag comparison** (`ct_eq` using `ct_eq_slice`) prevents timing side channels ([repo://src/ipc.rs#L542-L548](repo://src/ipc.rs#L542-L548)).
 - Password verifier stored in `DiskManagerInner` uses BLAKE2b-512 with domain `OIFS-PWD-VERIFIER-V1` over `ipc_auth_key || password` ([repo://src/disk.rs#L1915-L1928](repo://src/disk.rs#L1915-L1928)).
 

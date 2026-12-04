@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:732594cc4cb87129a5630517bee9d625c91ee8bf2ca0366411028055c42f876a",
+  "pageVersion": "sha256:bff740efa9f8f885ab5f984310b3a02fe93a8bc311bedb6b822c8f026e2f66ff",
   "claims": [
     {
       "id": "claim_eee6149ed80a41e688eb92aa53776a94",
@@ -57,8 +57,8 @@
       "statement": "DirIndex promotion logic promotes directories to complete in-memory indexes after 8 cold scans or on negative lookup, using a 32-shard ShardedDirCache with Fibonacci hashing for O(1) lookups and O(1) inserts via tail_offset tracking.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L2711-L2852",
-          "version": "repo-lines-v1:sha256:4a7efaa8866ccfd9579b4e04374f3700b74b1239e5caf7a83061140738636631:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ZTdmYTBmMzFhZWNhYjZlZjdkNmNkMzc3NmY3Y2YxMzAzMTg0OWRjMGZiYjJlNzVhYzlmMjVhYTM5ZGI3NDYzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmZDhkZTUyZTM3ZGFkYWZhM2JmZTViMzEyMGFlZWFlNGI2NTA1NDM1ZjhjMzNhZWM3Y2E0NTI5NjQ2MWFjYTJhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5OTliZGVmZWVhY2E2MzQwZTAyOTBkYzg2ZTg4OWM4OWQ1ZTE4OWFhNWJhNDRiNTg1YjNiNzA3MzRmNGE2MmQ4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzYTRkMTA4ZDEyNmUzNzlkNTUwZDczOWJjOTVjMjM1MTZlMjY1MjcwMDRjYzI1YmVjMWY3ZWY2NTUzZmIwNzQ0In0"
+          "resource": "repo://src/disk.rs#L2863-L3030",
+          "version": "repo-lines-v1:sha256:8a483a08474e9618d3528e23f83778010de4cc4308f3c05c46ed4534badd5bd1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTY4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ZTdmYTBmMzFhZWNhYjZlZjdkNmNkMzc3NmY3Y2YxMzAzMTg0OWRjMGZiYjJlNzVhYzlmMjVhYTM5ZGI3NDYzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1ZDFiNGUwZmRkMDEyMTkzNGMxMTVjMjFjOGExYmVmZmJjODA0MGIxNmFkMDkxMzViN2Y5ZGViODkzY2U5NDk4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5OTliZGVmZWVhY2E2MzQwZTAyOTBkYzg2ZTg4OWM4OWQ1ZTE4OWFhNWJhNDRiNTg1YjNiNzA3MzRmNGE2MmQ4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlY2JjZGZlOTU3NGZkNGY5NmFiMzhmNjZjZjU0NGMwMjc0NjNmOTBhODZmMGI4ZDk2YWY1OTc2NzE4MWNmZDRjIn0"
         },
         {
           "resource": "repo://src/disk/caches.rs#L360-L380",
@@ -115,6 +115,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-28T16:26:56.661Z"
+    "at": "2026-12-04T06:48:39.641Z"
   }
 }

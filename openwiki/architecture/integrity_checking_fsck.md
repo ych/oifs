@@ -5,7 +5,7 @@ description: How the OIFS fsck structural consistency scanner performs set-theor
 tags: [fsck, integrity, consistency, bitmaps, verification, orphan-inodes, leaked-blocks, cross-linked-blocks, journal, read-only, chunk-validation, deduplication, repair, corrupted-inodes]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-04T06:48:39.641Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -15,7 +15,7 @@ sources:
     resource: repo://src/disk/maintenance.rs
   - id: openwiki-source-62eef0b8799186dd9e2faae9
     resource: repo://src/storage.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
 ---
 
 ## Responsibility and ownership
@@ -24,7 +24,7 @@ Filesystem structural consistency verification is owned by [`DiskManager::verify
 
 It serves as the OIFS equivalent of `fsck` (filesystem consistency check). Unlike continuous runtime operations that trust filesystem invariants, `verify_integrity` treats the raw on-disk state as untrusted, scanning block bitmaps, the inode table, and directory pointer trees to diagnose storage corruption, crash remnants, or software bugs.
 
-Results are encapsulated within [`FsckReport`](repo://src/disk.rs#L254-L265), which is exposed directly to the CLI command `oifs fsck` ([`src/bin/oifs.rs`](repo://src/bin/oifs.rs#L1711-L1770)) and over the IPC layer via `IpcRequest::VerifyIntegrity` → `IpcResponseData::Fsck` ([`src/session.rs#L1335-L1352`](repo://src/session.rs#L1335-L1352)).
+Results are encapsulated within [`FsckReport`](repo://src/disk.rs#L254-L265), which is exposed directly to the CLI command `oifs fsck` ([`src/bin/oifs.rs`](repo://src/bin/oifs.rs#L1741-L1800)) and over the IPC layer via `IpcRequest::VerifyIntegrity` → `IpcResponseData::Fsck` ([`src/session.rs#L1335-L1352`](repo://src/session.rs#L1335-L1352)).
 
 ## The consistency model: allocation vs reachability
 
@@ -103,17 +103,14 @@ The `is_clean` flag is true only when all five vectors are empty. The CLI prints
 
 The integrity check executes in a single logical pass with these conceptual phases:
 
-### Phase 1: Superblock validation
-Reads and validates the superblock (magic number, geometry, block counts) before any bitmap or inode traversal.
-
-### Phase 2: Bitmap cross-check
+### Phase 1: Bitmap cross-check
 Harvests allocated inodes and data blocks from the on-disk bitmaps via `inode_bitmap_slice()` and `data_bitmap_slice()`. These bitmaps represent the allocator's view of what is in use.
 
-### Phase 3: Inode table scan & reachable tree walk
+### Phase 2: Inode table scan & reachable tree walk
 Starting from `superblock.root_inode` (always inode 0), performs a breadth-first directory tree walk using `read_inode_uncached` (bypasses `inode_cache` to avoid polluting it with fsck reads). For each reachable inode:
 - Marks the inode ID as referenced in a compact `u64` bitset (`ref_inodes`)
 - Expands all block pointers via `for_each_inode_block`, which handles:
-  - Direct block array (indices 0–10)
+  - Direct block array (indices 0–9)
   - Single indirect block (index 10)
   - Double indirect block (index 11)
   - Triple indirect block
@@ -121,10 +118,10 @@ Starting from `superblock.root_inode` (always inode 0), performs a breadth-first
 
 Every visited data block is recorded in a `seen_data` bitset. If a block is encountered a second time, it is recorded in a `cross_linked_data` bitset for cross-linked detection.
 
-### Phase 4: Directory structure walk
+### Phase 3: Directory structure walk
 During the tree walk, directory blocks are read and `for_each_valid_inode_in_block` iterates over directory entries to enqueue child inodes for traversal. Corrupted inodes (decode failure or CRC32C mismatch) are recorded immediately.
 
-### Phase 5: Data block reachability & set-theoretic difference
+### Phase 4: Data block reachability & set-theoretic difference
 After the walk completes, bitmap allocations are compared against reachability sets word-by-word:
 
 | Category | Computation |
@@ -143,10 +140,15 @@ Orphan inodes are additionally verified by attempting `read_inode_uncached`; any
 For seekable 64K files (`FileType::File` with `CHUNK_SIZE_64K` chunking), each `ChunkEntry` encodes `(start_block, block_count, flags, compressed_len)`. The visitor `for_each_inode_block` expands every chunk into its contiguous physical block run:
 
 ```rust
-// In for_each_inode_block (repo://src/disk.rs#L3012-L3140)
-ChunkEntry { start_block, block_count, .. } => {
-    for i in 0..block_count {
-        visitor(start_block + i);
+// In for_each_inode_block (repo://src/disk.rs#L3833-L3855)
+if is_seekable {
+    let entry = crate::inode::ChunkEntry(val);
+    let start = entry.start_block() as u64;
+    let count = entry.block_count() as u64;
+    if !entry.is_empty() && count > 0 && accept_leaf_data(start) {
+        for b in 0..count {
+            visit(start + b);
+        }
     }
 }
 ```
@@ -180,7 +182,7 @@ This enables integration with monitoring systems, CI pipelines, and automated re
 
 ## Journaling reduces fsck to metadata-only diagnostic
 
-**Journaling makes fsck a diagnostic tool rather than a recovery tool**: on mount, `recover_journal` automatically replays (Redo) all committed WAL transactions before the `DiskManager` is published ([repo://src/disk.rs#L2119-L2122](repo://src/disk.rs#L2119-L2122), [repo://src/disk.rs#L2394-L2464](repo://src/disk.rs#L2394-L2464)). The three-phase recovery:
+**Journaling makes fsck a diagnostic tool rather than a recovery tool**: on mount, `recover_journal` automatically replays (Redo) all committed WAL transactions before the `DiskManager` is published ([repo://src/disk.rs#L2307](repo://src/disk.rs#L2307), [repo://src/disk.rs#L2552-L2610](repo://src/disk.rs#L2552-L2610)). The three-phase recovery:
 
 1. **Validate & Snapshot**: Copy journal region to memory, decode/validate all frames via CRC32C, collect operations from valid frames. Torn frames are discarded.
 2. **Redo**: Apply every `MetadataOp` (absolute post-image writes) directly to the backing storage. Idempotent — replaying twice yields identical state.
@@ -193,10 +195,10 @@ Consequences:
 
 ## Read-only journal cleanliness verification
 
-Strict read-only mounts (`DiskManager::open_read_only*`) must verify the journal is clean **without any disk writes** ([repo://src/disk.rs#L1578-L1585](repo://src/disk.rs#L1578-L1585), [repo://src/storage.rs#L2099-L2108](repo://src/storage.rs#L2099-L2108)):
+Strict read-only mounts (`DiskManager::open_read_only*`) must verify the journal is clean **without any disk writes** ([repo://src/disk.rs#L1811-L1825](repo://src/disk.rs#L1811-L1825), [repo://src/storage.rs#L2870-L2930](repo://src/storage.rs#L2870-L2930)):
 
 ```rust
-// In ImageBacking::is_journal_clean_read_only (repo://src/storage.rs#L2099-L2108)
+// In ImageBacking::is_journal_clean_read_only (repo://src/storage.rs#L2870-L2930)
 pub(crate) fn is_journal_clean_read_only(
     &self,
     sb: &SuperBlock,
@@ -204,10 +206,11 @@ pub(crate) fn is_journal_clean_read_only(
     if !sb.has_journal_layout() {
         return Ok(true);
     }
-    let region = self.journal_region_ref(sb)?;
-    let mut snapshot = region.to_vec();              // Copy to memory (zero disk writes)
+    // Mmap/MmapReadOnly: snapshot journal region to memory
+    // FileIo: copy journal region to temporary buffer
+    let snapshot = ...;                          // Copy to memory (zero disk writes)
     let ring = JournalRing::open(&mut snapshot, bs)?;
-    Ok(ring.pending_transactions() == 0)             // Check only
+    Ok(ring.pending_transactions() == 0)         // Check only
 }
 ```
 
@@ -215,6 +218,17 @@ If `pending_transactions() > 0`, the read-only mount fails with:
 > "Journal has unrecovered transactions; open read-write first to recover"
 
 This allows multiple concurrent read-only processes on the same image (`F_RDLCK` shared lock) while guaranteeing they never observe a mid-replay filesystem state.
+
+## When manual fsck is needed vs journal replay
+
+| Scenario | Action Required |
+| :--- | :--- |
+| **Journaled image, clean shutdown** | No fsck needed; mount replays 0 transactions |
+| **Journaled image, unclean shutdown** | Mount automatically runs `recover_journal`; fsck optional as health check |
+| **Non-journaled image, unclean shutdown** | **Manual fsck required** before any write mount; bitmaps may be inconsistent |
+| **Suspected hardware corruption** | Run `oifs fsck` on any image (journaled or not) to diagnose |
+| **Pre-backup verification** | Run `oifs fsck --json` and verify `"is_clean": true` |
+| **Post-crash diagnosis** | Run `oifs fsck` to classify corruption categories |
 
 ## fsck workflow integration
 

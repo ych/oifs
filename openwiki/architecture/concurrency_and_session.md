@@ -1,10 +1,11 @@
 ---
 type: "Reference"
-title: "Concurrency and session"
-openwiki_generated: true
+title: "Concurrency & Session Model"
+description: "Explains Master/Proxy session architecture, multi-process IPC (UDS/TCP), session registry, lock ordering, cache coherence, and failover semantics."
+tags: ["concurrency", "session", "ipc", "master-election", "failover", "caches", "locking", "ffi"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-23T20:55:55.458Z
+    at: 2026-12-04T06:48:39.641Z
 sources:
   - id: openwiki-source-466dba2e8868026185b26560
     resource: repo://src/auto_defrag.rs
@@ -22,9 +23,8 @@ sources:
     resource: repo://src/lib.rs
   - id: openwiki-source-c1e8d5f8bb6497980a6b4166
     resource: repo://src/session.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-23T20:55:55.458Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
 ---
-
 
 ## Responsibility and ownership
 
@@ -45,7 +45,7 @@ OIFS supports three **SessionMode** variants ([src/ipc.rs#L39-L52](repo://src/ip
 ```rust
 pub enum OifsSession {
     Direct { dm: Arc<DiskManager>, server: Option<Arc<IpcServer>>, ... },
-    Remote { client: Arc<IpcClient>, dm_fallback: Arc<Mutex<Option<Arc<DiskManager>>>>, ... },
+    Remote { client: Arc<RwLock<Arc<IpcClient>>>, dm_fallback: Arc<Mutex<Option<(Arc<DiskManager>, Option<Arc<IpcServer>>)>>>, ... },
 }
 ```
 
@@ -66,7 +66,15 @@ All `get_or_open_*` variants are thread-safe and deduplicate via the process-wid
 
 ## Master election: `bind_or_connect`
 
-Master election is transport-specific and implemented in `bind_or_connect` ([src/ipc.rs#L887-L1010](repo://src/ipc.rs#L887-L1010)). The function either binds as Master (returning `MasterOrClient::Master`) or connects as Client (returning `MasterOrClient::Client`).
+Master election is transport-specific and implemented in `bind_or_connect` ([src/ipc.rs#L1101-L1350](repo://src/ipc.rs#L1101-L1350)). The function either binds as Master (returning `MasterOrClient::Master`) or connects as Client (returning `MasterOrClient::Client`).
+
+```mermaid
+flowchart TD
+    A[bind_or_connect called] --> B{SessionMode}
+    B -- Standalone --> C[Error: IPC disabled]
+    B -- Local --> D[UDS Master Election]
+    B -- Network --> E[TCP Master Election]
+```
 
 ### Local mode (UDS)
 
@@ -74,17 +82,7 @@ Master election is transport-specific and implemented in `bind_or_connect` ([src
 2. Process first **tries to connect** to the existing socket (up to 10 attempts, 15 ms apart).
 3. If connection fails, it **removes any stale socket/token** and attempts to `bind`.
 4. If `bind` fails with `EADDRINUSE`, it retries connecting (up to 15 attempts), then removes the stale socket and retries `bind` once more.
-5. On success as Master: generates a fresh 32-byte session secret (`auth_secret`), writes it atomically to the `.tok` file, and starts the `IpcServer`.
-
-### Network mode (TCP + rendezvous file)
-
-1. **Rendezvous file path**: `get_master_info_path` ([src/ipc.rs#L146-L158](repo://src/ipc.rs#L146-L158)) returns `<image_dir>/.<image_name>.master`.
-2. If the file exists, reads `MasterInfo { addr, pid, auth_token }` and runs **clock-free active Ping/Pong probe** (`is_tcp_master_alive`, [src/ipc.rs#L159-L179](repo://src/ipc.rs#L159-L179)): connects to `addr`, sends `IpcRequest::Ping`, expects `Pong` within 500 ms. If probe succeeds, connects as Client.
-3. If probe fails or file missing: attempts **atomic `create_new`** on the rendezvous file. Winner becomes Master:
-   - Binds TCP listener on `bind_addr` (default `127.0.0.1:0` — loopback only; non-loopback requires explicit opt-in `is_loopback_bind`, [src/ipc.rs#L160-L180](repo://src/ipc.rs#L160-L180)).
-   - Generates `auth_secret`, writes `MasterInfo` with hex-encoded token to rendezvous file (mode `0600`).
-   - Starts `IpcServer` on the TCP listener.
-4. Losers read the rendezvous file, connect to the published `addr`, and authenticate with the published `auth_token`.
+5. On success as Master: generates a fresh 32-byte session secret (`auth_secret`), writes it atomically to the `.tok` file via `O_EXCL` temp file + rename, and starts the `IpcServer`.
 
 ```mermaid
 sequenceDiagram
@@ -95,17 +93,34 @@ sequenceDiagram
     Note over P1,P2: Local Mode (UDS)
     P1->>FS: connect(socket) --> fails
     P1->>FS: bind(socket) --> succeeds
-    P1->>FS: write .tok (auth_secret)
+    P1->>FS: write .tok (auth_secret) atomically
     P1->>P1: start IpcServer
 
     P2->>FS: connect(socket) --> succeeds
     P2->>FS: read .tok --> auth_secret
     P2->>P1: AuthChallenge/Response over UDS
     P1->>P2: AuthVerify (mutual proof)
+```
+
+### Network mode (TCP + rendezvous file)
+
+1. **Rendezvous file path**: `get_master_info_path` ([src/ipc.rs#L146-L158](repo://src/ipc.rs#L146-L158)) returns `<image_dir>/.<image_name>.master`.
+2. If the file exists, reads `MasterInfo { addr, pid, auth_token }` and runs **clock-free active Ping/Pong probe** (`is_tcp_master_alive`, [src/ipc.rs#L159-L179](repo://src/ipc.rs#L159-L179)): connects to `addr`, sends `IpcRequest::Ping`, expects `Pong` within 500 ms. If probe succeeds, connects as Client.
+3. If probe fails or file missing: attempts **atomic `create_new`** on the rendezvous file. Winner becomes Master:
+   - Binds TCP listener on `bind_addr` (default `127.0.0.1:0` — loopback only; non-loopback requires explicit opt-in `is_loopback_bind`, [src/ipc.rs#L160-L180](repo://src/ipc.rs#L160-L180)).
+   - Generates `auth_secret`, writes `MasterInfo` with hex-encoded token to a private temp file, then atomically publishes via `hard_link` so concurrent proxies never observe an empty 0-byte `.master` (mode `0600`).
+   - Starts `IpcServer` on the TCP listener.
+4. Losers read the rendezvous file, connect to the published `addr`, and authenticate with the published `auth_token`.
+
+```mermaid
+sequenceDiagram
+    participant P1 as Process 1
+    participant P2 as Process 2
+    participant FS as Filesystem (rendezvous / socket)
 
     Note over P1,P2: Network Mode (TCP)
     P1->>FS: create_new(.master) --> succeeds
-    P1->>FS: write MasterInfo{addr, pid, auth_token}
+    P1->>FS: write MasterInfo{addr, pid, auth_token} atomically via hard_link
     P1->>P1: bind TCP, start IpcServer
 
     P2->>FS: read .master --> MasterInfo
@@ -118,16 +133,16 @@ sequenceDiagram
 
 ## Process-wide session registry
 
-`SESSION_REGISTRY` ([src/session.rs#L77-L81](repo://src/session.rs#L77-L81)) is a process-wide `OnceLock<Mutex<HashMap<PathBuf, OifsSession>>>` keyed by the **canonicalized absolute path**. `canonicalize_path` ([src/session.rs#L84-L131](repo://src/session.rs#L84-L131)) resolves symlinks (up to 32 hops) so all links pointing at the same image deduplicate to the same registry key.
+`SESSION_REGISTRY` ([src/session.rs#L77-L81](repo://src/session.rs#L77-L81)) is a process-wide `OnceLock<Mutex<HashMap<PathBuf, OifsSession>>>` keyed by the **canonicalized absolute path**. `canonicalize_path` ([src/session.rs#L109-L157](repo://src/session.rs#L109-L157)) resolves symlinks (up to 32 hops) so all links pointing at the same image deduplicate to the same registry key — even if the target file does not yet exist on disk. The function walks ancestors upward until it finds the deepest existing directory that can be canonicalized, preserving all non-existent trailing components so distinct missing paths never collapse onto `current_dir()`.
 
-`get_or_open_with_mode` ([src/session.rs#L195-L215](repo://src/session.rs#L195-L215)):
+`get_or_open_with_mode` ([src/session.rs#L307-L330](repo://src/session.rs#L307-L330)):
 1. Acquires `lock_unpoisoned` on the registry mutex.
 2. If a session exists for the canonical key, returns a `Clone` (which clones the inner `Arc` fields — threads share one Master with natural reference counting).
 3. Otherwise, constructs a new session via `open_with_mode_retry`, inserts it, and returns the clone.
 
 ```mermaid
 flowchart TD
-    A[Thread calls get_or_open_with_mode] --> B[canonicalize_path resolves symlinks]
+    A[Thread calls get_or_open_with_mode] --> B[canonicalize_path resolves symlinks up to 32 hops]
     B --> C{Registry has key?}
     C -- Yes --> D[Return Arc-clone of existing OifsSession]
     C -- No --> E[open_with_mode_retry]
@@ -146,7 +161,7 @@ Every RPC is a **length-prefixed Bincode frame** ([src/ipc.rs#L306-L335](repo://
 - **Encoding**: `bincode::DefaultOptions` with fixint encoding, trailing bytes allowed, and a per-frame byte limit (`frame_codec`, [src/ipc.rs#L331-L339](repo://src/ipc.rs#L331-L339)).
 - **Thread-local pooled buffers**: Separate read/write buffers (`FRAME_READ_BUF`, `FRAME_WRITE_BUF`) reused across frames; large buffers are shrunk after use (`shrink_frame_buf`, [src/ipc.rs#L354-L358](repo://src/ipc.rs#L354-L358)).
 - **Streaming read**: Payload streamed in 64 KiB chunks into the pooled buffer (`FRAME_READ_CHUNK`), never allocating the announced size up front (`read_framed`, [src/ipc.rs#L370-L403](repo://src/ipc.rs#L370-L403)).
-- **Single dispatcher**: `IpcServer::handle_request` ([src/ipc.rs#L699-L780](repo://src/ipc.rs#L699-L780)) maps each `IpcRequest` variant to a `DiskManager` call. Logic is **never duplicated** across Direct and Remote arms.
+- **Single dispatcher**: `IpcServer::handle_request` ([src/ipc.rs#L1798-L1950](repo://src/ipc.rs#L1798-L1950)) maps each `IpcRequest` variant to a `DiskManager` call. Logic is **never duplicated** across Direct and Remote arms.
 
 ## IPC authentication: challenge-response with mutual proof
 
@@ -191,13 +206,13 @@ pub enum AuthCredential {
 
 ## IpcServer architecture
 
-- **Listener thread** ([src/ipc.rs#L1070-L1140](repo://src/ipc.rs#L1070-L1140)): non-blocking listener fd, `libc::poll` with 50 ms timeout, accepts connections, spawns **one dedicated worker thread per peer**.
-- **Worker thread** ([src/ipc.rs#L1142-L1300](repo://src/ipc.rs#L1142-L1300)): per-connection authentication state machine; after auth, loops reading framed requests, dispatches to `handle_request`, writes framed response. Emits `SessionEvent::PeerConnected`, `RequestHandled`, `PeerDisconnected` via bounded channel (`MAX_PENDING_SESSION_EVENTS = 1024`).
-- **Drop**: graceful shutdown — waits up to 1.5 s for active peers, then removes socket/rendezvous file.
+- **Listener thread** ([src/ipc.rs#L1481-L1580](repo://src/ipc.rs#L1481-L1580)): non-blocking listener fd, `libc::poll` with 50 ms timeout, accepts connections, spawns **one dedicated worker thread per peer**.
+- **Worker thread** ([src/ipc.rs#L1582-L1800](repo://src/ipc.rs#L1582-L1800)): per-connection authentication state machine; after auth, loops reading framed requests, dispatches to `handle_request`, writes framed response. Emits `SessionEvent::PeerConnected`, `RequestHandled`, `PeerDisconnected` via bounded channel (`MAX_PENDING_SESSION_EVENTS = 1024`).
+- **Drop**: graceful shutdown — signals worker/accept threads to exit immediately (idle peer poll loops exit within a single 50 ms tick), waits for join, then removes socket/rendezvous file.
 
 ## IpcClient connection pool
 
-- **Bounded pool**: up to `MAX_CLIENT_POOL_STREAMS = 8` concurrent authenticated streams ([src/ipc.rs#L1407-L1412](repo://src/ipc.rs#L1407-L1412)).
+- **Bounded pool**: up to `MAX_CLIENT_POOL_STREAMS = 8` concurrent authenticated streams ([src/ipc.rs#L1971-L1976](repo://src/ipc.rs#L1971-L1976)).
 - **Checkout protocol**: `CheckedOutStream` RAII guard ensures a stream is either in the pool **or** checked out for one RPC. On panic or I/O error mid-exchange, `Drop` closes the desynchronized socket and decrements `total_streams` — never returns a potentially desynchronized socket to the pool.
 - **Lazy secondary streams**: Single-threaded callers use one socket; concurrent callers open additional streams on demand, each re-authenticating using the cached `ClientAuthCache` (Argon2id key or session secret, zeroized on drop).
 
@@ -229,8 +244,8 @@ sequenceDiagram
 ```
 
 - **Lock-free fast path**: `has_fallback: AtomicBool` checked before acquiring `dm_fallback` mutex ([src/session.rs#L773-L779](repo://src/session.rs#L773-L779)).
-- **Fallback promotion**: When a Remote process wins election, it pins a local `DiskManager` as `dm_fallback` and continues serving locally — the session **becomes Direct** transparently.
-- **Password persistence**: Remote session stores the password in a `Zeroizing<String>` for automatic reconnection ([src/session.rs#L75-L76](repo://src/session.rs#L75-L76), [#L664](repo://src/session.rs#L664)).
+- **Fallback promotion**: When a Remote process wins election, it pins a local `DiskManager` as `dm_fallback` and continues serving locally — the session **becomes Direct** transparently. The promoted `IpcServer` is kept alive so other secondary clients can connect to this new Master.
+- **Password persistence**: Remote session stores the password in a `Zeroizing<String>` ([src/session.rs#L75-L76](repo://src/session.rs#L75-L76), [#L664](repo://src/session.rs#L664)) for automatic reconnection when promoted to Master or when connecting to a new Master.
 
 ## Reader parallelism and lock hierarchy
 
@@ -248,7 +263,7 @@ sync_mutex: Arc<Mutex<()>>,              // serializes msync only
 
 ## ReadSession and FileReadHandle: lock-free read path
 
-`DiskManager::begin_read()` returns a `ReadSession` ([src/disk.rs#L4577-L4584](repo://src/disk.rs#L4577-L4584)) that holds the shared `RwLock` read guard for its entire lifetime. Batching lookups, inode stats, directory listings, and positional reads through a `ReadSession` eliminates per-call `RwLock` atomic reader-count cache-line contention across concurrent reader threads.
+`DiskManager::begin_read()` returns a `ReadSession` ([src/disk.rs#L9938-L9945](repo://src/disk.rs#L9938-L9945)) that holds the shared `RwLock` read guard for its entire lifetime. Batching lookups, inode stats, directory listings, and positional reads through a `ReadSession` eliminates per-call `RwLock` atomic reader-count cache-line contention across concurrent reader threads.
 
 ```rust
 pub struct ReadSession<'a> {
@@ -256,7 +271,7 @@ pub struct ReadSession<'a> {
 }
 ```
 
-**Methods on `ReadSession`** ([src/disk.rs#L8308-L8400](repo://src/disk.rs#L8308-L8400)):
+**Methods on `ReadSession`** ([src/disk.rs#L9955-L10060](repo://src/disk.rs#L9955-L10060)):
 - `root_inode()` — returns root inode ID
 - `lookup(parent, name)` — directory lookup
 - `read_inode(id)` — inode metadata
@@ -265,7 +280,7 @@ pub struct ReadSession<'a> {
 - `read_at(id, offset, buf)` — positional read
 - `open_file(id)` — pins a validated regular file into a `FileReadHandle`
 
-**`FileReadHandle`** ([src/disk.rs#L8399-L8590](repo://src/disk.rs#L8399-L8590)) eliminates both per-call `RwLock` acquisition and `BoundedInodeCache` lookups:
+**`FileReadHandle`** ([src/disk.rs#L10147-L10330](repo://src/disk.rs#L10147-L10330)) eliminates both per-call `RwLock` acquisition and `BoundedInodeCache` lookups:
 - Pre-validates inode type and encryption state at open time
 - Fast single-block `mmap_slice` and `read_at` for raw (uncompressed, unencrypted, non-seekable) files under `IoBackend::Mmap`
 - Falls back to full `read_at_with_guard` for compressed/encrypted/sparse files
@@ -293,11 +308,11 @@ pub(crate) fn write_unpoisoned<T>(r: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 **Where used** (recover from poison):
 
 - `SESSION_REGISTRY` mutex ([src/session.rs#L285](repo://src/session.rs#L285), [#L304](repo://src/session.rs#L304), [#L311](repo://src/session.rs#L311))
-- `IpcClient` connection pool mutex ([src/ipc.rs#L1443](repo://src/ipc.rs#L1443), [#L1454](repo://src/ipc.rs#L1454), [#L1480](repo://src/ipc.rs#L1480), [#L1618](repo://src/ipc.rs#L1618), [#L1646](repo://src/ipc.rs#L1646), [#L1758](repo://src/ipc.rs#L1758))
+- `IpcClient` connection pool mutex ([src/ipc.rs#L2130](repo://src/ipc.rs#L2130), [#L2141](repo://src/ipc.rs#L2141), [#L2167](repo://src/ipc.rs#L2167), [#L2298](repo://src/ipc.rs#L2298), [#L2326](repo://src/ipc.rs#L2326), [#L2438](repo://src/ipc.rs#L2438))
 - Auto-defrag config/stats/worker mutexes ([src/auto_defrag.rs#L187-L215](repo://src/auto_defrag.rs#L187-L215))
 - Async flush pending ranges ([src/disk.rs#L555](repo://src/disk.rs#L555), [#L580](repo://src/disk.rs#L580), [#L1563](repo://src/disk.rs#L1563), [#L5428](repo://src/disk.rs#L5428), [#L5471](repo://src/disk.rs#L5471))
 - Decoded blob cache ([src/disk.rs#L3756](repo://src/disk.rs#L3756), [#L3761](repo://src/disk.rs#L3761), [#L4840](repo://src/disk.rs#L4840), [#L4845](repo://src/disk.rs#L4845), [#L9088](repo://src/disk.rs#L9088), [#L9221](repo://src/disk.rs#L9221))
-- FUSE handle map, parent map ([src/fuse.rs#L2242-L2272](repo://src/fuse.rs#L2242-L2272), [#L2665-L2670](repo://src/fuse.rs#L2665-L2670))
+- FUSE handle map, parent map ([src/fuse.rs#L2242-L2272](repo://src/fuse.rs#L2242-L2272), [#L2679-L2684](repo://src/fuse.rs#L2679-L2684))
 - Sharded directory cache: `read_shard`/`write_shard`/`for_each_mut` ([src/disk/caches.rs#L233](repo://src/disk/caches.rs#L233), [#L241](repo://src/disk/caches.rs#L241), [#L251](repo://src/disk/caches.rs#L251), [#L257](repo://src/disk/caches.rs#L257))
 
 **Where NOT used** (poison propagates, as required for on-disk consistency):
@@ -306,9 +321,9 @@ pub(crate) fn write_unpoisoned<T>(r: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 
 ## 32-shard lock striping for caches
 
-Both the inode cache and directory cache use **32 shards** with **Fibonacci hashing** (`0x517cc1b727220a95`) for uniform distribution, eliminating lock contention across concurrent accesses to different inodes/directories.
+Both the inode cache and directory cache use **32 shards** with **Fibonacci hashing** (`0x517cc1b727220a95`) for uniform distribution, eliminating lock contention across concurrent accesses to different inodes/directories. Consecutive inode IDs never map to the same shard.
 
-### BoundedInodeCache ([src/disk/caches.rs#L354-L423](repo://src/disk/caches.rs#L354-L423))
+### BoundedInodeCache ([src/disk/caches.rs#L401-L480](repo://src/disk/caches.rs#L401-L480))
 
 - **32 shards** (`NUM_INODE_CACHE_SHARDS`), each with independent `RwLock<InodeCacheShard>`.
 - **Second-Chance (Clock) eviction**: each entry has an atomic `referenced` bit. On cache hit under shared lock, bit is set (`Relaxed`). Eviction walks the queue, gives referenced entries a second chance (clears bit, re-queues), evicts unreferenced.
@@ -324,17 +339,18 @@ Both the inode cache and directory cache use **32 shards** with **Fibonacci hash
 - On encrypted filesystems, maintains both `stored` (ciphertext names) and `plain` (plaintext names) maps to skip re-encryption.
 - **Lock striping** ensures `create_file`/`delete_file` on one directory never stalls `lookup`/`resolve_path`/`list_dir` on another.
 
-### ChunkReadCache ([src/disk/caches.rs#L1-L60](repo://src/disk/caches.rs#L1-L60))
+### ChunkReadCache ([src/disk/caches.rs#L1-L120](repo://src/disk/caches.rs#L1-L120))
 
-- Bounded sub-chunk decompression cache for seekable 64K files (capacity 8 entries).
+- Bounded sub-chunk decompression cache for seekable 64K files (16 shards, 4 entries per shard = 64 total).
 - Keyed by `(inode_id, chunk_idx, raw_entry_block, valid_len)` to handle multiple logical chunks mapping to the same physical block.
+- Lock-free `entry_count` fast bypass so non-chunked workloads pay a single atomic load on invalidation.
 - Eliminates repeated decompression/decryption for small positional reads (`read_at` with `< 64 KiB` buffers).
 
-### DecodedBlobCache ([src/disk/caches.rs#L62-L160](repo://src/disk/caches.rs#L62-L160))
+### DecodedBlobCache ([src/disk/caches.rs#L122-L250](repo://src/disk/caches.rs#L122-L250))
 
 - Bounded decoded-payload cache for positional `read_at` on non-seekable compressed/encrypted files.
 - Keyed by `(inode_id, size, compressed_size, first_block, nonce)` — detects mutation across reads.
-- Capacity: 4 entries max, 16 MiB per entry, 32 MiB total.
+- Capacity: 16 shards, 2 entries per shard = 32 entries max, 16 MiB per entry, 32 MiB total.
 - Eliminates the $O(\text{calls} \times \text{file\_size})$ full-file decode cliff when callers issue sequential or random sub-file `read_at` calls on stream-compressed or whole-file encrypted blobs.
 
 ### FxHasher ([src/lib.rs#L101-L164](repo://src/lib.rs#L101-L164))
@@ -346,11 +362,11 @@ Fast non-cryptographic hash for integer keys; processes 8/4/2/1 bytes at a time 
 
 ## Out-of-lock pipeline: filter → compress → encrypt
 
-Write operations split into three stages so CPU-bound work happens **without holding filesystem locks** ([src/disk.rs#L5671-L5850](repo://src/disk.rs#L5671-L5850)):
+Write operations split into three stages so CPU-bound work happens **without holding filesystem locks** ([src/disk.rs#L6958-L7300](repo://src/disk.rs#L6958-L7300)):
 
 ### Stage 1 — Shared Read Lock (inspection)
 - Acquires `inner.read()`.
-- Determines write case (FullOverwrite / CompressedAppend / Recompress / Raw).
+- Determines write case (FullOverwrite / CompressedAppend / Recompress / Raw / Seekable64K).
 - Reads existing decompressed content if needed for splice/recompress.
 - **Drops read lock immediately** after collecting all metadata.
 
@@ -432,9 +448,10 @@ This single-writer model (enforced by the Master-Proxy architecture) is the **so
 
 ## FFI integration: `OIFSReadSession` and `OIFSFileHandle`
 
-The C FFI exposes the lock-free read path via opaque handles ([src/ffi.rs#L1345-L1540](repo://src/ffi.rs#L1345-L1540)):
+The C FFI exposes the lock-free read path via opaque handles ([src/ffi.rs#L1175-L1350](repo://src/ffi.rs#L1175-L1350)):
 
-- `oifs_begin_read(handle)` → `OIFSReadSession`: acquires shared `ReadSession` + pins `DiskManager` via `Arc<FfiSharedSession>` (field drop order guarantees read lock lives as long as handles).
+- `oifs_begin_read(handle)` → `OIFSReadSession`: acquires shared `ReadSession` + pins `DiskManager` via `Arc<FfiSharedSession>` (field drop order guarantees read lock lifetime: `session` holding `RwLockReadGuard` is dropped **before** `_dm` owning the `Arc<DiskManager>`).
 - `oifs_session_open_file(session, path)` / `oifs_session_open_inode(session, inode_id)` → `OIFSFileHandle`: pins `FileReadHandle` with its own `Arc<FfiSharedSession>` so destroying the parent `OIFSReadSession` first does not invalidate the file handle (zero UAF).
 - `oifs_file_read_at(file, offset, buf, len)`: zero-copy for raw mmap files, zero `RwLock` acquisition, zero inode lookup.
+- `oifs_file_mmap_slice` / `oifs_file_pin_slice`: true zero-copy views into the memory-mapped image (`StorageMode::Mmap`) or pinned `Arc<[u8; 4096]>` cache pages (`StorageMode::FileIo` single-block raw reads).
 - `oifs_file_size`, `oifs_file_inode_id`, `oifs_file_close`, `oifs_end_read` complete the lifecycle.

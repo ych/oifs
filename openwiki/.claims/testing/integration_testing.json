@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:6c9e635c1f63bfa08ff4af185f3271d5c5f631750e6f2fb3bd7a13ad688cc470",
+  "pageVersion": "sha256:9106c1d6593a8d565347f83dff0b75dfe8893e889f6a37cddc13cb39d57966ae",
   "claims": [
     {
       "id": "claim_f44a3380e74f4b1499fced3f31fed940",
@@ -18,7 +18,7 @@
       "evidence": [
         {
           "resource": "repo://tests/mcp_server_test.rs",
-          "version": "repo-file-v1:sha256:cd960e23203221cfac92843987651e27c77d054be89877eee1662166dcc825fa"
+          "version": "repo-file-v1:sha256:8838d50757c919914d93f0c550d20859a9fc831a314b684cb329df75465bed0d"
         }
       ]
     },
@@ -72,7 +72,7 @@
         },
         {
           "resource": "repo://tests/ffi_c_cpp_test.rs",
-          "version": "repo-file-v1:sha256:9dc84c86682eaf2327a14d9041325f6ec24c548cd63b95f531daa37eab6e113d"
+          "version": "repo-file-v1:sha256:9207ee5a4aee0d2ae6324b9f6ab8943e44909202056988b8aa0ac037bd7216f0"
         },
         {
           "resource": "repo://tests/network_single_file_sync_test.rs",
@@ -82,11 +82,11 @@
     },
     {
       "id": "claim_f99592cacf7346fb9f9fa4857b6eff19",
-      "statement": "The FFI C/C++ test (tests/ffi_c_cpp_test.rs) compiles include/oifs.h with zero warnings under -Wall -Wextra -Wpedantic -Werror in both C11 and C++17, and exercises full lifecycle including version handshake (major=1, minor=7, patch=0, string=\"1.7.0\"), I/O backend switching, encrypted images, RAII handles, lambda callbacks, and 8-thread concurrent access through a shared handle.",
+      "statement": "The FFI C/C++ test (tests/ffi_c_cpp_test.rs) compiles include/oifs.h with zero warnings under -Wall -Wextra -Wpedantic -Werror in both C11 and C++17, and exercises full lifecycle including version handshake (major=1, minor=8, patch=0, string=\"1.8.0\"), I/O backend switching, encrypted images, RAII handles, lambda callbacks, and 8-thread concurrent access through a shared handle.",
       "evidence": [
         {
           "resource": "repo://tests/ffi_c_cpp_test.rs",
-          "version": "repo-file-v1:sha256:9dc84c86682eaf2327a14d9041325f6ec24c548cd63b95f531daa37eab6e113d"
+          "version": "repo-file-v1:sha256:9207ee5a4aee0d2ae6324b9f6ab8943e44909202056988b8aa0ac037bd7216f0"
         }
       ]
     },
@@ -96,7 +96,7 @@
       "evidence": [
         {
           "resource": "repo://tests/ffi_extended_test.rs",
-          "version": "repo-file-v1:sha256:55bc5f73d7f0c32eb7bc1f1de78dc1c2ccc8a21b597cde2ad95aacae6b6aec34"
+          "version": "repo-file-v1:sha256:86f33197e339b26236ab73247d2e24f3be6ce2ea8a30303624c969f4dae44d88"
         }
       ]
     },
@@ -106,7 +106,7 @@
       "evidence": [
         {
           "resource": "repo://tests/cpp_api_test.rs",
-          "version": "repo-file-v1:sha256:2ec321e23204f8fcf84c115c655adfde555d7739d79f62a8c4f54c7b190088e7"
+          "version": "repo-file-v1:sha256:296df8a55a76b5dd0171ddd057442ce82ce80bc5d860edad6770cb7a00c382cf"
         }
       ]
     },
@@ -156,7 +156,7 @@
       "evidence": [
         {
           "resource": "repo://tests/transfer_test.rs",
-          "version": "repo-file-v1:sha256:61c27149802c3bb969aca327d432e9a741ef2790648d15433189e95c7bac196a"
+          "version": "repo-file-v1:sha256:a3ea9089eefc6079da733b3a9ebf327b577c57ca7552595253d3c7cb90eb314c"
         }
       ]
     },
@@ -213,6 +213,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-28T16:26:56.661Z"
+    "at": "2026-12-05T16:39:56.325Z"
   }
 }

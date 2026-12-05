@@ -5,7 +5,7 @@ description: "End-to-end workflow for file/directory CRUD in OIFS: create, looku
 tags: ["workflow", "cli", "api", "session", "error-handling", "atomicity", "crud"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-05T16:39:56.325Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs

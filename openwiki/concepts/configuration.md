@@ -5,7 +5,7 @@ description: "Documents all configuration knobs: Cargo features, CLI flags, envi
 tags: ["configuration", "cli", "environment", "runtime", "storage", "compression", "durability", "defragmentation", "session", "ipc"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-05T16:39:56.325Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
@@ -15,7 +15,7 @@ sources:
     resource: repo://src/disk.rs
   - id: openwiki-source-ea9e30b0c99ad48bf309d4ab
     resource: repo://src/io_engine.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
 ---
 
 OIFS provides multiple configuration mechanisms to tailor functionality for different use cases, from embedded systems to high-performance clusters. Configuration occurs at build time via Cargo features, at runtime via CLI flags and environment variables, and through persistent filesystem properties stored in the superblock.
@@ -47,6 +47,8 @@ The `io_uring` feature is conditional: it only links the `io-uring` dependency o
 | `OIFS_ALLOW_PRE_5_15` | Allows io_uring on kernels older than 5.15 / RHEL 9.3 backport (Linux only) | Any non-empty value (e.g., `1`, `true`) |
 | `OIFS_STORAGE_MODE` | Selects default storage mode for new/open images | `mmap`, `pread`, `file`, `file_io`, `no-mmap` (case-insensitive) |
 | `OIFS_FILE_IO_CACHE_MB` | User-space data page cache budget for `StorageMode::FileIo` in MiB (`0` disables) | Integer, default `32`, max `4096` (4 GiB) |
+| `OIFS_FILE_IO_LAZY_BITMAP_KB` | Bitmap byte-size threshold above which `FileIo` keeps bitmaps in on-demand 4 KiB paged mode instead of eagerly pre-loading (in KiB; `0` forces lazy mode for all read-write images) | Integer, default `64` (64 KiB = 16 bitmap blocks = 2 GiB data area) |
+| `RUST_LOG` | Standard tracing/log filter (honored when `tracing-subscriber` is active) | e.g., `info,oifs=debug` |
 
 #### I/O Backend Resolution
 
@@ -90,8 +92,8 @@ Global flags affecting all commands (defined in `src/bin/oifs.rs`):
 
 Command-specific configuration:
 
-- `create`: `--size <MB>` (default 10), `--encrypt`, `--journal` (enables metadata WAL)
-- `put`: `--compress`, `--no-compress`, `--chunked` (seekable 64KB chunked compression), `--filter <type>` (`none`, `delta`, `shuffle`, `bitshuffle`, `both`, `auto`), `--typesize <bytes>` (1, 2, 4, 8)
+- `create`: `--size <MB>` (default 10), `--encrypt`, `--cipher <aes256-gcm|xchacha20-poly1305>` (default `aes256-gcm`), `--journal` (enables metadata WAL)
+- `put`: `--compress`, `--no-compress`, `--chunked` (seekable 64KB chunked compression), `--filter <type>` (`none`, `delta`, `shuffle`, `bitshuffle`, `both`, `auto`, `numeric`), `--typesize <bytes>` (1, 2, 4, 8)
 - `defrag`: `--mode <safe|inplace>` (default `safe`)
 
 ### Session Mode Selection
@@ -148,7 +150,38 @@ pub enum CompressionMode {
 | `Stream { level }` | Single Zstd frame for entire file; explicit level 1–19 (0 = default 3). | `--compress` (level via API) |
 | `Seekable { chunk_size, level }` | 64 KiB independent Zstd frames; enables random-access reads without full decompression. Recommended level 1. | `--chunked` |
 
-**Note:** The `--filter` flag (delta, shuffle, bitshuffle, both, auto) and `--typesize` (1, 2, 4, 8) control pre-compression filters applied before Zstd.
+**Note:** The `--filter` flag (`none`, `delta`, `shuffle`, `bitshuffle`, `both`, `auto`, `numeric`) and `--typesize` (1, 2, 4, 8) control pre-compression filters applied before Zstd.
+
+## FilterConfig
+
+Configuration for pre-compression data filters (compact representation stored in Inode metadata).
+
+```rust
+pub struct FilterConfig {
+    pub typesize: u8,      // Element size in bytes for shuffle/delta (1, 2, 4, or 8). 0 = disabled.
+    pub delta: bool,       // Enable first-order delta encoding
+    pub shuffle: bool,     // Enable byte shuffle
+    pub bitshuffle: bool,  // Enable bit shuffle
+}
+```
+
+| Filter | Description | Factory Method |
+|--------|-------------|----------------|
+| Delta | First-order delta encoding | `FilterConfig::delta_only(typesize)` |
+| Shuffle | Byte-wise shuffle (matrix transposition) | `FilterConfig::shuffle_only(typesize)` |
+| BitShuffle | Bit-wise shuffle (higher compression for binary/boolean/bitfield data) | `FilterConfig::bitshuffle_only(typesize)` |
+| Numeric pipeline | Delta + Shuffle (common for numeric arrays) | `FilterConfig::numeric(typesize)` |
+| None | No filters | `FilterConfig::none()` |
+
+**TruncPrecision** is available in the full `FilterPipeline`/`FilterType` API but is not represented in the compact `FilterConfig` stored in the inode.
+
+CLI mapping for `put --filter`:
+- `delta` → `delta_only(typesize)`
+- `shuffle` → `shuffle_only(typesize)`
+- `bitshuffle` → `bitshuffle_only(typesize)`
+- `both` / `numeric` → `numeric(typesize)` (Delta + Shuffle)
+- `auto` → Auto-selects best filter based on sample compression ratio
+- `none` / empty → `none()`
 
 ## OpenMode
 
@@ -163,6 +196,46 @@ pub enum OpenMode {
 ```
 
 Used by `DiskManager::open_file()` and the internal write path to determine create/truncate semantics.
+
+## EncryptionCipher
+
+Selectable authenticated encryption cipher suite for new encrypted OIFS images.
+
+```rust
+pub enum EncryptionCipher {
+    XChaCha20Poly1305 = 2,   // Context-bound XChaCha20-Poly1305 (encryption_version = 2)
+    Aes256Gcm = 3,           // C2SP XAES-256-GCM + RFC 8452 AES-256-GCM-SIV (default, v3)
+}
+```
+
+| Cipher | Version | Payload | Filenames |
+|--------|---------|---------|-----------|
+| `XChaCha20Poly1305` | 2 | Context-bound `XChaCha20-Poly1305` | Context-bound `XChaCha20-Poly1305` (SIV) |
+| `Aes256Gcm` (default) | 3 | C2SP `XAES-256-GCM` | RFC 8452 `AES-256-GCM-SIV` |
+
+**CLI:** `--cipher <aes256-gcm|xchacha20-poly1305>` (aliases accepted: `aes`, `aes256`, `v3`, `chacha`, `xchacha20`, `v2`).
+
+Argon2id parameters (OWASP/RFC 9106): `m=65536 KiB`, `t=3`, `p=4`.
+
+## AutoDefragConfig
+
+Configuration of the background automatic defragmentation coordinator. The coordinator periodically measures fragmentation of the data area and runs an in-place defragmentation pass when it exceeds the threshold.
+
+```rust
+pub struct AutoDefragConfig {
+    pub enabled: bool,                    // Whether the coordinator is running
+    pub fragmentation_threshold: f64,     // Ratio (free_runs - 1) / (free_blocks - 1); 0.0 = fully contiguous, 1.0 = every block isolated; default 0.25
+    pub check_interval: Duration,         // How often to measure (minimum 10 ms); default 300 s
+    pub min_free_blocks: u64,             // Minimum free data blocks required before a pass (default 0)
+    pub allow_journaled: bool,            // Allow defrag on WAL-enabled images (default true)
+}
+```
+
+**Factory:** `AutoDefragConfig::new(threshold)` creates an enabled config with the given threshold (clamped to 0.0–1.0; `NaN` falls back to 0.25). Use `.with_check_interval()`, `.with_min_free_blocks()`, `.with_allow_journaled()` to customize.
+
+**CLI:** `--auto-defrag[=THRESHOLD]` (default threshold 0.25), `--defrag-interval <seconds>` (default 300).
+
+**API:** `DiskManager::set_auto_defrag_config()`, `DiskManager::auto_defrag_config()`, `OifsSession::set_auto_defrag_config()`, `OifsSession::auto_defrag_config()`.
 
 ## AutoGrowConfig
 
@@ -252,7 +325,6 @@ dm.train_zstd_dict_from_dir(dir_id, 112_640, 256)?; // Train from dir
 // OifsSession (Direct mode only)
 session.register_zstd_dict(&bytes)?;
 session.register_and_use_zstd_dict(&bytes)?;
-session.set_auto_grow(AutoGrowConfig::enabled().with_max_size_bytes(64 * 1024 * 1024))?;
 ```
 
 ### Dictionary Compression
@@ -278,6 +350,7 @@ pub enum StorageMode {
 - Bounded metadata block cache (16 shards × 64 blocks = 4 MiB).
 - Configurable data page cache (default 32 MiB, max 4 GiB) via `OIFS_FILE_IO_CACHE_MB`.
 - Streaming reads > 64 KiB bypass data cache.
+- Bitmap lazy-loading threshold configurable via `OIFS_FILE_IO_LAZY_BITMAP_KB`.
 
 **CLI:** `--no-mmap` sets `StorageMode::FileIo`.
 
@@ -303,6 +376,7 @@ pub enum IoBackend {
 | Storage Mode | `DiskManager::open_with_storage_mode()` | Default: `Mmap` |
 | Durability Mode | `DiskManager::set_durability_mode()` | Default: `Lazy` |
 | Auto-Grow | `DiskManager::set_auto_grow()` | Default: disabled |
+| Auto-Defrag | `DiskManager::set_auto_defrag_config()` | Default: disabled |
 | Default Zstd Dict | `DiskManager::set_default_zstd_dict()` | None |
 | Session Mode | CLI `--ipc` / `--network` | Standalone |
 | Compression Mode | Per-write `CompressionMode` arg | `Auto` |

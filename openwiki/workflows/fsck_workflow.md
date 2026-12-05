@@ -1,11 +1,11 @@
 ---
 type: workflow
 title: Fsck Workflow
-description: Step-by-step guide to running OIFS fsck (CLI and API), interpreting the consistency report (orphan inodes, leaked blocks, missing blocks, cross-linked blocks), when manual fsck is needed versus journaled auto-recovery on mount, and the meaning of the is_clean flag.
+description: Step-by-step guide to running OIFS fsck (CLI and API), interpreting the consistency report (orphan inodes, leaked blocks, missing blocks, cross-linked blocks, corrupted inodes), when manual fsck is needed versus journaled auto-recovery on mount, and the meaning of the is_clean flag.
 tags: [fsck, integrity, verification, diagnostics, journal, recovery]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-20T22:07:36.625Z
+    at: 2026-12-05T16:39:56.325Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -17,12 +17,12 @@ sources:
     resource: repo://src/ipc.rs
   - id: openwiki-source-c1e8d5f8bb6497980a6b4166
     resource: repo://src/session.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-20T22:07:36.625Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
 ---
 
 ## Purpose
 
-The OIFS filesystem check (`fsck`) verifies structural consistency by comparing allocation bitmaps with directory reachability. It detects four types of metadata corruption: orphan inodes, leaked blocks, missing blocks, and cross-linked blocks. Unlike continuous runtime integrity guarantees, `fsck` treats the on-disk state as untrusted and reports discrepancies without automatic repair.
+The OIFS filesystem check (`fsck`) verifies structural consistency by comparing allocation bitmaps with directory reachability. It detects five types of metadata corruption: orphan inodes, leaked blocks, missing blocks, cross-linked blocks, and corrupted inodes. Unlike continuous runtime integrity guarantees, `fsck` treats the on-disk state as untrusted and reports discrepancies without automatic repair.
 
 ## Running fsck
 
@@ -53,15 +53,16 @@ let report = session.verify_integrity()?;
 
 ## Understanding the fsck Report
 
-The consistency check returns a [`FsckReport`](repo://src/disk.rs#L251-L260) structure with the following fields:
+The consistency check returns a [`FsckReport`](repo://src/disk.rs#L291-L301) structure with the following fields:
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `is_clean` | `bool` | `true` if no inconsistencies detected (all four vectors empty); `false` otherwise |
+| `is_clean` | `bool` | `true` if no inconsistencies detected (all five vectors empty); `false` otherwise |
 | `orphan_inodes` | `Vec<u64>` | Allocated inodes not reachable from the root directory |
 | `leaked_blocks` | `Vec<u64>` | Data blocks marked allocated in bitmaps but not referenced by any inode |
 | `missing_blocks` | `Vec<u64>` | Data blocks referenced by inodes but marked free in bitmaps |
 | `cross_linked_blocks` | `Vec<u64>` | Data blocks referenced by two or more distinct inodes |
+| `corrupted_inodes` | `Vec<u64>` | Inodes that failed format decoding or CRC32C integrity verification (includes orphan inodes that cannot be read) |
 
 ### Sample Output
 
@@ -79,6 +80,8 @@ Cross-Linked Blocks: 0
 ===========================================
 ```
 
+*Note: The human-readable output does not display `corrupted_inodes`; use `--json` to see the complete report.*
+
 JSON format (`--json`):
 
 ```json
@@ -87,13 +90,14 @@ JSON format (`--json`):
   "orphan_inodes": [42, 43],
   "leaked_blocks": [],
   "missing_blocks": [1057],
-  "cross_linked_blocks": []
+  "cross_linked_blocks": [],
+  "corrupted_inodes": []
 }
 ```
 
 ## Interpreting Results — Field-by-Field Remediation
 
-The `is_clean` flag is `true` only when **all four vectors are empty**. Any non-empty vector means the filesystem has structural corruption.
+The `is_clean` flag is `true` only when **all five vectors are empty**. Any non-empty vector means the filesystem has structural corruption.
 
 | Field | Severity | Definition | Remediation |
 |-------|----------|------------|-------------|
@@ -101,6 +105,7 @@ The `is_clean` flag is `true` only when **all four vectors are empty**. Any non-
 | `leaked_blocks` | Low | Data blocks with allocation bit set but not mapped by any reachable inode. Wasted capacity. | Safe to clear the corresponding data bitmap bits. These blocks contain no live file data. |
 | `missing_blocks` | **Critical** | Data blocks referenced by reachable inodes but marked free in the bitmap. Subsequent allocations will overwrite live file data, causing silent corruption. | **Requires manual investigation**. Marking them allocated in the bitmap restores accounting but does not guarantee file contents are intact if blocks were subsequently reused. |
 | `cross_linked_blocks` | **Critical** | A single physical block referenced by ≥2 distinct inodes. Writes to one file corrupt the other. | **Requires manual investigation**. Copy the block data to a fresh block for all but one inode, update that inode's pointer, then clear the cross-link. |
+| `corrupted_inodes` | **Critical** | Inodes that failed format decoding or CRC32C verification. Includes orphan inodes that cannot be read. | **Requires manual investigation**. Indicates on-disk metadata corruption beyond bitmap mismatches. |
 
 > **Note**: OIFS `fsck` is a diagnostic tool; it does **not** perform automatic repairs. Future versions may implement repair options based on the reported inconsistencies.
 
@@ -163,7 +168,7 @@ Because every `MetadataOp` is an **absolute post-image** (not a delta), replay i
 
 If the report indicates corruption:
 
-1. **Stop using the filesystem** to prevent further damage, especially if missing blocks or cross-linked blocks are present.
+1. **Stop using the filesystem** to prevent further damage, especially if missing blocks, cross-linked blocks, or corrupted inodes are present.
 2. **Backup the image** immediately to preserve the current state for analysis.
 3. **Determine the cause**: Consider recent crashes, power loss, or software bugs that may have produced the inconsistency.
 4. **Manual intervention** (advanced): Experienced users may edit the raw image using a hex editor to adjust bitmap bits or clear orphan inodes, but this risks exacerbating corruption.

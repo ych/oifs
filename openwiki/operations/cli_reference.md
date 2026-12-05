@@ -5,13 +5,13 @@ description: "Complete reference for the oifs and oifs_mcp CLI commands: global 
 tags: ["cli", "reference", "operations", "oifs", "oifs_mcp"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-05T16:39:56.325Z
 sources:
   - id: openwiki-source-1d8ff572dc201d9ae2619645
     resource: repo://src/bin/oifs_mcp.rs
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
 ---
 
 ## Overview
@@ -53,7 +53,7 @@ Global options apply across all subcommands and must appear **before** the subco
 
 ### Password Resolution (3-Tier Hierarchy)
 
-When interacting with encrypted filesystems, `oifs` determines passphrases according to a strict precedence hierarchy ([`src/bin/oifs.rs#L307-L342`](../../src/bin/oifs.rs#L307-L342)):
+When interacting with encrypted filesystems, `oifs` determines passphrases according to a strict precedence hierarchy ([`src/bin/oifs.rs#L519-L601`](../../src/bin/oifs.rs#L519-L601)):
 
 ```
 1. CLI Argument (--password <PWD>)
@@ -593,7 +593,7 @@ oifs -i data.img vacuum --headroom-mb 10 --no-relayout
 ### Launch Arguments
 
 ```
-oifs_mcp [IMAGE_PATH] [--size <MB>] [--journal] [--encrypt] [--auto-grow[=MAX_MB]] [--password <STR>] [--read-only] [--no-mmap] [--dict <PATH>] [--cipher <NAME>]
+oifs_mcp [IMAGE_PATH] [--size <MB>] [--journal] [--auto-grow[=MAX_MB]] [--read-only] [--no-mmap] [--dict <PATH>] [--cipher <NAME>]
 ```
 
 | Argument | Description |
@@ -601,14 +601,14 @@ oifs_mcp [IMAGE_PATH] [--size <MB>] [--journal] [--encrypt] [--auto-grow[=MAX_MB
 | `IMAGE_PATH` | Path to the OIFS image file (positional, optional, default: `agent_memory.img`). |
 | `--size <MB>` | Initial size when creating a new image (default: 10 MB). |
 | `--journal` | Enable metadata WAL journaling when creating a new image. |
-| `--encrypt` | Create/opens the image as encrypted. Requires `OIFS_PASSWORD` environment variable to be set. |
 | `--auto-grow[=MAX_MB]` | Enable transparent auto-grow on capacity exhaustion (optional hard cap in MB). |
-| `--password <STR>` | Deprecated: passphrase for encrypted images (use `OIFS_PASSWORD` env instead). |
 | `--read-only` | Open existing image in strict read-only mode (`F_RDLCK`). |
 | `--no-mmap` | Use pure positional `pread`/`pwrite` I/O instead of `mmap`. |
 | `--dict <PATH>` | Load a trained Zstd dictionary file from host at startup. |
 | `--cipher <NAME>` | Encryption cipher for new encrypted images: `aes256-gcm` (default) or `xchacha20-poly1305`. |
 | `-h`, `--help` | Show help. |
+
+**Encryption:** The image is opened (or created) as encrypted when the `OIFS_PASSWORD` environment variable is set. There is no `--encrypt` or `--password` CLI flag; the environment variable is the sole mechanism.
 
 **Examples:**
 ```bash
@@ -616,7 +616,7 @@ oifs_mcp [IMAGE_PATH] [--size <MB>] [--journal] [--encrypt] [--auto-grow[=MAX_MB
 oifs_mcp memory.img --size 50 --journal
 
 # Start with encryption (requires OIFS_PASSWORD env)
-OIFS_PASSWORD=secret oifs_mcp secure.img --size 20 --encrypt --cipher aes256-gcm
+OIFS_PASSWORD=secret oifs_mcp secure.img --size 20 --cipher aes256-gcm
 
 # Start read-only with auto-grow cap
 oifs_mcp data.img --read-only --auto-grow=100
@@ -627,7 +627,7 @@ oifs_mcp data.img --dict ./custom_dict.zst
 
 ### Exposed MCP Tools
 
-The server registers the following tools (all return JSON responses):
+The server registers **18 tools** (all return JSON responses with `"ok": true` on success or `"ok": false, "error": "<message>"` on failure):
 
 | Tool | Description | Parameters |
 | :--- | :--- | :--- |
@@ -649,6 +649,17 @@ The server registers the following tools (all return JSON responses):
 | `set_default_zstd_dict` | Set or clear (omit/null) the active default Zstd compression dictionary ID on this mount. | `dict_id?: number` |
 | `verify_integrity` | Run online structural consistency check (fsck) on the OIFS image. | (none) |
 | `status` | Show filesystem status: image path, byte size, read-only/auto-grow state, Zstd dictionaries, total/used/free blocks, and fragmentation ratio. | (none) |
+
+### `write_batch` Operations
+
+The `write_batch` tool accepts an ordered list of operations that commit atomically:
+
+| Operation | Parameters |
+| :--- | :--- |
+| `create_file` | `path: string`, `content: string`, `compression?: "auto"\|"never"\|"always"\|"seekable"` |
+| `mkdir` | `path: string` |
+| `delete` | `path: string` |
+| `rename` | `old_path: string`, `new_path: string` |
 
 ### Environment Variables
 

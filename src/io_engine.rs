@@ -758,7 +758,7 @@ mod uring {
     //! `io_uring` backend. Rings are pooled per engine so concurrent readers holding the
     //! shared `DiskManager` read lock each get their own ring without contention.
 
-    use super::{MAX_OP_BYTES, RawReadOp, ReadTarget};
+    use super::{RawReadOp, ReadTarget, build_raw_read_ops};
     use io_uring::{IoUring, Probe, opcode, types};
     use std::collections::VecDeque;
     use std::fs::File;

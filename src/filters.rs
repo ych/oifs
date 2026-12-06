@@ -214,6 +214,7 @@ impl FilterConfig {
 }
 
 #[cfg(all(not(kani), target_arch = "x86_64"))]
+#[target_feature(enable = "sse2")]
 #[inline]
 unsafe fn sse2_deinterleave_u16_bytes(
     a: std::arch::x86_64::__m128i,

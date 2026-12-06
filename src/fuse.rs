@@ -2332,7 +2332,7 @@ pub fn unmount<P: AsRef<Path>>(mountpoint: P) -> std::io::Result<()> {
 
 #[cfg(unix)]
 fn create_cloexec_socketpair() -> std::io::Result<(std::os::unix::io::OwnedFd, std::os::unix::io::OwnedFd)> {
-    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::io::{FromRawFd, OwnedFd};
     let mut fds = [0 as libc::c_int; 2];
     #[cfg(target_os = "linux")]
     let sock_type = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
@@ -2347,6 +2347,7 @@ fn create_cloexec_socketpair() -> std::io::Result<(std::os::unix::io::OwnedFd, s
     let child_sock = unsafe { OwnedFd::from_raw_fd(fds[1]) };
     #[cfg(not(target_os = "linux"))]
     {
+        use std::os::unix::io::AsRawFd;
         for fd in [parent_sock.as_raw_fd(), child_sock.as_raw_fd()] {
             // SAFETY: `fd` is a valid open descriptor owned by this function.
             unsafe {

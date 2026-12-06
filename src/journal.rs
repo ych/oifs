@@ -197,11 +197,11 @@ unsafe fn crc32c_update_sse42(mut crc: u32, data: &[u8]) -> u32 {
     let mut crc64 = crc as u64;
     for chunk in chunks {
         let val = u64::from_le_bytes(*chunk);
-        crc64 = unsafe { _mm_crc32_u64(crc64, val) };
+        crc64 = _mm_crc32_u64(crc64, val);
     }
     crc = crc64 as u32;
     for &b in rem {
-        crc = unsafe { _mm_crc32_u8(crc, b) };
+        crc = _mm_crc32_u8(crc, b);
     }
     crc
 }

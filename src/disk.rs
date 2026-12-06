@@ -3622,8 +3622,14 @@ impl DiskManager {
                 for (off, actual) in &coalesced_payload {
                     guard.backing.flush_range(*off, *actual)?;
                 }
-            } else {
+            } else if !guard.superblock.has_journal_layout() {
                 guard.backing.flush()?;
+            } else {
+                // Under `FileIo` on a journaled image, `commit_journal_tx` writes the
+                // unreferenced WAL frame into free ring space and issues Barrier #1
+                // (`file.sync_data()`), flushing both unreferenced payload blocks and the
+                // staged WAL frame together strictly before Block 0 WAL header `head` advances
+                // (or calls `guard.backing.flush()?` before checkpointing if the ring is full).
             }
         }
         Self::commit_journal_tx(guard, &ops)?;

@@ -9,4 +9,5 @@
 .pi-lens.json
 *.local.md
 /plans/
+/benchmarks/target
 

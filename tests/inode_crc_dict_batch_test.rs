@@ -731,3 +731,36 @@ fn test_write_batch_atomic_rollback_on_validation_error() {
         assert!(dm.verify_integrity().unwrap().is_clean);
     }
 }
+
+#[test]
+fn test_write_batch_large_indirect_files_chunk_wal_ring() {
+    let img = TempImg::new("batch_large_indirect_wal_chunking");
+    let dm = DiskManager::open_journaled(&img.path, 96 * MB).unwrap();
+
+    const FILE_LEN: usize = 16 * MB as usize;
+    let mut batch = dm.begin_write_batch();
+    for i in 0..4usize {
+        let mut payload = vec![0xA0u8.wrapping_add(i as u8); FILE_LEN];
+        payload[0] = i as u8;
+        payload[FILE_LEN - 1] = (i as u8) ^ 0x55;
+        batch.create_file_with_data(0, format!("big_{i}.bin"), payload, CompressionMode::Never);
+    }
+    let res = batch.commit().unwrap();
+    assert_eq!(res.ops_executed, 4);
+    assert!(
+        res.wal_transactions >= 2,
+        "4 x 16 MiB double-indirect files must split across multiple WAL transactions, got {}",
+        res.wal_transactions
+    );
+    drop(dm);
+
+    let dm2 = DiskManager::open_journaled(&img.path, 0).unwrap();
+    for i in 0..4usize {
+        let ino = dm2.lookup(0, &format!("big_{i}.bin")).unwrap();
+        let data = dm2.read_data(ino).unwrap();
+        assert_eq!(data.len(), FILE_LEN);
+        assert_eq!(data[0], i as u8);
+        assert_eq!(data[FILE_LEN - 1], (i as u8) ^ 0x55);
+    }
+    assert!(dm2.verify_integrity().unwrap().is_clean);
+}

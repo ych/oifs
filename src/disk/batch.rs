@@ -857,10 +857,62 @@ fn validate_batch_semantics(
 // Journaled Chunked Execution (`JournalBatchOverlay`)
 // ---------------------------------------------------------------------------
 
+struct StagedDirBlock {
+    bytes: Vec<u8>,
+    dirty_start: usize,
+    dirty_end: usize,
+}
+
+impl StagedDirBlock {
+    #[inline]
+    fn clean(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            dirty_start: BLOCK_SIZE,
+            dirty_end: 0,
+        }
+    }
+
+    #[inline]
+    fn full_dirty(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            dirty_start: 0,
+            dirty_end: BLOCK_SIZE,
+        }
+    }
+
+    #[inline]
+    fn encoded_wal_len(&self) -> usize {
+        if self.dirty_start >= self.dirty_end {
+            0
+        } else {
+            17 + (self.dirty_end - self.dirty_start)
+        }
+    }
+
+    #[inline]
+    fn mark_dirty(&mut self, start: usize, end: usize) -> usize {
+        if start >= end {
+            return 0;
+        }
+        let prev = self.encoded_wal_len();
+        if self.dirty_start >= self.dirty_end {
+            self.dirty_start = start;
+            self.dirty_end = end;
+        } else {
+            self.dirty_start = self.dirty_start.min(start);
+            self.dirty_end = self.dirty_end.max(end);
+        }
+        self.encoded_wal_len().saturating_sub(prev)
+    }
+}
+
 struct JournalBatchOverlay {
     sim: AllocSim,
     inodes: FxHashMap<u64, Inode>,
-    dir_blocks: BTreeMap<u64, Vec<u8>>,
+    dir_blocks: BTreeMap<u64, StagedDirBlock>,
+    pending_io_run: Option<(u64, Vec<u8>)>,
     ops: Vec<MetadataOp>,
     payload_ranges: Vec<(usize, usize)>,
     freed_inodes: FxHashSet<u64>,
@@ -870,12 +922,15 @@ struct JournalBatchOverlay {
 }
 
 impl JournalBatchOverlay {
+    const MAX_COALESCED_IO_RUN_BYTES: usize = 1024 * 1024;
+
     fn new(guard: &DiskManagerInner) -> Result<Self, DiskManagerError> {
         let sim = AllocSim::new(guard, guard.free_inode_hint, guard.free_block_hint)?;
         Ok(Self {
             sim,
             inodes: FxHashMap::default(),
             dir_blocks: BTreeMap::new(),
+            pending_io_run: None,
             ops: Vec::new(),
             payload_ranges: Vec::new(),
             freed_inodes: FxHashSet::default(),
@@ -883,6 +938,15 @@ impl JournalBatchOverlay {
             est_wal_bytes: 0,
             wal_transactions: 0,
         })
+    }
+
+    fn flush_pending_io_run(&mut self, guard: &mut DiskManagerInner) -> Result<(), DiskManagerError> {
+        if let Some((abs_off, buf)) = self.pending_io_run.take()
+            && !buf.is_empty()
+        {
+            guard.backing.write_all_at(abs_off, &buf)?;
+        }
+        Ok(())
     }
 
     fn read_inode(&self, guard: &DiskManagerInner, id: u64) -> Result<Inode, DiskManagerError> {
@@ -919,15 +983,14 @@ impl JournalBatchOverlay {
         &mut self,
         backing: &ImageBacking,
         blk: u64,
-    ) -> Result<&mut Vec<u8>, DiskManagerError> {
+    ) -> Result<&mut StagedDirBlock, DiskManagerError> {
         match self.dir_blocks.entry(blk) {
             std::collections::btree_map::Entry::Occupied(e) => Ok(e.into_mut()),
             std::collections::btree_map::Entry::Vacant(e) => {
                 let bytes = backing.with_block(blk, |s| s.to_vec()).map_err(|_| {
                     DiskManagerError::Io(std::io::Error::other("Directory block not found"))
                 })?;
-                self.est_wal_bytes += BLOCK_SIZE + 32;
-                Ok(e.insert(bytes))
+                Ok(e.insert(StagedDirBlock::clean(bytes)))
             }
         }
     }
@@ -947,7 +1010,7 @@ impl JournalBatchOverlay {
             }
             if let Some(staged) = self.dir_blocks.get(&phys_blk) {
                 if let Some(id) = crate::directory::find_entry_in_block_with_hash(
-                    staged,
+                    &staged.bytes,
                     stored_name,
                     stored_hash,
                 ) {
@@ -1025,18 +1088,21 @@ impl JournalBatchOverlay {
     }
 
     fn flush_chunk(&mut self, guard: &mut DiskManagerInner) -> Result<(), DiskManagerError> {
+        self.flush_pending_io_run(guard)?;
         if self.ops.is_empty() && self.inodes.is_empty() && self.dir_blocks.is_empty() {
             return Ok(());
         }
 
         let mut ops = std::mem::take(&mut self.ops);
         let dir_blocks = std::mem::take(&mut self.dir_blocks);
-        for (block_id, data) in dir_blocks {
-            ops.push(MetadataOp::WriteBlockSlice {
-                block_id,
-                offset: 0,
-                data,
-            });
+        for (block_id, blk) in dir_blocks {
+            if blk.dirty_start < blk.dirty_end {
+                ops.push(MetadataOp::WriteBlockSlice {
+                    block_id,
+                    offset: blk.dirty_start as u32,
+                    data: blk.bytes[blk.dirty_start..blk.dirty_end].to_vec(),
+                });
+            }
         }
 
         let updated_inodes = std::mem::take(&mut self.inodes);
@@ -1108,7 +1174,20 @@ pub(crate) const fn should_flush_wal_chunk(cur_est: usize, next_est: usize) -> b
 #[inline]
 pub(crate) const fn estimate_standard_create_wal_bytes(payload_len: usize) -> usize {
     let blks = payload_len.div_ceil(BLOCK_SIZE);
-    360usize.saturating_add(blks.saturating_div(512).saturating_mul(32))
+    let bitmap_bytes = blks.div_ceil(8);
+    let indirect_blks = blks.saturating_sub(10);
+    let leaf_tables = indirect_blks.div_ceil(512);
+    let extra_roots = if indirect_blks > 512 {
+        1 + indirect_blks.saturating_sub(512).div_ceil(512 * 512)
+    } else {
+        0
+    };
+    let indirect_bytes = leaf_tables
+        .saturating_add(extra_roots)
+        .saturating_mul(BLOCK_SIZE + 64);
+    360usize
+        .saturating_add(bitmap_bytes)
+        .saturating_add(indirect_bytes)
 }
 
 #[inline]
@@ -1284,8 +1363,9 @@ impl BatchBackend for JournalBatchOverlay {
     ) -> Result<u64, DiskManagerError> {
         let dir_blk = self.sim.alloc_block(&guard.backing)?;
         push_data_bitmap_op(&mut self.ops, dir_blk, 1, true);
-        self.dir_blocks.insert(dir_blk, vec![0u8; BLOCK_SIZE]);
-        self.est_wal_bytes += BLOCK_SIZE + 64;
+        self.dir_blocks
+            .insert(dir_blk, StagedDirBlock::full_dirty(vec![0u8; BLOCK_SIZE]));
+        self.est_wal_bytes += BLOCK_SIZE + 32;
         Ok(dir_blk)
     }
 
@@ -1295,6 +1375,49 @@ impl BatchBackend for JournalBatchOverlay {
         inode: &mut Inode,
         bytes: &[u8],
     ) -> Result<(), DiskManagerError> {
+        if guard.backing.as_mmap_slice().is_none()
+            && !bytes.is_empty()
+            && bytes.len() <= BLOCK_SIZE
+            && inode.blocks[0] == 0
+        {
+            let phys = self.sim.alloc_block(&guard.backing)?;
+            let _ = self.sim.take_unzeroed_fresh(phys);
+            inode.blocks[0] = phys;
+            let pre_ops = self.ops.len();
+            push_data_bitmap_op(&mut self.ops, phys, 1, true);
+            self.est_wal_bytes = self.est_wal_bytes.saturating_add(
+                self.ops[pre_ops..]
+                    .iter()
+                    .map(MetadataOp::encoded_size)
+                    .sum::<usize>(),
+            );
+            self.payload_ranges.push(guard.block_byte_range(phys));
+
+            let abs_off = phys.checked_mul(BLOCK_SIZE as u64).ok_or_else(|| {
+                DiskManagerError::Io(std::io::Error::other("block offset overflow"))
+            })?;
+            let can_append = matches!(
+                &self.pending_io_run,
+                Some((start, run_buf))
+                    if start + run_buf.len() as u64 == abs_off
+                        && run_buf.len() < Self::MAX_COALESCED_IO_RUN_BYTES
+            );
+            if can_append {
+                if let Some((_, run_buf)) = &mut self.pending_io_run {
+                    run_buf.extend_from_slice(bytes);
+                    run_buf.resize(run_buf.len() + (BLOCK_SIZE - bytes.len()), 0);
+                }
+            } else {
+                self.flush_pending_io_run(guard)?;
+                let mut run_buf = Vec::with_capacity(64 * 1024);
+                run_buf.extend_from_slice(bytes);
+                run_buf.resize(BLOCK_SIZE, 0);
+                self.pending_io_run = Some((abs_off, run_buf));
+            }
+            return Ok(());
+        }
+
+        self.flush_pending_io_run(guard)?;
         let mut used = Vec::new();
         let pre_ops = self.ops.len();
         stage_payload_write(
@@ -1306,7 +1429,12 @@ impl BatchBackend for JournalBatchOverlay {
             &mut self.ops,
             &mut used,
         )?;
-        self.est_wal_bytes += (self.ops.len() - pre_ops) * 40;
+        self.est_wal_bytes = self.est_wal_bytes.saturating_add(
+            self.ops[pre_ops..]
+                .iter()
+                .map(MetadataOp::encoded_size)
+                .sum::<usize>(),
+        );
         for blk in used {
             self.payload_ranges.push(guard.block_byte_range(blk));
         }
@@ -1323,6 +1451,7 @@ impl BatchBackend for JournalBatchOverlay {
         comp_len: u16,
         blocks_needed: usize,
     ) -> Result<(), DiskManagerError> {
+        self.flush_pending_io_run(guard)?;
         let pre_ops = self.ops.len();
         let start_blk = self.sim.alloc_contiguous(&guard.backing, blocks_needed)?;
         push_data_bitmap_op(&mut self.ops, start_blk, blocks_needed as u32, true);
@@ -1340,7 +1469,12 @@ impl BatchBackend for JournalBatchOverlay {
             &mut self.sim,
             &mut self.ops,
         )?;
-        self.est_wal_bytes += (self.ops.len() - pre_ops) * 48;
+        self.est_wal_bytes = self.est_wal_bytes.saturating_add(
+            self.ops[pre_ops..]
+                .iter()
+                .map(MetadataOp::encoded_size)
+                .sum::<usize>(),
+        );
         Ok(())
     }
 
@@ -1365,8 +1499,10 @@ impl BatchBackend for JournalBatchOverlay {
         stored_name: &str,
         stored_hash: u64,
     ) -> Result<(), DiskManagerError> {
-        let blk_buf = self.load_dir_block_mut(&guard.backing, phys_blk)?;
-        remove_entry_in_block_bytes(blk_buf, stored_name, stored_hash);
+        let blk = self.load_dir_block_mut(&guard.backing, phys_blk)?;
+        remove_entry_in_block_bytes(&mut blk.bytes, stored_name, stored_hash);
+        let delta = blk.mark_dirty(0, BLOCK_SIZE);
+        self.est_wal_bytes = self.est_wal_bytes.saturating_add(delta);
         Ok(())
     }
 
@@ -1380,7 +1516,7 @@ impl BatchBackend for JournalBatchOverlay {
 
     fn dir_block_insert_offset(&self, guard: &DiskManagerInner, phys_blk: u64) -> usize {
         if let Some(staged) = self.dir_blocks.get(&phys_blk) {
-            find_insert_offset_in_block(staged)
+            find_insert_offset_in_block(&staged.bytes)
         } else {
             guard
                 .backing
@@ -1396,12 +1532,17 @@ impl BatchBackend for JournalBatchOverlay {
         insert_off: usize,
         entry_bytes: &[u8],
     ) -> Result<(), DiskManagerError> {
-        let blk_buf = self.load_dir_block_mut(&guard.backing, phys_blk)?;
-        blk_buf[insert_off..insert_off + entry_bytes.len()].copy_from_slice(entry_bytes);
+        let blk = self.load_dir_block_mut(&guard.backing, phys_blk)?;
         let end = insert_off + entry_bytes.len();
-        if end + 18 <= BLOCK_SIZE {
-            blk_buf[end..end + 18].fill(0);
-        }
+        blk.bytes[insert_off..end].copy_from_slice(entry_bytes);
+        let dirty_end = if end + 18 <= BLOCK_SIZE {
+            blk.bytes[end..end + 18].fill(0);
+            end + 18
+        } else {
+            end
+        };
+        let delta = blk.mark_dirty(insert_off, dirty_end);
+        self.est_wal_bytes = self.est_wal_bytes.saturating_add(delta);
         Ok(())
     }
 
@@ -1420,11 +1561,17 @@ impl BatchBackend for JournalBatchOverlay {
             &mut self.sim,
             &mut self.ops,
         )?;
-        self.est_wal_bytes += (self.ops.len() - pre_len) * 32;
+        self.est_wal_bytes = self.est_wal_bytes.saturating_add(
+            self.ops[pre_len..]
+                .iter()
+                .map(MetadataOp::encoded_size)
+                .sum::<usize>(),
+        );
         let mut block_image = vec![0u8; BLOCK_SIZE];
         block_image[..entry_bytes.len()].copy_from_slice(entry_bytes);
-        self.dir_blocks.insert(phys_blk, block_image);
-        self.est_wal_bytes += BLOCK_SIZE + 32;
+        self.dir_blocks
+            .insert(phys_blk, StagedDirBlock::full_dirty(block_image));
+        self.est_wal_bytes += BLOCK_SIZE + 17;
         Ok(())
     }
 

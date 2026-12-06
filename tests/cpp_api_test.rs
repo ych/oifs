@@ -2184,6 +2184,28 @@ static void test_fuse_kernel_frame_dispatch(const std::string& fuse_img_path) {
         append_u32_le(init_payload, 0);
         auto init_req = build_fuse_frame(kFuseInit, unique++, 0, init_payload);
 
+        // Null ByteView with nonzero size must throw oifs::Error cleanly (no SIGSEGV)
+        bool caught_null_view = false;
+        try {
+            (void)fs.fuse_dispatch_frame(
+                oifs::ByteView(static_cast<const uint8_t*>(nullptr), 64));
+        } catch (const oifs::Error&) {
+            caught_null_view = true;
+        }
+        OIFS_CHECK(caught_null_view);
+
+        // Overflowing FUSE_READ size (0xFFFFFFFF) must not integer-overflow reply allocation
+        {
+            std::vector<uint8_t> bogus_read_payload(40, 0);
+            uint32_t max_sz = OIFS_TO_LE32(0xFFFFFFFFu);
+            std::memcpy(bogus_read_payload.data() + 16, &max_sz, sizeof(max_sz));
+            auto bogus_read_req =
+                build_fuse_frame(15 /* FUSE_READ */, unique++, 999999, bogus_read_payload);
+            auto bogus_read_resp = fs.fuse_dispatch_frame(oifs::ByteView(bogus_read_req));
+            OIFS_CHECK(bogus_read_resp.size() >= 16);
+            OIFS_CHECK(read_i32_le_at(bogus_read_resp, 4) < 0);
+        }
+
         // Insufficient resp_cap must fail cleanly with -1 / oifs::Error
         OIFS_CHECK(oifs_fuse_dispatch_frame(
             fs.raw(), init_req.data(), init_req.size(), tiny_resp, sizeof(tiny_resp)) == -1);
@@ -3276,6 +3298,27 @@ static void test_cpp20_coro_early_cancel_no_buffer_uaf(oifs::FileSystem& fs) {
     }
 }
 
+static void test_cpp20_coro_cancel_resume_race_stress(oifs::FileSystem& fs) {
+    const size_t kFileSize = 5ULL * 1024 * 1024;
+    std::vector<uint8_t> payload(kFileSize, 0x5A);
+    uint64_t ino = fs.create_file_with_data(
+        "coro_race_stress.zst", oifs::ByteView(payload), oifs::WritePolicy::Stream, 9);
+
+    for (int iter = 0; iter < 32; ++iter) {
+        std::vector<uint8_t> arena(kFileSize, 0xCC);
+        std::atomic<bool> completed{false};
+        CancelableCoro coro = read_in_coro_for_cancel(
+            fs, ino, arena.data(), arena.size(), completed);
+        if ((iter % 3) == 1) {
+            std::this_thread::sleep_for(std::chrono::microseconds(50 * ((iter % 5) + 1)));
+        } else if ((iter % 3) == 2) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        coro.destroy_early();
+    }
+    (void)fs.flush_async().wait();
+}
+
 static void test_cpp20_coroutine_co_await(const std::string& coro_img) {
     oifs::FileSystem fs = oifs::FileSystem::open_with_options(
         coro_img, 16ULL * 1024 * 1024, "", oifs::StorageMode::Mmap, true);
@@ -3295,6 +3338,7 @@ static void test_cpp20_coroutine_co_await(const std::string& coro_img) {
     SyncCoroTask task = run_cpp20_coro_workflow(fs, raw_ino, raw_data, comp_ino, comp_data);
     task.wait();
     test_cpp20_coro_early_cancel_no_buffer_uaf(fs);
+    test_cpp20_coro_cancel_resume_race_stress(fs);
 }
 #else
 #if __cplusplus >= 202002L && defined(__cpp_impl_coroutine) && __has_include(<coroutine>)

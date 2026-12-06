@@ -3018,6 +3018,28 @@ impl DiskManager {
         })
     }
 
+    /// Zeroes `[off..off + len)` inside a non-seekable transformed (stream-compressed,
+    /// encrypted, or filtered) file without truncating trailing bytes when `off == 0`.
+    fn zero_range_whole_file_preserving_size(
+        &self,
+        inode_id: u64,
+        off: u64,
+        len: u64,
+        comp_mode: CompressionMode,
+        filter_cfg: crate::filters::FilterConfig,
+    ) -> Result<(), DiskManagerError> {
+        let mut full = self.read_data(inode_id)?;
+        let start = usize::try_from(off).unwrap_or(usize::MAX).min(full.len());
+        let end = usize::try_from(off.saturating_add(len))
+            .unwrap_or(usize::MAX)
+            .min(full.len());
+        if start < end {
+            full[start..end].fill(0);
+            self.write_data_with_filters(inode_id, 0, &full, comp_mode, filter_cfg)?;
+        }
+        Ok(())
+    }
+
     /// Executes `SpliceTrimMode::PunchHole` on `self`: clears `[src_off, src_off + len)`
     /// to zeros while preserving `src_inode.size`, freeing full aligned unit blocks in an
     /// atomic WAL transaction and punching host FS holes best-effort.
@@ -3040,14 +3062,15 @@ impl DiskManager {
         let is_seekable = (src_inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) != 0;
         let (src_comp_mode, src_filter_cfg) = inode_write_params(&src_inode);
 
-        // Stream-compressed or non-seekable encrypted files cannot punch individual blocks;
-        // zero the range logically while keeping `src_inode.size` unchanged.
-        if !is_seekable && (src_inode.compressed_size > 0 || src_encrypted) {
-            let zeros = vec![0u8; len as usize];
-            self.write_data_with_filters(
+        // Stream-compressed, non-seekable encrypted, or filtered non-seekable files cannot punch
+        // individual blocks; zero the range logically while keeping `src_inode.size` unchanged.
+        if !is_seekable
+            && (src_inode.compressed_size > 0 || src_encrypted || src_filter_cfg.is_active())
+        {
+            self.zero_range_whole_file_preserving_size(
                 src_inode_id,
                 src_off,
-                &zeros,
+                len,
                 src_comp_mode,
                 src_filter_cfg,
             )?;
@@ -3203,11 +3226,10 @@ impl DiskManager {
                 }
             };
             if let Some((fb_comp_mode, fb_filter_cfg)) = fallback_params {
-                let zeros = vec![0u8; part.body_len as usize];
-                self.write_data_with_filters(
+                self.zero_range_whole_file_preserving_size(
                     src_inode_id,
                     part.body_src_off,
-                    &zeros,
+                    part.body_len,
                     fb_comp_mode,
                     fb_filter_cfg,
                 )?;

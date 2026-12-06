@@ -484,6 +484,28 @@ impl SuperBlock {
         }
     }
 
+    fn exact_v3_data_bitmap_blocks(&self) -> Option<u64> {
+        let inode_bitmap_blocks = self.inode_bitmap_blocks();
+        let table_blocks = self.data_block_start.checked_sub(self.inode_table_block)?;
+        for journal_blocks in [0u64, crate::journal::JOURNAL_RESERVED_BLOCKS] {
+            let fixed = 1u64
+                .checked_add(inode_bitmap_blocks)?
+                .checked_add(1)?
+                .checked_add(journal_blocks)?
+                .checked_add(table_blocks)?;
+            let data_blocks = self.block_count.saturating_sub(fixed);
+            let bitmap_blocks = data_blocks.div_ceil(Self::BITMAP_BLOCK_BITS).max(1);
+            let expected_itbl = 1u64
+                .checked_add(inode_bitmap_blocks)?
+                .checked_add(bitmap_blocks)?
+                .checked_add(journal_blocks)?;
+            if self.inode_table_block == expected_itbl {
+                return Some(bitmap_blocks);
+            }
+        }
+        None
+    }
+
     /// The number of blocks the data bitmap spans.
     ///
     /// The span is derived exactly as [`Self::new_v3`] computed it, so the
@@ -494,18 +516,7 @@ impl SuperBlock {
         if !self.is_v3_layout() {
             return 1;
         }
-        let inode_bitmap_blocks = self.inode_bitmap_blocks();
-        let table_blocks = self.data_block_start.saturating_sub(self.inode_table_block);
-        for journal_blocks in [0u64, crate::journal::JOURNAL_RESERVED_BLOCKS] {
-            let data_blocks = self
-                .block_count
-                .saturating_sub(1 + inode_bitmap_blocks + 1 + journal_blocks + table_blocks);
-            let bitmap_blocks = data_blocks.div_ceil(Self::BITMAP_BLOCK_BITS).max(1);
-            if self.inode_table_block == 1 + inode_bitmap_blocks + bitmap_blocks + journal_blocks {
-                return bitmap_blocks;
-            }
-        }
-        1
+        self.exact_v3_data_bitmap_blocks().unwrap_or(1)
     }
 
     /// The number of inode ids that may be used.
@@ -626,13 +637,18 @@ impl SuperBlock {
             }
         }
         // The v3 layout records the bitmap spans implicitly: the regions must
-        // fit exactly into the recorded offsets.
-        if self.is_v3_layout() {
+        // fit exactly into the recorded offsets, and for ALL format versions
+        // the data bitmap must cover every block in the data area.
+        let data_blocks = self.block_count - self.data_block_start;
+        let data_bitmap_blocks = if self.is_v3_layout() {
             let inode_bitmap_end = self.inode_bitmap_block + self.inode_bitmap_blocks();
             if self.data_bitmap_block != inode_bitmap_end {
                 return Err("Data bitmap does not follow the inode bitmap");
             }
-            let data_bitmap_end = self.data_bitmap_block + self.data_bitmap_blocks();
+            let Some(m) = self.exact_v3_data_bitmap_blocks() else {
+                return Err("Inode table does not match v3 data bitmap geometry");
+            };
+            let data_bitmap_end = self.data_bitmap_block + m;
             let journal_blocks = if self.has_journal_layout() {
                 crate::journal::JOURNAL_RESERVED_BLOCKS
             } else {
@@ -641,6 +657,12 @@ impl SuperBlock {
             if self.inode_table_block != data_bitmap_end + journal_blocks {
                 return Err("Inode table does not follow the data bitmap");
             }
+            m
+        } else {
+            1
+        };
+        if data_blocks > data_bitmap_blocks.saturating_mul(Self::BITMAP_BLOCK_BITS) {
+            return Err("Data area exceeds data bitmap capacity");
         }
         Ok(())
     }
@@ -1225,5 +1247,42 @@ mod tests {
                 assert!(resized.validate(b as usize * crate::BLOCK_SIZE).is_ok());
             }
         }
+    }
+
+    #[test]
+    fn test_w1_validate_rejects_data_area_exceeding_data_bitmap_capacity() {
+        // 1. Forged v3 superblock with 40,000 blocks but only a 1-block data bitmap
+        //    (blocks 32,772..40,000 fall outside data_bitmap and previously bypassed validate()).
+        let mut forged_v3 = SuperBlock::new_v3(2560, false);
+        forged_v3.block_count = 40_000;
+        forged_v3.inode_bitmap_block = 1;
+        forged_v3.data_bitmap_block = 2;
+        forged_v3.inode_table_block = 3;
+        forged_v3.data_block_start = 4;
+        forged_v3.inode_count = 16;
+        assert!(
+            forged_v3
+                .validate(40_000 * crate::BLOCK_SIZE)
+                .is_err(),
+            "forged v3 superblock with uncovered data blocks must be rejected"
+        );
+
+        // 2. Forged v2 superblock exceeding 1-block data bitmap capacity (32,768 blocks)
+        let mut forged_v2 = SuperBlock::new(2560);
+        forged_v2.format_version = SuperBlock::FORMAT_VERSION_FIXED_INODE;
+        forged_v2.block_count = 40_000;
+        forged_v2.inode_table_block = 3;
+        forged_v2.data_block_start = 4;
+        forged_v2.inode_count = 16;
+        assert!(
+            forged_v2
+                .validate(40_000 * crate::BLOCK_SIZE)
+                .is_err(),
+            "forged v2 superblock with > 32768 data blocks must be rejected"
+        );
+
+        // 3. Valid 40,000-block v3 superblock passes.
+        let valid_v3 = SuperBlock::new_v3(40_000, false);
+        assert!(valid_v3.validate(40_000 * crate::BLOCK_SIZE).is_ok());
     }
 }

@@ -126,6 +126,23 @@ fn ffi_slice_bytes_valid(len: usize, elem_size: usize) -> bool {
 }
 
 #[inline]
+fn ffi_try_vec_with_capacity<T>(cap: usize) -> Result<Vec<T>, &'static str> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(cap)
+        .map_err(|_| "Out of memory allocating FFI buffer")?;
+    Ok(v)
+}
+
+#[inline]
+fn ffi_try_copy_slice(src: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(src.len())
+        .map_err(|_| "Out of memory copying FFI payload")?;
+    v.extend_from_slice(src);
+    Ok(v)
+}
+
+#[inline]
 unsafe fn ffi_slice<'a>(buf: *const u8, len: u64) -> Result<&'a [u8], &'static str> {
     let Ok(len_usize) = usize::try_from(len) else {
         return Err("Buffer size overflows usize");
@@ -1091,8 +1108,21 @@ pub extern "C" fn oifs_read_at_batch(
         return -1;
     }
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut ranges: Vec<(usize, usize)> = match ffi_try_vec_with_capacity(count) {
+            Ok(v) => v,
+            Err(msg) => {
+                handle_ref.set_last_error(Some(msg.to_string()));
+                return -1;
+            }
+        };
+        let mut reqs = match ffi_try_vec_with_capacity(count) {
+            Ok(v) => v,
+            Err(msg) => {
+                handle_ref.set_last_error(Some(msg.to_string()));
+                return -1;
+            }
+        };
         let slice = unsafe { std::slice::from_raw_parts_mut(items, count) };
-        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(count);
         for item in slice.iter_mut() {
             if item.buf.is_null() && item.buf_size > 0 {
                 item.result = -1;
@@ -1135,7 +1165,6 @@ pub extern "C" fn oifs_read_at_batch(
                 }
             }
         }
-        let mut reqs = Vec::with_capacity(count);
         for item in slice.iter_mut() {
             let buf_slice = match unsafe { ffi_slice_mut(item.buf, item.buf_size) } {
                 Ok(s) => s,
@@ -1481,14 +1510,21 @@ pub extern "C" fn oifs_pinned_block_free(pin: *mut OIFSPinnedBlock) {
 // Async FFI: OIFSAsyncFuture (Inline Fast-Path + Drop Barrier + Group Commit)
 // ---------------------------------------------------------------------------
 
+enum FfiAsyncTaskState {
+    Pending(crate::disk::OifsAsyncTask<Result<i64, String>>),
+    Waiting,
+    Done,
+}
+
 struct OifsAsyncFutureInner {
-    task: Option<crate::disk::OifsAsyncTask<Result<i64, String>>>,
+    state: FfiAsyncTaskState,
     last_error: Option<String>,
 }
 
 pub struct OIFSAsyncFuture {
     ready: std::sync::atomic::AtomicBool,
     inner: std::sync::Mutex<OifsAsyncFutureInner>,
+    done_cv: std::sync::Condvar,
 }
 
 impl OIFSAsyncFuture {
@@ -1498,9 +1534,10 @@ impl OIFSAsyncFuture {
         Box::into_raw(Box::new(Self {
             ready,
             inner: std::sync::Mutex::new(OifsAsyncFutureInner {
-                task: Some(task),
+                state: FfiAsyncTaskState::Pending(task),
                 last_error: None,
             }),
+            done_cv: std::sync::Condvar::new(),
         }))
     }
 }
@@ -1615,8 +1652,12 @@ where
         let Ok(path_str) = (unsafe { cstr_to_str(path) }).map(str::to_owned) else {
             return ptr::null_mut();
         };
-        let Ok(payload) = (unsafe { ffi_slice(buf, buf_size) }).map(|s| s.to_vec()) else {
-            return ptr::null_mut();
+        let payload = match (unsafe { ffi_slice(buf, buf_size) }).and_then(ffi_try_copy_slice) {
+            Ok(v) => v,
+            Err(msg) => {
+                handle_ref.set_last_error(Some(msg.to_string()));
+                return ptr::null_mut();
+            }
         };
         let state = crate::disk::AsyncTaskState::new_pending();
         let state_done = std::sync::Arc::clone(&state);
@@ -1704,12 +1745,15 @@ pub extern "C" fn oifs_async_poll(fut: *const OIFSAsyncFuture) -> i32 {
         return 1;
     }
     let inner = crate::lock_unpoisoned(&fut_ref.inner);
-    let is_ready = match &inner.task {
-        Some(t) => t.is_ready(),
-        None => true,
+    let is_ready = match &inner.state {
+        FfiAsyncTaskState::Pending(t) => t.is_ready(),
+        FfiAsyncTaskState::Waiting => false,
+        FfiAsyncTaskState::Done => true,
     };
     if is_ready {
-        fut_ref.ready.store(true, std::sync::atomic::Ordering::Release);
+        fut_ref
+            .ready
+            .store(true, std::sync::atomic::Ordering::Release);
     }
     i32::from(is_ready)
 }
@@ -1723,28 +1767,60 @@ pub extern "C" fn oifs_async_wait(fut: *mut OIFSAsyncFuture) -> i64 {
         return -1;
     }
     let fut_ref = unsafe { &(*fut) };
+    struct WaitCompletionGuard<'a>(&'a OIFSAsyncFuture, bool);
+    impl Drop for WaitCompletionGuard<'_> {
+        fn drop(&mut self) {
+            if self.1 {
+                let mut inner = crate::lock_unpoisoned(&self.0.inner);
+                if matches!(inner.state, FfiAsyncTaskState::Waiting) {
+                    inner.state = FfiAsyncTaskState::Done;
+                    if inner.last_error.is_none() {
+                        inner.last_error = Some("Async task panicked during wait".to_string());
+                    }
+                    self.0
+                        .ready
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    self.0.done_cv.notify_all();
+                }
+            }
+        }
+    }
+
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let task = {
             let mut inner = crate::lock_unpoisoned(&fut_ref.inner);
-            inner.task.take()
-        };
-        let Some(task) = task else {
-            return -1;
-        };
-        match task.wait() {
-            Ok(val) => {
-                let mut inner = crate::lock_unpoisoned(&fut_ref.inner);
-                inner.last_error = None;
-                fut_ref.ready.store(true, std::sync::atomic::Ordering::Release);
-                val
+            loop {
+                match std::mem::replace(&mut inner.state, FfiAsyncTaskState::Waiting) {
+                    FfiAsyncTaskState::Pending(t) => break t,
+                    FfiAsyncTaskState::Waiting => {
+                        inner = fut_ref
+                            .done_cv
+                            .wait(inner)
+                            .unwrap_or_else(|e| e.into_inner());
+                    }
+                    FfiAsyncTaskState::Done => {
+                        inner.state = FfiAsyncTaskState::Done;
+                        return -1;
+                    }
+                }
             }
-            Err(err) => {
-                let mut inner = crate::lock_unpoisoned(&fut_ref.inner);
-                inner.last_error = Some(err);
-                fut_ref.ready.store(true, std::sync::atomic::Ordering::Release);
-                -1
-            }
-        }
+        };
+
+        let mut guard = WaitCompletionGuard(fut_ref, true);
+        let outcome = task.wait();
+        let (ret, err_opt) = match outcome {
+            Ok(val) => (val, None),
+            Err(err) => (-1, Some(err)),
+        };
+        let mut inner = crate::lock_unpoisoned(&fut_ref.inner);
+        inner.last_error = err_opt;
+        inner.state = FfiAsyncTaskState::Done;
+        fut_ref
+            .ready
+            .store(true, std::sync::atomic::Ordering::Release);
+        guard.1 = false;
+        fut_ref.done_cv.notify_all();
+        ret
     }));
     res.unwrap_or(-1)
 }
@@ -1855,8 +1931,12 @@ pub extern "C" fn oifs_create_file_with_data_async_cb(
         let Ok(path_str) = (unsafe { cstr_to_str(path) }).map(str::to_owned) else {
             return -1;
         };
-        let Ok(payload) = (unsafe { ffi_slice(buf, buf_size) }).map(|s| s.to_vec()) else {
-            return -1;
+        let payload = match (unsafe { ffi_slice(buf, buf_size) }).and_then(ffi_try_copy_slice) {
+            Ok(v) => v,
+            Err(msg) => {
+                handle_ref.set_last_error(Some(msg.to_string()));
+                return -1;
+            }
         };
         let mode = policy_to_compression_mode(policy_flags, zstd_level);
         let ud_addr = user_data as usize;
@@ -3134,7 +3214,7 @@ pub extern "C" fn oifs_batch_create_file_with_data(
     }
     ffi_batch_push(batch, || {
         let path_str = unsafe { cstr_to_str(path) }?.to_owned();
-        let data = unsafe { ffi_slice(buf, buf_size) }?.to_vec();
+        let data = ffi_try_copy_slice(unsafe { ffi_slice(buf, buf_size) }?)?;
         Ok(FfiBatchOp::CreateFileWithData {
             path: path_str,
             data,
@@ -3452,12 +3532,18 @@ pub extern "C" fn oifs_train_zstd_dict(
         return -1;
     }
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut refs = match ffi_try_vec_with_capacity(sample_count) {
+            Ok(v) => v,
+            Err(msg) => {
+                set_thread_last_error(Some(msg.to_string()));
+                return -1;
+            }
+        };
         let slice_arr = if sample_count == 0 {
             &[][..]
         } else {
             unsafe { std::slice::from_raw_parts(samples, sample_count) }
         };
-        let mut refs = Vec::with_capacity(slice_arr.len());
         for s in slice_arr {
             match unsafe { ffi_slice(s.data, s.len as u64) } {
                 Ok(bytes) => refs.push(bytes),
@@ -3632,5 +3718,145 @@ mod verification {
         assert_eq!(vac.min_headroom_bytes, raw_vac.min_headroom_bytes);
         assert_eq!(vac.min_image_bytes, raw_vac.min_image_bytes);
         assert_eq!(vac.allow_relayout, raw_vac.allow_relayout != 0);
+    }
+}
+
+#[cfg(test)]
+mod wave1_tests {
+    use super::*;
+
+    #[test]
+    fn test_w1_ffi_async_poll_and_concurrent_wait_do_not_report_ready_mid_flight() {
+        use std::sync::{
+            Arc, Condvar, Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let entered_task = Arc::new(AtomicBool::new(false));
+        let finished_write = Arc::new(AtomicBool::new(false));
+
+        let gate_bg = Arc::clone(&gate);
+        let entered_bg = Arc::clone(&entered_task);
+        let written_bg = Arc::clone(&finished_write);
+
+        let task = crate::disk::OifsAsyncTask::spawn_with_drop_policy(
+            move || {
+                entered_bg.store(true, Ordering::Release);
+                let (lock, cv) = &*gate_bg;
+                let mut g = lock.lock().unwrap();
+                while !*g {
+                    g = cv.wait(g).unwrap();
+                }
+                written_bg.store(true, Ordering::Release);
+                Ok(42i64)
+            },
+            true,
+        );
+
+        let fut_addr = OIFSAsyncFuture::into_raw(task) as usize;
+        while !entered_task.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        assert_eq!(oifs_async_poll(fut_addr as *const OIFSAsyncFuture), 0);
+
+        let wait1_done = Arc::new(AtomicBool::new(false));
+        let wait1_done_t = Arc::clone(&wait1_done);
+        let h1 = std::thread::spawn(move || {
+            let v = oifs_async_wait(fut_addr as *mut OIFSAsyncFuture);
+            wait1_done_t.store(true, Ordering::Release);
+            v
+        });
+
+        // Give Thread 1 a moment to enter `Waiting` state inside `oifs_async_wait`.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        assert!(
+            !wait1_done.load(Ordering::Acquire),
+            "first waiter returned prematurely"
+        );
+        // Critical regression check: poll must NOT return 1 while task is still in `Waiting`!
+        assert_eq!(
+            oifs_async_poll(fut_addr as *const OIFSAsyncFuture),
+            0,
+            "oifs_async_poll must return 0 while oifs_async_wait is in flight"
+        );
+
+        let wait2_done = Arc::new(AtomicBool::new(false));
+        let wait2_done_t = Arc::clone(&wait2_done);
+        let written_t2 = Arc::clone(&finished_write);
+        let wait2_saw_written = Arc::new(AtomicBool::new(false));
+        let wait2_saw_written_t = Arc::clone(&wait2_saw_written);
+        let h2 = std::thread::spawn(move || {
+            let v = oifs_async_wait(fut_addr as *mut OIFSAsyncFuture);
+            wait2_saw_written_t.store(written_t2.load(Ordering::Acquire), Ordering::Release);
+            wait2_done_t.store(true, Ordering::Release);
+            v
+        });
+
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        assert!(
+            !wait2_done.load(Ordering::Acquire),
+            "concurrent second oifs_async_wait returned before background write finished!"
+        );
+
+        // Release background worker.
+        {
+            let (lock, cv) = &*gate;
+            let mut g = lock.lock().unwrap();
+            *g = true;
+            cv.notify_all();
+        }
+
+        assert_eq!(h1.join().unwrap(), 42);
+        assert_eq!(h2.join().unwrap(), -1);
+        assert!(
+            wait2_saw_written.load(Ordering::Acquire),
+            "second waiter must only wake AFTER background buffer write finished"
+        );
+        assert_eq!(oifs_async_poll(fut_addr as *const OIFSAsyncFuture), 1);
+        oifs_async_free(fut_addr as *mut OIFSAsyncFuture);
+    }
+
+    #[test]
+    fn test_w1_ffi_fallible_alloc_rejects_huge_counts_without_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("ffi_alloc_bounds.img");
+        let path_c = CString::new(img.to_str().unwrap()).unwrap();
+        let handle = oifs_open(path_c.as_ptr(), 4 * 1024 * 1024);
+        assert!(!handle.is_null());
+
+        let max_items = (isize::MAX as usize) / std::mem::size_of::<OIFSReadBatchItem>();
+        let mut dummy_item = OIFSReadBatchItem {
+            inode_id: 0,
+            offset: 0,
+            buf: ptr::null_mut(),
+            buf_size: 0,
+            result: 0,
+        };
+        assert_eq!(
+            oifs_read_at_batch(handle, &mut dummy_item, max_items),
+            -1,
+            "oifs_read_at_batch must fail gracefully without SIGABRT on huge count"
+        );
+
+        let max_samples = (isize::MAX as usize) / std::mem::size_of::<OIFSByteSlice>();
+        let dummy_sample = OIFSByteSlice {
+            data: ptr::null(),
+            len: 0,
+        };
+        let mut out_dict = [0u8; 64];
+        assert_eq!(
+            oifs_train_zstd_dict(
+                &dummy_sample,
+                max_samples,
+                4096,
+                out_dict.as_mut_ptr(),
+                out_dict.len(),
+            ),
+            -1,
+            "oifs_train_zstd_dict must fail gracefully without SIGABRT on huge sample_count"
+        );
+
+        oifs_close(handle);
     }
 }

@@ -1782,14 +1782,11 @@ impl DiskManager {
             password_verifier,
         } = Self::load_and_authenticate_superblock_with_cred(&backing, cred)?;
         backing.configure_regions(&superblock)?;
-        if superblock.has_journal_layout() {
-            Self::recover_journal(&mut backing, &superblock)?;
-            backing.flush()?;
-        }
-        if let Some(ref key) = encryption_key {
-            Self::verify_legacy_pre_mac_root_dir(&backing, &superblock, key)?;
-        }
-        let write_frozen = Self::is_legacy_v1_encryption_write_frozen(&superblock);
+        let write_frozen = Self::prepare_existing_mount_auth_and_journal(
+            &mut backing,
+            &superblock,
+            encryption_key.as_ref(),
+        )?;
         let dm = Self::assemble_disk_manager(
             path,
             file,
@@ -2056,6 +2053,33 @@ impl DiskManager {
     #[inline]
     pub(crate) const fn is_legacy_v1_encryption_write_frozen(sb: &SuperBlock) -> bool {
         sb.encrypted && sb.encryption_version == crate::encryption::ENCRYPTION_SCHEME_LEGACY
+    }
+
+    /// Authenticates pre-MAC mounts before any journal write and prevents mutating
+    /// write-frozen legacy `v1` encrypted images during mount recovery.
+    fn prepare_existing_mount_auth_and_journal(
+        backing: &mut ImageBacking,
+        superblock: &SuperBlock,
+        encryption_key: Option<&crate::encryption::EncryptionKey>,
+    ) -> Result<bool, DiskManagerError> {
+        let write_frozen = Self::is_legacy_v1_encryption_write_frozen(superblock);
+        if let Some(key) = encryption_key {
+            Self::verify_legacy_pre_mac_root_dir(backing, superblock, key)?;
+        }
+        if write_frozen {
+            if superblock.has_journal_layout() && !backing.is_journal_clean_read_only(superblock)? {
+                return Err(DiskManagerError::ReadOnly);
+            }
+            return Ok(true);
+        }
+        if superblock.has_journal_layout() {
+            Self::recover_journal(backing, superblock)?;
+            backing.flush()?;
+            if let Some(key) = encryption_key {
+                Self::verify_legacy_pre_mac_root_dir(backing, superblock, key)?;
+            }
+        }
+        Ok(false)
     }
 
     /// Verifies `SuperBlock::header_mac` at mount time whenever `v3` or a non-zero `header_mac`
@@ -2561,19 +2585,17 @@ impl DiskManager {
         // Mount-time journal handling.
         // A journaled image is recovered *before* the manager is published, so no
         // caller can ever observe a filesystem mid-replay.
-        if is_new {
+        let write_frozen = if is_new {
             Self::format_journal(&mut backing, &superblock)?;
+            false
         } else {
-            if superblock.has_journal_layout() {
-                Self::recover_journal(&mut backing, &superblock)?;
-                backing.flush()?;
-            }
-            if let Some(ref key) = encryption_key {
-                Self::verify_legacy_pre_mac_root_dir(&backing, &superblock, key)?;
-            }
-        }
+            Self::prepare_existing_mount_auth_and_journal(
+                &mut backing,
+                &superblock,
+                encryption_key.as_ref(),
+            )?
+        };
 
-        let write_frozen = !is_new && Self::is_legacy_v1_encryption_write_frozen(&superblock);
         let dm = Self::assemble_disk_manager(
             path,
             file,
@@ -2620,7 +2642,7 @@ impl DiskManager {
             root_inode.size = BLOCK_SIZE as u64;
             Self::write_inode_internal(&mut guard, 0, &root_inode)?;
             guard.backing.flush()?;
-        } else {
+        } else if !write_frozen {
             // Already replayed at mount time above; record a clean-shutdown marker so
             // the next mount can tell "clean" from "crashed" without a ring scan.
             let mut guard = dm.inner.write().unwrap();
@@ -4161,6 +4183,17 @@ impl DiskManager {
         blks
     }
 
+    /// Converts a physical block ID into a 32-bit `ChunkEntry` start block, returning an error
+    /// instead of silently truncating if it exceeds `u32::MAX`.
+    #[inline]
+    pub(super) fn chunk_start_u32(block_id: u64) -> Result<u32, DiskManagerError> {
+        u32::try_from(block_id).map_err(|_| {
+            DiskManagerError::Io(std::io::Error::other(
+                "Chunk block ID exceeds 32-bit ChunkEntry range",
+            ))
+        })
+    }
+
     /// Resolves `for_each_inode_block_with_reader` over raw backing pointers.
     pub(super) fn for_each_inode_block_with_reader(
         backing: &ImageBacking,
@@ -4211,9 +4244,10 @@ impl DiskManager {
             }
         }
 
-        let total_logical_entries = if inode.blocks[11] != 0 || inode.triple_indirect != 0 {
+        let need_deep_indirect = inode.blocks[11] != 0 || inode.triple_indirect != 0;
+        let total_logical_entries = if need_deep_indirect {
             if is_seekable {
-                (inode.size as usize).div_ceil(crate::inode::CHUNK_SIZE_64K) as u64
+                inode.size.div_ceil(crate::inode::CHUNK_SIZE_64K as u64)
             } else {
                 let physical_size = if inode.compressed_size > 0 {
                     inode.compressed_size
@@ -4226,25 +4260,49 @@ impl DiskManager {
             0
         };
 
+        // Guard against cyclic or fan-out (DAG) indirect trees blowing up 512^3 = 134M steps on
+        // crafted images. Always call `visit(ind_blk)` first so `verify_integrity` still detects
+        // duplicate indirect block ownership, then expand each unique indirect block at most once.
+        let mut visited_indirects: Option<FxHashSet<u64>> = if need_deep_indirect {
+            let mut set = FxHashSet::default();
+            if sib_id != 0 {
+                set.insert(sib_id);
+            }
+            Some(set)
+        } else {
+            None
+        };
+
         // 3. Double Indirect block (11)
         let dib_id = inode.blocks[11];
         if dib_id != 0 {
             visit(dib_id);
-            let max_s_entries = if total_logical_entries > 522 {
-                ((total_logical_entries - 522).div_ceil(512) as usize).min(512)
-            } else {
-                512
-            };
-            let n_sibs = fill_ptrs(backing, dib_id, max_s_entries, &mut buf0);
-            let mut s_buf = [0u64; 512];
-            for &sib in &buf0[..n_sibs] {
-                if sib == 0 {
-                    continue;
-                }
-                visit(sib);
-                let n = fill_ptrs(backing, sib, 512, &mut s_buf);
-                for &blk in &s_buf[..n] {
-                    push_leaf(blk, is_seekable, &mut accept_leaf_data, &mut visit);
+            if visited_indirects
+                .as_mut()
+                .is_none_or(|set| set.insert(dib_id))
+            {
+                let max_s_entries = if total_logical_entries > 522 {
+                    ((total_logical_entries - 522).div_ceil(512) as usize).min(512)
+                } else {
+                    512
+                };
+                let n_sibs = fill_ptrs(backing, dib_id, max_s_entries, &mut buf0);
+                let mut s_buf = [0u64; 512];
+                for &sib in &buf0[..n_sibs] {
+                    if sib == 0 {
+                        continue;
+                    }
+                    visit(sib);
+                    if !visited_indirects
+                        .as_mut()
+                        .is_none_or(|set| set.insert(sib))
+                    {
+                        continue;
+                    }
+                    let n = fill_ptrs(backing, sib, 512, &mut s_buf);
+                    for &blk in &s_buf[..n] {
+                        push_leaf(blk, is_seekable, &mut accept_leaf_data, &mut visit);
+                    }
                 }
             }
         }
@@ -4253,28 +4311,45 @@ impl DiskManager {
         let tib_id = inode.triple_indirect;
         if tib_id != 0 {
             visit(tib_id);
-            let max_t_entries = if total_logical_entries > 262666 {
-                ((total_logical_entries - 262666).div_ceil(512 * 512) as usize).min(512)
-            } else {
-                512
-            };
-            let n_dibs = fill_ptrs(backing, tib_id, max_t_entries, &mut buf0);
-            let mut dib_buf = [0u64; 512];
-            let mut sib_buf = [0u64; 512];
-            for &dib in &buf0[..n_dibs] {
-                if dib == 0 {
-                    continue;
-                }
-                visit(dib);
-                let n_sibs = fill_ptrs(backing, dib, 512, &mut dib_buf);
-                for &sib in &dib_buf[..n_sibs] {
-                    if sib == 0 {
+            if visited_indirects
+                .as_mut()
+                .is_none_or(|set| set.insert(tib_id))
+            {
+                let max_t_entries = if total_logical_entries > 262666 {
+                    ((total_logical_entries - 262666).div_ceil(512 * 512) as usize).min(512)
+                } else {
+                    512
+                };
+                let n_dibs = fill_ptrs(backing, tib_id, max_t_entries, &mut buf0);
+                let mut dib_buf = [0u64; 512];
+                let mut sib_buf = [0u64; 512];
+                for &dib in &buf0[..n_dibs] {
+                    if dib == 0 {
                         continue;
                     }
-                    visit(sib);
-                    let n = fill_ptrs(backing, sib, 512, &mut sib_buf);
-                    for &blk in &sib_buf[..n] {
-                        push_leaf(blk, is_seekable, &mut accept_leaf_data, &mut visit);
+                    visit(dib);
+                    if !visited_indirects
+                        .as_mut()
+                        .is_none_or(|set| set.insert(dib))
+                    {
+                        continue;
+                    }
+                    let n_sibs = fill_ptrs(backing, dib, 512, &mut dib_buf);
+                    for &sib in &dib_buf[..n_sibs] {
+                        if sib == 0 {
+                            continue;
+                        }
+                        visit(sib);
+                        if !visited_indirects
+                            .as_mut()
+                            .is_none_or(|set| set.insert(sib))
+                        {
+                            continue;
+                        }
+                        let n = fill_ptrs(backing, sib, 512, &mut sib_buf);
+                        for &blk in &sib_buf[..n] {
+                            push_leaf(blk, is_seekable, &mut accept_leaf_data, &mut visit);
+                        }
                     }
                 }
             }
@@ -5607,101 +5682,123 @@ impl DiskManager {
         .unwrap_or(0)
     }
 
-    /// Collects the packed chunk entries of a seekable 64K file.
-    ///
-    /// The leaf pointer slots of such a file hold `ChunkEntry` values
-    /// instead of raw block ids; the defragmentation has to rewrite them as a
-    /// unit, because the payload of a chunk is a run of contiguous blocks.
+    /// Collects the packed chunk entries of a seekable 64K file, validating data-area
+    /// boundaries and breaking cyclic indirect pointers on malformed images.
     fn collect_chunk_entries(
-        backing: &ImageBacking,
+        guard: &DiskManagerInner,
         inode: &Inode,
-    ) -> Vec<(u64, crate::inode::ChunkEntry)> {
+    ) -> Result<Vec<(u64, crate::inode::ChunkEntry)>, DiskManagerError> {
         let mut entries = Vec::new();
         if inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K == 0 {
-            return entries;
+            return Ok(entries);
         }
 
-        let push = |raw: u64, entries: &mut Vec<(u64, crate::inode::ChunkEntry)>| {
+        let max_entries = guard
+            .superblock
+            .block_count
+            .saturating_sub(guard.superblock.data_block_start) as usize;
+        let push = |raw: u64,
+                    entries: &mut Vec<(u64, crate::inode::ChunkEntry)>|
+         -> Result<(), DiskManagerError> {
             if raw == 0 {
-                return;
+                return Ok(());
             }
             let entry = crate::inode::ChunkEntry(raw);
-            if !entry.is_empty() {
-                entries.push((raw, entry));
+            if entry.is_empty() {
+                return Ok(());
             }
+            let start = entry.start_block() as u64;
+            let cnt = entry.block_count() as u64;
+            if cnt == 0
+                || start.checked_add(cnt).is_none()
+                || !guard.is_data_block(start)
+                || !guard.is_data_block(start + cnt - 1)
+                || entries.len() >= max_entries
+            {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Corrupt seekable chunk entry outside data area",
+                )));
+            }
+            entries.push((raw, entry));
+            Ok(())
+        };
+
+        let mut visited_indirects = FxHashSet::default();
+        let mut check_indirect = |blk: u64| -> Result<(), DiskManagerError> {
+            if !guard.is_data_block(blk) || !visited_indirects.insert(blk) {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Corrupt or cyclic indirect block pointer",
+                )));
+            }
+            Ok(())
+        };
+        let read_ptrs = |blk: u64| -> Result<[u64; 512], DiskManagerError> {
+            guard
+                .backing
+                .with_block(blk, |slice| {
+                    let mut out = [0u64; 512];
+                    for (dst, chunk) in out.iter_mut().zip(slice.as_chunks::<8>().0.iter()) {
+                        *dst = u64::from_le_bytes(*chunk);
+                    }
+                    out
+                })
+                .map_err(|_| {
+                    DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Unreadable indirect block",
+                    ))
+                })
         };
 
         for i in 0..10 {
-            push(inode.blocks[i], &mut entries);
+            push(inode.blocks[i], &mut entries)?;
         }
 
         let sib_id = inode.blocks[10];
         if sib_id != 0 {
-            let _ = backing.with_block(sib_id, |slice| {
-                for chunk in slice.as_chunks::<8>().0 {
-                    push(u64::from_le_bytes(*chunk), &mut entries);
-                }
-            });
+            check_indirect(sib_id)?;
+            for blk in read_ptrs(sib_id)? {
+                push(blk, &mut entries)?;
+            }
         }
 
         let dib_id = inode.blocks[11];
         if dib_id != 0 {
-            let sibs: Vec<u64> = backing
-                .with_block(dib_id, |slice| {
-                    slice
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .map(|c| u64::from_le_bytes(*c))
-                        .filter(|&sib| sib != 0)
-                        .collect()
-                })
-                .unwrap_or_default();
-            for sib in sibs {
-                let _ = backing.with_block(sib, |s_slice| {
-                    for d_chunk in s_slice.as_chunks::<8>().0 {
-                        push(u64::from_le_bytes(*d_chunk), &mut entries);
-                    }
-                });
+            check_indirect(dib_id)?;
+            for sib in read_ptrs(dib_id)? {
+                if sib == 0 {
+                    continue;
+                }
+                check_indirect(sib)?;
+                for blk in read_ptrs(sib)? {
+                    push(blk, &mut entries)?;
+                }
             }
         }
 
         let tib_id = inode.triple_indirect;
         if tib_id != 0 {
-            let dibs: Vec<u64> = backing
-                .with_block(tib_id, |slice| {
-                    slice
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .map(|c| u64::from_le_bytes(*c))
-                        .filter(|&dib| dib != 0)
-                        .collect()
-                })
-                .unwrap_or_default();
-            for dib in dibs {
-                let sibs: Vec<u64> = backing
-                    .with_block(dib, |d_slice| {
-                        d_slice
-                            .as_chunks::<8>()
-                            .0
-                            .iter()
-                            .map(|c| u64::from_le_bytes(*c))
-                            .filter(|&sib| sib != 0)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                for sib in sibs {
-                    let _ = backing.with_block(sib, |s_slice| {
-                        for p_chunk in s_slice.as_chunks::<8>().0 {
-                            push(u64::from_le_bytes(*p_chunk), &mut entries);
-                        }
-                    });
+            check_indirect(tib_id)?;
+            for dib in read_ptrs(tib_id)? {
+                if dib == 0 {
+                    continue;
+                }
+                check_indirect(dib)?;
+                for sib in read_ptrs(dib)? {
+                    if sib == 0 {
+                        continue;
+                    }
+                    check_indirect(sib)?;
+                    for blk in read_ptrs(sib)? {
+                        push(blk, &mut entries)?;
+                    }
                 }
             }
         }
 
-        entries
+        Ok(entries)
     }
 
     /// Walks the first `physical_size` bytes of `inode`'s on-disk payload in logical order,

@@ -101,6 +101,7 @@ fn test_client_rejects_a_master_that_cannot_prove_its_key() {
         let _ = read_framed::<_, IpcRequest>(&mut stream);
         let response = IpcResponse::Success(IpcResponseData::AuthChallenge {
             server_nonce: [7u8; 32],
+            server_secret_mac: [0u8; 32],
             salt: [0u8; 16],
             encrypted: false,
             keyslot_blob: None,
@@ -346,13 +347,20 @@ fn test_e1_ipc_client_authenticates_with_rotated_and_secondary_keyslots() {
     let content = fs::read_to_string(&master_path).unwrap();
     let info: oifs::ipc::MasterInfo = serde_json::from_str(&content).unwrap();
 
+    let secret = oifs::ipc::decode_auth_token(&info.auth_token).expect("valid auth_token hex");
+
     // Old pw1 must fail IPC challenge-response auth
     let bad_stream = std::net::TcpStream::connect(&info.addr).unwrap();
     let bad_client = IpcClient::new(
         oifs::ipc::IpcStream::Tcp(bad_stream),
         std::path::PathBuf::from(&info.addr),
     );
-    assert!(bad_client.authenticate(&AuthCredential::Password(pw1.to_string())).is_err());
+    assert!(bad_client
+        .authenticate(&AuthCredential::Password {
+            password: pw1.to_string(),
+            secret,
+        })
+        .is_err());
 
     // Both secondary slot pw2 and rotated slot pw3 must unwrap DEK via AuthChallenge::keyslot_blob
     for valid_pw in [pw2, pw3] {
@@ -362,7 +370,210 @@ fn test_e1_ipc_client_authenticates_with_rotated_and_secondary_keyslots() {
             std::path::PathBuf::from(&info.addr),
         );
         client
-            .authenticate(&AuthCredential::Password(valid_pw.to_string()))
+            .authenticate(&AuthCredential::Password {
+                password: valid_pw.to_string(),
+                secret,
+            })
             .expect("client holding valid keyslot password must authenticate over IPC");
     }
+}
+
+#[test]
+fn test_w1_ipc_unauthenticated_peer_cannot_harvest_keyslot_blob() {
+    use oifs::disk::DiskManager;
+    use oifs::encryption::EncryptionCipher;
+    use oifs::keyslot::Argon2Params;
+    use oifs::storage::StorageMode;
+
+    let img = TestImage::new("test_w1_ipc_no_keyslot_leak");
+    let fast = Argon2Params::new(512, 1, 1).unwrap();
+    {
+        let _dm = DiskManager::open_with_options_and_argon2(
+            &img.path,
+            4 * 1024 * 1024,
+            Some("SecretPass123!"),
+            false,
+            StorageMode::Mmap,
+            EncryptionCipher::Aes256Gcm,
+            fast,
+        )
+        .unwrap();
+    }
+
+    let _master = OifsSession::open_with_mode(
+        &img.path,
+        0,
+        SessionMode::Network { bind_addr: None },
+        Some("SecretPass123!"),
+        false,
+    )
+    .unwrap();
+
+    let master_path = oifs::ipc::get_master_info_path(&img.path);
+    let info: oifs::ipc::MasterInfo =
+        serde_json::from_str(&fs::read_to_string(&master_path).unwrap()).unwrap();
+
+    // Connect without possessing `info.auth_token` and send bogus `client_secret_mac`.
+    let mut tcp = std::net::TcpStream::connect(&info.addr).unwrap();
+    write_framed(
+        &mut tcp,
+        &IpcRequest::AuthChallenge {
+            client_nonce: [0x11u8; 32],
+            has_password: true,
+            client_secret_mac: [0x22u8; 32],
+        },
+    )
+    .unwrap();
+    let resp: IpcResponse = read_framed(&mut tcp).unwrap();
+    match resp {
+        IpcResponse::Error(msg) => {
+            assert!(
+                msg.contains("invalid session secret"),
+                "expected invalid session secret error, got: {msg}"
+            );
+        }
+        other => panic!("unauthenticated peer must not receive keyslot_blob or salt: {other:?}"),
+    }
+}
+
+#[test]
+fn test_w1_ipc_client_rejects_rogue_master_before_sending_password_mac() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let received_second_frame = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let second_clone = std::sync::Arc::clone(&received_second_frame);
+
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _: IpcRequest = read_framed(&mut stream).unwrap();
+        // Fake master tries to act as an offline password oracle by clearing `keyslot_blob`,
+        // flipping `encrypted = true`, and supplying a bogus `server_secret_mac`.
+        let rogue_chal = IpcResponse::Success(IpcResponseData::AuthChallenge {
+            server_nonce: [9u8; 32],
+            server_secret_mac: [0u8; 32],
+            salt: [0x44u8; 16],
+            encrypted: true,
+            keyslot_blob: None,
+        });
+        let _ = write_framed(&mut stream, &rogue_chal);
+        if read_framed::<_, IpcRequest>(&mut stream).is_ok() {
+            second_clone.store(true, std::sync::atomic::Ordering::Release);
+        }
+    });
+
+    let stream = std::net::TcpStream::connect(addr).unwrap();
+    let client = IpcClient::new(
+        oifs::ipc::IpcStream::Tcp(stream),
+        std::path::PathBuf::from(addr.to_string()),
+    );
+    let err = client
+        .authenticate(&AuthCredential::Password {
+            password: "VictimPassword!".to_string(),
+            secret: [0xAAu8; 32],
+        })
+        .expect_err("rogue master must be rejected before client sends password MAC");
+    assert!(
+        err.to_string().contains("failed to prove"),
+        "unexpected error: {err}"
+    );
+    handle.join().unwrap();
+    assert!(
+        !received_second_frame.load(std::sync::atomic::Ordering::Acquire),
+        "client must abort BEFORE sending AuthResponse (password MAC) to rogue master"
+    );
+}
+
+#[test]
+fn test_w1_ipc_encrypted_client_without_session_secret_rejected() {
+    use oifs::disk::DiskManager;
+    use oifs::encryption::EncryptionCipher;
+    use oifs::keyslot::Argon2Params;
+    use oifs::storage::StorageMode;
+
+    let img = TestImage::new("test_w1_ipc_wrong_secret_pw");
+    let fast = Argon2Params::new(512, 1, 1).unwrap();
+    let pw = "CorrectPassword#99";
+    {
+        let _dm = DiskManager::open_with_options_and_argon2(
+            &img.path,
+            4 * 1024 * 1024,
+            Some(pw),
+            false,
+            StorageMode::Mmap,
+            EncryptionCipher::Aes256Gcm,
+            fast,
+        )
+        .unwrap();
+    }
+
+    let _master = OifsSession::open_with_mode(
+        &img.path,
+        0,
+        SessionMode::Network { bind_addr: None },
+        Some(pw),
+        false,
+    )
+    .unwrap();
+
+    let master_path = oifs::ipc::get_master_info_path(&img.path);
+    let info: oifs::ipc::MasterInfo =
+        serde_json::from_str(&fs::read_to_string(&master_path).unwrap()).unwrap();
+
+    let stream = std::net::TcpStream::connect(&info.addr).unwrap();
+    let client = IpcClient::new(
+        oifs::ipc::IpcStream::Tcp(stream),
+        std::path::PathBuf::from(&info.addr),
+    );
+    assert!(
+        client
+            .authenticate(&AuthCredential::Password {
+                password: pw.to_string(),
+                secret: [0x55u8; 32],
+            })
+            .is_err(),
+        "valid password without valid session secret must be rejected"
+    );
+}
+
+#[test]
+fn test_w1_ipc_server_survives_aborted_tcp_rst_burst() {
+    use std::os::unix::io::AsRawFd;
+
+    let img = TestImage::new("test_w1_ipc_rst_survive");
+    let master = OifsSession::open_network(&img.path, 4 * 1024 * 1024, None).unwrap();
+    let root = master.resolve_path(".").unwrap();
+    let fid = master.create_file(root, "alive.txt").unwrap();
+    master
+        .write_data(fid, 0, b"still-serving", oifs::disk::CompressionMode::Never)
+        .unwrap();
+
+    let master_path = oifs::ipc::get_master_info_path(&img.path);
+    let info: oifs::ipc::MasterInfo =
+        serde_json::from_str(&fs::read_to_string(&master_path).unwrap()).unwrap();
+
+    // Send a burst of immediate TCP RSTs (SO_LINGER { l_onoff = 1, l_linger = 0 }) to try to
+    // trigger ECONNABORTED/ECONNRESET on the listener accept loop.
+    for _ in 0..32 {
+        if let Ok(s) = std::net::TcpStream::connect(&info.addr) {
+            let linger = libc::linger {
+                l_onoff: 1,
+                l_linger: 0,
+            };
+            unsafe {
+                libc::setsockopt(
+                    s.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_LINGER,
+                    (&linger as *const libc::linger).cast(),
+                    std::mem::size_of::<libc::linger>() as libc::socklen_t,
+                );
+            }
+            drop(s);
+        }
+    }
+
+    let proxy = OifsSession::open_network(&img.path, 0, None)
+        .expect("IPC server must still accept proxies after aborted TCP RST burst");
+    assert!(!proxy.is_direct());
+    assert_eq!(proxy.read_data(fid).unwrap(), b"still-serving");
 }

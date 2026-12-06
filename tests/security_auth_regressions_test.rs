@@ -1227,3 +1227,181 @@ fn test_fuse_and_nfs_atomic_rename_noreplace_unlink_rmdir_toctou_races() {
         );
     }
 }
+
+fn patch_raw_image(path: &std::path::Path, offset: usize, bytes: &[u8]) {
+    let mut data = std::fs::read(path).unwrap();
+    data[offset..offset + bytes.len()].copy_from_slice(bytes);
+    std::fs::write(path, data).unwrap();
+}
+
+fn append_dirty_wal_tx(path: &std::path::Path) {
+    let mut data = std::fs::read(path).unwrap();
+    let sb: oifs::superblock::SuperBlock = bincode::deserialize(&data[..oifs::BLOCK_SIZE]).unwrap();
+    assert!(sb.has_journal_layout());
+    let j_start = (sb.journal_header_block() as usize) * oifs::BLOCK_SIZE;
+    let j_end = j_start + (oifs::journal::JOURNAL_RESERVED_BLOCKS as usize) * oifs::BLOCK_SIZE;
+    {
+        let mut ring =
+            oifs::journal::JournalRing::open(&mut data[j_start..j_end], oifs::BLOCK_SIZE as u64)
+                .expect("open journal ring");
+        ring.append(&[oifs::journal::MetadataOp::SetDataBitmap {
+            block_id: sb.data_block_start + 5,
+            allocated: true,
+        }])
+        .expect("append pending WAL tx");
+    }
+    std::fs::write(path, data).unwrap();
+}
+
+#[test]
+fn test_w1_wrong_password_on_dirty_pre_mac_journaled_image_never_mutates_disk() {
+    use oifs::encryption::EncryptionCipher;
+    use oifs::storage::StorageMode;
+
+    let tmp = tempdir().unwrap();
+    let img = tmp.path().join("pre_mac_dirty_wrong_pw.img");
+    {
+        let dm = DiskManager::create_encrypted_with_cipher(
+            &img,
+            4 * 1024 * 1024,
+            "right-pw",
+            true,
+            StorageMode::Mmap,
+            EncryptionCipher::XChaCha20Poly1305,
+        )
+        .unwrap();
+        let root = dm.superblock().root_inode;
+        dm.create_file_with_data(root, "secret.txt", b"payload", CompressionMode::Never)
+            .unwrap();
+        dm.flush().unwrap();
+    }
+
+    // Strip header_mac [94..126) and keyslots [256..4096) to model a genuine pre-MAC v2 image,
+    // then inject an uncheckpointed WAL transaction.
+    patch_raw_image(&img, 94, &[0u8; 32]);
+    patch_raw_image(&img, 256, &[0u8; oifs::BLOCK_SIZE - 256]);
+    append_dirty_wal_tx(&img);
+
+    let before = std::fs::read(&img).unwrap();
+
+    assert!(matches!(
+        DiskManager::open_with_options(&img, 0, Some("wrong-pw"), true, StorageMode::Mmap),
+        Err(DiskManagerError::DecryptionFailed)
+    ));
+    assert_eq!(
+        std::fs::read(&img).unwrap(),
+        before,
+        "open_with_options with wrong password replayed WAL before auth!"
+    );
+
+    assert!(matches!(
+        DiskManager::open_with_password(&img, 0, Some("wrong-pw")),
+        Err(DiskManagerError::DecryptionFailed)
+    ));
+    assert_eq!(
+        std::fs::read(&img).unwrap(),
+        before,
+        "open_with_password with wrong password replayed WAL before auth!"
+    );
+
+    // Also ensure open_with_recovery_key with a wrong key never replays WAL on a dirty keyslot image.
+    let img_rec = tmp.path().join("dirty_wrong_recovery.img");
+    {
+        let dm = DiskManager::create_encrypted_with_cipher(
+            &img_rec,
+            4 * 1024 * 1024,
+            "right-pw",
+            true,
+            StorageMode::Mmap,
+            EncryptionCipher::Aes256Gcm,
+        )
+        .unwrap();
+        let _ = dm.add_recovery_keyslot([0x11u8; 16], &[0x33u8; 32]).unwrap();
+        dm.flush().unwrap();
+    }
+    append_dirty_wal_tx(&img_rec);
+    let rec_before = std::fs::read(&img_rec).unwrap();
+    assert!(matches!(
+        DiskManager::open_with_recovery_key(&img_rec, &[0x99u8; 32], StorageMode::Mmap, false),
+        Err(DiskManagerError::DecryptionFailed)
+    ));
+    assert_eq!(
+        std::fs::read(&img_rec).unwrap(),
+        rec_before,
+        "open_with_recovery_key with wrong key mutated dirty journaled image!"
+    );
+}
+
+#[test]
+fn test_w1_legacy_v1_write_frozen_journaled_image_never_mutates_disk() {
+    use oifs::encryption::{ENCRYPTION_SCHEME_LEGACY, EncryptionCipher};
+    use oifs::storage::StorageMode;
+
+    let tmp = tempdir().unwrap();
+    let img = tmp.path().join("legacy_v1_journaled.img");
+    {
+        let dm = DiskManager::create_encrypted_with_cipher(
+            &img,
+            4 * 1024 * 1024,
+            "v1-pw",
+            true,
+            StorageMode::Mmap,
+            EncryptionCipher::XChaCha20Poly1305,
+        )
+        .unwrap();
+        dm.flush().unwrap();
+    }
+
+    // Genuine pre-keyslot legacy v1 journaled image (version=1, zero header_mac, zero keyslots).
+    patch_raw_image(&img, 81, &[ENCRYPTION_SCHEME_LEGACY]);
+    patch_raw_image(&img, 94, &[0u8; 32]);
+    patch_raw_image(&img, 256, &[0u8; oifs::BLOCK_SIZE - 256]);
+
+    // 1. Clean journal: write-frozen mount succeeds read-only and performs ZERO writes on open or drop.
+    let before_clean = std::fs::read(&img).unwrap();
+    {
+        let dm = DiskManager::open_with_options(&img, 0, Some("v1-pw"), true, StorageMode::Mmap)
+            .expect("clean legacy v1 journaled image opens write-frozen");
+        assert!(dm.is_read_only());
+    }
+    assert_eq!(
+        std::fs::read(&img).unwrap(),
+        before_clean,
+        "open_with_options mutated write-frozen legacy v1 clean journal image"
+    );
+
+    {
+        let dm = DiskManager::open_with_password(&img, 0, Some("v1-pw"))
+            .expect("open_with_password on clean legacy v1 journaled image");
+        assert!(dm.is_read_only());
+    }
+    assert_eq!(
+        std::fs::read(&img).unwrap(),
+        before_clean,
+        "open_with_password mutated write-frozen legacy v1 image"
+    );
+
+    // 2. Dirty journal: write-frozen mount refuses dirty WAL with ReadOnly and never mutates disk.
+    append_dirty_wal_tx(&img);
+    let before_dirty = std::fs::read(&img).unwrap();
+
+    assert!(matches!(
+        DiskManager::open_with_options(&img, 0, Some("v1-pw"), true, StorageMode::Mmap),
+        Err(DiskManagerError::ReadOnly)
+    ));
+    assert_eq!(
+        std::fs::read(&img).unwrap(),
+        before_dirty,
+        "open_with_options mutated dirty write-frozen legacy v1 image"
+    );
+
+    assert!(matches!(
+        DiskManager::open_with_password(&img, 0, Some("v1-pw")),
+        Err(DiskManagerError::ReadOnly)
+    ));
+    assert_eq!(
+        std::fs::read(&img).unwrap(),
+        before_dirty,
+        "open_with_password mutated dirty write-frozen legacy v1 image"
+    );
+}

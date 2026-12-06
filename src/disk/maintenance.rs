@@ -340,15 +340,28 @@ impl DiskManager {
         Ok(scanner.finish(total_blocks))
     }
 
+    #[inline]
+    fn corrupt_defrag_err(msg: &'static str) -> DiskManagerError {
+        DiskManagerError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, msg))
+    }
+
     /// Collects all physical block IDs for an inode split into:
     /// 1. `payload_blocks`: data/directory blocks in logical order
     /// 2. `indirect_blocks`: pointer table blocks (SIB, DIB, TIB)
+    ///
+    /// Validates every leaf/span and indirect pointer stays inside the data area and breaks
+    /// cyclic or duplicated indirect references on corrupted images.
     fn collect_inode_block_layout(
-        backing: &crate::storage::ImageBacking,
+        guard: &DiskManagerInner,
         inode: &Inode,
-    ) -> (Vec<u64>, Vec<u64>) {
+    ) -> Result<(Vec<u64>, Vec<u64>), DiskManagerError> {
         let mut payload_blocks = Vec::new();
         let mut indirect_blocks = Vec::new();
+        let max_blocks = guard
+            .superblock
+            .block_count
+            .saturating_sub(guard.superblock.data_block_start) as usize;
+        let mut visited_indirects = FxHashSet::default();
 
         // A seekable 64K file does not store raw block ids in its
         // pointer slots but packed `ChunkEntry` values, whose payload is a
@@ -357,110 +370,119 @@ impl DiskManager {
         // file.
         let is_seekable = inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K != 0;
 
-        // Expands a pointer slot into the blocks it addresses.
-        let push_leaf = |raw: u64, payload_blocks: &mut Vec<u64>| {
+        // Expands a pointer slot into the blocks it addresses after validating boundaries.
+        let push_leaf = |raw: u64, payload_blocks: &mut Vec<u64>| -> Result<(), DiskManagerError> {
             if raw == 0 {
-                return;
+                return Ok(());
             }
             if is_seekable {
                 let entry = crate::inode::ChunkEntry(raw);
                 if entry.is_empty() {
-                    return;
+                    return Ok(());
                 }
                 let start = entry.start_block() as u64;
                 let count = entry.block_count() as u64;
+                if count == 0
+                    || start.checked_add(count).is_none()
+                    || !guard.is_data_block(start)
+                    || !guard.is_data_block(start + count - 1)
+                    || payload_blocks.len().saturating_add(count as usize) > max_blocks
+                {
+                    return Err(Self::corrupt_defrag_err(
+                        "Seekable chunk span outside data area during defragmentation",
+                    ));
+                }
                 for i in 0..count {
                     payload_blocks.push(start + i);
                 }
             } else {
+                if !guard.is_data_block(raw) || payload_blocks.len() >= max_blocks {
+                    return Err(Self::corrupt_defrag_err(
+                        "Block pointer outside data area during defragmentation",
+                    ));
+                }
                 payload_blocks.push(raw);
             }
+            Ok(())
+        };
+
+        let mut visit_indirect = |blk: u64| -> Result<(), DiskManagerError> {
+            if !guard.is_data_block(blk)
+                || !visited_indirects.insert(blk)
+                || indirect_blocks.len() >= max_blocks
+            {
+                return Err(Self::corrupt_defrag_err(
+                    "Invalid or cyclic indirect block pointer during defragmentation",
+                ));
+            }
+            indirect_blocks.push(blk);
+            Ok(())
+        };
+
+        let read_ptrs = |blk: u64| -> Result<[u64; 512], DiskManagerError> {
+            guard
+                .backing
+                .with_block(blk, |slice| {
+                    let mut out = [0u64; 512];
+                    for (dst, chunk) in out.iter_mut().zip(slice.as_chunks::<8>().0.iter()) {
+                        *dst = u64::from_le_bytes(*chunk);
+                    }
+                    out
+                })
+                .map_err(|_| Self::corrupt_defrag_err("Unreadable indirect block"))
         };
 
         // 1. Direct blocks (0..10)
         for i in 0..10 {
-            push_leaf(inode.blocks[i], &mut payload_blocks);
+            push_leaf(inode.blocks[i], &mut payload_blocks)?;
         }
 
         // 2. Single Indirect block (10)
         let sib_id = inode.blocks[10];
         if sib_id != 0 {
-            indirect_blocks.push(sib_id);
-            let _ = backing.with_block(sib_id, |slice| {
-                for chunk in slice.as_chunks::<8>().0 {
-                    let blk = u64::from_le_bytes(*chunk);
-                    push_leaf(blk, &mut payload_blocks);
-                }
-            });
+            visit_indirect(sib_id)?;
+            for blk in read_ptrs(sib_id)? {
+                push_leaf(blk, &mut payload_blocks)?;
+            }
         }
 
         // 3. Double Indirect block (11)
         let dib_id = inode.blocks[11];
         if dib_id != 0 {
-            indirect_blocks.push(dib_id);
-            let sibs: Vec<u64> = backing
-                .with_block(dib_id, |slice| {
-                    slice
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .map(|c| u64::from_le_bytes(*c))
-                        .filter(|&sib| sib != 0)
-                        .collect()
-                })
-                .unwrap_or_default();
-            for sib in sibs {
-                indirect_blocks.push(sib);
-                let _ = backing.with_block(sib, |s_slice| {
-                    for d_chunk in s_slice.as_chunks::<8>().0 {
-                        let blk = u64::from_le_bytes(*d_chunk);
-                        push_leaf(blk, &mut payload_blocks);
-                    }
-                });
+            visit_indirect(dib_id)?;
+            for sib in read_ptrs(dib_id)? {
+                if sib == 0 {
+                    continue;
+                }
+                visit_indirect(sib)?;
+                for blk in read_ptrs(sib)? {
+                    push_leaf(blk, &mut payload_blocks)?;
+                }
             }
         }
 
         // 4. Triple Indirect block
         let tib_id = inode.triple_indirect;
         if tib_id != 0 {
-            indirect_blocks.push(tib_id);
-            let dibs: Vec<u64> = backing
-                .with_block(tib_id, |slice| {
-                    slice
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .map(|c| u64::from_le_bytes(*c))
-                        .filter(|&dib| dib != 0)
-                        .collect()
-                })
-                .unwrap_or_default();
-            for dib in dibs {
-                indirect_blocks.push(dib);
-                let sibs: Vec<u64> = backing
-                    .with_block(dib, |d_slice| {
-                        d_slice
-                            .as_chunks::<8>()
-                            .0
-                            .iter()
-                            .map(|c| u64::from_le_bytes(*c))
-                            .filter(|&sib| sib != 0)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                for sib in sibs {
-                    indirect_blocks.push(sib);
-                    let _ = backing.with_block(sib, |s_slice| {
-                        for p_chunk in s_slice.as_chunks::<8>().0 {
-                            let blk = u64::from_le_bytes(*p_chunk);
-                            push_leaf(blk, &mut payload_blocks);
-                        }
-                    });
+            visit_indirect(tib_id)?;
+            for dib in read_ptrs(tib_id)? {
+                if dib == 0 {
+                    continue;
+                }
+                visit_indirect(dib)?;
+                for sib in read_ptrs(dib)? {
+                    if sib == 0 {
+                        continue;
+                    }
+                    visit_indirect(sib)?;
+                    for blk in read_ptrs(sib)? {
+                        push_leaf(blk, &mut payload_blocks)?;
+                    }
                 }
             }
         }
 
-        (payload_blocks, indirect_blocks)
+        Ok((payload_blocks, indirect_blocks))
     }
 
     /// Defragments the filesystem by reorganizing files contiguously
@@ -957,6 +979,7 @@ impl DiskManager {
         mut other_inodes: Vec<(u64, Inode)>,
     ) -> Result<u64, DiskManagerError> {
         // 2. Compute contiguous target locations for all blocks
+        let max_target = guard.superblock.block_count;
         let mut next_target = guard.superblock.data_block_start;
         let mut old_to_new: FxHashMap<u64, u64> =
             FxHashMap::with_capacity_and_hasher(stats_before.used_blocks, Default::default());
@@ -964,12 +987,22 @@ impl DiskManager {
 
         // Place directory blocks first
         for (_, inode) in &dir_inodes {
-            let (payloads, indirects) = Self::collect_inode_block_layout(&guard.backing, inode);
+            let (payloads, indirects) = Self::collect_inode_block_layout(guard, inode)?;
             for blk in payloads {
+                if old_to_new.contains_key(&blk) || next_target >= max_target {
+                    return Err(Self::corrupt_defrag_err(
+                        "Cross-linked or out-of-bounds payload block during defragmentation",
+                    ));
+                }
                 old_to_new.insert(blk, next_target);
                 next_target += 1;
             }
             for ind in indirects {
+                if old_to_new.contains_key(&ind) || next_target >= max_target {
+                    return Err(Self::corrupt_defrag_err(
+                        "Cross-linked or out-of-bounds indirect block during defragmentation",
+                    ));
+                }
                 all_indirect_blocks.insert(ind);
                 old_to_new.insert(ind, next_target);
                 next_target += 1;
@@ -979,17 +1012,27 @@ impl DiskManager {
         // Place regular file blocks next (including seekable 64K ChunkEntry runs)
         let mut chunk_entries: Vec<(u64, crate::inode::ChunkEntry)> = Vec::new();
         for (_, inode) in &file_inodes {
-            let (payloads, indirects) = Self::collect_inode_block_layout(&guard.backing, inode);
+            let (payloads, indirects) = Self::collect_inode_block_layout(guard, inode)?;
             for blk in payloads {
+                if old_to_new.contains_key(&blk) || next_target >= max_target {
+                    return Err(Self::corrupt_defrag_err(
+                        "Cross-linked or out-of-bounds payload block during defragmentation",
+                    ));
+                }
                 old_to_new.insert(blk, next_target);
                 next_target += 1;
             }
             for ind in indirects {
+                if old_to_new.contains_key(&ind) || next_target >= max_target {
+                    return Err(Self::corrupt_defrag_err(
+                        "Cross-linked or out-of-bounds indirect block during defragmentation",
+                    ));
+                }
                 all_indirect_blocks.insert(ind);
                 old_to_new.insert(ind, next_target);
                 next_target += 1;
             }
-            chunk_entries.extend(Self::collect_chunk_entries(&guard.backing, inode));
+            chunk_entries.extend(Self::collect_chunk_entries(guard, inode)?);
         }
 
         let mut old_entry_to_new: FxHashMap<u64, u64> = FxHashMap::default();
@@ -1000,7 +1043,7 @@ impl DiskManager {
             old_entry_to_new.insert(
                 *packed,
                 crate::inode::ChunkEntry::new(
-                    new_start as u32,
+                    Self::chunk_start_u32(new_start)?,
                     entry.block_count(),
                     entry.flags(),
                     entry.compressed_len(),
@@ -1204,6 +1247,7 @@ impl DiskManager {
         let sb = guard.superblock;
         let bs = sb.block_size as u64;
         let db_start = sb.data_block_start;
+        let max_target = sb.block_count;
         let total_data = sb.block_count.saturating_sub(db_start) as usize;
 
         let mut inodes: Vec<(u64, Inode)> = dir_inodes;
@@ -1212,62 +1256,121 @@ impl DiskManager {
         let mut units: Vec<RelocUnit> = Vec::new();
         let mut indirect_blocks: Vec<u64> = Vec::new();
         let mut old_to_new: FxHashMap<u64, u64> = FxHashMap::default();
+        let mut visited_indirects: FxHashSet<u64> = FxHashSet::default();
         let mut next_target = db_start;
 
-        let read_slots = |backing: &crate::storage::ImageBacking, blk: u64| -> Vec<u64> {
+        let read_slots = |backing: &crate::storage::ImageBacking, blk: u64| -> [u64; 512] {
             backing
                 .with_block(blk, |s| {
-                    s.as_chunks::<8>()
-                        .0
-                        .iter()
-                        .map(|c| u64::from_le_bytes(*c))
-                        .collect()
+                    let mut out = [0u64; 512];
+                    for (dst, chunk) in out.iter_mut().zip(s.as_chunks::<8>().0.iter()) {
+                        *dst = u64::from_le_bytes(*chunk);
+                    }
+                    out
                 })
-                .unwrap_or_default()
+                .unwrap_or([0u64; 512])
         };
 
         for (inode_idx, (_, inode)) in inodes.iter().enumerate() {
             let is_seekable = inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K != 0;
             let mut deferred_inds: Vec<(u64, UnitOwner, usize)> = Vec::new();
 
-            let mut push_leaf =
-                |raw: u64, owner: UnitOwner, next_t: &mut u64, units: &mut Vec<RelocUnit>| {
-                    if raw == 0 {
-                        return;
+            let mut push_leaf = |raw: u64,
+                                 owner: UnitOwner,
+                                 next_t: &mut u64,
+                                 units: &mut Vec<RelocUnit>|
+             -> Result<(), DiskManagerError> {
+                if raw == 0 {
+                    return Ok(());
+                }
+                if is_seekable {
+                    let entry = crate::inode::ChunkEntry(raw);
+                    if entry.is_empty() {
+                        return Ok(());
                     }
-                    if is_seekable {
-                        let entry = crate::inode::ChunkEntry(raw);
-                        if entry.is_empty() {
-                            return;
-                        }
-                        let start = entry.start_block() as u64;
-                        let count = entry.block_count() as u64;
-                        let target = *next_t;
-                        *next_t += count;
-                        for k in 0..count {
-                            old_to_new.insert(start + k, target + k);
-                        }
-                        units.push(RelocUnit {
-                            curr_start: start,
-                            block_count: count,
-                            target_start: target,
-                            owner,
-                            chunk_entry: Some(entry),
-                            self_ind_idx: None,
-                        });
-                    } else {
-                        let target = *next_t;
-                        *next_t += 1;
-                        old_to_new.insert(raw, target);
-                        units.push(RelocUnit {
-                            curr_start: raw,
-                            block_count: 1,
-                            target_start: target,
-                            owner,
-                            chunk_entry: None,
-                            self_ind_idx: None,
-                        });
+                    let start = entry.start_block() as u64;
+                    let count = entry.block_count() as u64;
+                    if count == 0
+                        || start.checked_add(count).is_none()
+                        || !guard.is_data_block(start)
+                        || !guard.is_data_block(start + count - 1)
+                    {
+                        return Err(Self::corrupt_defrag_err(
+                            "Seekable chunk span outside data area during journaled defragmentation",
+                        ));
                     }
+                    let Some(end_target) = next_t.checked_add(count) else {
+                        return Err(Self::corrupt_defrag_err("Target block overflow"));
+                    };
+                    if end_target > max_target {
+                        return Err(Self::corrupt_defrag_err(
+                            "Relocated blocks exceed filesystem capacity",
+                        ));
+                    }
+                    let target = *next_t;
+                    *next_t = end_target;
+                    for k in 0..count {
+                        if old_to_new.insert(start + k, target + k).is_some() {
+                            return Err(Self::corrupt_defrag_err(
+                                "Duplicate data block ownership during journaled defragmentation",
+                            ));
+                        }
+                    }
+                    units.push(RelocUnit {
+                        curr_start: start,
+                        block_count: count,
+                        target_start: target,
+                        owner,
+                        chunk_entry: Some(entry),
+                        self_ind_idx: None,
+                    });
+                } else {
+                    if !guard.is_data_block(raw) {
+                        return Err(Self::corrupt_defrag_err(
+                            "Block pointer outside data area during journaled defragmentation",
+                        ));
+                    }
+                    let Some(end_target) = next_t.checked_add(1) else {
+                        return Err(Self::corrupt_defrag_err("Target block overflow"));
+                    };
+                    if end_target > max_target {
+                        return Err(Self::corrupt_defrag_err(
+                            "Relocated blocks exceed filesystem capacity",
+                        ));
+                    }
+                    let target = *next_t;
+                    *next_t = end_target;
+                    if old_to_new.insert(raw, target).is_some() {
+                        return Err(Self::corrupt_defrag_err(
+                            "Duplicate data block ownership during journaled defragmentation",
+                        ));
+                    }
+                    units.push(RelocUnit {
+                        curr_start: raw,
+                        block_count: 1,
+                        target_start: target,
+                        owner,
+                        chunk_entry: None,
+                        self_ind_idx: None,
+                    });
+                }
+                Ok(())
+            };
+
+            let mut claim_indirect =
+                |ind: u64,
+                 owner: UnitOwner,
+                 deferred: &mut Vec<(u64, UnitOwner, usize)>|
+                 -> Result<usize, DiskManagerError> {
+                    if !guard.is_data_block(ind) || !visited_indirects.insert(ind) {
+                        return Err(Self::corrupt_defrag_err(
+                            "Invalid or cyclic indirect block during journaled defragmentation",
+                        ));
+                    }
+                    let idx = indirect_blocks.len();
+                    indirect_blocks.push(ind);
+                    deferred.push((ind, owner, idx));
+                    Ok(idx)
                 };
 
             for slot in 0..10 {
@@ -1276,14 +1379,16 @@ impl DiskManager {
                     UnitOwner::InodeDirect { inode_idx, slot },
                     &mut next_target,
                     &mut units,
-                );
+                )?;
             }
 
             if inode.blocks[10] != 0 {
                 let sib = inode.blocks[10];
-                let sib_idx = indirect_blocks.len();
-                indirect_blocks.push(sib);
-                deferred_inds.push((sib, UnitOwner::InodeSib { inode_idx }, sib_idx));
+                let sib_idx = claim_indirect(
+                    sib,
+                    UnitOwner::InodeSib { inode_idx },
+                    &mut deferred_inds,
+                )?;
                 for (slot_idx, raw) in read_slots(&guard.backing, sib).into_iter().enumerate() {
                     push_leaf(
                         raw,
@@ -1293,27 +1398,27 @@ impl DiskManager {
                         },
                         &mut next_target,
                         &mut units,
-                    );
+                    )?;
                 }
             }
 
             if inode.blocks[11] != 0 {
                 let dib = inode.blocks[11];
-                let dib_idx = indirect_blocks.len();
-                indirect_blocks.push(dib);
-                deferred_inds.push((dib, UnitOwner::InodeDib { inode_idx }, dib_idx));
+                let dib_idx = claim_indirect(
+                    dib,
+                    UnitOwner::InodeDib { inode_idx },
+                    &mut deferred_inds,
+                )?;
                 for (dib_slot, sib) in read_slots(&guard.backing, dib).into_iter().enumerate() {
                     if sib != 0 {
-                        let sib_idx = indirect_blocks.len();
-                        indirect_blocks.push(sib);
-                        deferred_inds.push((
+                        let sib_idx = claim_indirect(
                             sib,
                             UnitOwner::IndirectSlot {
                                 parent_ind_idx: dib_idx,
                                 slot_idx: dib_slot,
                             },
-                            sib_idx,
-                        ));
+                            &mut deferred_inds,
+                        )?;
                         for (slot_idx, raw) in
                             read_slots(&guard.backing, sib).into_iter().enumerate()
                         {
@@ -1325,7 +1430,7 @@ impl DiskManager {
                                 },
                                 &mut next_target,
                                 &mut units,
-                            );
+                            )?;
                         }
                     }
                 }
@@ -1333,35 +1438,33 @@ impl DiskManager {
 
             if inode.triple_indirect != 0 {
                 let tib = inode.triple_indirect;
-                let tib_idx = indirect_blocks.len();
-                indirect_blocks.push(tib);
-                deferred_inds.push((tib, UnitOwner::InodeTib { inode_idx }, tib_idx));
+                let tib_idx = claim_indirect(
+                    tib,
+                    UnitOwner::InodeTib { inode_idx },
+                    &mut deferred_inds,
+                )?;
                 for (tib_slot, dib) in read_slots(&guard.backing, tib).into_iter().enumerate() {
                     if dib != 0 {
-                        let dib_idx = indirect_blocks.len();
-                        indirect_blocks.push(dib);
-                        deferred_inds.push((
+                        let dib_idx = claim_indirect(
                             dib,
                             UnitOwner::IndirectSlot {
                                 parent_ind_idx: tib_idx,
                                 slot_idx: tib_slot,
                             },
-                            dib_idx,
-                        ));
+                            &mut deferred_inds,
+                        )?;
                         for (dib_slot, sib) in
                             read_slots(&guard.backing, dib).into_iter().enumerate()
                         {
                             if sib != 0 {
-                                let sib_idx = indirect_blocks.len();
-                                indirect_blocks.push(sib);
-                                deferred_inds.push((
+                                let sib_idx = claim_indirect(
                                     sib,
                                     UnitOwner::IndirectSlot {
                                         parent_ind_idx: dib_idx,
                                         slot_idx: dib_slot,
                                     },
-                                    sib_idx,
-                                ));
+                                    &mut deferred_inds,
+                                )?;
                                 for (slot_idx, raw) in
                                     read_slots(&guard.backing, sib).into_iter().enumerate()
                                 {
@@ -1373,7 +1476,7 @@ impl DiskManager {
                                         },
                                         &mut next_target,
                                         &mut units,
-                                    );
+                                    )?;
                                 }
                             }
                         }
@@ -1382,9 +1485,21 @@ impl DiskManager {
             }
 
             for (ind_blk, owner, ind_idx) in deferred_inds {
+                let Some(end_target) = next_target.checked_add(1) else {
+                    return Err(Self::corrupt_defrag_err("Target block overflow"));
+                };
+                if end_target > max_target {
+                    return Err(Self::corrupt_defrag_err(
+                        "Relocated blocks exceed filesystem capacity",
+                    ));
+                }
                 let target = next_target;
-                next_target += 1;
-                old_to_new.insert(ind_blk, target);
+                next_target = end_target;
+                if old_to_new.insert(ind_blk, target).is_some() {
+                    return Err(Self::corrupt_defrag_err(
+                        "Duplicate indirect block ownership during journaled defragmentation",
+                    ));
+                }
                 units.push(RelocUnit {
                     curr_start: ind_blk,
                     block_count: 1,
@@ -1632,7 +1747,7 @@ impl DiskManager {
                 let new_slot_val = match u.chunk_entry {
                     Some(entry) => {
                         crate::inode::ChunkEntry::new(
-                            dst_start as u32,
+                            Self::chunk_start_u32(dst_start)?,
                             entry.block_count(),
                             entry.flags(),
                             entry.compressed_len(),
@@ -1738,7 +1853,7 @@ impl DiskManager {
                     u.curr_start = dst_start;
                     if let Some(entry) = u.chunk_entry {
                         u.chunk_entry = Some(crate::inode::ChunkEntry::new(
-                            dst_start as u32,
+                            Self::chunk_start_u32(dst_start)?,
                             entry.block_count(),
                             entry.flags(),
                             entry.compressed_len(),

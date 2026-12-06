@@ -1036,53 +1036,83 @@ impl DiskManager {
 
         struct RelayoutState {
             next_target: u64,
+            max_target: u64,
             blocks_relocated: u64,
             copy_runs: Vec<(u64, u64, u64)>,
+            visited_indirects: crate::FxHashSet<u64>,
         }
 
         impl RelayoutState {
-            fn alloc_block(&mut self) -> u64 {
-                let blk = self.next_target;
-                self.next_target += 1;
-                self.blocks_relocated += 1;
-                blk
+            fn claim_indirect(&mut self, blk: u64) -> Result<(), DiskManagerError> {
+                if !self.visited_indirects.insert(blk) {
+                    return Err(DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Cyclic or duplicate indirect block during relayout",
+                    )));
+                }
+                Ok(())
             }
 
-            fn remap_leaf(&mut self, guard: &DiskManagerInner, raw: u64, is_seekable: bool) -> u64 {
+            fn alloc_block(&mut self) -> Result<u64, DiskManagerError> {
+                let Some(end) = self.next_target.checked_add(1) else {
+                    return Err(DiskManagerError::Allocator(AllocatorError::NoSpace));
+                };
+                if end > self.max_target {
+                    return Err(DiskManagerError::Allocator(AllocatorError::NoSpace));
+                }
+                let blk = self.next_target;
+                self.next_target = end;
+                self.blocks_relocated += 1;
+                Ok(blk)
+            }
+
+            fn remap_leaf(
+                &mut self,
+                guard: &DiskManagerInner,
+                raw: u64,
+                is_seekable: bool,
+            ) -> Result<u64, DiskManagerError> {
                 if raw == 0 {
-                    return 0;
+                    return Ok(0);
                 }
                 if is_seekable {
                     let ce = ChunkEntry(raw);
                     if ce.is_empty() {
-                        return 0;
+                        return Ok(0);
                     }
                     let old_start = ce.start_block() as u64;
                     let cnt = ce.block_count() as u64;
                     if cnt == 0
+                        || old_start.checked_add(cnt).is_none()
                         || !guard.is_data_block(old_start)
                         || !guard.is_data_block(old_start + cnt - 1)
                     {
-                        return 0;
+                        return Ok(0);
+                    }
+                    let Some(end) = self.next_target.checked_add(cnt) else {
+                        return Err(DiskManagerError::Allocator(AllocatorError::NoSpace));
+                    };
+                    if end > self.max_target {
+                        return Err(DiskManagerError::Allocator(AllocatorError::NoSpace));
                     }
                     let new_start = self.next_target;
-                    self.next_target += cnt;
+                    self.next_target = end;
                     self.blocks_relocated += cnt;
                     push_relayout_copy_run(&mut self.copy_runs, old_start, new_start, cnt);
-                    ChunkEntry::new(
-                        new_start as u32,
+                    Ok(ChunkEntry::new(
+                        DiskManager::chunk_start_u32(new_start)?,
                         ce.block_count(),
                         ce.flags(),
                         ce.compressed_len(),
                     )
-                    .0
+                    .0)
                 } else {
                     if !guard.is_data_block(raw) {
-                        return 0;
+                        return Ok(0);
                     }
-                    let new_blk = self.alloc_block();
+                    let new_blk = self.alloc_block()?;
                     push_relayout_copy_run(&mut self.copy_runs, raw, new_blk, 1);
-                    new_blk
+                    Ok(new_blk)
                 }
             }
         }
@@ -1101,26 +1131,29 @@ impl DiskManager {
 
         let mut rstate = RelayoutState {
             next_target: new_sb.data_block_start,
+            max_target: new_sb.block_count,
             blocks_relocated: 0,
             copy_runs: Vec::new(),
+            visited_indirects: crate::FxHashSet::default(),
         };
 
         let remap_sib = |rstate: &mut RelayoutState,
                          guard: &DiskManagerInner,
                          old_sib: u64,
                          is_seekable: bool|
-         -> Option<(u64, [u8; BLOCK_SIZE])> {
+         -> Result<Option<(u64, [u8; BLOCK_SIZE])>, DiskManagerError> {
             if !guard.is_data_block(old_sib) {
-                return None;
+                return Ok(None);
             }
+            rstate.claim_indirect(old_sib)?;
             let ptrs = read_ptrs(guard, old_sib);
             let mut out_bytes = [0u8; BLOCK_SIZE];
             for (i, &raw) in ptrs.iter().enumerate() {
-                let mapped = rstate.remap_leaf(guard, raw, is_seekable);
+                let mapped = rstate.remap_leaf(guard, raw, is_seekable)?;
                 out_bytes[i * 8..i * 8 + 8].copy_from_slice(&mapped.to_le_bytes());
             }
-            let new_sib = rstate.alloc_block();
-            Some((new_sib, out_bytes))
+            let new_sib = rstate.alloc_block()?;
+            Ok(Some((new_sib, out_bytes)))
         };
 
         for &inode_id in &allocated_ids {
@@ -1128,12 +1161,12 @@ impl DiskManager {
             let is_seekable = (inode.flags & INODE_FLAG_SEEKABLE_64K) != 0;
 
             for slot in 0..10 {
-                inode.blocks[slot] = rstate.remap_leaf(guard, inode.blocks[slot], is_seekable);
+                inode.blocks[slot] = rstate.remap_leaf(guard, inode.blocks[slot], is_seekable)?;
             }
 
             if inode.blocks[10] != 0 {
                 if let Some((new_sib, buf)) =
-                    remap_sib(&mut rstate, guard, inode.blocks[10], is_seekable)
+                    remap_sib(&mut rstate, guard, inode.blocks[10], is_seekable)?
                 {
                     inode.blocks[10] = new_sib;
                     ind_blocks.push((new_sib, buf));
@@ -1145,17 +1178,18 @@ impl DiskManager {
             if inode.blocks[11] != 0 {
                 let old_dib = inode.blocks[11];
                 if guard.is_data_block(old_dib) {
+                    rstate.claim_indirect(old_dib)?;
                     let dib_ptrs = read_ptrs(guard, old_dib);
                     let mut dib_buf = [0u8; BLOCK_SIZE];
                     for (a, &old_sib) in dib_ptrs.iter().enumerate() {
                         if let Some((new_sib, sib_buf)) =
-                            remap_sib(&mut rstate, guard, old_sib, is_seekable)
+                            remap_sib(&mut rstate, guard, old_sib, is_seekable)?
                         {
                             dib_buf[a * 8..a * 8 + 8].copy_from_slice(&new_sib.to_le_bytes());
                             ind_blocks.push((new_sib, sib_buf));
                         }
                     }
-                    let new_dib = rstate.alloc_block();
+                    let new_dib = rstate.alloc_block()?;
                     inode.blocks[11] = new_dib;
                     ind_blocks.push((new_dib, dib_buf));
                 } else {
@@ -1166,27 +1200,29 @@ impl DiskManager {
             if inode.triple_indirect != 0 {
                 let old_tib = inode.triple_indirect;
                 if guard.is_data_block(old_tib) {
+                    rstate.claim_indirect(old_tib)?;
                     let tib_ptrs = read_ptrs(guard, old_tib);
                     let mut tib_buf = [0u8; BLOCK_SIZE];
                     for (a, &old_dib) in tib_ptrs.iter().enumerate() {
                         if old_dib != 0 && guard.is_data_block(old_dib) {
+                            rstate.claim_indirect(old_dib)?;
                             let dib_ptrs = read_ptrs(guard, old_dib);
                             let mut dib_buf = [0u8; BLOCK_SIZE];
                             for (b, &old_sib) in dib_ptrs.iter().enumerate() {
                                 if let Some((new_sib, sib_buf)) =
-                                    remap_sib(&mut rstate, guard, old_sib, is_seekable)
+                                    remap_sib(&mut rstate, guard, old_sib, is_seekable)?
                                 {
                                     dib_buf[b * 8..b * 8 + 8]
                                         .copy_from_slice(&new_sib.to_le_bytes());
                                     ind_blocks.push((new_sib, sib_buf));
                                 }
                             }
-                            let new_dib = rstate.alloc_block();
+                            let new_dib = rstate.alloc_block()?;
                             tib_buf[a * 8..a * 8 + 8].copy_from_slice(&new_dib.to_le_bytes());
                             ind_blocks.push((new_dib, dib_buf));
                         }
                     }
-                    let new_tib = rstate.alloc_block();
+                    let new_tib = rstate.alloc_block()?;
                     inode.triple_indirect = new_tib;
                     ind_blocks.push((new_tib, tib_buf));
                 } else {

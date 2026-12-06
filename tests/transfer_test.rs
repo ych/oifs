@@ -1892,3 +1892,110 @@ fn repro_h5_transfer_and_splice_concurrent_source_grow() {
     assert!(src.verify_integrity().unwrap().is_clean);
     assert!(dst.verify_integrity().unwrap().is_clean);
 }
+
+#[test]
+fn test_w1_punch_hole_from_offset_zero_preserves_tail_on_transformed_files() {
+    let dir = tempdir().unwrap();
+    let payload: Vec<u8> = (0..10_240).map(|i| ((i * 29 + 7) & 0xFF) as u8).collect();
+    let mut expected_after_punch = payload.clone();
+    expected_after_punch[..4096].fill(0);
+
+    // 1. Non-seekable encrypted file (CompressionMode::Never)
+    {
+        let src_path = dir.path().join("enc_src.img");
+        let dst_path = dir.path().join("enc_dst.img");
+        let src = DiskManager::create_encrypted(&src_path, 4 * 1024 * 1024, "punch-pw").unwrap();
+        let dst = DiskManager::open(&dst_path, 4 * 1024 * 1024).unwrap();
+        let src_ino = src
+            .create_file_with_data(0, "enc_raw.bin", &payload, CompressionMode::Never)
+            .unwrap();
+        let dst_ino = dst.create_file(0, "dst.bin").unwrap();
+
+        let orig_inode_size = src.read_inode(src_ino).unwrap().size;
+
+        src.splice_range_to(
+            src_ino,
+            0,
+            &dst,
+            dst_ino,
+            0,
+            4096,
+            SpliceOptions {
+                trim_mode: SpliceTrimMode::PunchHole,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(dst.read_data(dst_ino).unwrap(), payload[..4096]);
+        assert_eq!(src.read_inode(src_ino).unwrap().size, orig_inode_size);
+        assert_eq!(src.read_data(src_ino).unwrap(), expected_after_punch);
+    }
+
+    // 2. Non-seekable stream-compressed file
+    {
+        let src_path = dir.path().join("stream_src.img");
+        let dst_path = dir.path().join("stream_dst.img");
+        let src = DiskManager::open(&src_path, 4 * 1024 * 1024).unwrap();
+        let dst = DiskManager::open(&dst_path, 4 * 1024 * 1024).unwrap();
+        let src_ino = src
+            .create_file_with_data(0, "stream.zst", &payload, CompressionMode::Stream { level: 3 })
+            .unwrap();
+        let dst_ino = dst.create_file(0, "dst.bin").unwrap();
+
+        let orig_inode_size = src.read_inode(src_ino).unwrap().size;
+
+        src.splice_range_to(
+            src_ino,
+            0,
+            &dst,
+            dst_ino,
+            0,
+            4096,
+            SpliceOptions {
+                trim_mode: SpliceTrimMode::PunchHole,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(dst.read_data(dst_ino).unwrap(), payload[..4096]);
+        assert_eq!(src.read_inode(src_ino).unwrap().size, orig_inode_size);
+        assert_eq!(src.read_data(src_ino).unwrap(), expected_after_punch);
+    }
+
+    // 3. Non-seekable filtered raw file
+    {
+        let src_path = dir.path().join("filt_src.img");
+        let dst_path = dir.path().join("filt_dst.img");
+        let src = DiskManager::open(&src_path, 4 * 1024 * 1024).unwrap();
+        let dst = DiskManager::open(&dst_path, 4 * 1024 * 1024).unwrap();
+        let src_ino = src
+            .create_file_with_data_with_filters(
+                0,
+                "filtered.bin",
+                &payload,
+                CompressionMode::Never,
+                FilterConfig::custom(4, true, false),
+            )
+            .unwrap();
+        let dst_ino = dst.create_file(0, "dst.bin").unwrap();
+
+        let orig_inode_size = src.read_inode(src_ino).unwrap().size;
+
+        src.splice_range_to(
+            src_ino,
+            0,
+            &dst,
+            dst_ino,
+            0,
+            4096,
+            SpliceOptions {
+                trim_mode: SpliceTrimMode::PunchHole,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(dst.read_data(dst_ino).unwrap(), payload[..4096]);
+        assert_eq!(src.read_inode(src_ino).unwrap().size, orig_inode_size);
+        assert_eq!(src.read_data(src_ino).unwrap(), expected_after_punch);
+    }
+}

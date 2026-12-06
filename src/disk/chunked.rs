@@ -1590,7 +1590,7 @@ impl DiskManager {
 
                 // 4. Form new chunk entry and update pointer in sim & ops
                 let new_entry = crate::inode::ChunkEntry::new(
-                    new_start_blk as u32,
+                    Self::chunk_start_u32(new_start_blk)?,
                     prepared.blocks_needed as u8,
                     prepared.flag,
                     prepared.comp_len,
@@ -1626,7 +1626,7 @@ impl DiskManager {
 
             // 6. Recalculate inode compressed size & metadata
             let total_physical_bytes =
-                (inode.compressed_size as i64 + compressed_size_delta).max(0) as u64;
+                inode.compressed_size.saturating_add_signed(compressed_size_delta);
 
             inode.size = new_file_size;
             inode.compressed_size = total_physical_bytes;
@@ -1948,7 +1948,7 @@ impl DiskManager {
             }
 
             let total_physical_bytes =
-                (inode.compressed_size as i64 + compressed_size_delta).max(0) as u64;
+                inode.compressed_size.saturating_add_signed(compressed_size_delta);
             inode.size = new_file_size;
             inode.compressed_size = total_physical_bytes;
             inode.modified_at = std::time::SystemTime::now()
@@ -2066,7 +2066,7 @@ impl DiskManager {
                                 &payload,
                             )?;
                             let new_entry = crate::inode::ChunkEntry::new(
-                                new_start_blk as u32,
+                                Self::chunk_start_u32(new_start_blk)?,
                                 blocks_needed as u8,
                                 flag,
                                 comp_len,
@@ -2089,7 +2089,7 @@ impl DiskManager {
                                 false,
                             );
                             inode.compressed_size =
-                                (inode.compressed_size as i64 + comp_delta).max(0) as u64;
+                                inode.compressed_size.saturating_add_signed(comp_delta);
                             inode.size = new_size;
                             inode.modified_at = now;
                             let post_image = Self::build_inode_post_image(guard, inode_id, &inode)?;
@@ -2131,7 +2131,7 @@ impl DiskManager {
                                 &payload,
                             )?;
                             let new_entry = crate::inode::ChunkEntry::new(
-                                new_start_blk as u32,
+                                Self::chunk_start_u32(new_start_blk)?,
                                 blocks_needed as u8,
                                 flag,
                                 comp_len,
@@ -2147,7 +2147,7 @@ impl DiskManager {
                             let old_cnt = old_entry.block_count() as usize;
                             Self::free_contiguous_blocks_internal(guard, old_start, old_cnt)?;
                             inode.compressed_size =
-                                (inode.compressed_size as i64 + comp_delta).max(0) as u64;
+                                inode.compressed_size.saturating_add_signed(comp_delta);
                             inode.size = new_size;
                             inode.modified_at = now;
                             Self::write_inode_internal(guard, inode_id, &inode)?;
@@ -2215,8 +2215,16 @@ impl DiskManager {
         }
 
         // Case B: Shrinking (new_size < inode.size)
-        let old_chunks = (inode.size as usize).div_ceil(crate::inode::CHUNK_SIZE_64K);
-        let new_chunks = (new_size as usize).div_ceil(crate::inode::CHUNK_SIZE_64K);
+        let old_chunks = inode
+            .size
+            .div_ceil(crate::inode::CHUNK_SIZE_64K as u64)
+            .min(crate::inode::MAX_LOGICAL_BLOCKS as u64) as usize;
+        let new_chunks = new_size
+            .div_ceil(crate::inode::CHUNK_SIZE_64K as u64)
+            .min(crate::inode::MAX_LOGICAL_BLOCKS as u64) as usize;
+        let ptrs = crate::inode::PTRS_PER_BLOCK;
+        let single_end = crate::inode::DIRECT_BLOCKS + ptrs;
+        let double_end = single_end + ptrs * ptrs;
 
         if guard.superblock.has_journal_layout() {
             let mut sim = crate::journal::AllocSim::new_data_only(
@@ -2228,8 +2236,57 @@ impl DiskManager {
             let mut payload_ranges: Vec<(usize, usize)> = Vec::new();
             let mut compressed_size_delta: i64 = 0;
 
-            // 1. Free all chunks beyond new_chunks
-            for c_idx in new_chunks..old_chunks {
+            let read_sim_ptr = |parent: u64, slot: usize, sim: &crate::journal::AllocSim| -> u64 {
+                if let Some(&v) = sim.pointers.get(&(parent, slot)) {
+                    v
+                } else {
+                    guard.backing.read_block_ptr(parent, slot)
+                }
+            };
+
+            // 1. Free all chunks beyond new_chunks, skipping unallocated indirect subtrees so
+            // truncating malformed or huge sparse sizes stays bounded by populated blocks.
+            let mut c_idx = new_chunks;
+            while c_idx < old_chunks {
+                match crate::inode::BlockPath::from_logical(c_idx) {
+                    Some(crate::inode::BlockPath::Single(_))
+                        if !guard.is_data_block(inode.blocks[10]) =>
+                    {
+                        c_idx = single_end;
+                        continue;
+                    }
+                    Some(crate::inode::BlockPath::Double(a, _)) => {
+                        let dib = inode.blocks[11];
+                        if !guard.is_data_block(dib) {
+                            c_idx = double_end;
+                            continue;
+                        }
+                        let sib = read_sim_ptr(dib, a, &sim);
+                        if !guard.is_data_block(sib) {
+                            c_idx = single_end + (a + 1) * ptrs;
+                            continue;
+                        }
+                    }
+                    Some(crate::inode::BlockPath::Triple(a, b, _)) => {
+                        let tib = inode.triple_indirect;
+                        if !guard.is_data_block(tib) {
+                            break;
+                        }
+                        let dib = read_sim_ptr(tib, a, &sim);
+                        if !guard.is_data_block(dib) {
+                            c_idx = double_end + (a + 1) * ptrs * ptrs;
+                            continue;
+                        }
+                        let sib = read_sim_ptr(dib, b, &sim);
+                        if !guard.is_data_block(sib) {
+                            c_idx = double_end + a * ptrs * ptrs + (b + 1) * ptrs;
+                            continue;
+                        }
+                    }
+                    None => break,
+                    _ => {}
+                }
+
                 let entry = crate::journal::sim_resolve_logical_chunk_entry(
                     &guard.backing,
                     &inode,
@@ -2237,16 +2294,22 @@ impl DiskManager {
                     &sim,
                 );
                 if !entry.is_empty() {
-                    compressed_size_delta -= entry.compressed_len() as i64;
                     let start = entry.start_block() as u64;
                     let count = entry.block_count() as usize;
-                    sim.free_contiguous(&guard.backing, start, count)?;
-                    crate::journal::push_data_bitmap_op(
-                        &mut journal_ops,
-                        start,
-                        count as u32,
-                        false,
-                    );
+                    if count > 0
+                        && start.checked_add(count as u64).is_some()
+                        && guard.is_data_block(start)
+                        && guard.is_data_block(start + count as u64 - 1)
+                    {
+                        compressed_size_delta -= entry.compressed_len() as i64;
+                        sim.free_contiguous(&guard.backing, start, count)?;
+                        crate::journal::push_data_bitmap_op(
+                            &mut journal_ops,
+                            start,
+                            count as u32,
+                            false,
+                        );
+                    }
                     crate::journal::sim_set_logical_chunk_entry(
                         &guard.backing,
                         &mut inode,
@@ -2256,6 +2319,7 @@ impl DiskManager {
                         &mut journal_ops,
                     )?;
                 }
+                c_idx += 1;
             }
 
             // 1b. Prune and free any indirect pointer blocks beyond new_chunks
@@ -2346,7 +2410,7 @@ impl DiskManager {
                         )?;
 
                         let new_entry = crate::inode::ChunkEntry::new(
-                            new_start_blk as u32,
+                            Self::chunk_start_u32(new_start_blk)?,
                             blocks_needed as u8,
                             flag,
                             comp_len,
@@ -2374,7 +2438,7 @@ impl DiskManager {
 
                 // O(1) incremental compressed_size update instead of O(new_chunks) tree walk
                 inode.compressed_size =
-                    (inode.compressed_size as i64 + compressed_size_delta).max(0) as u64;
+                    inode.compressed_size.saturating_add_signed(compressed_size_delta);
                 inode.size = new_size;
                 inode.modified_at = now;
             }
@@ -2419,14 +2483,60 @@ impl DiskManager {
             Vec::new()
         };
         let mut compressed_size_delta: i64 = 0;
-        // 1. Free all chunks beyond new_chunks
-        for c_idx in new_chunks..old_chunks {
+        // 1. Free all chunks beyond new_chunks, skipping unallocated indirect subtrees.
+        let mut c_idx = new_chunks;
+        while c_idx < old_chunks {
+            match crate::inode::BlockPath::from_logical(c_idx) {
+                Some(crate::inode::BlockPath::Single(_))
+                    if !guard.is_data_block(inode.blocks[10]) =>
+                {
+                    c_idx = single_end;
+                    continue;
+                }
+                Some(crate::inode::BlockPath::Double(a, _)) => {
+                    let dib = inode.blocks[11];
+                    if !guard.is_data_block(dib) {
+                        c_idx = double_end;
+                        continue;
+                    }
+                    let sib = guard.backing.read_block_ptr(dib, a);
+                    if !guard.is_data_block(sib) {
+                        c_idx = single_end + (a + 1) * ptrs;
+                        continue;
+                    }
+                }
+                Some(crate::inode::BlockPath::Triple(a, b, _)) => {
+                    let tib = inode.triple_indirect;
+                    if !guard.is_data_block(tib) {
+                        break;
+                    }
+                    let dib = guard.backing.read_block_ptr(tib, a);
+                    if !guard.is_data_block(dib) {
+                        c_idx = double_end + (a + 1) * ptrs * ptrs;
+                        continue;
+                    }
+                    let sib = guard.backing.read_block_ptr(dib, b);
+                    if !guard.is_data_block(sib) {
+                        c_idx = double_end + a * ptrs * ptrs + (b + 1) * ptrs;
+                        continue;
+                    }
+                }
+                None => break,
+                _ => {}
+            }
+
             let entry = Self::resolve_logical_chunk_entry(&guard.backing, &inode, c_idx);
             if !entry.is_empty() {
-                compressed_size_delta -= entry.compressed_len() as i64;
                 let start = entry.start_block() as u64;
                 let count = entry.block_count() as usize;
-                Self::free_contiguous_blocks_internal(guard, start, count)?;
+                if count > 0
+                    && start.checked_add(count as u64).is_some()
+                    && guard.is_data_block(start)
+                    && guard.is_data_block(start + count as u64 - 1)
+                {
+                    compressed_size_delta -= entry.compressed_len() as i64;
+                    Self::free_contiguous_blocks_internal(guard, start, count)?;
+                }
                 if track_ranges {
                     Self::push_chunk_indirect_ranges(guard, &inode, c_idx, &mut mutated_ranges);
                 }
@@ -2438,6 +2548,7 @@ impl DiskManager {
                     None,
                 )?;
             }
+            c_idx += 1;
         }
 
         // 1b. Prune and free any indirect pointer blocks beyond new_chunks
@@ -2535,7 +2646,7 @@ impl DiskManager {
                     }
 
                     let new_entry = crate::inode::ChunkEntry::new(
-                        new_start_blk as u32,
+                        Self::chunk_start_u32(new_start_blk)?,
                         blocks_needed as u8,
                         flag,
                         comp_len,
@@ -2558,7 +2669,7 @@ impl DiskManager {
 
             // O(1) incremental compressed_size update instead of O(new_chunks) tree walk
             inode.compressed_size =
-                (inode.compressed_size as i64 + compressed_size_delta).max(0) as u64;
+                inode.compressed_size.saturating_add_signed(compressed_size_delta);
             inode.size = new_size;
             inode.modified_at = now;
         }

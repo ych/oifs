@@ -1460,7 +1460,12 @@ impl BatchBackend for JournalBatchOverlay {
             self.payload_ranges
                 .push(guard.block_byte_range(start_blk + b_off as u64));
         }
-        let entry = ChunkEntry::new(start_blk as u32, blocks_needed as u8, flag, comp_len);
+        let entry = ChunkEntry::new(
+            DiskManager::chunk_start_u32(start_blk)?,
+            blocks_needed as u8,
+            flag,
+            comp_len,
+        );
         sim_set_logical_chunk_entry(
             &guard.backing,
             inode,
@@ -1711,7 +1716,12 @@ impl BatchBackend for InPlaceBatchState {
                         .push(guard.block_byte_range(start_blk + off as u64));
                 }
             }
-            let entry = ChunkEntry::new(start_blk as u32, blocks_needed as u8, flag, comp_len);
+            let entry = ChunkEntry::new(
+                DiskManager::chunk_start_u32(start_blk)?,
+                blocks_needed as u8,
+                flag,
+                comp_len,
+            );
             DiskManager::set_logical_chunk_entry(guard, inode, chunk_idx, entry, None)?;
             Ok(())
         })();

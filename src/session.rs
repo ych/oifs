@@ -724,12 +724,13 @@ impl OifsSession {
                     // knows it, and the session secret published by the master
                     // otherwise. The master decides which one it expects during
                     // the handshake.
+                    let secret = auth_secret.unwrap_or([0u8; 32]);
                     let credential = match password {
-                        Some(pwd) => AuthCredential::Password(pwd.to_string()),
-                        None => match auth_secret {
-                            Some(secret) => AuthCredential::Secret(secret),
-                            None => AuthCredential::Secret([0u8; 32]),
+                        Some(pwd) => AuthCredential::Password {
+                            password: pwd.to_string(),
+                            secret,
                         },
+                        None => AuthCredential::Secret(secret),
                     };
                     if let Err(e) = client.authenticate(&credential) {
                         let msg = e.to_string();

@@ -1123,7 +1123,7 @@ public:
             }
             std::thread to_join;
             {
-                std::lock_guard<std::mutex> lock(state_->mtx);
+                std::lock_guard<std::recursive_mutex> lock(state_->mtx);
                 state_->cancelled = true;
                 state_->handle = {};
                 if (!state_->worker.joinable()) {
@@ -1148,33 +1148,35 @@ public:
         void await_suspend(std::coroutine_handle<> h) {
             suspended_ = true;
             auto st = state_;
-            std::lock_guard<std::mutex> lock(st->mtx);
+            std::lock_guard<std::recursive_mutex> lock(st->mtx);
             st->handle = h;
-            st->worker = std::thread([st]() mutable {
-                int64_t res = -1;
-                std::string err_msg;
-                if (st->fut != nullptr) {
-                    res = oifs_async_wait(st->fut.get());
-                    if (res < 0) {
-                        err_msg = detail::fetch_c_error<1024>(
-                            st->fut.get(), oifs_async_last_error, "", "", true);
+            try {
+                st->worker = std::thread([st]() mutable {
+                    int64_t res = -1;
+                    std::string err_msg;
+                    if (st->fut != nullptr) {
+                        res = oifs_async_wait(st->fut.get());
+                        if (res < 0) {
+                            err_msg = detail::fetch_c_error<1024>(
+                                st->fut.get(), oifs_async_last_error, "", "", true);
+                        }
+                        st->fut.reset();
                     }
-                    st->fut.reset();
-                }
-                std::coroutine_handle<> resume_handle{};
-                {
-                    std::lock_guard<std::mutex> lk(st->mtx);
+                    std::lock_guard<std::recursive_mutex> lk(st->mtx);
                     st->result = res;
                     st->error_msg = std::move(err_msg);
                     st->completed = true;
-                    if (!st->cancelled) {
-                        resume_handle = std::exchange(st->handle, std::coroutine_handle<>{});
+                    if (!st->cancelled && st->handle) {
+                        std::coroutine_handle<> resume_handle =
+                            std::exchange(st->handle, std::coroutine_handle<>{});
+                        resume_handle.resume();
                     }
-                }
-                if (resume_handle) {
-                    resume_handle.resume();
-                }
-            });
+                });
+            } catch (...) {
+                st->handle = {};
+                suspended_ = false;
+                throw;
+            }
         }
 
         int64_t await_resume() {
@@ -1184,7 +1186,7 @@ public:
             int64_t res = 0;
             std::string err_msg;
             {
-                std::lock_guard<std::mutex> lock(state_->mtx);
+                std::lock_guard<std::recursive_mutex> lock(state_->mtx);
                 res = state_->result;
                 err_msg = state_->error_msg;
             }
@@ -1196,7 +1198,7 @@ public:
 
     private:
         struct SharedState {
-            std::mutex mtx{};
+            std::recursive_mutex mtx{};
             bool cancelled = false;
             bool completed = false;
             int64_t result = 0;
@@ -2290,8 +2292,11 @@ public:
      */
     std::vector<uint8_t> fuse_dispatch_frame(ByteView req_frame) const {
         ensure_open();
+        if (req_frame.data() == nullptr && req_frame.size() > 0) {
+            throw Error("Null request frame buffer in fuse_dispatch_frame");
+        }
         std::size_t cap = 16 + 128 * 1024;
-        if (req_frame.size() >= 60) {
+        if (req_frame.data() != nullptr && req_frame.size() >= 60) {
             uint32_t opcode = 0;
             uint32_t req_size = 0;
             std::memcpy(&opcode, req_frame.data() + 4, sizeof(opcode));
@@ -2299,10 +2304,13 @@ public:
             opcode = OIFS_FROM_LE32(opcode);
             req_size = OIFS_FROM_LE32(req_size);
             if (opcode == 15 || opcode == 28) {
-                constexpr std::size_t kMaxReply = 16ULL * 1024 * 1024 + 16;
-                std::size_t needed = static_cast<std::size_t>(req_size) + 16;
+                constexpr std::size_t kMaxPayload = 16ULL * 1024 * 1024;
+                const std::size_t clamped = req_size > kMaxPayload
+                    ? kMaxPayload
+                    : static_cast<std::size_t>(req_size);
+                const std::size_t needed = clamped + 16;
                 if (needed > cap) {
-                    cap = needed < kMaxReply ? needed : kMaxReply;
+                    cap = needed;
                 }
             }
         }

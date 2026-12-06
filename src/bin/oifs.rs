@@ -234,6 +234,15 @@ enum Commands {
         /// Encryption cipher when --encrypt is set: aes256-gcm (default, XAES-256-GCM + AES-256-GCM-SIV) or xchacha20-poly1305
         #[arg(long)]
         cipher: Option<String>,
+        /// Custom Argon2id memory cost in KiB when --encrypt is set (default: 65536 = 64 MiB)
+        #[arg(long = "argon2-mem-kib")]
+        argon2_mem_kib: Option<u32>,
+        /// Custom Argon2id iterations when --encrypt is set (default: 3)
+        #[arg(long = "argon2-time")]
+        argon2_time: Option<u32>,
+        /// Custom Argon2id parallelism lanes when --encrypt is set (default: 4)
+        #[arg(long = "argon2-lanes")]
+        argon2_lanes: Option<u32>,
         /// Enable the metadata WAL (journaling) for crash-safe metadata updates.
         ///
         /// Reserves 33 blocks (1 header + 128 KB ring) between the data bitmap and
@@ -416,6 +425,55 @@ enum Commands {
         #[arg(long = "no-relayout")]
         no_relayout: bool,
     },
+    /// Change an encrypted container's password in O(1) without re-encrypting file data
+    Passwd {
+        /// Current password (falls back to global --password, OIFS_PASSWORD, or prompt)
+        #[arg(long = "old-password")]
+        old_password: Option<String>,
+        /// New password (prompts when omitted outside --json mode)
+        #[arg(long = "new-password")]
+        new_password: Option<String>,
+        /// Custom Argon2id memory cost in KiB for the rotated keyslot (default: 65536 = 64 MiB)
+        #[arg(long = "argon2-mem-kib")]
+        argon2_mem_kib: Option<u32>,
+        /// Custom Argon2id iterations for the rotated keyslot (default: 3)
+        #[arg(long = "argon2-time")]
+        argon2_time: Option<u32>,
+        /// Custom Argon2id parallelism lanes for the rotated keyslot (default: 4)
+        #[arg(long = "argon2-lanes")]
+        argon2_lanes: Option<u32>,
+    },
+    /// Inspect and manage Block 0 encryption keyslots (KEK -> DEK)
+    Keyslot {
+        #[command(subcommand)]
+        action: KeyslotCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeyslotCommands {
+    /// List configured Block 0 encryption keyslots
+    List,
+    /// Add an additional password keyslot wrapping the same container DEK
+    AddPassword {
+        /// New secondary password (prompts when omitted outside --json mode)
+        #[arg(long = "new-password")]
+        new_password: Option<String>,
+        /// Custom Argon2id memory cost in KiB (default: 65536 = 64 MiB)
+        #[arg(long = "argon2-mem-kib")]
+        argon2_mem_kib: Option<u32>,
+        /// Custom Argon2id iterations (default: 3)
+        #[arg(long = "argon2-time")]
+        argon2_time: Option<u32>,
+        /// Custom Argon2id parallelism lanes (default: 4)
+        #[arg(long = "argon2-lanes")]
+        argon2_lanes: Option<u32>,
+    },
+    /// Remove a keyslot by ID (refuses removing the last remaining slot)
+    Remove {
+        /// Numeric slot ID reported by `oifs keyslot list`
+        slot_id: u16,
+    },
 }
 
 #[derive(Subcommand)]
@@ -435,6 +493,21 @@ enum DictCommands {
         #[arg(long, default_value_t = 256)]
         max_samples: usize,
     },
+}
+
+fn resolve_cli_argon2_params(
+    mem_kib: Option<u32>,
+    time: Option<u32>,
+    lanes: Option<u32>,
+) -> Result<(bool, oifs::Argon2Params), Box<dyn std::error::Error>> {
+    let any_custom = mem_kib.is_some() || time.is_some() || lanes.is_some();
+    let d = oifs::Argon2Params::default();
+    let params = oifs::Argon2Params::new(
+        mem_kib.unwrap_or(d.m_cost_kib),
+        time.unwrap_or(d.t_cost),
+        lanes.unwrap_or(d.p_cost),
+    )?;
+    Ok((any_custom, params))
 }
 
 /// Helper function to read password securely from stdin (with terminal echo masked).
@@ -935,6 +1008,9 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             size,
             encrypt,
             cipher,
+            argon2_mem_kib,
+            argon2_time,
+            argon2_lanes,
             journal,
         } => {
             if cli.read_only {
@@ -942,6 +1018,11 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             if !*encrypt && cipher.is_some() {
                 return Err("--cipher requires --encrypt".into());
+            }
+            let (custom_argon2, argon2_params) =
+                resolve_cli_argon2_params(*argon2_mem_kib, *argon2_time, *argon2_lanes)?;
+            if !*encrypt && custom_argon2 {
+                return Err("--argon2-* parameters require --encrypt".into());
             }
             match std::fs::symlink_metadata(image) {
                 Ok(_) => return Err(format!("Image {:?} already exists.", image).into()),
@@ -990,24 +1071,40 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 let cleanup = preclaim_new_image_file(image)?;
-                let _session = OifsSession::create_encrypted_with_cipher(
-                    image,
-                    size_bytes,
-                    session_mode,
-                    &password,
-                    *journal,
-                    chosen_cipher,
-                )?;
+                if custom_argon2 {
+                    let _dm = oifs::disk::DiskManager::open_with_options_and_argon2(
+                        image,
+                        size_bytes,
+                        Some(&password),
+                        *journal,
+                        oifs::storage::default_storage_mode(),
+                        chosen_cipher,
+                        argon2_params,
+                    )?;
+                } else {
+                    let _session = OifsSession::create_encrypted_with_cipher(
+                        image,
+                        size_bytes,
+                        session_mode,
+                        &password,
+                        *journal,
+                        chosen_cipher,
+                    )?;
+                }
                 cleanup.disarm();
                 if cli.json {
                     println!(
                         "{}",
-                        json!({"ok": true, "message": "Encrypted filesystem created", "journal": journal, "cipher": chosen_cipher.as_str(), "encryption_version": chosen_cipher.scheme_version()})
+                        json!({"ok": true, "message": "Encrypted filesystem created", "journal": journal, "cipher": chosen_cipher.as_str(), "encryption_version": chosen_cipher.scheme_version(), "argon2": {"m_cost_kib": argon2_params.m_cost_kib, "t_cost": argon2_params.t_cost, "p_cost": argon2_params.p_cost}})
                     );
                 } else {
                     println!(
-                        "✅ Encrypted filesystem created: {:?} (cipher={})",
-                        image, chosen_cipher
+                        "✅ Encrypted filesystem created: {:?} (cipher={}, argon2id={}KiB/t={}/p={})",
+                        image,
+                        chosen_cipher,
+                        argon2_params.m_cost_kib,
+                        argon2_params.t_cost,
+                        argon2_params.p_cost
                     );
                 }
             } else {
@@ -1351,6 +1448,10 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     other => format!("unknown (v{other})"),
                 }
             };
+            let keyslots = match &dm {
+                OifsSession::Direct { dm: inner_dm, .. } => inner_dm.keyslots(),
+                OifsSession::Remote { .. } => Vec::new(),
+            };
             if cli.json {
                 println!(
                     "{}",
@@ -1366,6 +1467,8 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         "encrypted": sb.encrypted,
                         "encryption_version": sb.encryption_version,
                         "cipher": cipher_str,
+                        "keyslot_count": keyslots.len(),
+                        "keyslots": keyslots,
                         "journaled": journaled,
                         "read_only": cli.read_only,
                     })
@@ -1379,6 +1482,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("Format Version: v{}", sb.inode_record_version());
                 println!("Encrypted:      {}", sb.encrypted);
                 println!("Cipher:         {}", cipher_desc);
+                println!("Keyslots:       {}", keyslots.len());
                 println!("Journaled:      {}", journaled);
                 println!("Read-Only:      {}", cli.read_only);
             }
@@ -2489,5 +2593,163 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
+        Commands::Passwd {
+            old_password,
+            new_password,
+            argon2_mem_kib,
+            argon2_time,
+            argon2_lanes,
+        } => {
+            if cli.read_only {
+                return Err(oifs::disk::DiskManagerError::ReadOnly.into());
+            }
+            if !image.exists() {
+                return Err(format!("Image {:?} does not exist.", image).into());
+            }
+            let (_, argon2_params) =
+                resolve_cli_argon2_params(*argon2_mem_kib, *argon2_time, *argon2_lanes)?;
+            let old_pwd = if let Some(p) = old_password.clone().or_else(|| cli.password.clone()) {
+                Zeroizing::new(p)
+            } else if let Ok(env_p) = std::env::var("OIFS_PASSWORD") {
+                Zeroizing::new(env_p)
+            } else if cli.json {
+                return Err(
+                    "oifs passwd requires --old-password, --password, or OIFS_PASSWORD in --json mode"
+                        .into(),
+                );
+            } else {
+                read_password("Enter current password: ")?
+            };
+            if old_pwd.is_empty() {
+                return Err("Current password cannot be empty".into());
+            }
+
+            let new_pwd = if let Some(p) = new_password.clone() {
+                Zeroizing::new(p)
+            } else if cli.json {
+                return Err("oifs passwd requires --new-password in --json mode".into());
+            } else {
+                let p1 = read_password("Enter new password: ")?;
+                if p1.is_empty() {
+                    return Err("New password cannot be empty".into());
+                }
+                let p2 = read_password("Confirm new password: ")?;
+                if p1 != p2 {
+                    return Err("New passwords do not match".into());
+                }
+                p1
+            };
+            if new_pwd.is_empty() {
+                return Err("New password cannot be empty".into());
+            }
+
+            let dm = oifs::disk::DiskManager::open_with_options(
+                image,
+                0,
+                Some(&old_pwd),
+                false,
+                oifs::storage::default_storage_mode(),
+            )?;
+            let slot_id = dm.change_password_with_params(&old_pwd, &new_pwd, argon2_params)?;
+            dm.flush()?;
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({
+                        "ok": true,
+                        "slot_id": slot_id,
+                        "argon2": {
+                            "m_cost_kib": argon2_params.m_cost_kib,
+                            "t_cost": argon2_params.t_cost,
+                            "p_cost": argon2_params.p_cost,
+                        }
+                    })
+                );
+            } else {
+                println!("✅ Rotated password on keyslot #{slot_id}");
+            }
+            Ok(())
+        }
+        Commands::Keyslot { action } => match action {
+            KeyslotCommands::List => {
+                let session = session_ctx.open(image, false, true)?;
+                let OifsSession::Direct { dm, .. } = session else {
+                    return Err(
+                        "Keyslot commands require direct image access (stop active IPC proxy)".into(),
+                    );
+                };
+                let slots = dm.keyslots();
+                if cli.json {
+                    println!("{}", json!({"ok": true, "keyslots": slots}));
+                } else if slots.is_empty() {
+                    println!("No Block 0 keyslots present.");
+                } else {
+                    println!("Block 0 Keyslots ({}):", slots.len());
+                    for s in slots {
+                        println!(
+                            "  slot_id={} kind={:?} argon2={:?}",
+                            s.slot_id, s.kind, s.argon2_params
+                        );
+                    }
+                }
+                Ok(())
+            }
+            KeyslotCommands::AddPassword {
+                new_password,
+                argon2_mem_kib,
+                argon2_time,
+                argon2_lanes,
+            } => {
+                if cli.read_only {
+                    return Err(oifs::disk::DiskManagerError::ReadOnly.into());
+                }
+                let (_, argon2_params) =
+                    resolve_cli_argon2_params(*argon2_mem_kib, *argon2_time, *argon2_lanes)?;
+                let new_pwd = if let Some(p) = new_password.clone() {
+                    Zeroizing::new(p)
+                } else if cli.json {
+                    return Err("keyslot add-password requires --new-password in --json mode".into());
+                } else {
+                    let p1 = read_password("Enter additional password: ")?;
+                    let p2 = read_password("Confirm additional password: ")?;
+                    if p1 != p2 {
+                        return Err("Passwords do not match".into());
+                    }
+                    p1
+                };
+                if new_pwd.is_empty() {
+                    return Err("New password cannot be empty".into());
+                }
+                let session = session_ctx.open(image, true, true)?;
+                let OifsSession::Direct { dm, .. } = session else {
+                    return Err("Keyslot mutation requires direct image access".into());
+                };
+                let slot_id = dm.add_password_keyslot(&new_pwd, argon2_params)?;
+                dm.flush()?;
+                if cli.json {
+                    println!("{}", json!({"ok": true, "slot_id": slot_id}));
+                } else {
+                    println!("✅ Added password keyslot #{slot_id}");
+                }
+                Ok(())
+            }
+            KeyslotCommands::Remove { slot_id } => {
+                if cli.read_only {
+                    return Err(oifs::disk::DiskManagerError::ReadOnly.into());
+                }
+                let session = session_ctx.open(image, true, true)?;
+                let OifsSession::Direct { dm, .. } = session else {
+                    return Err("Keyslot mutation requires direct image access".into());
+                };
+                dm.remove_keyslot(*slot_id)?;
+                dm.flush()?;
+                if cli.json {
+                    println!("{}", json!({"ok": true, "removed_slot_id": slot_id}));
+                } else {
+                    println!("✅ Removed keyslot #{slot_id}");
+                }
+                Ok(())
+            }
+        },
     }
 }

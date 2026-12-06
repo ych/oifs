@@ -168,6 +168,7 @@ oifs -i legacy_v1.img migrate    # 將舊版 v1 bincode Inode 原地升級為固
 ### 安全邊界與乾淨退出保證（Clean-Exit Sovereignty）
 
 * **零外傳／零遙測／零隱藏 API 收費**：100% Apache-2.0 開源本機運行，無雲端帳號依賴、無外部網路連線。
+* **混合信任域加密沙盒提示（壓縮側信道）**：OIFS 採先壓縮後加密；若於同一加密檔案或共用 Zstd 字典內混放「不可信外部輸入」與「機密資料」，壓縮長度可能洩漏資訊，請於該情境停用壓縮（`--no-compress` / `WritePolicy::Raw`）並參閱 [`SECURITY.md`](SECURITY.md)。
 * **防 Token 耗竭防護（Anti-Token-Drain）**：`read_file` 與 `list_dir` 皆內建上下文保護上限與分頁續傳提示。
 * **無廠商鎖定（Zero Vendor Lock-In）**：隨時可透過 `oifs mount`（純 Rust FUSE 或零核心擴充 NFSv3）、`oifs cat` 或 Rust / C / C++17/20 介面無痛匯出標準檔案。
 * **機器可讀探索清單**：[`llms.txt`](llms.txt) · [`server.json`](server.json) · [`SKILL.md`](SKILL.md) · [`SECURITY.md`](SECURITY.md) · [`.well-known/mcp.json`](.well-known/mcp.json) · [`.well-known/agent.json`](.well-known/agent.json)

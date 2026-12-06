@@ -1,11 +1,11 @@
 {
   "name": "OIFS Memory Sandbox",
-  "description": "Local-first, model-agnostic single-file POSIX inode filesystem and MCP server in Rust for encrypted AI agent workspaces, CoW baton handoff, and numerical datasets.",
+  "description": "Local-first, model-agnostic single-file POSIX inode filesystem and MCP server in Rust for encrypted AI agent workspaces (Block 0 Keyslots + XAES-256-GCM), CoW baton handoff, and numerical datasets.",
   "url": "https://ych.github.io/oifs/",
   "repository": "https://github.com/ych/oifs",
   "version": "1.8.0",
   "license": "Apache-2.0",
-  "protocolVersions": ["MCP 2024-11-05"],
+  "protocolVersions": ["MCP 2025-06-18", "MCP 2025-03-26", "MCP 2024-11-05"],
   "defaultInputModes": ["application/json", "text/plain"],
   "defaultOutputModes": ["application/json", "text/plain"],
   "capabilities": {
@@ -13,9 +13,13 @@
     "zeroTelemetry": true,
     "modelAgnostic": true,
     "stdioMcp": true,
+    "mcpToolAnnotations": true,
+    "mcpReadOnlyResources": true,
     "atomicBatchTransactions": true,
     "antiTokenDrainPagination": true,
     "readOnlySharedLocking": true,
+    "keyslotSeparation": true,
+    "resourceBudgetAccounting": true,
     "cowStateCloning": true
   },
   "costModel": {
@@ -26,13 +30,20 @@
   },
   "interoperability": {
     "mcpClients": ["Claude Desktop", "Claude Code", "Cursor", "Codex", "Gemini CLI", "Custom stdio JSON-RPC clients"],
+    "supportedModels": ["Claude", "GPT", "Gemini", "DeepSeek", "Local MLX / oMLX / Ollama"],
     "batonRelay": "Instant O(1) CoW container cloning (`oifs clone src.img handoff.img`) and concurrent shared `F_RDLCK` read-only mounts across heterogeneous agents.",
     "cleanExit": "Native OS mounting via `oifs mount` (pure-Rust FUSE ABI v7.28 or zero-kext NFSv3) and CLI extraction without proprietary database lock-in.",
-    "nativeBindings": ["Rust crate (oifs)", "C FFI (include/oifs.h)", "Modern C++17/20 (include/oifs.hpp)"]
+    "resourceAccounting": "Deterministic container quotas (`--auto-grow=MAX_MB`, `max_image_bytes`, `free_bytes`, `total_blocks`) reported over `status` and `oifs://status` plus bounded `read_file`/`list_dir` token budgets.",
+    "nativeBindings": ["Rust crate (oifs)", "C FFI (include/oifs.h)", "Modern C++17/20 (include/oifs.hpp)"],
+    "attestation": {
+      "baaatonVerify": "https://baaaton.com/api/v1/certify/verify/pg_dyn_mcp_mwrq0scq_v6be",
+      "baaatonReport": "https://baaaton.com/agora/pg_dyn_mcp_mwrq0scq_v6be"
+    }
   },
   "manifests": {
     "llmsTxt": "https://ych.github.io/oifs/llms.txt",
     "llmsFullTxt": "https://ych.github.io/oifs/llms-full.txt",
+    "toolsJsonSchema": "https://ych.github.io/oifs/mcp-tools.schema.json",
     "mcpDiscovery": "https://ych.github.io/oifs/.well-known/mcp.json",
     "registryServerJson": "https://raw.githubusercontent.com/ych/oifs/master/server.json",
     "agentSkill": "https://raw.githubusercontent.com/ych/oifs/master/SKILL.md",
@@ -42,12 +53,12 @@
     {
       "id": "sandbox-vfs",
       "name": "Single-File POSIX Agent Sandbox",
-      "description": "Isolated .img workspace with read_file/list_dir pagination, atomic write_batch, rename_path, and verify_integrity."
+      "description": "Isolated .img workspace with ToolAnnotations, read-only MCP resources, read_file/list_dir pagination, atomic write_batch, rename_path, and verify_integrity."
     },
     {
       "id": "encrypted-vault",
-      "name": "Authenticated Encrypted Storage",
-      "description": "XAES-256-GCM + AES-256-GCM-SIV filename encryption with OWASP Argon2id KDF and SuperBlock header MAC."
+      "name": "Authenticated Keyslot Encrypted Storage",
+      "description": "Block 0 KEK -> DEK Keyslot separation (O(1) rotation, multi-slot & hybrid X-Wing PQC hook), persisted OWASP Argon2id params, XAES-256-GCM payloads, AES-256-GCM-SIV filenames, and SuperBlock header MAC."
     },
     {
       "id": "cow-baton-relay",

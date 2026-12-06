@@ -33,6 +33,10 @@ pub const KDF_CONTEXT_FILENAME_AES256GCMSIV: &[u8] = b"oifs.kdf.v3.filename.aes2
 pub const KDF_CONTEXT_IPC_AUTH: &[u8] = b"oifs.kdf.v2.ipc.auth.blake2b";
 /// Domain separation label for deriving the 256-bit `SuperBlock::header_mac` BLAKE2b subkey.
 pub const KDF_CONTEXT_SUPERBLOCK_MAC: &[u8] = b"oifs.kdf.v3.superblock.mac.blake2b";
+/// Domain separation label for deriving the 256-bit Keyslot KEK wrap key (`XAES-256-GCM`).
+pub const KDF_CONTEXT_KEYSLOT_WRAP: &[u8] = b"oifs.kdf.v4.keyslot.wrap.xaes256gcm";
+/// Domain separation label for deriving the 256-bit `KeyslotTable::table_mac` BLAKE2b subkey.
+pub const KDF_CONTEXT_KEYSLOT_MAC: &[u8] = b"oifs.kdf.v4.keyslot.mac.blake2b";
 
 /// Derive a cryptographically isolated 256-bit subkey from a 256-bit master key and
 /// a domain-separation `context` label using `BLAKE2b-512`.
@@ -81,6 +85,8 @@ pub struct EncryptionKey {
     ipc_auth_key: [u8; 32],
     /// Domain-separated 256-bit subkey for `SuperBlock::header_mac` anti-downgrade MAC
     superblock_mac_key: [u8; 32],
+    /// Domain-separated 256-bit subkey for Block 0 `KeyslotTable::table_mac` integrity authentication
+    keyslot_mac_key: [u8; 32],
 }
 
 impl Zeroize for EncryptionKey {
@@ -90,12 +96,17 @@ impl Zeroize for EncryptionKey {
         self.filename_siv_key.zeroize();
         self.filename_cipher_key.zeroize();
         self.aes_payload_key.zeroize();
+        // Dropping the old `Aes256` and `Aes256GcmSiv` (which wraps `Aes256`) scrubs the
+        // expanded round-key schedules via `aes/zeroize`; `ghash/zeroize` + `polyval/zeroize`
+        // scrub universal-hash subkeys (note upstream `polyval 0.6.2` ARMv8 pmull still has a
+        // TODO for Drop zeroization).
         self.aes_payload_cipher = Aes256::new(&[0u8; 32].into());
         self.aes_payload_k1.zeroize();
         self.aes_filename_key.zeroize();
         self.aes_filename_cipher = Aes256GcmSiv::new(&[0u8; 32].into());
         self.ipc_auth_key.zeroize();
         self.superblock_mac_key.zeroize();
+        self.keyslot_mac_key.zeroize();
     }
 }
 
@@ -106,6 +117,13 @@ impl Drop for EncryptionKey {
 }
 
 impl ZeroizeOnDrop for EncryptionKey {}
+
+const _: () = {
+    const fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+    assert_zeroize_on_drop::<EncryptionKey>();
+    assert_zeroize_on_drop::<Aes256>();
+    assert_zeroize_on_drop::<XChaCha20Poly1305>();
+};
 
 impl EncryptionKey {
     /// Create a new encryption key hierarchy from a 256-bit master key,
@@ -121,6 +139,7 @@ impl EncryptionKey {
         let aes_filename_cipher = Aes256GcmSiv::new((&aes_filename_key).into());
         let ipc_auth_key = derive_subkey(&bytes, KDF_CONTEXT_IPC_AUTH);
         let superblock_mac_key = derive_subkey(&bytes, KDF_CONTEXT_SUPERBLOCK_MAC);
+        let keyslot_mac_key = derive_subkey(&bytes, KDF_CONTEXT_KEYSLOT_MAC);
         Self {
             key: bytes,
             payload_key,
@@ -133,6 +152,7 @@ impl EncryptionKey {
             aes_filename_cipher,
             ipc_auth_key,
             superblock_mac_key,
+            keyslot_mac_key,
         }
     }
 
@@ -182,6 +202,73 @@ impl EncryptionKey {
     pub fn superblock_mac_key(&self) -> &[u8; 32] {
         &self.superblock_mac_key
     }
+
+    /// Domain-separated subkey for Block 0 `KeyslotTable::table_mac` authentication.
+    #[inline]
+    pub fn keyslot_mac_key(&self) -> &[u8; 32] {
+        &self.keyslot_mac_key
+    }
+}
+
+/// Generate a fresh random 256-bit Data Encryption Key (DEK) from the OS CSPRNG.
+pub fn generate_random_key() -> EncryptionKey {
+    use chacha20poly1305::aead::rand_core::RngCore;
+    let mut raw = [0u8; 32];
+    OsRng.fill_bytes(&mut raw);
+    let dek = EncryptionKey::from_bytes(raw);
+    raw.zeroize();
+    dek
+}
+
+/// Wrap a 256-bit DEK using C2SP `XAES-256-GCM` under a derived 256-bit wrapping key.
+pub(crate) fn xaes256gcm_wrap_dek(
+    wrap_key: &[u8; 32],
+    nonce: &[u8; 24],
+    aad: &[u8],
+    dek: &[u8; 32],
+) -> Result<[u8; 48], EncryptionError> {
+    let aes_cipher = Aes256::new(wrap_key.into());
+    let k1 = xaes256gcm_derive_k1(wrap_key);
+    let mut buf = *dek;
+    let tag_res =
+        xaes256gcm_encrypt_in_place_detached_with_cipher(&aes_cipher, &k1, nonce, aad, &mut buf);
+    let tag = match tag_res {
+        Ok(t) => t,
+        Err(e) => {
+            buf.zeroize();
+            return Err(e);
+        }
+    };
+    let mut out = [0u8; 48];
+    out[..32].copy_from_slice(&buf);
+    out[32..].copy_from_slice(&tag);
+    buf.zeroize();
+    Ok(out)
+}
+
+/// Unwrap a 48-byte C2SP `XAES-256-GCM` wrapped DEK into a zeroized 32-byte key buffer.
+pub(crate) fn xaes256gcm_unwrap_dek(
+    wrap_key: &[u8; 32],
+    nonce: &[u8; 24],
+    aad: &[u8],
+    wrapped: &[u8; 48],
+) -> Result<zeroize::Zeroizing<[u8; 32]>, EncryptionError> {
+    let aes_cipher = Aes256::new(wrap_key.into());
+    let k1 = xaes256gcm_derive_k1(wrap_key);
+    let mut plain = zeroize::Zeroizing::new([0u8; 32]);
+    plain.copy_from_slice(&wrapped[..32]);
+    let tag: [u8; 16] = wrapped[32..48]
+        .try_into()
+        .map_err(|_| EncryptionError::DecryptionFailed)?;
+    xaes256gcm_decrypt_in_place_detached_with_cipher(
+        &aes_cipher,
+        &k1,
+        nonce,
+        aad,
+        &mut *plain,
+        &tag,
+    )?;
+    Ok(plain)
 }
 
 impl fmt::Debug for EncryptionKey {
@@ -1161,6 +1248,34 @@ pub fn verify_superblock_mac(key: &EncryptionKey, sb: &crate::superblock::SuperB
     }
     let expected = compute_superblock_mac(key, sb);
     ct_eq_slice(&expected, &sb.header_mac)
+}
+
+/// Unlocks the image's [`EncryptionKey`] from raw Block 0 bytes and decoded [`SuperBlock`].
+///
+/// Automatically uses the `KEK -> DEK` Keyslot table when present in Block 0 `[256..4096)`,
+/// or falls back to legacy direct-KDF `derive_key(password, &sb.encryption_salt)` otherwise.
+pub fn unlock_key_from_block0(
+    block0: &[u8],
+    sb: &crate::superblock::SuperBlock,
+    password: &str,
+) -> Result<EncryptionKey, EncryptionError> {
+    if !sb.encrypted {
+        return Err(EncryptionError::InvalidKey);
+    }
+    match crate::keyslot::KeyslotTable::decode_from_block0(block0) {
+        Ok(Some(table)) => {
+            let dek = table.unwrap_dek_with_password(password)?;
+            if !table.verify_mac(&dek, sb) {
+                return Err(EncryptionError::DecryptionFailed);
+            }
+            if sb.has_header_mac() && !verify_superblock_mac(&dek, sb) {
+                return Err(EncryptionError::DecryptionFailed);
+            }
+            Ok(dek)
+        }
+        Ok(None) => derive_key(password, &sb.encryption_salt),
+        Err(_) => Err(EncryptionError::DecryptionFailed),
+    }
 }
 
 /// Encrypts a filename deterministically using a 192-bit (24-byte) Synthetic IV (SIV)
@@ -2146,6 +2261,55 @@ mod tests {
                 assert_eq!(scalar_buf, pt);
             }
         }
+    }
+
+    #[test]
+    fn test_encryption_key_zeroize_scrubs_subkeys_and_ciphers() {
+        let mut key = EncryptionKey::from_bytes([0x5Au8; 32]);
+        let nonce = [0x11u8; 24];
+        let aad = b"oifs-zeroize-test";
+
+        let ct_payload = encrypt_data_for_scheme(
+            b"secret payload",
+            &key,
+            &nonce,
+            aad,
+            ENCRYPTION_SCHEME_AES256_GCM_V3,
+        )
+        .unwrap();
+        let ct_name =
+            encrypt_filename_for_scheme(&key, 7, "secret.txt", ENCRYPTION_SCHEME_AES256_GCM_V3)
+                .unwrap();
+
+        key.zeroize();
+
+        assert_eq!(key.as_bytes(), &[0u8; 32]);
+        assert_eq!(key.payload_key(), &[0u8; 32]);
+        assert_eq!(key.filename_siv_key(), &[0u8; 32]);
+        assert_eq!(key.filename_cipher_key(), &[0u8; 32]);
+        assert_eq!(key.aes_payload_key(), &[0u8; 32]);
+        assert_eq!(key.aes_filename_key(), &[0u8; 32]);
+        assert_eq!(key.ipc_auth_key(), &[0u8; 32]);
+        assert_eq!(key.superblock_mac_key(), &[0u8; 32]);
+        assert_eq!(key.keyslot_mac_key(), &[0u8; 32]);
+        assert_eq!(key.aes_payload_k1, [0u8; 16]);
+
+        assert!(
+            decrypt_data_for_scheme(
+                &ct_payload,
+                &key,
+                &nonce,
+                aad,
+                ENCRYPTION_SCHEME_AES256_GCM_V3
+            )
+            .is_err(),
+            "zeroized Aes256 payload cipher schedule must not decrypt previous ciphertext"
+        );
+        assert!(
+            decrypt_filename_authenticated(&key, 7, &ct_name, ENCRYPTION_SCHEME_AES256_GCM_V3)
+                .is_err(),
+            "zeroized Aes256GcmSiv filename cipher schedule must not decrypt previous ciphertext"
+        );
     }
 }
 

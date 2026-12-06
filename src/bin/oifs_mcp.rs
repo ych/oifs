@@ -10,7 +10,13 @@ use std::sync::Arc;
 type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{ServerCapabilities, ServerInfo};
+use rmcp::model::{
+    Annotated, ErrorData as McpError, ListResourceTemplatesResult, ListResourcesResult,
+    PaginatedRequestParams, RawResource, RawResourceTemplate, ReadResourceRequestParams,
+    ReadResourceResult, Resource, ResourceContents, ResourceTemplate, ServerCapabilities,
+    ServerInfo,
+};
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ServerHandler, ServiceExt, tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -163,6 +169,193 @@ impl OifsMcpServer {
             Ok(Err(e)) => json_error(&e),
             Err(e) => json_error(&e),
         }
+    }
+
+    /// Reads bounded UTF-8 file content (default 256 KiB cap, up to 4 MiB) with UTF-8 boundary trimming.
+    fn read_bounded_utf8_file(
+        dm: &DiskManager,
+        path: &str,
+        offset: Option<u64>,
+        max_bytes: Option<usize>,
+    ) -> Result<String> {
+        let inode_id = dm.resolve_path(path)?;
+        let inode = dm.read_inode(inode_id)?;
+        if inode.mode != FileType::File {
+            return Err("Path is not a regular file".into());
+        }
+        let offset_val = offset.unwrap_or(0);
+        if offset_val >= inode.size {
+            return Ok(String::new());
+        }
+        let explicit_slice = offset.is_some() || max_bytes.is_some();
+        let cap = max_bytes
+            .unwrap_or(DEFAULT_MCP_READ_MAX_BYTES)
+            .clamp(1, HARD_MCP_READ_MAX_BYTES);
+        let remaining = inode.size - offset_val;
+        // Read up to `cap + 1` bytes so we detect true decrypted EOF accurately even when
+        // `inode.size` includes whole-blob AEAD tag overhead on encrypted files.
+        let probe_len = remaining.min((cap as u64).saturating_add(1)) as usize;
+        let mut data = vec![0u8; probe_len];
+        let n = dm.read_at(inode_id, offset_val, &mut data)?;
+        let hit_eof = n <= cap;
+        let kept = n.min(cap);
+        data.truncate(kept);
+
+        let text = match String::from_utf8(data) {
+            Ok(s) => s,
+            Err(e) => {
+                let utf8_err = e.utf8_error();
+                let valid = utf8_err.valid_up_to();
+                if !hit_eof && utf8_err.error_len().is_none() && valid > 0 {
+                    let mut bytes = e.into_bytes();
+                    bytes.truncate(valid);
+                    String::from_utf8(bytes).map_err(|_| "File contains non-UTF-8 data")?
+                } else {
+                    return Err("File contains non-UTF-8 data".into());
+                }
+            }
+        };
+
+        let is_truncated = !hit_eof || text.len() < kept;
+        if is_truncated && !explicit_slice {
+            Ok(format!(
+                "{}\n[oifs_mcp: truncated at {} of {} bytes to protect context budget; call read_file with offset={} to continue]",
+                text,
+                text.len(),
+                inode.size,
+                offset_val.saturating_add(text.len() as u64)
+            ))
+        } else {
+            Ok(text)
+        }
+    }
+
+    /// Builds JSON container status including quota, block utilization, and non-secret Keyslot summary.
+    fn build_status_json(
+        dm: &DiskManager,
+        image_display: &str,
+        max_image_bytes: u64,
+    ) -> Result<serde_json::Value> {
+        let frag = dm.analyze_fragmentation()?;
+        let ag = dm.auto_grow_config();
+        let sb = dm.superblock();
+        let keyslots = dm.keyslots();
+        Ok(serde_json::json!({
+            "image": image_display,
+            "image_size_bytes": dm.image_size_bytes(),
+            "max_image_bytes": max_image_bytes,
+            "read_only": dm.is_read_only(),
+            "encrypted": sb.encrypted,
+            "encryption_version": sb.encryption_version,
+            "cipher": dm.encryption_cipher().map(|c| c.as_str()),
+            "has_keyslots": dm.has_keyslots(),
+            "keyslot_count": keyslots.len(),
+            "auto_grow_enabled": ag.enabled,
+            "default_zstd_dict_id": dm.default_zstd_dict_id(),
+            "registered_zstd_dicts": dm.registered_zstd_dict_ids(),
+            "total_blocks": frag.total_blocks,
+            "used_blocks": frag.used_blocks,
+            "free_blocks": frag.free_blocks,
+            "free_bytes": (frag.free_blocks as u64).saturating_mul(oifs::BLOCK_SIZE as u64),
+            "fragmentation": frag.fragmentation_ratio,
+        }))
+    }
+
+    /// Builds JSON online `fsck` structural integrity report.
+    fn build_integrity_json(dm: &DiskManager) -> Result<serde_json::Value> {
+        let report = dm.verify_integrity()?;
+        Ok(serde_json::json!({
+            "ok": true,
+            "is_clean": report.is_clean,
+            "orphan_inodes": report.orphan_inodes.len(),
+            "leaked_blocks": report.leaked_blocks.len(),
+            "missing_blocks": report.missing_blocks.len(),
+            "cross_linked_blocks": report.cross_linked_blocks.len(),
+            "corrupted_inodes": report.corrupted_inodes.len(),
+        }))
+    }
+
+    fn static_resources() -> Vec<Resource> {
+        vec![
+            Annotated::new(
+                RawResource {
+                    uri: "oifs://status".to_string(),
+                    name: "container_status".to_string(),
+                    title: Some("OIFS Container Status & Quotas".to_string()),
+                    description: Some(
+                        "Live container capacity, encryption/Keyslot summary, Zstd dicts, and fragmentation metrics."
+                            .to_string(),
+                    ),
+                    mime_type: Some("application/json".to_string()),
+                    size: None,
+                    icons: None,
+                    meta: None,
+                },
+                None,
+            ),
+            Annotated::new(
+                RawResource {
+                    uri: "oifs://integrity".to_string(),
+                    name: "integrity_report".to_string(),
+                    title: Some("OIFS Online Integrity Report".to_string()),
+                    description: Some(
+                        "Online structural fsck report across inodes, directories, bitmaps, and indirect trees."
+                            .to_string(),
+                    ),
+                    mime_type: Some("application/json".to_string()),
+                    size: None,
+                    icons: None,
+                    meta: None,
+                },
+                None,
+            ),
+        ]
+    }
+
+    fn static_resource_templates() -> Vec<ResourceTemplate> {
+        vec![Annotated::new(
+            RawResourceTemplate {
+                uri_template: "oifs://file/{path}".to_string(),
+                name: "sandbox_utf8_file".to_string(),
+                title: Some("OIFS Sandbox File (Bounded Read)".to_string()),
+                description: Some(
+                    "Read a UTF-8 file inside the OIFS sandbox (256 KiB anti-token-drain cap)."
+                        .to_string(),
+                ),
+                mime_type: Some("text/plain".to_string()),
+                icons: None,
+            },
+            None,
+        )]
+    }
+
+    fn build_machine_schema() -> serde_json::Value {
+        let mut tools = Self::tool_router().list_all();
+        tools.sort_by(|a, b| a.name.cmp(&b.name));
+        serde_json::json!({
+            "server": "oifs_mcp",
+            "title": "OIFS Memory Sandbox",
+            "version": env!("CARGO_PKG_VERSION"),
+            "license": "Apache-2.0",
+            "protocolVersions": ["2025-06-18", "2025-03-26", "2024-11-05"],
+            "transport": "stdio",
+            "safetyPolicies": {
+                "localOnly": true,
+                "zeroTelemetry": true,
+                "outboundNetworkAccess": false,
+                "readOnlyLocking": "fcntl F_RDLCK + PROT_READ",
+                "antiTokenDrain": {
+                    "readFileDefaultMaxBytes": DEFAULT_MCP_READ_MAX_BYTES,
+                    "readFileHardMaxBytes": HARD_MCP_READ_MAX_BYTES,
+                    "listDirDefaultLimit": DEFAULT_MCP_LIST_LIMIT,
+                    "listDirHardLimit": HARD_MCP_LIST_LIMIT,
+                },
+                "defaultMaxImageBytes": HARD_MCP_MAX_IMAGE_BYTES,
+            },
+            "tools": tools,
+            "resources": Self::static_resources(),
+            "resourceTemplates": Self::static_resource_templates(),
+        })
     }
 
     fn register_dict_opt_activate(
@@ -413,7 +606,13 @@ fn parse_compression_str(s: Option<&str>) -> Result<CompressionMode> {
 #[tool_router]
 impl OifsMcpServer {
     #[tool(
-        description = "Write (create or overwrite) a file inside the OIFS sandbox image. Parent directories must already exist."
+        description = "Write (create or overwrite) a file inside the OIFS sandbox image. Parent directories must already exist.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn write_file(&self, Parameters(params): Parameters<WriteFileParams>) -> String {
         let dm = self.dm.clone();
@@ -435,65 +634,30 @@ impl OifsMcpServer {
     }
 
     #[tool(
-        description = "Read UTF-8 file contents inside the OIFS sandbox image with anti-token-drain pagination (default 256 KiB cap; pass offset and max_bytes up to 4 MiB for large files)."
+        description = "Read UTF-8 file contents inside the OIFS sandbox image with anti-token-drain pagination (default 256 KiB cap; pass offset and max_bytes up to 4 MiB for large files).",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn read_file(&self, Parameters(params): Parameters<ReadFileParams>) -> String {
         let dm = self.dm.clone();
         Self::run_tool(move || {
-            let inode_id = dm.resolve_path(&params.path)?;
-            let inode = dm.read_inode(inode_id)?;
-            if inode.mode != FileType::File {
-                return Err("Path is not a regular file".into());
-            }
-            let offset = params.offset.unwrap_or(0);
-            if offset >= inode.size {
-                return Ok(String::new());
-            }
-            let explicit_slice = params.offset.is_some() || params.max_bytes.is_some();
-            let cap = params
-                .max_bytes
-                .unwrap_or(DEFAULT_MCP_READ_MAX_BYTES)
-                .clamp(1, HARD_MCP_READ_MAX_BYTES);
-            let remaining = inode.size - offset;
-            let to_read = remaining.min(cap as u64) as usize;
-            let mut data = vec![0u8; to_read];
-            let n = dm.read_at(inode_id, offset, &mut data)?;
-            data.truncate(n);
-            let hit_eof = offset.saturating_add(n as u64) >= inode.size;
-
-            let text = match String::from_utf8(data) {
-                Ok(s) => s,
-                Err(e) => {
-                    let utf8_err = e.utf8_error();
-                    let valid = utf8_err.valid_up_to();
-                    if !hit_eof && utf8_err.error_len().is_none() && valid > 0 {
-                        let mut bytes = e.into_bytes();
-                        bytes.truncate(valid);
-                        String::from_utf8(bytes).map_err(|_| "File contains non-UTF-8 data")?
-                    } else {
-                        return Err("File contains non-UTF-8 data".into());
-                    }
-                }
-            };
-
-            let is_truncated = offset.saturating_add(text.len() as u64) < inode.size;
-            if is_truncated && !explicit_slice {
-                Ok(format!(
-                    "{}\n[oifs_mcp: truncated at {} of {} bytes to protect context budget; call read_file with offset={} to continue]",
-                    text,
-                    text.len(),
-                    inode.size,
-                    offset.saturating_add(text.len() as u64)
-                ))
-            } else {
-                Ok(text)
-            }
+            Self::read_bounded_utf8_file(&dm, &params.path, params.offset, params.max_bytes)
         })
         .await
     }
 
     #[tool(
-        description = "List files and directories inside the OIFS sandbox image as JSONL with anti-token-drain pagination (default 500 entries, max 5000 via offset and limit)."
+        description = "List files and directories inside the OIFS sandbox image as JSONL with anti-token-drain pagination (default 500 entries, max 5000 via offset and limit).",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn list_dir(&self, Parameters(params): Parameters<ListDirParams>) -> String {
         let dm = self.dm.clone();
@@ -534,7 +698,13 @@ impl OifsMcpServer {
     }
 
     #[tool(
-        description = "Create a directory inside the OIFS sandbox image. Parent directories must exist."
+        description = "Create a directory inside the OIFS sandbox image. Parent directories must exist.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn mkdir(&self, Parameters(params): Parameters<MkdirParams>) -> String {
         let dm = self.dm.clone();
@@ -546,7 +716,15 @@ impl OifsMcpServer {
         .await
     }
 
-    #[tool(description = "Delete a file from the OIFS sandbox image.")]
+    #[tool(
+        description = "Delete a file from the OIFS sandbox image.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
     async fn delete_file(&self, Parameters(params): Parameters<DeleteFileParams>) -> String {
         let dm = self.dm.clone();
         Self::run_tool(move || {
@@ -558,7 +736,13 @@ impl OifsMcpServer {
     }
 
     #[tool(
-        description = "Truncate or extend a file in the OIFS sandbox image to the specified size in bytes."
+        description = "Truncate or extend a file in the OIFS sandbox image to the specified size in bytes.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn truncate_file(&self, Parameters(params): Parameters<TruncateFileParams>) -> String {
         let dm = self.dm.clone();
@@ -570,7 +754,13 @@ impl OifsMcpServer {
     }
 
     #[tool(
-        description = "Append a line to a file inside the OIFS sandbox image. Creates the file if it does not exist. Ideal for JSONL memory logs."
+        description = "Append a line to a file inside the OIFS sandbox image. Creates the file if it does not exist. Ideal for JSONL memory logs.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn append_file(&self, Parameters(params): Parameters<AppendFileParams>) -> String {
         let dm = self.dm.clone();
@@ -607,37 +797,32 @@ impl OifsMcpServer {
     }
 
     #[tool(
-        description = "Show filesystem status: image path, byte size, read-only/auto-grow state, Zstd dictionaries, total/used/free blocks, and fragmentation ratio."
+        description = "Show filesystem status: image path, byte size, quota ceiling, read-only/auto-grow state, encryption/Keyslot summary, Zstd dictionaries, total/used/free blocks, and fragmentation ratio.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn status(&self) -> String {
         let dm = self.dm.clone();
         let image_display = self.image_path.display().to_string();
+        let max_image_bytes = self.max_image_bytes;
         Self::run_tool(move || {
-            let frag = dm.analyze_fragmentation()?;
-            let ag = dm.auto_grow_config();
-            let sb = dm.superblock();
-            Ok(serde_json::json!({
-                "image": image_display,
-                "image_size_bytes": dm.image_size_bytes(),
-                "read_only": dm.is_read_only(),
-                "encrypted": sb.encrypted,
-                "encryption_version": sb.encryption_version,
-                "cipher": dm.encryption_cipher().map(|c| c.as_str()),
-                "auto_grow_enabled": ag.enabled,
-                "default_zstd_dict_id": dm.default_zstd_dict_id(),
-                "registered_zstd_dicts": dm.registered_zstd_dict_ids(),
-                "total_blocks": frag.total_blocks,
-                "used_blocks": frag.used_blocks,
-                "free_blocks": frag.free_blocks,
-                "fragmentation": frag.fragmentation_ratio,
-            })
-            .to_string())
+            Ok(Self::build_status_json(&dm, &image_display, max_image_bytes)?.to_string())
         })
         .await
     }
 
     #[tool(
-        description = "Atomically rename or move a file or directory inside the OIFS sandbox image (POSIX overwrite semantics)."
+        description = "Atomically rename or move a file or directory inside the OIFS sandbox image (POSIX overwrite semantics).",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn rename_path(&self, Parameters(params): Parameters<RenamePathParams>) -> String {
         let dm = self.dm.clone();
@@ -655,7 +840,15 @@ impl OifsMcpServer {
         .await
     }
 
-    #[tool(description = "Inspect metadata of a file or directory inside the OIFS sandbox image.")]
+    #[tool(
+        description = "Inspect metadata of a file or directory inside the OIFS sandbox image.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn stat_path(&self, Parameters(params): Parameters<StatPathParams>) -> String {
         let dm = self.dm.clone();
         Self::run_tool(move || {
@@ -682,7 +875,13 @@ impl OifsMcpServer {
     }
 
     #[tool(
-        description = "Execute multiple create_file, mkdir, delete, and rename operations atomically via WriteBatch."
+        description = "Execute multiple create_file, mkdir, delete, and rename operations atomically via WriteBatch.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn write_batch(&self, Parameters(params): Parameters<WriteBatchParams>) -> String {
         let dm = self.dm.clone();
@@ -727,7 +926,13 @@ impl OifsMcpServer {
     }
 
     #[tool(
-        description = "Online grow or resize the OIFS container image to `size_bytes` (supports in-place and inode-preserving cross-boundary relayout)."
+        description = "Online grow or resize the OIFS container image to `size_bytes` (supports in-place and inode-preserving cross-boundary relayout).",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn resize_image(&self, Parameters(params): Parameters<ResizeImageParams>) -> String {
         let dm = self.dm.clone();
@@ -761,7 +966,13 @@ impl OifsMcpServer {
     }
 
     #[tool(
-        description = "Reclaim trailing free blocks and compact sparse space in the OIFS container image."
+        description = "Reclaim trailing free blocks and compact sparse space in the OIFS container image.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn vacuum_image(&self, Parameters(params): Parameters<VacuumImageParams>) -> String {
         let dm = self.dm.clone();
@@ -796,7 +1007,13 @@ impl OifsMcpServer {
     }
 
     #[tool(
-        description = "Configure dynamic Auto-Grow policy on the OIFS container (rejected on read-only mounts)."
+        description = "Configure dynamic Auto-Grow policy on the OIFS container (rejected on read-only mounts).",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn configure_auto_grow(
         &self,
@@ -864,7 +1081,13 @@ impl OifsMcpServer {
     }
 
     #[tool(
-        description = "Train a custom Zstd dictionary from sample files inside a directory in the OIFS image, optionally save it inside the image, and register/activate it."
+        description = "Train a custom Zstd dictionary from sample files inside a directory in the OIFS image, optionally save it inside the image, and register/activate it.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     async fn train_zstd_dict(&self, Parameters(params): Parameters<TrainZstdDictParams>) -> String {
         let dm = self.dm.clone();
@@ -913,7 +1136,13 @@ impl OifsMcpServer {
     }
 
     #[tool(
-        description = "Load and register a trained Zstd dictionary stored inside the OIFS image."
+        description = "Load and register a trained Zstd dictionary stored inside the OIFS image.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn load_zstd_dict(&self, Parameters(params): Parameters<LoadZstdDictParams>) -> String {
         let dm = self.dm.clone();
@@ -960,7 +1189,13 @@ impl OifsMcpServer {
     }
 
     #[tool(
-        description = "Set or clear (omit/null) the active default Zstd compression dictionary ID on this mount."
+        description = "Set or clear (omit/null) the active default Zstd compression dictionary ID on this mount.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn set_default_zstd_dict(
         &self,
@@ -981,23 +1216,18 @@ impl OifsMcpServer {
         .await
     }
 
-    #[tool(description = "Run online structural consistency check (fsck) on the OIFS image.")]
+    #[tool(
+        description = "Run online structural consistency check (fsck) on the OIFS image.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn verify_integrity(&self) -> String {
         let dm = self.dm.clone();
-        Self::run_tool(move || {
-            let report = dm.verify_integrity()?;
-            Ok(serde_json::json!({
-                "ok": true,
-                "is_clean": report.is_clean,
-                "orphan_inodes": report.orphan_inodes.len(),
-                "leaked_blocks": report.leaked_blocks.len(),
-                "missing_blocks": report.missing_blocks.len(),
-                "cross_linked_blocks": report.cross_linked_blocks.len(),
-                "corrupted_inodes": report.corrupted_inodes.len(),
-            })
-            .to_string())
-        })
-        .await
+        Self::run_tool(move || Ok(Self::build_integrity_json(&dm)?.to_string())).await
     }
 }
 
@@ -1010,12 +1240,130 @@ impl ServerHandler for OifsMcpServer {
             instructions: Some(
                 "OIFS Memory Sandbox — Local-only, zero-telemetry sandboxed inode filesystem for AI agent memory \
                  isolated inside a portable .img file. Supports bounded anti-token-drain pagination (read_file default \
-                 256 KiB / list_dir default 500 entries), optional XAES-256-GCM encryption, F_RDLCK read-only mounts, \
+                 256 KiB / list_dir default 500 entries), read-only MCP resources (oifs://status, oifs://integrity, \
+                 oifs://file/{path}), optional XAES-256-GCM + Block 0 Keyslot encryption, F_RDLCK read-only mounts, \
                  atomic WriteBatch/rename, online fsck, and clean vendor-free export via FUSE or NFSv3."
                     .into(),
             ),
-            capabilities: ServerCapabilities::builder().enable_tools().build(),
+            capabilities: ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build(),
             ..Default::default()
+        }
+    }
+
+    fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<Output = std::result::Result<ListResourcesResult, McpError>> + Send + '_
+    {
+        std::future::ready(Ok(ListResourcesResult {
+            resources: Self::static_resources(),
+            ..Default::default()
+        }))
+    }
+
+    fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl std::future::Future<
+        Output = std::result::Result<ListResourceTemplatesResult, McpError>,
+    > + Send + '_ {
+        std::future::ready(Ok(ListResourceTemplatesResult {
+            resource_templates: Self::static_resource_templates(),
+            ..Default::default()
+        }))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> std::result::Result<ReadResourceResult, McpError> {
+        let uri = request.uri;
+        let dm = self.dm.clone();
+        let image_display = self.image_path.display().to_string();
+        let max_image_bytes = self.max_image_bytes;
+
+        match uri.as_str() {
+            "oifs://status" => {
+                let text = tokio::task::spawn_blocking(move || {
+                    Self::build_status_json(&dm, &image_display, max_image_bytes)
+                        .and_then(|v| Ok(serde_json::to_string_pretty(&v)?))
+                })
+                .await
+                .map_err(|e| McpError::internal_error(format!("Task join error: {e}"), None))?
+                .map_err(|e| McpError::internal_error(format!("{e}"), None))?;
+
+                Ok(ReadResourceResult {
+                    contents: vec![ResourceContents::TextResourceContents {
+                        uri,
+                        mime_type: Some("application/json".to_string()),
+                        text,
+                        meta: None,
+                    }],
+                })
+            }
+            "oifs://integrity" => {
+                let text = tokio::task::spawn_blocking(move || {
+                    Self::build_integrity_json(&dm)
+                        .and_then(|v| Ok(serde_json::to_string_pretty(&v)?))
+                })
+                .await
+                .map_err(|e| McpError::internal_error(format!("Task join error: {e}"), None))?
+                .map_err(|e| McpError::internal_error(format!("{e}"), None))?;
+
+                Ok(ReadResourceResult {
+                    contents: vec![ResourceContents::TextResourceContents {
+                        uri,
+                        mime_type: Some("application/json".to_string()),
+                        text,
+                        meta: None,
+                    }],
+                })
+            }
+            _ => {
+                let Some(path) = uri.strip_prefix("oifs://file/") else {
+                    return Err(McpError::resource_not_found(
+                        format!("Unknown OIFS resource URI: {uri}"),
+                        None,
+                    ));
+                };
+                if path.is_empty() {
+                    return Err(McpError::invalid_params(
+                        "Resource URI oifs://file/{path} requires a non-empty path",
+                        None,
+                    ));
+                }
+                let path_owned = path.to_string();
+                let res = tokio::task::spawn_blocking(move || {
+                    Self::read_bounded_utf8_file(&dm, &path_owned, None, None)
+                })
+                .await
+                .map_err(|e| McpError::internal_error(format!("Task join error: {e}"), None))?;
+
+                let text = res.map_err(|e| {
+                    if let Some(DiskManagerError::Io(io_err)) = e.downcast_ref::<DiskManagerError>()
+                        && io_err.kind() == std::io::ErrorKind::NotFound
+                    {
+                        McpError::resource_not_found(format!("{e}"), None)
+                    } else {
+                        McpError::internal_error(format!("{e}"), None)
+                    }
+                })?;
+
+                Ok(ReadResourceResult {
+                    contents: vec![ResourceContents::TextResourceContents {
+                        uri,
+                        mime_type: Some("text/plain".to_string()),
+                        text,
+                        meta: None,
+                    }],
+                })
+            }
         }
     }
 }
@@ -1040,6 +1388,9 @@ fn print_usage() {
     eprintln!(
         "  --cipher <NAME>      Encryption cipher for new encrypted images: aes256-gcm (default) or xchacha20-poly1305"
     );
+    eprintln!(
+        "  --print-schema       Print deterministic MCP tools & resources JSON schema to stdout and exit"
+    );
     eprintln!("  -h, --help           Show this help");
     eprintln!();
     eprintln!("Environment:");
@@ -1049,6 +1400,11 @@ fn print_usage() {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if std::env::args().skip(1).any(|a| a == "--print-schema") {
+        let schema = OifsMcpServer::build_machine_schema();
+        println!("{}", serde_json::to_string_pretty(&schema)?);
+        return Ok(());
+    }
     let mut image_path: Option<PathBuf> = None;
     let mut size_mb: u64 = DEFAULT_SIZE_MB;
     let mut journal = false;

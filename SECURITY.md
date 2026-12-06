@@ -27,6 +27,11 @@
 4. **Formal Verification & Testing**:
    - Verified continuously with **135 AWS Kani (CBMC) formal proofs**, Bolero fuzzing targets, Shuttle DPOR concurrency scheduling tests, and 80+ integration test suites.
 
+## Cryptographic Side-Channel & Memory Hygiene
+
+- **Compression + Encryption (CRIME / BREACH Length Leakage)**: OIFS applies Zstd compression (and optional Zstd dictionaries) *before* AEAD encryption. For single-trust-domain containers (personal encrypted vaults or local agent sandboxes), this preserves storage efficiency safely. However, in **mixed-trust** encrypted containers—such as multi-tenant storage or AI Agent / MCP sandboxes where attacker-controlled inputs and confidential secrets share the **same file** or the **same trained Zstd dictionary**—compressed ciphertext lengths can leak information about the secret data. Mitigate by isolating untrusted inputs from secrets and disabling compression on mixed-trust files (`--no-compress`, `CompressionMode::Never`, or `WritePolicy::Raw`).
+- **Key & Cipher Schedule Zeroization**: `EncryptionKey` scrubs all 256-bit master/derived subkeys and CMAC constants using volatile `zeroize` on drop, and Cargo unifies `zeroize` features across `aes`, `aes-gcm`, `poly1305`, `ghash`, and `polyval` (which scrubs `Aes256` round-key schedules held inside both `XAES-256-GCM` and `Aes256GcmSiv`). Note that upstream `polyval 0.6.2`'s ARMv8 `pmull` backend does not yet implement `Drop`-time register/state zeroization (`x86_64` CLMUL and software backends do).
+
 ## Reporting a Vulnerability
 
 Please report suspected security issues privately rather than opening a public issue:

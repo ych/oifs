@@ -1,0 +1,705 @@
+{
+  "license": "Apache-2.0",
+  "protocolVersions": [
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05"
+  ],
+  "resourceTemplates": [
+    {
+      "description": "Read a UTF-8 file inside the OIFS sandbox (256 KiB anti-token-drain cap).",
+      "mimeType": "text/plain",
+      "name": "sandbox_utf8_file",
+      "title": "OIFS Sandbox File (Bounded Read)",
+      "uriTemplate": "oifs://file/{path}"
+    }
+  ],
+  "resources": [
+    {
+      "description": "Live container capacity, encryption/Keyslot summary, Zstd dicts, and fragmentation metrics.",
+      "mimeType": "application/json",
+      "name": "container_status",
+      "title": "OIFS Container Status & Quotas",
+      "uri": "oifs://status"
+    },
+    {
+      "description": "Online structural fsck report across inodes, directories, bitmaps, and indirect trees.",
+      "mimeType": "application/json",
+      "name": "integrity_report",
+      "title": "OIFS Online Integrity Report",
+      "uri": "oifs://integrity"
+    }
+  ],
+  "safetyPolicies": {
+    "antiTokenDrain": {
+      "listDirDefaultLimit": 500,
+      "listDirHardLimit": 5000,
+      "readFileDefaultMaxBytes": 262144,
+      "readFileHardMaxBytes": 4194304
+    },
+    "defaultMaxImageBytes": 17179869184,
+    "localOnly": true,
+    "outboundNetworkAccess": false,
+    "readOnlyLocking": "fcntl F_RDLCK + PROT_READ",
+    "zeroTelemetry": true
+  },
+  "server": "oifs_mcp",
+  "title": "OIFS Memory Sandbox",
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Append a line to a file inside the OIFS sandbox image. Creates the file if it does not exist. Ideal for JSONL memory logs.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "content": {
+            "description": "UTF-8 content to append (a newline is auto-added if missing)",
+            "type": "string"
+          },
+          "path": {
+            "description": "Path inside the OIFS image (e.g. \"logs/memory.jsonl\")",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ],
+        "title": "AppendFileParams",
+        "type": "object"
+      },
+      "name": "append_file"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Configure dynamic Auto-Grow policy on the OIFS container (rejected on read-only mounts).",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "allow_relayout": {
+            "default": null,
+            "description": "Allow cross-boundary atomic re-layout (default true)",
+            "nullable": true,
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "Enable or disable transparent auto-grow on capacity exhaustion",
+            "type": "boolean"
+          },
+          "growth_factor": {
+            "default": null,
+            "description": "Multiplicative capacity target (1.1..=4.0, default 1.5)",
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "max_size_bytes": {
+            "default": null,
+            "description": "Maximum container size cap in bytes (0 = unlimited)",
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "min_increment_bytes": {
+            "default": null,
+            "description": "Minimum byte increment per expansion (default 4 MiB)",
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "ConfigureAutoGrowParams",
+        "type": "object"
+      },
+      "name": "configure_auto_grow"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Delete a file from the OIFS sandbox image.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "Path of the file to delete (e.g. \"notes/old.txt\")",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "DeleteFileParams",
+        "type": "object"
+      },
+      "name": "delete_file"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List files and directories inside the OIFS sandbox image as JSONL with anti-token-drain pagination (default 500 entries, max 5000 via offset and limit).",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "limit": {
+            "default": null,
+            "description": "Optional maximum entries to return in one call (default 500, max 5000; anti-token-drain cap)",
+            "format": "uint",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "offset": {
+            "default": null,
+            "description": "Optional starting entry index for pagination (default 0)",
+            "format": "uint",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "path": {
+            "description": "Path inside the OIFS image (e.g. \".\" for root, \"notes\" for a subdirectory)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ListDirParams",
+        "type": "object"
+      },
+      "name": "list_dir"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Load and register a trained Zstd dictionary stored inside the OIFS image.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "activate": {
+            "default": null,
+            "description": "Set as default compression dictionary (default true on RW)",
+            "nullable": true,
+            "type": "boolean"
+          },
+          "path": {
+            "description": "Path to a trained dictionary file stored inside the OIFS image",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "LoadZstdDictParams",
+        "type": "object"
+      },
+      "name": "load_zstd_dict"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create a directory inside the OIFS sandbox image. Parent directories must exist.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "Path of the new directory (e.g. \"notes/drafts\")",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "MkdirParams",
+        "type": "object"
+      },
+      "name": "mkdir"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read UTF-8 file contents inside the OIFS sandbox image with anti-token-drain pagination (default 256 KiB cap; pass offset and max_bytes up to 4 MiB for large files).",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "max_bytes": {
+            "default": null,
+            "description": "Optional max bytes to return in one call (default 262144 = 256 KiB, max 4194304 = 4 MiB; anti-token-drain cap)",
+            "format": "uint",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "offset": {
+            "default": null,
+            "description": "Optional byte offset to start reading from (default 0)",
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "path": {
+            "description": "Path inside the OIFS image (e.g. \"notes/todo.txt\")",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ReadFileParams",
+        "type": "object"
+      },
+      "name": "read_file"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Atomically rename or move a file or directory inside the OIFS sandbox image (POSIX overwrite semantics).",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "new_path": {
+            "description": "New path inside the OIFS image (parent directory must exist)",
+            "type": "string"
+          },
+          "old_path": {
+            "description": "Current path inside the OIFS image",
+            "type": "string"
+          }
+        },
+        "required": [
+          "old_path",
+          "new_path"
+        ],
+        "title": "RenamePathParams",
+        "type": "object"
+      },
+      "name": "rename_path"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Online grow or resize the OIFS container image to `size_bytes` (supports in-place and inode-preserving cross-boundary relayout).",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "grow_only": {
+            "default": null,
+            "description": "If true, only allow growing (fail instead of shrinking)",
+            "nullable": true,
+            "type": "boolean"
+          },
+          "size_bytes": {
+            "description": "Target container size in bytes (rounded up to 4 KiB blocks)",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "size_bytes"
+        ],
+        "title": "ResizeImageParams",
+        "type": "object"
+      },
+      "name": "resize_image"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Set or clear (omit/null) the active default Zstd compression dictionary ID on this mount.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "dict_id": {
+            "default": null,
+            "description": "Registered dictionary ID, or null/omitted to clear the default dictionary",
+            "format": "uint32",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "title": "SetDefaultZstdDictParams",
+        "type": "object"
+      },
+      "name": "set_default_zstd_dict"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Inspect metadata of a file or directory inside the OIFS sandbox image.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "Path inside the OIFS image (e.g. \".\" or \"notes/todo.txt\")",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "StatPathParams",
+        "type": "object"
+      },
+      "name": "stat_path"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Show filesystem status: image path, byte size, quota ceiling, read-only/auto-grow state, encryption/Keyslot summary, Zstd dictionaries, total/used/free blocks, and fragmentation ratio.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "status"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Train a custom Zstd dictionary from sample files inside a directory in the OIFS image, optionally save it inside the image, and register/activate it.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "activate": {
+            "default": null,
+            "description": "Also set as default compression dictionary on this mount (default true on RW)",
+            "nullable": true,
+            "type": "boolean"
+          },
+          "dir_path": {
+            "description": "Directory path inside the OIFS image containing sample files",
+            "type": "string"
+          },
+          "max_dict_bytes": {
+            "default": null,
+            "description": "Target maximum dictionary size in bytes (256..=16 MiB, default 65536)",
+            "format": "uint",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "max_samples": {
+            "default": null,
+            "description": "Maximum sample files to train from (default 1024)",
+            "format": "uint",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "save_path": {
+            "default": null,
+            "description": "Optional path inside the OIFS image to persist the trained raw dictionary",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "dir_path"
+        ],
+        "title": "TrainZstdDictParams",
+        "type": "object"
+      },
+      "name": "train_zstd_dict"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Truncate or extend a file in the OIFS sandbox image to the specified size in bytes.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "Path inside the OIFS image (e.g. \"notes/todo.txt\")",
+            "type": "string"
+          },
+          "size": {
+            "description": "Target file size in bytes",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "size"
+        ],
+        "title": "TruncateFileParams",
+        "type": "object"
+      },
+      "name": "truncate_file"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Reclaim trailing free blocks and compact sparse space in the OIFS container image.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "allow_relayout": {
+            "default": null,
+            "description": "Allow cross-boundary atomic re-layout when reclaiming space (default true)",
+            "nullable": true,
+            "type": "boolean"
+          },
+          "headroom_percent": {
+            "default": null,
+            "description": "Percentage of used data blocks preserved as extra headroom (0..=100, default 15)",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "min_headroom_bytes": {
+            "default": null,
+            "description": "Minimum free headroom preserved after shrinking (bytes, default 1 MiB)",
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "min_image_bytes": {
+            "default": null,
+            "description": "Floor on post-vacuum image byte size (default 0)",
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "title": "VacuumImageParams",
+        "type": "object"
+      },
+      "name": "vacuum_image"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Run online structural consistency check (fsck) on the OIFS image.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "verify_integrity"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Execute multiple create_file, mkdir, delete, and rename operations atomically via WriteBatch.",
+      "inputSchema": {
+        "$defs": {
+          "McpBatchOp": {
+            "oneOf": [
+              {
+                "description": "Atomically create a new file with UTF-8 content",
+                "properties": {
+                  "compression": {
+                    "default": null,
+                    "description": "Optional compression mode: \"auto\", \"never\", \"always\", or \"seekable\"",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "const": "create_file",
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "path",
+                  "content"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Create a directory (parent must exist)",
+                "properties": {
+                  "op": {
+                    "const": "mkdir",
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "path"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Delete a file or empty directory",
+                "properties": {
+                  "op": {
+                    "const": "delete",
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "path"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Atomically rename or move an entry",
+                "properties": {
+                  "new_path": {
+                    "type": "string"
+                  },
+                  "old_path": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "const": "rename",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op",
+                  "old_path",
+                  "new_path"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "ops": {
+            "description": "Ordered list of operations to commit atomically",
+            "items": {
+              "$ref": "#/$defs/McpBatchOp"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ops"
+        ],
+        "title": "WriteBatchParams",
+        "type": "object"
+      },
+      "name": "write_batch"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Write (create or overwrite) a file inside the OIFS sandbox image. Parent directories must already exist.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "content": {
+            "description": "UTF-8 content to write",
+            "type": "string"
+          },
+          "path": {
+            "description": "Path inside the OIFS image (e.g. \"notes/todo.txt\")",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ],
+        "title": "WriteFileParams",
+        "type": "object"
+      },
+      "name": "write_file"
+    }
+  ],
+  "transport": "stdio",
+  "version": "1.8.0"
+}

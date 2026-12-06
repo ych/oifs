@@ -981,7 +981,7 @@ impl DiskManager {
         quiesce_and_checkpoint_wal(guard)?;
 
         let is_journaled = old_sb.has_journal_layout();
-        let new_sb = {
+        let (new_sb, new_keyslots) = {
             let mut sb = SuperBlock::new_v3_with_min_inodes(
                 target_blocks,
                 is_journaled,
@@ -994,14 +994,20 @@ impl DiskManager {
             sb.encryption_salt = old_sb.encryption_salt;
             sb.encryption_version = old_sb.encryption_version;
             sb.root_inode = old_sb.root_inode;
+            let mut ks = guard.keyslots.clone();
             if sb.encrypted
                 && let Some(key) = guard.encryption_key.as_ref()
-                && (old_sb.has_header_mac()
-                    || sb.encryption_version >= crate::encryption::ENCRYPTION_SCHEME_CONTEXT_BOUND)
             {
-                sb.header_mac = crate::encryption::compute_superblock_mac(key, &sb);
+                if old_sb.has_header_mac()
+                    || sb.encryption_version >= crate::encryption::ENCRYPTION_SCHEME_CONTEXT_BOUND
+                {
+                    sb.header_mac = crate::encryption::compute_superblock_mac(key, &sb);
+                }
+                if let Some(ref mut table) = ks {
+                    table.recompute_mac(key, &sb);
+                }
             }
-            sb
+            (sb, ks)
         };
 
         let new_total_bytes = new_sb
@@ -1285,15 +1291,8 @@ impl DiskManager {
             )?;
         }
 
-        // 6. Write SuperBlock at offset 0 and sync all contents before atomic rename.
-        let sb_bytes = bincode::serialize(&new_sb)?;
-        if sb_bytes.len() > BLOCK_SIZE {
-            return Err(DiskManagerError::Serialization(Box::new(
-                bincode::ErrorKind::SizeLimit,
-            )));
-        }
-        let mut sb_blk = [0u8; BLOCK_SIZE];
-        sb_blk[..sb_bytes.len()].copy_from_slice(&sb_bytes);
+        // 6. Write SuperBlock (plus Keyslot table when present) at offset 0 and sync before swap.
+        let sb_blk = DiskManager::build_block0_bytes(&new_sb, new_keyslots.as_ref())?;
         file_write_all_at(&tmp_file, 0, &sb_blk)?;
         crate::retry_eintr(|| tmp_file.sync_all())?;
 
@@ -1315,6 +1314,7 @@ impl DiskManager {
         guard.file = tmp_file;
         guard.backing = new_backing;
         guard.superblock = new_sb;
+        guard.keyslots = new_keyslots;
         guard.free_block_hint = next_target;
         guard.free_inode_hint = 0;
         guard.inode_cache = BoundedInodeCache::with_capacity(INODE_CACHE_CAPACITY);

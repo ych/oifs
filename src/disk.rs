@@ -354,6 +354,8 @@ pub(crate) struct DiskManagerInner {
     pub(crate) backing: ImageBacking,
     /// Cached copy of the superblock
     pub superblock: SuperBlock,
+    /// Optional authenticated Block 0 Keyslot table (`KEK -> DEK` separation)
+    pub(crate) keyslots: Option<crate::keyslot::KeyslotTable>,
     /// Encryption key (if filesystem is encrypted)
     pub encryption_key: Option<crate::encryption::EncryptionKey>,
     /// Keyed BLAKE2b verifier of the mount password for session re-authentication
@@ -894,8 +896,17 @@ impl<T> SyncSlots<T> {
 
 struct LoadedSuperblock {
     superblock: SuperBlock,
+    keyslots: Option<crate::keyslot::KeyslotTable>,
     encryption_key: Option<crate::encryption::EncryptionKey>,
     password_verifier: Option<zeroize::Zeroizing<[u8; 32]>>,
+}
+
+enum UnlockCredential<'a> {
+    None,
+    Password(&'a str),
+    ExistingKey(Box<crate::encryption::EncryptionKey>),
+    RawKey(&'a [u8; 32]),
+    Kem(&'a dyn crate::keyslot::KemUnwrapper),
 }
 
 pub(super) struct DirInsertStage {
@@ -1453,10 +1464,59 @@ impl DiskManager {
         mode: StorageMode,
         cipher: crate::encryption::EncryptionCipher,
     ) -> Result<Self, DiskManagerError> {
-        let create_enc = !path.as_ref().exists() && password.is_some_and(|p| !p.is_empty());
-        Self::init_or_open_with_key_and_cipher(
-            path, total_size, password, None, create_enc, journaled, mode, cipher,
+        Self::open_with_options_and_argon2(
+            path,
+            total_size,
+            password,
+            journaled,
+            mode,
+            cipher,
+            crate::keyslot::Argon2Params::default(),
         )
+    }
+
+    /// Open or create an encrypted/plain OIFS image with explicit persisted [`crate::keyslot::Argon2Params`].
+    pub fn open_with_options_and_argon2<P: AsRef<Path>>(
+        path: P,
+        total_size: u64,
+        password: Option<&str>,
+        journaled: bool,
+        mode: StorageMode,
+        cipher: crate::encryption::EncryptionCipher,
+        argon2_params: crate::keyslot::Argon2Params,
+    ) -> Result<Self, DiskManagerError> {
+        let create_enc = !path.as_ref().exists() && password.is_some_and(|p| !p.is_empty());
+        Self::init_or_open_with_key_and_cipher_and_argon2(
+            path,
+            total_size,
+            password,
+            None,
+            create_enc,
+            journaled,
+            mode,
+            cipher,
+            argon2_params,
+        )
+    }
+
+    /// Open an existing encrypted OIFS image using a raw 256-bit recovery keyslot secret.
+    pub fn open_with_recovery_key<P: AsRef<Path>>(
+        path: P,
+        raw_kek: &[u8; 32],
+        mode: StorageMode,
+        read_only: bool,
+    ) -> Result<Self, DiskManagerError> {
+        Self::open_existing_with_credential(path, UnlockCredential::RawKey(raw_kek), mode, read_only)
+    }
+
+    /// Open an existing encrypted OIFS image using a post-quantum [`crate::keyslot::KemUnwrapper`].
+    pub fn open_with_kem<P: AsRef<Path>>(
+        path: P,
+        unwrapper: &dyn crate::keyslot::KemUnwrapper,
+        mode: StorageMode,
+        read_only: bool,
+    ) -> Result<Self, DiskManagerError> {
+        Self::open_existing_with_credential(path, UnlockCredential::Kem(unwrapper), mode, read_only)
     }
 
     /// Open (or create) an OIFS image using pure positional `pread`/`pwrite` I/O (zero `mmap`).
@@ -1600,7 +1660,7 @@ impl DiskManager {
         mode: StorageMode,
         cipher: crate::encryption::EncryptionCipher,
     ) -> Result<Self, DiskManagerError> {
-        Self::init_or_open_with_key_and_cipher(
+        Self::init_or_open_with_key_and_cipher_and_argon2(
             path,
             total_size,
             Some(password),
@@ -1609,6 +1669,7 @@ impl DiskManager {
             journaled,
             mode,
             cipher,
+            crate::keyslot::Argon2Params::default(),
         )
     }
 
@@ -1695,10 +1756,79 @@ impl DiskManager {
         Self::open_read_only_internal(path, None, key, mode)
     }
 
+    fn open_existing_with_credential<P: AsRef<Path>>(
+        path: P,
+        cred: UnlockCredential<'_>,
+        mode: StorageMode,
+        read_only: bool,
+    ) -> Result<Self, DiskManagerError> {
+        if read_only {
+            return Self::open_read_only_with_credential(path, cred, mode);
+        }
+        let path = path.as_ref();
+        if !path.exists() {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "Encrypted image does not exist",
+            )));
+        }
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        Self::try_lock_whole_file(&file)?;
+        let mut backing = ImageBacking::open(&file, mode)?;
+        let LoadedSuperblock {
+            superblock,
+            keyslots,
+            encryption_key,
+            password_verifier,
+        } = Self::load_and_authenticate_superblock_with_cred(&backing, cred)?;
+        backing.configure_regions(&superblock)?;
+        if superblock.has_journal_layout() {
+            Self::recover_journal(&mut backing, &superblock)?;
+            backing.flush()?;
+        }
+        if let Some(ref key) = encryption_key {
+            Self::verify_legacy_pre_mac_root_dir(&backing, &superblock, key)?;
+        }
+        let write_frozen = Self::is_legacy_v1_encryption_write_frozen(&superblock);
+        let dm = Self::assemble_disk_manager(
+            path,
+            file,
+            backing,
+            superblock,
+            keyslots,
+            encryption_key,
+            password_verifier,
+            mode,
+            write_frozen,
+        );
+        if !write_frozen {
+            let mut guard = dm.inner.write().unwrap();
+            if guard.superblock.has_journal_layout() {
+                let sb = guard.superblock;
+                Self::mark_journal_clean(&mut guard.backing, &sb)?;
+            }
+        }
+        Ok(dm)
+    }
+
     fn load_and_authenticate_superblock(
         backing: &ImageBacking,
         password: Option<&str>,
         existing_key: Option<crate::encryption::EncryptionKey>,
+    ) -> Result<LoadedSuperblock, DiskManagerError> {
+        let cred = if let Some(k) = existing_key {
+            UnlockCredential::ExistingKey(Box::new(k))
+        } else if let Some(p) = password {
+            UnlockCredential::Password(p)
+        } else {
+            UnlockCredential::None
+        };
+        Self::load_and_authenticate_superblock_with_cred(backing, cred)
+    }
+
+    fn load_and_authenticate_superblock_with_cred(
+        backing: &ImageBacking,
+        cred: UnlockCredential<'_>,
     ) -> Result<LoadedSuperblock, DiskManagerError> {
         if backing.len() < BLOCK_SIZE {
             return Err(DiskManagerError::FileTooSmall);
@@ -1713,26 +1843,71 @@ impl DiskManager {
             .validate(backing.len())
             .map_err(DiskManagerError::CorruptedSuperblock)?;
 
+        let keyslots = crate::keyslot::KeyslotTable::decode_from_block0(&sb_buf)
+            .map_err(DiskManagerError::CorruptedSuperblock)?;
+
+        let map_unwrap_err = |e: crate::encryption::EncryptionError| match e {
+            crate::encryption::EncryptionError::DecryptionFailed => {
+                DiskManagerError::DecryptionFailed
+            }
+            other => DiskManagerError::Encryption(other),
+        };
+
         let (encryption_key, password_verifier) = if superblock.encrypted {
-            if let Some(key) = existing_key {
+            if let Some(ref table) = keyslots {
+                let (key, verifier) = match cred {
+                    UnlockCredential::ExistingKey(key) => (*key, None),
+                    UnlockCredential::Password(pwd) => {
+                        let key = table
+                            .unwrap_dek_with_password(pwd)
+                            .map_err(map_unwrap_err)?;
+                        let verifier = Self::compute_password_verifier(&key, pwd);
+                        (key, Some(verifier))
+                    }
+                    UnlockCredential::RawKey(raw) => {
+                        (table.unwrap_dek_with_raw_key(raw).map_err(map_unwrap_err)?, None)
+                    }
+                    UnlockCredential::Kem(unwrapper) => (
+                        table.unwrap_dek_with_kem(unwrapper).map_err(map_unwrap_err)?,
+                        None,
+                    ),
+                    UnlockCredential::None => return Err(DiskManagerError::PasswordRequired),
+                };
                 Self::verify_encrypted_superblock_on_mount(&superblock, &key)?;
-                let verifier = password.map(|pwd| Self::compute_password_verifier(&key, pwd));
+                if !table.verify_mac(&key, &superblock) {
+                    return Err(DiskManagerError::DecryptionFailed);
+                }
                 (Some(key), verifier)
             } else {
-                let pwd = password.ok_or(DiskManagerError::PasswordRequired)?;
-                let key = crate::encryption::derive_key(pwd, &superblock.encryption_salt)?;
+                let (key, verifier) = match cred {
+                    UnlockCredential::ExistingKey(key) => (*key, None),
+                    UnlockCredential::Password(pwd) => {
+                        let key = crate::encryption::derive_key(pwd, &superblock.encryption_salt)?;
+                        let verifier = Self::compute_password_verifier(&key, pwd);
+                        (key, Some(verifier))
+                    }
+                    UnlockCredential::RawKey(_) | UnlockCredential::Kem(_) => {
+                        return Err(DiskManagerError::DecryptionFailed);
+                    }
+                    UnlockCredential::None => return Err(DiskManagerError::PasswordRequired),
+                };
                 Self::verify_encrypted_superblock_on_mount(&superblock, &key)?;
-                let verifier = Self::compute_password_verifier(&key, pwd);
-                (Some(key), Some(verifier))
+                (Some(key), verifier)
             }
         } else {
-            if password.is_some() || existing_key.is_some() {
+            if !matches!(cred, UnlockCredential::None) {
                 return Err(DiskManagerError::NotEncrypted);
+            }
+            if keyslots.is_some() {
+                return Err(DiskManagerError::CorruptedSuperblock(
+                    "Unencrypted filesystem contains keyslot table",
+                ));
             }
             (None, None)
         };
         Ok(LoadedSuperblock {
             superblock,
+            keyslots,
             encryption_key,
             password_verifier,
         })
@@ -1744,6 +1919,7 @@ impl DiskManager {
         file: File,
         backing: ImageBacking,
         superblock: SuperBlock,
+        keyslots: Option<crate::keyslot::KeyslotTable>,
         encryption_key: Option<crate::encryption::EncryptionKey>,
         password_verifier: Option<zeroize::Zeroizing<[u8; 32]>>,
         storage_mode: StorageMode,
@@ -1764,6 +1940,7 @@ impl DiskManager {
             backing_path,
             backing,
             superblock,
+            keyslots,
             encryption_key,
             password_verifier,
             free_block_hint,
@@ -1800,6 +1977,21 @@ impl DiskManager {
         existing_key: Option<crate::encryption::EncryptionKey>,
         mode: StorageMode,
     ) -> Result<Self, DiskManagerError> {
+        let cred = if let Some(k) = existing_key {
+            UnlockCredential::ExistingKey(Box::new(k))
+        } else if let Some(p) = password {
+            UnlockCredential::Password(p)
+        } else {
+            UnlockCredential::None
+        };
+        Self::open_read_only_with_credential(path, cred, mode)
+    }
+
+    fn open_read_only_with_credential<P: AsRef<Path>>(
+        path: P,
+        cred: UnlockCredential<'_>,
+        mode: StorageMode,
+    ) -> Result<Self, DiskManagerError> {
         let path = path.as_ref();
         let file = OpenOptions::new().read(true).open(path)?;
 
@@ -1809,9 +2001,10 @@ impl DiskManager {
         let mut backing = ImageBacking::open_read_only(&file, mode)?;
         let LoadedSuperblock {
             superblock,
+            keyslots,
             encryption_key,
             password_verifier,
-        } = Self::load_and_authenticate_superblock(&backing, password, existing_key)?;
+        } = Self::load_and_authenticate_superblock_with_cred(&backing, cred)?;
 
         // Load read-only bitmap & journal mirrors for `StorageMode::FileIo` (no-op for `MmapReadOnly`).
         backing.configure_regions(&superblock)?;
@@ -1836,6 +2029,7 @@ impl DiskManager {
             file,
             backing,
             superblock,
+            keyslots,
             encryption_key,
             password_verifier,
             mode,
@@ -2140,6 +2334,25 @@ impl DiskManager {
         out
     }
 
+    pub(crate) fn build_block0_bytes(
+        sb: &SuperBlock,
+        keyslots: Option<&crate::keyslot::KeyslotTable>,
+    ) -> Result<[u8; BLOCK_SIZE], DiskManagerError> {
+        let serialized = bincode::serialize(sb)?;
+        if serialized.len() > crate::keyslot::KEYSLOT_BLOCK_OFFSET {
+            return Err(DiskManagerError::Serialization(Box::new(
+                bincode::ErrorKind::SizeLimit,
+            )));
+        }
+        let mut blk0 = [0u8; BLOCK_SIZE];
+        blk0[..serialized.len()].copy_from_slice(&serialized);
+        if let Some(table) = keyslots {
+            let region = table.encode_into_region()?;
+            blk0[crate::keyslot::KEYSLOT_BLOCK_OFFSET..].copy_from_slice(&region);
+        }
+        Ok(blk0)
+    }
+
     /// Verifies `password` against an already-opened [`DiskManager`] handle (used to enforce
     /// credential checks when reusing a cached session in `SESSION_REGISTRY`).
     pub(crate) fn verify_password(&self, password: Option<&str>) -> Result<(), DiskManagerError> {
@@ -2158,6 +2371,21 @@ impl DiskManager {
         if let Some(expected) = &guard.password_verifier {
             let candidate = Self::compute_password_verifier(key, pwd);
             if crate::encryption::ct_eq_slice(&*candidate, &**expected) {
+                return Ok(());
+            }
+            // If `keyslots` holds another valid password slot (e.g. second password slot),
+            // verify against live `keyslots` before failing.
+            if let Some(ref table) = guard.keyslots
+                && let Ok(candidate_key) = table.unwrap_dek_with_password(pwd)
+                && crate::encryption::ct_eq_slice(candidate_key.as_bytes(), key.as_bytes())
+            {
+                return Ok(());
+            }
+            return Err(DiskManagerError::DecryptionFailed);
+        }
+        if let Some(ref table) = guard.keyslots {
+            let candidate = table.unwrap_dek_with_password(pwd)?;
+            if crate::encryption::ct_eq_slice(candidate.as_bytes(), key.as_bytes()) {
                 Ok(())
             } else {
                 Err(DiskManagerError::DecryptionFailed)
@@ -2181,7 +2409,7 @@ impl DiskManager {
         journal: bool,
         storage_mode: StorageMode,
     ) -> Result<Self, DiskManagerError> {
-        Self::init_or_open_with_key_and_cipher(
+        Self::init_or_open_with_key_and_cipher_and_argon2(
             path,
             total_size,
             password,
@@ -2190,11 +2418,12 @@ impl DiskManager {
             journal,
             storage_mode,
             crate::encryption::EncryptionCipher::default(),
+            crate::keyslot::Argon2Params::default(),
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn init_or_open_with_key_and_cipher<P: AsRef<Path>>(
+    fn init_or_open_with_key_and_cipher_and_argon2<P: AsRef<Path>>(
         path: P,
         total_size: u64,
         password: Option<&str>,
@@ -2203,6 +2432,7 @@ impl DiskManager {
         journal: bool,
         storage_mode: StorageMode,
         cipher: crate::encryption::EncryptionCipher,
+        argon2_params: crate::keyslot::Argon2Params,
     ) -> Result<Self, DiskManagerError> {
         let path = path.as_ref();
         let existed_before = path.exists();
@@ -2250,6 +2480,7 @@ impl DiskManager {
 
         let mut backing = ImageBacking::open(&file, storage_mode)?;
         let superblock: SuperBlock;
+        let mut keyslots: Option<crate::keyslot::KeyslotTable>;
         let encryption_key: Option<crate::encryption::EncryptionKey>;
 
         if is_new {
@@ -2267,29 +2498,59 @@ impl DiskManager {
                     sb.encryption_version = cipher.scheme_version();
                     if let Some(pwd) = password {
                         password_verifier = Some(Self::compute_password_verifier(&key, pwd));
+                        keyslots = Some(crate::keyslot::KeyslotTable::new_with_password(
+                            &key,
+                            &sb,
+                            pwd,
+                            argon2_params,
+                        )?);
+                    } else {
+                        keyslots = None;
                     }
                     encryption_key = Some(key);
                 } else {
                     let pwd = password.unwrap_or_default();
+                    argon2_params.validate().map_err(|_| {
+                        DiskManagerError::Encryption(
+                            crate::encryption::EncryptionError::KeyDerivationFailed,
+                        )
+                    })?;
                     sb.encrypted = true;
                     sb.encryption_salt = crate::encryption::generate_salt();
                     sb.encryption_version = cipher.scheme_version();
-                    let key = crate::encryption::derive_key(pwd, &sb.encryption_salt)?;
+                    // KEK -> DEK separation: generate an independent random 256-bit DEK and
+                    // wrap it into Block 0 Keyslot using the persisted Argon2id parameters.
+                    let key = crate::encryption::generate_random_key();
+                    sb.header_mac = crate::encryption::compute_superblock_mac(&key, &sb);
+                    let table = crate::keyslot::KeyslotTable::new_with_password(
+                        &key,
+                        &sb,
+                        pwd,
+                        argon2_params,
+                    )?;
                     password_verifier = Some(Self::compute_password_verifier(&key, pwd));
+                    keyslots = Some(table);
                     encryption_key = Some(key);
                 }
             } else {
+                keyslots = None;
                 encryption_key = None;
             }
             if let Some(ref key) = encryption_key {
-                sb.header_mac = crate::encryption::compute_superblock_mac(key, &sb);
+                if !sb.has_header_mac() {
+                    sb.header_mac = crate::encryption::compute_superblock_mac(key, &sb);
+                }
+                if let Some(ref mut table) = keyslots {
+                    table.recompute_mac(key, &sb);
+                }
             }
-            let serialized = bincode::serialize(&sb)?;
-            backing.write_all_at(0, &serialized)?;
+            let blk0 = Self::build_block0_bytes(&sb, keyslots.as_ref())?;
+            backing.write_all_at(0, &blk0)?;
             superblock = sb;
         } else {
             let loaded = Self::load_and_authenticate_superblock(&backing, password, existing_key)?;
             superblock = loaded.superblock;
+            keyslots = loaded.keyslots;
             encryption_key = loaded.encryption_key;
             password_verifier = loaded.password_verifier;
         }
@@ -2318,6 +2579,7 @@ impl DiskManager {
             file,
             backing,
             superblock,
+            keyslots,
             encryption_key,
             password_verifier,
             storage_mode,
@@ -2497,16 +2759,199 @@ impl DiskManager {
             None => return Err(DiskManagerError::PasswordRequired),
         };
         let pwd = password.ok_or(DiskManagerError::PasswordRequired)?;
-        let derived = crate::encryption::derive_key(pwd, &guard.superblock.encryption_salt)?;
-        let mut diff = 0u8;
-        for (a, b) in master_key.as_bytes().iter().zip(derived.as_bytes().iter()) {
-            diff |= a ^ b;
-        }
-        if diff == 0 {
+        let derived = if let Some(ref table) = guard.keyslots {
+            table.unwrap_dek_with_password(pwd)?
+        } else {
+            crate::encryption::derive_key(pwd, &guard.superblock.encryption_salt)?
+        };
+        if crate::encryption::ct_eq_slice(master_key.as_bytes(), derived.as_bytes()) {
             Ok(())
         } else {
             Err(DiskManagerError::DecryptionFailed)
         }
+    }
+
+    /// Returns `true` when the container uses the Block 0 Keyslot (`KEK -> DEK`) table.
+    pub fn has_keyslots(&self) -> bool {
+        self.inner.read().unwrap().keyslots.is_some()
+    }
+
+    /// Returns metadata for all configured Block 0 keyslots (empty on unencrypted or legacy images).
+    pub fn keyslots(&self) -> Vec<crate::keyslot::KeyslotInfo> {
+        self.inner
+            .read()
+            .unwrap()
+            .keyslots
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.list_info())
+    }
+
+    /// Encodes the compact Keyslot table for authenticated IPC `AuthChallenge` transport.
+    pub(crate) fn keyslot_blob(&self) -> Option<Vec<u8>> {
+        self.inner
+            .read()
+            .unwrap()
+            .keyslots
+            .as_ref()
+            .and_then(|t| t.encode_compact().ok())
+    }
+
+    /// Rotates a password keyslot in O(1) without re-encrypting file payloads or metadata.
+    ///
+    /// Preserves default Argon2id parameters (`64 MiB`, `t=3`, `p=4`).
+    pub fn change_password(
+        &self,
+        old_password: &str,
+        new_password: &str,
+    ) -> Result<u16, DiskManagerError> {
+        self.change_password_with_params(
+            old_password,
+            new_password,
+            crate::keyslot::Argon2Params::default(),
+        )
+    }
+
+    /// Rotates a password keyslot in O(1) with explicit persisted Argon2id parameters
+    /// (or upgrades a legacy pre-keyslot encrypted image to Keyslot in-place).
+    pub fn change_password_with_params(
+        &self,
+        old_password: &str,
+        new_password: &str,
+        params: crate::keyslot::Argon2Params,
+    ) -> Result<u16, DiskManagerError> {
+        params.validate().map_err(|msg| {
+            DiskManagerError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))
+        })?;
+        let mut guard = self.inner.write().unwrap();
+        if guard.read_only {
+            return Err(DiskManagerError::ReadOnly);
+        }
+        if !guard.superblock.encrypted {
+            return Err(DiskManagerError::NotEncrypted);
+        }
+        let sb = guard.superblock;
+        let key = guard
+            .encryption_key
+            .clone()
+            .ok_or(DiskManagerError::PasswordRequired)?;
+
+        let (slot_id, updated_table) = if let Some(ref existing_table) = guard.keyslots {
+            let mut next_table = existing_table.clone();
+            let id = next_table.replace_password_slot(&key, &sb, old_password, new_password, params)?;
+            (id, next_table)
+        } else {
+            let candidate = crate::encryption::derive_key(old_password, &sb.encryption_salt)?;
+            if !crate::encryption::ct_eq_slice(candidate.as_bytes(), key.as_bytes()) {
+                return Err(DiskManagerError::DecryptionFailed);
+            }
+            let table = crate::keyslot::KeyslotTable::new_with_password(&key, &sb, new_password, params)?;
+            (0, table)
+        };
+
+        Self::commit_keyslot_update(
+            &mut guard,
+            updated_table,
+            Some(Self::compute_password_verifier(&key, new_password)),
+        )?;
+        Ok(slot_id)
+    }
+
+    /// Validates, MAC-signs, writes, and flushes Block 0 *before* mutating in-memory keyslot
+    /// state so overflow or I/O errors leave memory and disk strictly consistent.
+    fn commit_keyslot_update(
+        guard: &mut DiskManagerInner,
+        mut next_table: crate::keyslot::KeyslotTable,
+        next_verifier: Option<zeroize::Zeroizing<[u8; 32]>>,
+    ) -> Result<(), DiskManagerError> {
+        let mut next_sb = guard.superblock;
+        let key = guard
+            .encryption_key
+            .as_ref()
+            .ok_or(DiskManagerError::PasswordRequired)?;
+        if next_sb.has_header_mac()
+            || next_sb.encryption_version >= crate::encryption::ENCRYPTION_SCHEME_CONTEXT_BOUND
+        {
+            next_sb.header_mac = crate::encryption::compute_superblock_mac(key, &next_sb);
+        }
+        next_table.recompute_mac(key, &next_sb);
+        let blk0 = Self::build_block0_bytes(&next_sb, Some(&next_table))?;
+        guard.backing.write_all_at(0, &blk0)?;
+        guard.backing.flush_range(0, BLOCK_SIZE)?;
+        guard.superblock = next_sb;
+        guard.keyslots = Some(next_table);
+        guard.password_verifier = next_verifier;
+        Ok(())
+    }
+
+    fn mutate_keyslot_table<F>(&self, f: F) -> Result<u16, DiskManagerError>
+    where
+        F: FnOnce(
+            &mut crate::keyslot::KeyslotTable,
+            &crate::encryption::EncryptionKey,
+            &SuperBlock,
+        ) -> Result<u16, crate::encryption::EncryptionError>,
+    {
+        let mut guard = self.inner.write().unwrap();
+        if guard.read_only {
+            return Err(DiskManagerError::ReadOnly);
+        }
+        if !guard.superblock.encrypted {
+            return Err(DiskManagerError::NotEncrypted);
+        }
+        let sb = guard.superblock;
+        let key = guard
+            .encryption_key
+            .clone()
+            .ok_or(DiskManagerError::PasswordRequired)?;
+        let Some(ref existing_table) = guard.keyslots else {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Legacy pre-keyslot image; run `oifs passwd` first to initialize keyslots",
+            )));
+        };
+        let mut next_table = existing_table.clone();
+        let out_id = f(&mut next_table, &key, &sb)?;
+        Self::commit_keyslot_update(&mut guard, next_table, None)?;
+        Ok(out_id)
+    }
+
+    /// Adds a secondary Argon2id password slot wrapping the container's existing DEK.
+    pub fn add_password_keyslot(
+        &self,
+        password: &str,
+        params: crate::keyslot::Argon2Params,
+    ) -> Result<u16, DiskManagerError> {
+        params.validate().map_err(|msg| {
+            DiskManagerError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))
+        })?;
+        self.mutate_keyslot_table(|tbl, key, sb| tbl.add_password_slot(key, sb, password, params))
+    }
+
+    /// Adds a 256-bit raw/recovery keyslot wrapping the container's existing DEK.
+    pub fn add_recovery_keyslot(
+        &self,
+        key_id: [u8; 16],
+        raw_kek: &[u8; 32],
+    ) -> Result<u16, DiskManagerError> {
+        self.mutate_keyslot_table(|tbl, key, sb| tbl.add_raw_key_slot(key, sb, key_id, raw_kek))
+    }
+
+    /// Adds a post-quantum hybrid X-Wing KEM keyslot wrapping the container's existing DEK.
+    pub fn add_kem_keyslot(
+        &self,
+        recipient_key_id: [u8; 16],
+        wrapper: &dyn crate::keyslot::KemWrapper,
+    ) -> Result<u16, DiskManagerError> {
+        self.mutate_keyslot_table(|tbl, key, sb| tbl.add_kem_slot(key, sb, recipient_key_id, wrapper))
+    }
+
+    /// Removes `slot_id` from the Block 0 Keyslot table and scrubs freed bytes on disk.
+    pub fn remove_keyslot(&self, slot_id: u16) -> Result<(), DiskManagerError> {
+        let _ = self.mutate_keyslot_table(|tbl, key, sb| {
+            tbl.remove_slot(key, sb, slot_id)?;
+            Ok(slot_id)
+        })?;
+        Ok(())
     }
 
     /// Byte length of the journal region (header block + record ring).
@@ -11857,10 +12302,14 @@ mod encryption_scheme_tests {
             let mut sb = guard.superblock;
             sb.encryption_version = crate::encryption::ENCRYPTION_SCHEME_LEGACY;
             sb.header_mac = [0u8; 32];
-            let serialized = bincode::serialize(&sb).expect("serialize superblock");
+            if let Some(ref mut table) = guard.keyslots {
+                table.recompute_mac(&enc_key, &sb);
+            }
+            let blk0 = DiskManager::build_block0_bytes(&sb, guard.keyslots.as_ref())
+                .expect("build block 0");
             guard
                 .backing
-                .write_all_at(0, &serialized)
+                .write_all_at(0, &blk0)
                 .expect("write superblock");
             guard.superblock = sb;
         }

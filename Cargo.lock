@@ -733,6 +733,7 @@ checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
 dependencies = [
  "opaque-debug",
  "polyval",
+ "zeroize",
 ]
 
 [[package]]
@@ -987,10 +988,12 @@ dependencies = [
  "bolero",
  "chacha20poly1305",
  "clap",
+ "ghash",
  "io-uring",
  "libc",
  "memmap2",
  "poly1305",
+ "polyval",
  "rand 0.8.8",
  "rmcp",
  "schemars",
@@ -1059,6 +1062,7 @@ dependencies = [
  "cpufeatures",
  "opaque-debug",
  "universal-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -1071,6 +1075,7 @@ dependencies = [
  "cpufeatures",
  "opaque-debug",
  "universal-hash",
+ "zeroize",
 ]
 
 [[package]]

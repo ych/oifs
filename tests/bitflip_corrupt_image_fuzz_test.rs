@@ -280,7 +280,7 @@ fn test_targeted_region_bitflips_encrypted_with_dict_no_panic() {
     let pw = "BitFlipEncrypted#2026";
     let (base, dict_opt, sb, raw_ino, seek_ino) = build_rich_image(true, pw);
     let dict = dict_opt.as_deref();
-    let valid_key = oifs::encryption::derive_key(pw, &sb.encryption_salt).unwrap();
+    let valid_key = oifs::encryption::unlock_key_from_block0(&base, &sb, pw).unwrap();
     let wrong_key = oifs::encryption::derive_key("wrong_pw", &sb.encryption_salt).unwrap();
 
     // Locate first payload block cleanly even when `raw_ino` transparently upgraded to Seekable 64K.
@@ -461,7 +461,7 @@ fn test_random_full_image_multi_bitflip_bombardment() {
     let pw = "BombardmentPw#2026";
     let (plain_base, plain_dict, _, _, _) = build_rich_image(false, "");
     let (enc_base, enc_dict, enc_sb, _, _) = build_rich_image(true, pw);
-    let enc_key = oifs::encryption::derive_key(pw, &enc_sb.encryption_salt).unwrap();
+    let enc_key = oifs::encryption::unlock_key_from_block0(&enc_base, &enc_sb, pw).unwrap();
     let mut rng = XorShift64::new(0xB17F_1199u64);
 
     for iter in 0..120usize {

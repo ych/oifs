@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.ych/oifs",
   "title": "OIFS Memory Sandbox",
-  "description": "Local-only single-file POSIX inode filesystem MCP server with optional XAES-256-GCM encryption, Zstd/SIMD compression, WAL journaling, CoW branching, and anti-token-drain pagination.",
+  "description": "Local-only single-file POSIX inode filesystem MCP server with Block 0 Keyslot (KEK -> DEK) XAES-256-GCM encryption, Zstd/SIMD compression, WAL journaling, CoW branching, ToolAnnotations, read-only resources, and anti-token-drain pagination.",
   "websiteUrl": "https://ych.github.io/oifs/",
   "repository": {
     "url": "https://github.com/ych/oifs",

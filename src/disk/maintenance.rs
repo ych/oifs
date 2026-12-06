@@ -120,24 +120,33 @@ impl DiskManager {
         })
     }
 
-    /// Write the in-memory superblock back into block 0.
+    /// Write the in-memory superblock (plus active Block 0 Keyslot prefix when present) into block 0.
     pub(super) fn persist_superblock(guard: &mut DiskManagerInner) -> Result<(), DiskManagerError> {
         if guard.superblock.encrypted
             && let Some(key) = guard.encryption_key.as_ref()
-            && (guard.superblock.has_header_mac()
-                || guard.superblock.encryption_version
-                    >= crate::encryption::ENCRYPTION_SCHEME_CONTEXT_BOUND)
         {
-            guard.superblock.header_mac =
-                crate::encryption::compute_superblock_mac(key, &guard.superblock);
+            if guard.superblock.has_header_mac()
+                || guard.superblock.encryption_version
+                    >= crate::encryption::ENCRYPTION_SCHEME_CONTEXT_BOUND
+            {
+                guard.superblock.header_mac =
+                    crate::encryption::compute_superblock_mac(key, &guard.superblock);
+            }
+            let sb = guard.superblock;
+            if let Some(ref mut table) = guard.keyslots {
+                table.recompute_mac(key, &sb);
+            }
         }
-        let bytes = bincode::serialize(&guard.superblock)?;
-        if bytes.len() > BLOCK_SIZE {
-            return Err(DiskManagerError::Serialization(Box::new(
-                bincode::ErrorKind::SizeLimit,
-            )));
+        if let Some(ref table) = guard.keyslots {
+            let compact_len = table.encode_compact()?.len();
+            let blk0 = Self::build_block0_bytes(&guard.superblock, Some(table))?;
+            let prefix_len =
+                (crate::keyslot::KEYSLOT_BLOCK_OFFSET + compact_len).min(BLOCK_SIZE);
+            guard.backing.write_all_at(0, &blk0[..prefix_len])?;
+        } else {
+            let serialized = bincode::serialize(&guard.superblock)?;
+            guard.backing.write_all_at(0, &serialized)?;
         }
-        guard.backing.write_all_at(0, &bytes)?;
         Ok(())
     }
 
@@ -770,6 +779,8 @@ impl DiskManager {
         new_sb
             .validate(new_backing.len())
             .map_err(DiskManagerError::CorruptedSuperblock)?;
+        let new_keyslots = crate::keyslot::KeyslotTable::decode_from_block0(&sb_buf)
+            .map_err(DiskManagerError::CorruptedSuperblock)?;
         new_backing.configure_regions(&new_sb)?;
 
         std::fs::rename(&temp_path, &guard.backing_path)?;
@@ -784,6 +795,7 @@ impl DiskManager {
         guard.file = new_file;
         guard.backing = new_backing;
         guard.superblock = new_sb;
+        guard.keyslots = new_keyslots;
         guard.free_block_hint = new_sb.data_block_start;
         guard.free_inode_hint = 0;
         guard.inode_cache = BoundedInodeCache::with_capacity(INODE_CACHE_CAPACITY);

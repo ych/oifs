@@ -168,6 +168,7 @@ oifs -i legacy_v1.img migrate    # Upgrades legacy v1 bincode inodes in place to
 ### What `oifs_mcp` Never Does & Clean-Exit Sovereignty
 
 * **Zero Outbound Network / Zero Telemetry / Zero Hidden Tolls**: 100% Apache-2.0 open source; runs strictly offline over local stdio and never calls external APIs or requires accounts.
+* **Mixed-Trust Encrypted Sandboxes (CRIME / BREACH Side-Channel Note)**: Compression occurs before AEAD encryption. If untrusted external inputs and secrets share the same encrypted file or Zstd dictionary, disable compression (`--no-compress` / `WritePolicy::Raw`) and separate trust domains—see [`SECURITY.md`](SECURITY.md).
 * **Anti-Token-Drain Defaults**: Bounded `read_file` and `list_dir` pagination prevent huge files or directories from exhausting LLM context budgets.
 * **Zero Vendor Lock-In (Clean Exit)**: Inspect, verify (`verify_integrity`), or export every byte anytime as native host files via `oifs mount` (pure-Rust FUSE or zero-kext NFSv3), `oifs cat`, or the C/C++17/20 & Rust APIs.
 * **Machine-Readable Manifests**: [`llms.txt`](llms.txt) · [`server.json`](server.json) · [`SKILL.md`](SKILL.md) · [`SECURITY.md`](SECURITY.md) · [`.well-known/mcp.json`](.well-known/mcp.json) · [`.well-known/agent.json`](.well-known/agent.json)

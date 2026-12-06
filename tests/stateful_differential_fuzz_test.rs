@@ -324,8 +324,14 @@ fn test_stateful_differential_fsx_single_file_modes() {
 
         let mut dm = open_mode(&img_path, 32 * 1024 * 1024, password, journaled, cur_mode);
         let derived_key = password.map(|pw| {
+            use std::io::Read;
             let sb = dm.superblock();
-            oifs::encryption::derive_key(pw, &sb.encryption_salt).unwrap()
+            let mut blk0 = [0u8; 4096];
+            std::fs::File::open(&img_path)
+                .unwrap()
+                .read_exact(&mut blk0)
+                .unwrap();
+            oifs::encryption::unlock_key_from_block0(&blk0, &sb, pw).unwrap()
         });
         let root = dm.superblock().root_inode;
         let mut fid = dm.create_file(root, "target.bin").unwrap();
@@ -765,7 +771,16 @@ fn test_stateful_differential_encrypted_with_dict_and_reopen() {
 
     let mut cur_mode = StorageMode::Mmap;
     let mut dm = DiskManager::create_encrypted_journaled(&img_path, 16 * 1024 * 1024, password).unwrap();
-    let enc_key = oifs::encryption::derive_key(password, &dm.superblock().encryption_salt).unwrap();
+    let enc_key = {
+        use std::io::Read;
+        let sb = dm.superblock();
+        let mut blk0 = [0u8; 4096];
+        std::fs::File::open(&img_path)
+            .unwrap()
+            .read_exact(&mut blk0)
+            .unwrap();
+        oifs::encryption::unlock_key_from_block0(&blk0, &sb, password).unwrap()
+    };
     let dict_id = dm.register_and_use_zstd_dict(&dict).unwrap();
 
     let mut model = ModelFs::new();

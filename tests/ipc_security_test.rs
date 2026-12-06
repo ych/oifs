@@ -103,6 +103,7 @@ fn test_client_rejects_a_master_that_cannot_prove_its_key() {
             server_nonce: [7u8; 32],
             salt: [0u8; 16],
             encrypted: false,
+            keyslot_blob: None,
         });
         let _ = write_framed(&mut stream, &response);
         // The client's answer, then a bogus verification.
@@ -300,4 +301,68 @@ fn repro_m11_ipc_slowloris_partial_frame_aborts_on_shutdown() {
         "IpcServer::drop stalled for {elapsed:?} on a slowloris client"
     );
     drop(slow);
+}
+
+#[test]
+fn test_e1_ipc_client_authenticates_with_rotated_and_secondary_keyslots() {
+    use oifs::disk::DiskManager;
+    use oifs::encryption::EncryptionCipher;
+    use oifs::keyslot::Argon2Params;
+    use oifs::storage::StorageMode;
+
+    let img = TestImage::new("test_e1_ipc_keyslot");
+    let fast = Argon2Params::new(512, 1, 1).unwrap();
+    let pw1 = "IpcPrimaryPw#1";
+    let pw2 = "IpcSecondaryPw#2";
+    let pw3 = "IpcRotatedPw#3";
+
+    // Create container with persisted custom Argon2id params + secondary slot, then rotate pw1 -> pw3
+    {
+        let dm = DiskManager::open_with_options_and_argon2(
+            &img.path,
+            4 * 1024 * 1024,
+            Some(pw1),
+            false,
+            StorageMode::Mmap,
+            EncryptionCipher::Aes256Gcm,
+            fast,
+        )
+        .unwrap();
+        dm.add_password_keyslot(pw2, fast).unwrap();
+        dm.change_password_with_params(pw1, pw3, fast).unwrap();
+        dm.flush().unwrap();
+    }
+
+    let _master = OifsSession::open_with_mode(
+        &img.path,
+        0,
+        SessionMode::Network { bind_addr: None },
+        Some(pw3),
+        false,
+    )
+    .expect("master opens encrypted keyslot image");
+
+    let master_path = oifs::ipc::get_master_info_path(&img.path);
+    let content = fs::read_to_string(&master_path).unwrap();
+    let info: oifs::ipc::MasterInfo = serde_json::from_str(&content).unwrap();
+
+    // Old pw1 must fail IPC challenge-response auth
+    let bad_stream = std::net::TcpStream::connect(&info.addr).unwrap();
+    let bad_client = IpcClient::new(
+        oifs::ipc::IpcStream::Tcp(bad_stream),
+        std::path::PathBuf::from(&info.addr),
+    );
+    assert!(bad_client.authenticate(&AuthCredential::Password(pw1.to_string())).is_err());
+
+    // Both secondary slot pw2 and rotated slot pw3 must unwrap DEK via AuthChallenge::keyslot_blob
+    for valid_pw in [pw2, pw3] {
+        let stream = std::net::TcpStream::connect(&info.addr).unwrap();
+        let client = IpcClient::new(
+            oifs::ipc::IpcStream::Tcp(stream),
+            std::path::PathBuf::from(&info.addr),
+        );
+        client
+            .authenticate(&AuthCredential::Password(valid_pw.to_string()))
+            .expect("client holding valid keyslot password must authenticate over IPC");
+    }
 }

@@ -182,16 +182,26 @@ fn parse_mcp_tool_text_json(resp_line: &str) -> serde_json::Value {
 }
 
 fn send_mcp_requests(args: &[&str], requests: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    send_mcp_requests_with_env(args, &[], requests)
+}
+
+fn send_mcp_requests_with_env(
+    args: &[&str],
+    envs: &[(&str, &str)],
+    requests: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
     use std::io::{BufRead, BufReader};
 
     let bin_path = env!("CARGO_BIN_EXE_oifs_mcp");
-    let mut child = Command::new(bin_path)
-        .args(args)
+    let mut cmd = Command::new(bin_path);
+    cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn oifs_mcp");
+        .stderr(Stdio::piped());
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("spawn oifs_mcp");
 
     let mut stdin = child.stdin.take().expect("child stdin");
     let stdout = child.stdout.take().expect("child stdout");
@@ -654,4 +664,172 @@ fn repro_m9_mcp_dict_size_bound_and_read_only_guards() {
     let r5 = parse_mcp_tool_text_json(&by_id(14).to_string());
     assert_eq!(r5["ok"], true, "load_zstd_dict activate=false on RO must succeed: {r5}");
     assert_eq!(r5["activated"], false);
+}
+
+#[test]
+fn test_mcp_tool_annotations_resources_keyslot_status_and_schema_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("mcp_p1_features.img");
+    let img_str = img_path.to_str().unwrap();
+    let pw = "McpP1Keyslot#2026";
+    let fast_params = oifs::keyslot::Argon2Params::new(512, 1, 1).unwrap();
+    let large_payload = "B".repeat(300 * 1024);
+
+    // Seed an encrypted E1 container with persisted custom Argon2id params + hello.txt + big.txt
+    {
+        let dm = oifs::disk::DiskManager::open_with_options_and_argon2(
+            &img_path,
+            8 * 1024 * 1024,
+            Some(pw),
+            true,
+            oifs::storage::StorageMode::Mmap,
+            oifs::EncryptionCipher::Aes256Gcm,
+            fast_params,
+        )
+        .unwrap();
+        let root = dm.superblock().root_inode;
+        dm.create_file_with_data(
+            root,
+            "hello.txt",
+            b"hello mcp resource",
+            oifs::disk::CompressionMode::Auto,
+        )
+        .unwrap();
+        dm.create_file_with_data(
+            root,
+            "big.txt",
+            large_payload.as_bytes(),
+            oifs::disk::CompressionMode::Auto,
+        )
+        .unwrap();
+        dm.flush().unwrap();
+    }
+
+    let reqs = vec![
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status","arguments":{}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":4,"method":"resources/list"}),
+        serde_json::json!({"jsonrpc":"2.0","id":5,"method":"resources/templates/list"}),
+        serde_json::json!({"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"oifs://status"}}),
+        serde_json::json!({"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"oifs://integrity"}}),
+        serde_json::json!({"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"oifs://file/hello.txt"}}),
+        serde_json::json!({"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":"oifs://file/big.txt"}}),
+        serde_json::json!({"jsonrpc":"2.0","id":10,"method":"resources/read","params":{"uri":"oifs://unknown"}}),
+    ];
+    let responses =
+        send_mcp_requests_with_env(&[img_str], &[("OIFS_PASSWORD", pw)], &reqs);
+    let by_id = |target_id: i64| -> serde_json::Value {
+        responses
+            .iter()
+            .find(|v| v["id"].as_i64() == Some(target_id))
+            .unwrap()
+            .clone()
+    };
+
+    // 1. Initialize response must advertise resources capability alongside tools.
+    let init_resp = by_id(1);
+    assert!(init_resp["result"]["capabilities"]["tools"].is_object());
+    assert!(init_resp["result"]["capabilities"]["resources"].is_object());
+
+    // 2. Verify all 18 tools carry accurate ToolAnnotations (`openWorldHint: false`).
+    let tools = by_id(2)["result"]["tools"].as_array().unwrap().clone();
+    assert_eq!(tools.len(), 18);
+    let ro_names = ["read_file", "list_dir", "stat_path", "status", "verify_integrity"];
+    let destructive_names = [
+        "delete_file",
+        "truncate_file",
+        "write_file",
+        "resize_image",
+        "vacuum_image",
+        "write_batch",
+        "rename_path",
+        "train_zstd_dict",
+    ];
+    for tool in &tools {
+        let name = tool["name"].as_str().unwrap();
+        let ann = &tool["annotations"];
+        assert!(ann.is_object(), "missing annotations on tool {name}");
+        assert_eq!(ann["openWorldHint"], false, "openWorldHint on {name}");
+        if ro_names.contains(&name) {
+            assert_eq!(ann["readOnlyHint"], true, "readOnlyHint on {name}");
+            assert_eq!(ann["destructiveHint"], false, "destructiveHint on {name}");
+        } else if destructive_names.contains(&name) {
+            assert_eq!(ann["readOnlyHint"], false, "readOnlyHint on {name}");
+            assert_eq!(ann["destructiveHint"], true, "destructiveHint on {name}");
+        }
+    }
+
+    // 3. Status tool reports E1 Keyslot & quota info without leaking secret material.
+    let status_json = parse_mcp_tool_text_json(&by_id(3).to_string());
+    assert_eq!(status_json["encrypted"], true);
+    assert_eq!(status_json["has_keyslots"], true);
+    assert_eq!(status_json["keyslot_count"], 1);
+    assert!(status_json["max_image_bytes"].as_u64().unwrap() >= 8 * 1024 * 1024);
+    assert!(status_json["free_bytes"].as_u64().is_some());
+    assert!(status_json.get("salt").is_none());
+    assert!(status_json.get("encryption_key").is_none());
+
+    // 4. Verify resources/list & resources/templates/list & resources/read.
+    let resources = by_id(4)["result"]["resources"].as_array().unwrap().clone();
+    let uris: Vec<&str> = resources
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(uris, vec!["oifs://status", "oifs://integrity"]);
+
+    let templates = by_id(5)["result"]["resourceTemplates"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(templates.len(), 1);
+    assert_eq!(templates[0]["uriTemplate"], "oifs://file/{path}");
+
+    let status_res_txt = by_id(6)["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let status_res: serde_json::Value = serde_json::from_str(&status_res_txt).unwrap();
+    assert_eq!(status_res["has_keyslots"], true);
+    assert_eq!(status_res["keyslot_count"], 1);
+
+    let fsck_res_txt = by_id(7)["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let fsck_res: serde_json::Value = serde_json::from_str(&fsck_res_txt).unwrap();
+    assert_eq!(fsck_res["ok"], true);
+    assert_eq!(fsck_res["is_clean"], true);
+
+    assert_eq!(
+        by_id(8)["result"]["contents"][0]["text"],
+        "hello mcp resource"
+    );
+    let big_txt = by_id(9)["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        big_txt.contains("truncated at 262144 of 307200 bytes"),
+        "oifs://file/{{path}} resource must enforce 256 KiB anti-token-drain cap"
+    );
+
+    let unknown_err = by_id(10);
+    assert!(unknown_err["error"].is_object(), "expected JSON-RPC error: {unknown_err}");
+
+    // 5. Verify `oifs_mcp --print-schema` output stays strictly in sync with `docs/mcp-tools.schema.json`.
+    let out = Command::new(env!("CARGO_BIN_EXE_oifs_mcp"))
+        .arg("--print-schema")
+        .output()
+        .expect("run oifs_mcp --print-schema");
+    assert!(out.status.success());
+    let live_schema: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let checked_in_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs")
+        .join("mcp-tools.schema.json");
+    let checked_in_schema: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&checked_in_path).unwrap()).unwrap();
+    assert_eq!(
+        live_schema, checked_in_schema,
+        "docs/mcp-tools.schema.json drifted from oifs_mcp --print-schema; regenerate it"
+    );
 }

@@ -343,3 +343,152 @@ fn repro_m10_cli_json_fsck_put_no_orphan_and_symlink_guards() {
         assert_eq!(std::fs::read(&sym_target).unwrap(), b"untouched");
     }
 }
+
+#[test]
+fn test_e1_cli_create_argon2_keyslot_manage_and_passwd() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("e1_cli.img");
+    let img_str = img_path.to_str().unwrap();
+    let bin_path = env!("CARGO_BIN_EXE_oifs");
+
+    let pw1 = "CliInitial#2026";
+    let pw2 = "CliSecondary#2026";
+    let pw3 = "CliRotated#2026";
+
+    // 1. Create encrypted image with custom persisted Argon2id parameters
+    let create_out = Command::new(bin_path)
+        .args([
+            "--password",
+            pw1,
+            "-i",
+            img_str,
+            "create",
+            "--size",
+            "4",
+            "--encrypt",
+            "--argon2-mem-kib",
+            "1024",
+            "--argon2-time",
+            "2",
+            "--argon2-lanes",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        create_out.status.success(),
+        "create failed: {}",
+        String::from_utf8_lossy(&create_out.stderr)
+    );
+
+    // 2. Verify `oifs --json info` reports keyslot_count=1 and persisted Argon2id parameters
+    let info_out = Command::new(bin_path)
+        .args(["--json", "--password", pw1, "-i", img_str, "info"])
+        .output()
+        .unwrap();
+    assert!(
+        info_out.status.success(),
+        "info failed: {}",
+        String::from_utf8_lossy(&info_out.stderr)
+    );
+    let info_json: serde_json::Value =
+        serde_json::from_slice(&info_out.stdout).expect("valid JSON from info");
+    assert_eq!(info_json["keyslot_count"], 1);
+    assert_eq!(info_json["keyslots"][0]["argon2_params"]["m_cost_kib"], 1024);
+    assert_eq!(info_json["keyslots"][0]["argon2_params"]["t_cost"], 2);
+    assert_eq!(info_json["keyslots"][0]["argon2_params"]["p_cost"], 1);
+
+    // 3. Add secondary password slot and list slots via `--json`
+    let add_out = Command::new(bin_path)
+        .args([
+            "--json",
+            "--password",
+            pw1,
+            "-i",
+            img_str,
+            "keyslot",
+            "add-password",
+            "--new-password",
+            pw2,
+            "--argon2-mem-kib",
+            "512",
+            "--argon2-time",
+            "1",
+            "--argon2-lanes",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add_out.status.success(),
+        "keyslot add-password failed: {}",
+        String::from_utf8_lossy(&add_out.stderr)
+    );
+    let add_json: serde_json::Value = serde_json::from_slice(&add_out.stdout).unwrap();
+    let slot2_id = add_json["slot_id"].as_u64().unwrap();
+
+    let list_out = Command::new(bin_path)
+        .args(["--json", "--password", pw2, "-i", img_str, "keyslot", "list"])
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let list_json: serde_json::Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list_json["keyslots"].as_array().unwrap().len(), 2);
+
+    // 4. Rotate pw1 -> pw3 via `oifs passwd`
+    let passwd_out = Command::new(bin_path)
+        .args([
+            "--json",
+            "-i",
+            img_str,
+            "passwd",
+            "--old-password",
+            pw1,
+            "--new-password",
+            pw3,
+            "--argon2-mem-kib",
+            "512",
+            "--argon2-time",
+            "1",
+            "--argon2-lanes",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        passwd_out.status.success(),
+        "passwd failed: {}",
+        String::from_utf8_lossy(&passwd_out.stderr)
+    );
+
+    // 5. Remove secondary slot and confirm old pw1/pw2 fail while rotated pw3 succeeds
+    let slot2_str = slot2_id.to_string();
+    let rm_out = Command::new(bin_path)
+        .args([
+            "--json",
+            "--password",
+            pw3,
+            "-i",
+            img_str,
+            "keyslot",
+            "remove",
+            &slot2_str,
+        ])
+        .output()
+        .unwrap();
+    assert!(rm_out.status.success());
+
+    let bad_info = Command::new(bin_path)
+        .args(["--password", pw2, "-i", img_str, "info"])
+        .output()
+        .unwrap();
+    assert!(!bad_info.status.success(), "removed password slot must fail");
+
+    let ok_info = Command::new(bin_path)
+        .args(["--json", "--password", pw3, "-i", img_str, "info"])
+        .output()
+        .unwrap();
+    assert!(ok_info.status.success());
+    let ok_json: serde_json::Value = serde_json::from_slice(&ok_info.stdout).unwrap();
+    assert_eq!(ok_json["keyslot_count"], 1);
+}

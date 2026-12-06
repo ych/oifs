@@ -786,7 +786,7 @@ fn test_superblock_header_mac_blocks_version_downgrade_and_tampering() {
             let base_path = temp_dir
                 .path()
                 .join(format!("mac_{tag}_{mode_lbl}.img"));
-            let file_ino;
+            let _file_ino;
             {
                 let dm = DiskManager::create_encrypted_with_cipher(
                     &base_path,
@@ -799,9 +799,9 @@ fn test_superblock_header_mac_blocks_version_downgrade_and_tampering() {
                 .unwrap();
                 assert!(dm.superblock().has_header_mac());
                 let root = dm.superblock().root_inode;
-                file_ino = dm.create_file(root, "secret_doc.bin").unwrap();
+                _file_ino = dm.create_file(root, "secret_doc.bin").unwrap();
                 dm.write_data(
-                    file_ino,
+                    _file_ino,
                     0,
                     b"superblock header mac test payload",
                     CompressionMode::Never,
@@ -866,7 +866,8 @@ fn test_superblock_header_mac_blocks_version_downgrade_and_tampering() {
                 ));
             }
 
-            // 3. Stripping header_mac on v2 and downgrading to v1 -> write-frozen + existing v2 file rejects empty-AAD read
+            // 3. Keyslot-protected v2 downgrade -> rejected at mount by KeyslotTable::table_mac;
+            //    genuine pre-keyslot legacy v1 direct-KDF mount remains read-only for migration.
             if cipher == EncryptionCipher::XChaCha20Poly1305 {
                 let p_v2_to_v1 = temp_dir
                     .path()
@@ -874,16 +875,41 @@ fn test_superblock_header_mac_blocks_version_downgrade_and_tampering() {
                 std::fs::copy(&base_path, &p_v2_to_v1).unwrap();
                 patch_image_bytes(&p_v2_to_v1, 81, &[ENCRYPTION_SCHEME_LEGACY]);
                 patch_image_bytes(&p_v2_to_v1, 94, &[0u8; 32]);
-                let frozen = DiskManager::open_with_options(&p_v2_to_v1, 0, Some(pw), true, mode)
-                    .expect("pre-MAC v1 mount stays readable for migration");
+                assert!(
+                    matches!(
+                        DiskManager::open_with_options(&p_v2_to_v1, 0, Some(pw), true, mode),
+                        Err(DiskManagerError::DecryptionFailed)
+                    ),
+                    "keyslot table_mac must reject downgraded version on keyslot-enabled image"
+                );
+
+                // Genuine pre-keyslot legacy v1 image (Block 0 [256..4096) zeroed, header_mac zeroed)
+                let p_legacy_v1 = temp_dir
+                    .path()
+                    .join(format!("genuine_legacy_v1_{mode_lbl}.img"));
+                let legacy_salt = [0x42u8; 16];
+                let legacy_key = oifs::encryption::derive_key(pw, &legacy_salt).unwrap();
+                {
+                    let dm_seed = DiskManager::open_with_key_and_storage_mode(
+                        &p_legacy_v1,
+                        2 * 1024 * 1024,
+                        Some(legacy_key),
+                        mode,
+                    )
+                    .unwrap();
+                    dm_seed.flush().unwrap();
+                }
+                patch_image_bytes(&p_legacy_v1, 65, &legacy_salt);
+                patch_image_bytes(&p_legacy_v1, 81, &[ENCRYPTION_SCHEME_LEGACY]);
+                patch_image_bytes(&p_legacy_v1, 94, &[0u8; 32]);
+
+                let frozen = DiskManager::open_with_options(&p_legacy_v1, 0, Some(pw), false, mode)
+                    .expect("genuine pre-keyslot pre-MAC v1 mount stays readable for migration");
                 assert!(frozen.is_read_only());
+                assert!(!frozen.has_keyslots());
                 assert!(matches!(
                     frozen.create_file(frozen.superblock().root_inode, "blocked.txt"),
                     Err(DiskManagerError::ReadOnly)
-                ));
-                assert!(matches!(
-                    frozen.read_data(file_ino),
-                    Err(DiskManagerError::DecryptionFailed)
                 ));
             }
 
@@ -946,4 +972,432 @@ fn test_superblock_header_mac_blocks_version_downgrade_and_tampering() {
             );
         }
     }
+}
+
+#[test]
+fn test_e1_persisted_argon2_params_and_o1_password_rotation() {
+    use oifs::encryption::EncryptionCipher;
+    use oifs::keyslot::{Argon2Params, KeyslotKind};
+    use oifs::storage::StorageMode;
+
+    let temp_dir = TempDir::new().unwrap();
+    let img = temp_dir.path().join("e1_rotate.img");
+    let custom_params = Argon2Params::new(1024, 2, 1).unwrap();
+    let pw1 = "InitialPw#2026!";
+    let pw2 = "RotatedPw#2026!!";
+    let rotated_params = Argon2Params::new(2048, 3, 2).unwrap();
+    let payload = vec![0x5Au8; 200 * 1024];
+
+    {
+        let dm = DiskManager::open_with_options_and_argon2(
+            &img,
+            8 * 1024 * 1024,
+            Some(pw1),
+            true,
+            StorageMode::Mmap,
+            EncryptionCipher::Aes256Gcm,
+            custom_params,
+        )
+        .unwrap();
+        assert!(dm.has_keyslots());
+        let slots = dm.keyslots();
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].kind, KeyslotKind::Argon2idPassword);
+        assert_eq!(slots[0].argon2_params, Some(custom_params));
+
+        let root = dm.superblock().root_inode;
+        let fid = dm.create_file(root, "big_secret.bin").unwrap();
+        dm.write_data(fid, 0, &payload, CompressionMode::Never)
+            .unwrap();
+        dm.flush().unwrap();
+    }
+
+    // Reopen without specifying Argon2 params -> reads persisted params from Block 0
+    {
+        let dm = DiskManager::open_with_options(&img, 0, Some(pw1), true, StorageMode::Mmap)
+            .unwrap();
+        assert_eq!(dm.keyslots()[0].argon2_params, Some(custom_params));
+        let before_bytes = fs::read(&img).unwrap();
+        let rotated_id = dm
+            .change_password_with_params(pw1, pw2, rotated_params)
+            .unwrap();
+        assert_eq!(dm.keyslots()[0].slot_id, rotated_id);
+        assert_eq!(dm.keyslots()[0].argon2_params, Some(rotated_params));
+        dm.flush().unwrap();
+        drop(dm);
+
+        let after_bytes = fs::read(&img).unwrap();
+        assert_eq!(before_bytes.len(), after_bytes.len());
+        // O(1) rotation modifies only Block 0 [0..4096); payload blocks stay untouched.
+        assert_eq!(
+            before_bytes[4096..],
+            after_bytes[4096..],
+            "O(1) password rotation must not rewrite blocks beyond Block 0"
+        );
+    }
+
+    // Old password must fail; new password reads identical decrypted payload
+    assert!(DiskManager::open_with_options(&img, 0, Some(pw1), true, StorageMode::Mmap).is_err());
+    let dm2 = DiskManager::open_with_options(&img, 0, Some(pw2), true, StorageMode::Mmap).unwrap();
+    assert_eq!(dm2.keyslots()[0].argon2_params, Some(rotated_params));
+    let fid = dm2.resolve_path("big_secret.bin").unwrap();
+    assert_eq!(dm2.read_data(fid).unwrap(), payload);
+}
+
+#[test]
+fn test_e1_multi_slot_recovery_and_xwing_kem_extension() {
+    use blake2::Digest;
+    use oifs::encryption::{EncryptionCipher, EncryptionError};
+    use oifs::keyslot::{
+        Argon2Params, KEYSLOT_BLOCK_OFFSET, KEYSLOT_REGION_LEN, KemUnwrapper, KemWrapper,
+        KeyslotKind, KeyslotTable, XWING_CIPHERTEXT_LEN,
+    };
+    use oifs::storage::StorageMode;
+    use zeroize::Zeroizing;
+
+    struct MockXWingRecipient {
+        recipient_id: [u8; 16],
+        shared_secret: [u8; 32],
+    }
+
+    impl KemWrapper for MockXWingRecipient {
+        fn encapsulate(&self) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), EncryptionError> {
+            let mut ct = vec![0x3Cu8; XWING_CIPHERTEXT_LEN];
+            ct[..16].copy_from_slice(&self.recipient_id);
+            let ss: [u8; 32] = blake2::Digest::finalize({
+                let mut h = blake2::Blake2b::<blake2::digest::consts::U32>::new();
+                blake2::Digest::update(&mut h, b"mock-xwing-ss");
+                blake2::Digest::update(&mut h, ct.as_slice());
+                blake2::Digest::update(&mut h, self.shared_secret);
+                h
+            })
+            .into();
+            Ok((ct, Zeroizing::new(ss)))
+        }
+    }
+
+    impl KemUnwrapper for MockXWingRecipient {
+        fn recipient_key_id(&self) -> &[u8; 16] {
+            &self.recipient_id
+        }
+
+        fn decapsulate(&self, ciphertext: &[u8]) -> Result<Zeroizing<[u8; 32]>, EncryptionError> {
+            if ciphertext.len() != XWING_CIPHERTEXT_LEN {
+                return Err(EncryptionError::DecryptionFailed);
+            }
+            let ss: [u8; 32] = blake2::Digest::finalize({
+                let mut h = blake2::Blake2b::<blake2::digest::consts::U32>::new();
+                blake2::Digest::update(&mut h, b"mock-xwing-ss");
+                blake2::Digest::update(&mut h, ciphertext);
+                blake2::Digest::update(&mut h, self.shared_secret);
+                h
+            })
+            .into();
+            Ok(Zeroizing::new(ss))
+        }
+    }
+
+    let temp_dir = TempDir::new().unwrap();
+    let img = temp_dir.path().join("e1_multislot.img");
+    let fast = Argon2Params::new(512, 1, 1).unwrap();
+    let pw1 = "PrimaryUser#1";
+    let pw2 = "BackupAdmin#2";
+    let rec_id = [0xA1u8; 16];
+    let rec_key = [0x7Bu8; 32];
+    let xwing = MockXWingRecipient {
+        recipient_id: [0xE7u8; 16],
+        shared_secret: [0x99u8; 32],
+    };
+
+    let (slot_pw2, slot_rec, slot_kem);
+    {
+        let dm = DiskManager::open_with_options_and_argon2(
+            &img,
+            6 * 1024 * 1024,
+            Some(pw1),
+            true,
+            StorageMode::FileIo,
+            EncryptionCipher::Aes256Gcm,
+            fast,
+        )
+        .unwrap();
+        let root = dm.superblock().root_inode;
+        let fid = dm.create_file(root, "vault.txt").unwrap();
+        dm.write_data(fid, 0, b"multi-slot vault secret", CompressionMode::Never)
+            .unwrap();
+
+        slot_pw2 = dm.add_password_keyslot(pw2, fast).unwrap();
+        slot_rec = dm.add_recovery_keyslot(rec_id, &rec_key).unwrap();
+        slot_kem = dm.add_kem_keyslot(xwing.recipient_id, &xwing).unwrap();
+        assert_eq!(dm.keyslots().len(), 4);
+        assert!(dm.keyslots().iter().any(|s| s.kind == KeyslotKind::RawKey256));
+        assert!(
+            dm.keyslots()
+                .iter()
+                .any(|s| s.kind == KeyslotKind::XWingMlKem768X25519)
+        );
+        dm.flush().unwrap();
+    }
+
+    // Unlock via secondary password, raw recovery key (RW & RO), and X-Wing KEM (RW & RO)
+    for dm in [
+        DiskManager::open_with_options(&img, 0, Some(pw2), true, StorageMode::FileIo).unwrap(),
+        DiskManager::open_with_recovery_key(&img, &rec_key, StorageMode::FileIo, false).unwrap(),
+        DiskManager::open_with_recovery_key(&img, &rec_key, StorageMode::Mmap, true).unwrap(),
+        DiskManager::open_with_kem(&img, &xwing, StorageMode::FileIo, false).unwrap(),
+        DiskManager::open_with_kem(&img, &xwing, StorageMode::Mmap, true).unwrap(),
+    ] {
+        let fid = dm.resolve_path("vault.txt").unwrap();
+        assert_eq!(dm.read_data(fid).unwrap(), b"multi-slot vault secret");
+    }
+
+    // Tamper 1 bit in X-Wing KEM ciphertext -> decapsulation yields wrong SS -> DecryptionFailed
+    let p_bad_kem = temp_dir.path().join("e1_bad_kem.img");
+    fs::copy(&img, &p_bad_kem).unwrap();
+    let mut raw = fs::read(&p_bad_kem).unwrap();
+    let used = KeyslotTable::decode_from_block0(&raw)
+        .unwrap()
+        .unwrap()
+        .encode_compact()
+        .unwrap()
+        .len();
+    // Last slot is the 1208-byte X-Wing slot; flip a byte inside its KEM ciphertext
+    raw[KEYSLOT_BLOCK_OFFSET + used - 200] ^= 0x01;
+    fs::write(&p_bad_kem, &raw).unwrap();
+    assert!(DiskManager::open_with_kem(&p_bad_kem, &xwing, StorageMode::Mmap, true).is_err());
+
+    // Wrong recovery key or wrong recipient ID must fail
+    let bad_raw = [0x01u8; 32];
+    assert!(DiskManager::open_with_recovery_key(&img, &bad_raw, StorageMode::Mmap, true).is_err());
+    let wrong_kem = MockXWingRecipient {
+        recipient_id: [0x11u8; 16],
+        shared_secret: [0x99u8; 32],
+    };
+    assert!(DiskManager::open_with_kem(&img, &wrong_kem, StorageMode::Mmap, true).is_err());
+
+    // Remove pw2, recovery, and KEM slots; confirm trailing bytes scrubbed to 0 & last slot cannot be removed
+    let dm = DiskManager::open_with_options(&img, 0, Some(pw1), true, StorageMode::FileIo).unwrap();
+    dm.remove_keyslot(slot_kem).unwrap();
+    dm.remove_keyslot(slot_rec).unwrap();
+    dm.remove_keyslot(slot_pw2).unwrap();
+    assert_eq!(dm.keyslots().len(), 1);
+    let last_id = dm.keyslots()[0].slot_id;
+    assert!(dm.remove_keyslot(last_id).is_err(), "cannot remove last slot");
+    dm.flush().unwrap();
+    drop(dm);
+
+    let blk0 = &fs::read(&img).unwrap()[..4096];
+    let compact_len = KeyslotTable::decode_from_block0(blk0)
+        .unwrap()
+        .unwrap()
+        .encode_compact()
+        .unwrap()
+        .len();
+    assert!(compact_len < KEYSLOT_REGION_LEN);
+    assert!(
+        blk0[KEYSLOT_BLOCK_OFFSET + compact_len..4096]
+            .iter()
+            .all(|&b| b == 0),
+        "removed keyslot tail bytes in Block 0 must be scrubbed to zero"
+    );
+    assert!(DiskManager::open_with_options(&img, 0, Some(pw2), true, StorageMode::Mmap).is_err());
+    assert!(DiskManager::open_with_recovery_key(&img, &rec_key, StorageMode::Mmap, true).is_err());
+}
+
+#[test]
+fn test_e1_keyslot_tamper_transplant_and_overflow_consistency() {
+    use oifs::encryption::{EncryptionCipher, EncryptionError};
+    use oifs::keyslot::{
+        Argon2Params, KEYSLOT_BLOCK_OFFSET, KemWrapper, XWING_CIPHERTEXT_LEN,
+    };
+    use oifs::storage::StorageMode;
+    use zeroize::Zeroizing;
+
+    struct DummyKem;
+    impl KemWrapper for DummyKem {
+        fn encapsulate(&self) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>), EncryptionError> {
+            Ok((vec![0xABu8; XWING_CIPHERTEXT_LEN], Zeroizing::new([0xCDu8; 32])))
+        }
+    }
+
+    let temp_dir = TempDir::new().unwrap();
+    let img_a = temp_dir.path().join("img_a.img");
+    let img_b = temp_dir.path().join("img_b.img");
+    let fast = Argon2Params::new(512, 1, 1).unwrap();
+    let pw = "TransplantCheck#1";
+
+    let dm_a = DiskManager::open_with_options_and_argon2(
+        &img_a,
+        4 * 1024 * 1024,
+        Some(pw),
+        true,
+        StorageMode::Mmap,
+        EncryptionCipher::Aes256Gcm,
+        fast,
+    )
+    .unwrap();
+    let dm_b = DiskManager::open_with_options_and_argon2(
+        &img_b,
+        4 * 1024 * 1024,
+        Some(pw),
+        true,
+        StorageMode::Mmap,
+        EncryptionCipher::Aes256Gcm,
+        fast,
+    )
+    .unwrap();
+
+    // Overflow test: Block 0 Keyslot region (3,840 B) fits 1 Argon2 slot + 3 X-Wing slots, rejects 4th.
+    dm_a.add_kem_keyslot([1u8; 16], &DummyKem).unwrap();
+    dm_a.add_kem_keyslot([2u8; 16], &DummyKem).unwrap();
+    dm_a.add_kem_keyslot([3u8; 16], &DummyKem).unwrap();
+    let count_before_overflow = dm_a.keyslots().len();
+    assert_eq!(count_before_overflow, 4);
+    assert!(
+        dm_a.add_kem_keyslot([4u8; 16], &DummyKem).is_err(),
+        "4th X-Wing slot must fail cleanly on Block 0 capacity"
+    );
+    assert_eq!(
+        dm_a.keyslots().len(),
+        count_before_overflow,
+        "overflow failure must leave in-memory keyslots consistent"
+    );
+    dm_a.flush().unwrap();
+    dm_b.flush().unwrap();
+    drop(dm_a);
+    drop(dm_b);
+
+    // Strip keyslots from img_b -> rejected by verify_encrypted_superblock_on_mount (wrong DEK/MAC)
+    let p_stripped = temp_dir.path().join("stripped_ks.img");
+    fs::copy(&img_b, &p_stripped).unwrap();
+    let mut raw_s = fs::read(&p_stripped).unwrap();
+    raw_s[KEYSLOT_BLOCK_OFFSET..4096].fill(0);
+    fs::write(&p_stripped, &raw_s).unwrap();
+    assert!(DiskManager::open_with_options(&p_stripped, 0, Some(pw), true, StorageMode::Mmap).is_err());
+
+    // Single-bit flip in Block 0 Keyslot MAC -> rejected at mount
+    let p_mac_flip = temp_dir.path().join("mac_flip_ks.img");
+    fs::copy(&img_b, &p_mac_flip).unwrap();
+    let mut raw_m = fs::read(&p_mac_flip).unwrap();
+    raw_m[KEYSLOT_BLOCK_OFFSET + 20] ^= 0x01;
+    fs::write(&p_mac_flip, &raw_m).unwrap();
+    assert!(DiskManager::open_with_options(&p_mac_flip, 0, Some(pw), true, StorageMode::Mmap).is_err());
+
+    // Cross-image Keyslot transplant (img_b Keyslot bytes into img_a) -> rejected at mount
+    let p_transplant = temp_dir.path().join("transplant_ks.img");
+    let raw_b = fs::read(&img_b).unwrap();
+    let mut raw_t = fs::read(&img_a).unwrap();
+    raw_t[KEYSLOT_BLOCK_OFFSET..4096].copy_from_slice(&raw_b[KEYSLOT_BLOCK_OFFSET..4096]);
+    fs::write(&p_transplant, &raw_t).unwrap();
+    assert!(DiskManager::open_with_options(&p_transplant, 0, Some(pw), true, StorageMode::Mmap).is_err());
+}
+
+#[test]
+fn test_e1_keyslots_survive_grow_relayout_vacuum_defrag_and_legacy_upgrade() {
+    use oifs::disk::VacuumOptions;
+    use oifs::encryption::{
+        ENCRYPTION_SCHEME_CONTEXT_BOUND, EncryptionCipher, compute_superblock_mac, derive_key,
+    };
+    use oifs::keyslot::Argon2Params;
+    use oifs::storage::StorageMode;
+
+    let temp_dir = TempDir::new().unwrap();
+    let img = temp_dir.path().join("e1_lifecycle.img");
+    let fast = Argon2Params::new(512, 1, 1).unwrap();
+    let pw1 = "LifecyclePw1#";
+    let pw2 = "LifecyclePw2#";
+
+    {
+        let dm = DiskManager::open_with_options_and_argon2(
+            &img,
+            6 * 1024 * 1024,
+            Some(pw1),
+            true,
+            StorageMode::Mmap,
+            EncryptionCipher::Aes256Gcm,
+            fast,
+        )
+        .unwrap();
+        dm.add_password_keyslot(pw2, fast).unwrap();
+        let root = dm.superblock().root_inode;
+        let f1 = dm.create_file(root, "survive.bin").unwrap();
+        dm.write_data(f1, 0, b"keyslots must survive relayout and defrag", CompressionMode::Never)
+            .unwrap();
+
+        dm.grow(10 * 1024 * 1024).unwrap();
+        let min_b = dm.superblock().in_place_block_count_range().0;
+        let cross_down = (min_b.saturating_sub(16)).max(600) * 4096;
+        dm.resize(cross_down).unwrap();
+        dm.vacuum(VacuumOptions {
+            min_headroom_bytes: 512 * 1024,
+            min_image_bytes: 2 * 1024 * 1024,
+            headroom_percent: 10,
+            allow_relayout: true,
+        })
+        .unwrap();
+        dm.defragment(img.to_str().unwrap(), oifs::disk::DefragMode::Safe, None)
+            .unwrap();
+        dm.flush().unwrap();
+    }
+
+    // Both password slots still unlock cleanly & preserve persisted custom Argon2id params
+    for pw in [pw1, pw2] {
+        let dm = DiskManager::open_with_options(&img, 0, Some(pw), true, StorageMode::FileIo)
+            .unwrap();
+        assert_eq!(dm.keyslots().len(), 2);
+        assert_eq!(dm.keyslots()[0].argon2_params, Some(fast));
+        assert!(dm.verify_integrity().unwrap().is_clean);
+        let fid = dm.resolve_path("survive.bin").unwrap();
+        assert_eq!(
+            dm.read_data(fid).unwrap(),
+            b"keyslots must survive relayout and defrag"
+        );
+    }
+
+    // Legacy pre-keyslot v2 direct-KDF image upgrades to Block 0 Keyslots on change_password
+    let legacy_v2 = temp_dir.path().join("e1_legacy_v2_upgrade.img");
+    let salt = [0x33u8; 16];
+    let legacy_key = derive_key(pw1, &salt).unwrap();
+    {
+        let dm_seed = DiskManager::open_with_key_and_storage_mode(
+            &legacy_v2,
+            3 * 1024 * 1024,
+            Some(legacy_key.clone()),
+            StorageMode::Mmap,
+        )
+        .unwrap();
+        dm_seed.flush().unwrap();
+    }
+    {
+        let mut raw = fs::read(&legacy_v2).unwrap();
+        raw[65..81].copy_from_slice(&salt);
+        raw[81] = ENCRYPTION_SCHEME_CONTEXT_BOUND;
+        let mut sb: oifs::superblock::SuperBlock = bincode::deserialize(&raw[..4096]).unwrap();
+        sb.header_mac = compute_superblock_mac(&legacy_key, &sb);
+        let mac_bytes = sb.header_mac;
+        raw[94..126].copy_from_slice(&mac_bytes);
+        fs::write(&legacy_v2, &raw).unwrap();
+    }
+    {
+        let dm_legacy =
+            DiskManager::open_with_options(&legacy_v2, 0, Some(pw1), false, StorageMode::Mmap)
+                .unwrap();
+        assert!(!dm_legacy.has_keyslots());
+        let root = dm_legacy.superblock().root_inode;
+        let f = dm_legacy.create_file(root, "legacy_item.txt").unwrap();
+        dm_legacy
+            .write_data(f, 0, b"upgraded legacy payload", CompressionMode::Never)
+            .unwrap();
+        dm_legacy.change_password_with_params(pw1, pw2, fast).unwrap();
+        assert!(dm_legacy.has_keyslots());
+        dm_legacy.flush().unwrap();
+    }
+    assert!(
+        DiskManager::open_with_options(&legacy_v2, 0, Some(pw1), false, StorageMode::Mmap).is_err()
+    );
+    let dm_upgraded =
+        DiskManager::open_with_options(&legacy_v2, 0, Some(pw2), false, StorageMode::Mmap).unwrap();
+    assert!(dm_upgraded.has_keyslots());
+    let f = dm_upgraded.resolve_path("legacy_item.txt").unwrap();
+    assert_eq!(dm_upgraded.read_data(f).unwrap(), b"upgraded legacy payload");
 }

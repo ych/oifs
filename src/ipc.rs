@@ -769,6 +769,7 @@ pub enum IpcResponseData {
         server_nonce: [u8; AUTH_NONCE_LEN],
         salt: [u8; 16],
         encrypted: bool,
+        keyslot_blob: Option<Vec<u8>>,
     },
     /// The master's proof that it holds the same key as the client.
     AuthVerify {
@@ -1657,6 +1658,11 @@ impl IpcServer {
                                 server_nonce,
                                 salt,
                                 encrypted: is_encrypted,
+                                keyslot_blob: if is_encrypted {
+                                    dm_worker.keyslot_blob()
+                                } else {
+                                    None
+                                },
                             })
                         }
                     }
@@ -2013,7 +2019,11 @@ impl IpcClient {
     fn run_auth_handshake(
         stream: &mut IpcStream,
         has_password: bool,
-        resolve_key: impl FnOnce([u8; 16], bool) -> Result<zeroize::Zeroizing<[u8; 32]>, AuthHandshakeError>,
+        resolve_key: impl FnOnce(
+            [u8; 16],
+            bool,
+            Option<&[u8]>,
+        ) -> Result<zeroize::Zeroizing<[u8; 32]>, AuthHandshakeError>,
     ) -> Result<AuthHandshakeResult, AuthHandshakeError> {
         let mut client_nonce = [0u8; AUTH_NONCE_LEN];
         fill_random_bytes(&mut client_nonce);
@@ -2033,12 +2043,13 @@ impl IpcClient {
             err,
             stream_synchronized: true,
         })?;
-        let (server_nonce, salt, encrypted) = match challenge {
+        let (server_nonce, salt, encrypted, keyslot_blob) = match challenge {
             IpcResponseData::AuthChallenge {
                 server_nonce,
                 salt,
                 encrypted,
-            } => (server_nonce, salt, encrypted),
+                keyslot_blob,
+            } => (server_nonce, salt, encrypted, keyslot_blob),
             _ => {
                 return Err(AuthHandshakeError {
                     err: io::Error::other("Unexpected authentication response"),
@@ -2047,7 +2058,7 @@ impl IpcClient {
             }
         };
 
-        let key = resolve_key(salt, encrypted)?;
+        let key = resolve_key(salt, encrypted, keyslot_blob.as_deref())?;
         let client_mac = auth_mac(
             &key[..],
             &auth_transcript(0, &client_nonce, &server_nonce, &salt),
@@ -2121,7 +2132,7 @@ impl IpcClient {
 
     fn open_and_auth_secondary(&self, auth: &ClientAuthCache) -> Result<IpcStream, io::Error> {
         let mut stream = self.open_secondary_stream()?;
-        Self::run_auth_handshake(&mut stream, auth.has_password, |salt, encrypted| {
+        Self::run_auth_handshake(&mut stream, auth.has_password, |salt, encrypted, _blob| {
             if encrypted != auth.expected_encrypted || (encrypted && salt != auth.salt) {
                 return Err(AuthHandshakeError {
                     err: io::Error::new(
@@ -2203,37 +2214,73 @@ impl IpcClient {
         let mut checked = self.checkout_stream()?;
         let has_password = matches!(credential, AuthCredential::Password(_));
 
-        match Self::run_auth_handshake(checked.stream_mut(), has_password, |salt, encrypted| {
-            // The master tells the client which credential it expects: an
-            // encrypted image requires the filesystem password, a plain image uses
-            // the published session secret.
-            match credential {
-                AuthCredential::Password(password) => {
-                    if !encrypted {
-                        return Err(AuthHandshakeError {
-                            err: io::Error::other(ERR_UNENCRYPTED_FS),
-                            stream_synchronized: true,
-                        });
-                    }
-                    let derived = crate::encryption::derive_key(password, &salt).map_err(|e| {
-                        AuthHandshakeError {
-                            err: io::Error::other(e.to_string()),
-                            stream_synchronized: false,
+        match Self::run_auth_handshake(
+            checked.stream_mut(),
+            has_password,
+            |salt, encrypted, keyslot_blob| {
+                // The master tells the client which credential it expects: an
+                // encrypted image requires the filesystem password, a plain image uses
+                // the published session secret.
+                match credential {
+                    AuthCredential::Password(password) => {
+                        if !encrypted {
+                            return Err(AuthHandshakeError {
+                                err: io::Error::other(ERR_UNENCRYPTED_FS),
+                                stream_synchronized: true,
+                            });
                         }
-                    })?;
-                    Ok(zeroize::Zeroizing::new(*derived.ipc_auth_key()))
-                }
-                AuthCredential::Secret(secret) => {
-                    if encrypted {
-                        return Err(AuthHandshakeError {
-                            err: io::Error::other(ERR_PASSWORD_REQUIRED),
-                            stream_synchronized: true,
-                        });
+                        if let Some(blob) = keyslot_blob {
+                            if blob.len() > crate::keyslot::KEYSLOT_REGION_LEN {
+                                return Err(AuthHandshakeError {
+                                    err: io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        "Oversized keyslot blob in IPC challenge",
+                                    ),
+                                    stream_synchronized: false,
+                                });
+                            }
+                            let table = crate::keyslot::KeyslotTable::decode_from_region(blob)
+                                .map_err(|msg| AuthHandshakeError {
+                                    err: io::Error::new(io::ErrorKind::InvalidData, msg),
+                                    stream_synchronized: false,
+                                })?
+                                .ok_or_else(|| AuthHandshakeError {
+                                    err: io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        "Empty keyslot blob in IPC challenge",
+                                    ),
+                                    stream_synchronized: false,
+                                })?;
+                            let dek =
+                                table.unwrap_dek_with_password(password).map_err(|e| {
+                                    AuthHandshakeError {
+                                        err: io::Error::other(e.to_string()),
+                                        stream_synchronized: true,
+                                    }
+                                })?;
+                            Ok(zeroize::Zeroizing::new(*dek.ipc_auth_key()))
+                        } else {
+                            let derived = crate::encryption::derive_key(password, &salt).map_err(
+                                |e| AuthHandshakeError {
+                                    err: io::Error::other(e.to_string()),
+                                    stream_synchronized: false,
+                                },
+                            )?;
+                            Ok(zeroize::Zeroizing::new(*derived.ipc_auth_key()))
+                        }
                     }
-                    Ok(zeroize::Zeroizing::new(*secret))
+                    AuthCredential::Secret(secret) => {
+                        if encrypted {
+                            return Err(AuthHandshakeError {
+                                err: io::Error::other(ERR_PASSWORD_REQUIRED),
+                                stream_synchronized: true,
+                            });
+                        }
+                        Ok(zeroize::Zeroizing::new(*secret))
+                    }
                 }
-            }
-        }) {
+            },
+        ) {
             Ok(outcome) => {
                 {
                     let mut guard = crate::lock_unpoisoned(&self.pool);

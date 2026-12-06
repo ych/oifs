@@ -380,7 +380,7 @@ fn test_crash_vfs_encrypted_wal_strict_power_loss() {
     let pw = "CrashVfsEncrypted#2026";
     let (base_img, sb, valid_states, events) = run_strict_workload_with_trace(&img_path, Some(pw));
     let epochs = split_sync_epochs(&events);
-    let enc_key = oifs::encryption::derive_key(pw, &sb.encryption_salt).unwrap();
+    let enc_key = oifs::encryption::unlock_key_from_block0(&base_img, &sb, pw).unwrap();
 
     let wal_ring_start = (sb.journal_header_block() + 1) * BLOCK_SIZE as u64;
     let wal_ring_end = wal_ring_start + JOURNAL_RING_BLOCKS * BLOCK_SIZE as u64;

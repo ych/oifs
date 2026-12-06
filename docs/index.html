@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OIFS — High-Performance Single-File POSIX Filesystem in Rust</title>
-  <meta name="description" content="OIFS (O's Inode File System) is a high-performance single-file POSIX filesystem in Rust with XAES-256-GCM &amp; XChaCha20-Poly1305 encryption, SIMD Zstd compression &amp; custom dictionaries, dynamic Auto-Grow/Vacuum, metadata WAL, FUSE/NFSv3 mounting, C/C++ zero-copy API, 135 Kani formal proofs, and an AI MCP server.">
-  <meta name="keywords" content="OIFS, Rust filesystem, single-file filesystem, embedded storage, POSIX, FUSE, NFSv3, XAES-256-GCM, XChaCha20-Poly1305, Zstd, SIMD, Delta BitShuffle, WAL, Kani formal verification, MCP server">
+  <meta name="description" content="OIFS (O's Inode File System) is a high-performance single-file POSIX filesystem in Rust with Block 0 Keyslot KEK/DEK XAES-256-GCM &amp; XChaCha20-Poly1305 encryption, SIMD Zstd compression &amp; custom dictionaries, dynamic Auto-Grow/Vacuum, metadata WAL, FUSE/NFSv3 mounting, C/C++ zero-copy API, 148 Kani formal proofs, and an AI MCP server.">
+  <meta name="keywords" content="OIFS, Rust filesystem, single-file filesystem, embedded storage, POSIX, FUSE, NFSv3, XAES-256-GCM, Keyslot, Argon2id, XChaCha20-Poly1305, Zstd, SIMD, Delta BitShuffle, WAL, Kani formal verification, MCP server">
   <link rel="canonical" href="https://ych.github.io/oifs/">
   <link rel="alternate" type="text/plain" href="llms.txt" title="LLM Manifest">
 
@@ -182,7 +182,7 @@
       <div class="badge-row">
         <span class="badge">Rust Edition 2024</span>
         <span class="badge">Apache-2.0</span>
-        <span class="badge">135 Kani Proofs</span>
+        <span class="badge">148 Kani Proofs</span>
         <span class="badge">C &amp; C++17/20 Native API</span>
         <span class="badge">FUSE &amp; Zero-Kext NFSv3</span>
       </div>
@@ -215,8 +215,8 @@
           <p>NEON/SSE2 Delta, Byte Shuffle, BitShuffle, and TruncPrecision pre-filters paired with pooled Zstd for up to 390&times; scientific telemetry compression and random <code>read_at</code>.</p>
         </article>
         <article class="card">
-          <h3>Authenticated Encryption &amp; WAL</h3>
-          <p>Hardened Argon2id KDF, SuperBlock <code>header_mac</code>, default hardware-accelerated C2SP <code>XAES-256-GCM</code> + <code>AES-256-GCM-SIV</code> filenames (and <code>XChaCha20-Poly1305</code> v2 compatibility), plus optional CRC32C metadata WAL recovery.</p>
+          <h3>Authenticated Keyslot Encryption &amp; WAL</h3>
+          <p>Block 0 Keyslot (<code>KEK &rarr; DEK</code>) separation with persisted Argon2id params, hybrid <code>X-Wing</code> PQC hook, SuperBlock <code>header_mac</code>, default hardware-accelerated C2SP <code>XAES-256-GCM</code> + <code>AES-256-GCM-SIV</code> filenames, plus optional CRC32C metadata WAL recovery.</p>
         </article>
         <article class="card">
           <h3>Cross-Image CoW Clone &amp; Fast Transfer</h3>
@@ -224,7 +224,7 @@
         </article>
         <article class="card">
           <h3>C/C++ Zero-Copy API &amp; AI MCP Server</h3>
-          <p>Header-only Modern C++17/20 wrapper (<code>oifs.hpp</code> with C++20 <code>co_await</code> &amp; <code>PinnableSlice</code>), C FFI (<code>oifs.h</code>), explicit <code>WriteBatch</code> &amp; Auto-Grow/Vacuum, 18-tool MCP server, and 145 Kani formal proofs.</p>
+          <p>Header-only Modern C++17/20 wrapper (<code>oifs.hpp</code> with C++20 <code>co_await</code> &amp; <code>PinnableSlice</code>), C FFI (<code>oifs.h</code>), explicit <code>WriteBatch</code> &amp; Auto-Grow/Vacuum, 18-tool annotated MCP server + Resources, and 148 Kani formal proofs.</p>
         </article>
       </div>
     </section>
@@ -257,7 +257,7 @@ oifs -i workspace.img mount ./mnt --foreground</code></pre>
 
     <footer>
       <span>OIFS &mdash; Apache-2.0 License</span>
-      <span><a href="https://github.com/ych/oifs">github.com/ych/oifs</a> &middot; <a href="llms.txt">llms.txt</a> &middot; <a href=".well-known/mcp.json">mcp.json</a> &middot; <a href=".well-known/agent.json">agent.json</a> &middot; <a href="sitemap.xml">sitemap.xml</a></span>
+      <span><a href="https://github.com/ych/oifs">github.com/ych/oifs</a> &middot; <a href="llms.txt">llms.txt</a> &middot; <a href="mcp-tools.schema.json">mcp-tools.schema.json</a> &middot; <a href=".well-known/mcp.json">mcp.json</a> &middot; <a href=".well-known/agent.json">agent.json</a> &middot; <a href="sitemap.xml">sitemap.xml</a> &middot; <a href="https://baaaton.com/agora/pg_dyn_mcp_mwrq0scq_v6be">BaaaTON Audit</a></span>
     </footer>
   </main>
 </body>

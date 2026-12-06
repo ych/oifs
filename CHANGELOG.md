@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-06
+
+### Added
+- **Embedded LSM-Lite / WiscKey Key-Value Engine (`src/kv/{mod,sst,wal,bloom}.rs`, `tests/kv_store_test.rs`)**:
+  - Added `KvTable`, `KvOptions`, `KvWriteBatch`, `KvReadSession`, `KvValue`, `KvPinnedRangeIter`, `KvRangeIter`, and `DiskManager::{kv_open_table, kv_open_table_with_options, kv_list_tables, kv_drop_table}` hosted under `/.oifs_kv/<table>/` inside the same `.img` container with zero on-disk format changes—coexisting with POSIX files and inheriting WAL, `XAES-256-GCM` encryption, `ReadOnly` mounts, `Mmap`/`FileIo`, and `fsck`.
+  - Implemented 4 KiB block-aligned sorted SSTables (`OIFSSST1`) with sparse in-RAM fence pointers (`O(1)` cold open, `< 1%` key-index RAM), 128-bit double-hashed Bloom filters, CRC32C-checksummed `KVWL` WAL recovery, atomic `OIFSKVM1` `MANIFEST` rename swaps, and WiscKey value separation (inline values `< inline_threshold`; external `blobs/b_<id>` inodes `>= inline_threshold` with `get_range`/`get_range_pinned`, Zstd/SIMD filters, and K-way `compact()` garbage collection).
+- **Block 0 Keyslots (`KEK -> DEK`) & MCP ToolAnnotations/Resources (`src/keyslot.rs`, `src/bin/oifs.rs`, `src/bin/oifs_mcp.rs`)**:
+  - Added `"OIFSKS01"` Block 0 `[256..4096)` Keyslot table (up to 8 TLV slots) with per-slot persisted Argon2id params (`--argon2-mem-kib`, `--argon2-time`, `--argon2-lanes`), O(1) passphrase rotation (`oifs passwd`, `oifs keyslot list|add-password|remove`), unified `ZeroizeOnDrop` scrubbing, and `RawKey256` / `X-Wing` PQC KEM hooks.
+  - Added MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`) and read-only MCP Resources in `oifs_mcp`.
+- **Standalone Phase 1 & KV Benchmark Suite (`benchmarks/`)**:
+  - Added `benchmarks/` (`oifs-bench`) comparing `OIFS`, `OIFS-KV` (`Mmap` & `FileIo`), `redb 2.6`, and `Host FS` across small-value (`W1`), 4 KiB (`W2`), 16 MiB / slice (`W3`), multi-threaded concurrent reads (`W4`), CoW forks (`W5`), and range scans (`W6`).
+- **Kani Formal Verification Suite Expanded to 154 Harnesses (+9 since v1.8.0)**:
+  - Added 3 Keyslot harnesses (`src/keyslot.rs`) and 6 KV harnesses across `src/kv/bloom.rs`, `src/kv/sst.rs`, and `src/kv/wal.rs` (`154` total `#[kani::proof]` harnesses in `src/`).
+
+### Performance
+- **Zero-Copy KV Range Scans & Point Lookups (`src/kv/mod.rs`, `src/kv/sst.rs`)**:
+  - Added in-block `lower_bound_in_block` / `BlockEntrySpan`, `KvValue::Borrowed`, `ZeroCopyCursor`, `KvPinnedRangeIter`, and `KvReadSession::for_each_range` / `for_each_prefix` bypassing per-entry allocations and block copies—reaching `64.0M ops/s` (`OIFS-KV Mmap [for_each]`) / `57.6M ops/s` (`FileIo [for_each]`) and `30.3M ops/s` (`Mmap [iter_pinned]`) vs `24.5M ops/s` (`redb 2.6`) on `W6`.
+- **`StorageMode::FileIo [Strict]` & `WriteBatch` WAL Coalescing (`src/disk.rs`, `src/disk/batch.rs`)**:
+  - Removed redundant pre-commit `backing.flush()` on journaled `FileIo` commits, coalesced contiguous `FileIo` small-payload `pwrite` runs up to 1 MiB, and narrowed multi-dir `WriteBatch` staging to dirty directory spans (`12×–14×` speedup on `FileIo [Strict]` batch writes).
+
+### Security & Fixed
+- **Zero-Regression Audit Hardening & Refactoring**: Fixed Wave 1–2 security audit findings (`206009d`) and medium security/reliability items `M1`–`M14` (`60c5d4d`), and completed Wave 2 / Phase A LoC reduction (`-3,943` net LoC).
+- **`WriteBatch` Indirect-Table WAL Budgeting & CI Portability (`src/disk/batch.rs`, `src/io_engine.rs`, `.github/workflows/pages.yml`)**: Fixed indirect-table WAL frame sizing for large `WriteBatch` creates (`test_write_batch_large_indirect_files_chunk_wal_ring`), fixed Linux `io_uring` build import/warnings, and split GitHub Pages build/deploy jobs.
+
+### Documentation
+- Updated `README.md`, `README_zh.md`, `docs/index.html`, `docs/formal_verification/README.md`, `docs/llms-full.txt`, `server.json`, `.well-known/*`, `CHANGELOG.md`, and `include/oifs.h` for `v1.9.0`.
+
 ## [1.8.0] - 2026-12-02
 
 ### Added

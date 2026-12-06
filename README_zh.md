@@ -1,10 +1,10 @@
 # OIFS (O's Inode File System)
 
 [![CI](https://github.com/ych/oifs/actions/workflows/rust.yml/badge.svg)](https://github.com/ych/oifs/actions/workflows/rust.yml)
-[![Release](https://img.shields.io/badge/release-v1.8.0-blue.svg)](https://github.com/ych/oifs/releases/tag/1.8.0)
+[![Release](https://img.shields.io/badge/release-v1.9.0-blue.svg)](https://github.com/ych/oifs/releases/tag/1.9.0)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024%20%7C%201.85%2B-orange.svg)](Cargo.toml)
-[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-145%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
+[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-154%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
 [![BaaaTON Certified](https://baaaton.com/api/v1/certify/badge/pg_dyn_mcp_mwrq0scq_v6be.svg)](https://baaaton.com/agora/pg_dyn_mcp_mwrq0scq_v6be)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-0ea5e9.svg)](https://deepwiki.com/ych/oifs)
 <!-- [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/ych/oifs) -->
@@ -79,7 +79,7 @@ flowchart TB
 
 ```bash
 # 方式一：一行免 Clone 直接從 GitHub Release Tag 安裝
-cargo install --git https://github.com/ych/oifs --tag 1.8.0
+cargo install --git https://github.com/ych/oifs --tag 1.9.0
 
 # 方式二：直接下載預編譯執行檔（Linux x86_64/arm64 與 macOS Intel/Apple Silicon）
 #   https://github.com/ych/oifs/releases

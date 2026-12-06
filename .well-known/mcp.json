@@ -1,7 +1,7 @@
 {
   "name": "oifs_mcp",
   "displayName": "OIFS Memory Sandbox",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "license": "Apache-2.0",
   "description": "Single-file containerized POSIX inode filesystem MCP server with Block 0 Keyslot (KEK -> DEK) separation, XAES-256-GCM encryption, Zstd/SIMD compression, CRC32C WAL, atomic WriteBatch, ToolAnnotations, read-only MCP resources, and bounded pagination.",
   "protocolVersions": ["2025-06-18", "2025-03-26", "2024-11-05"],

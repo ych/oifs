@@ -5,13 +5,13 @@ description: "Pure-Rust local loopback NFSv3 server implementing ONC RPC v2, XDR
 tags: ["nfs", "rpc", "xdr", "mount", "loopback", "network-filesystem"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-05T16:39:56.325Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
   - id: openwiki-source-3631336be3d6ebf7c8d4dd97
     resource: repo://src/nfs.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
 ---
 
 # NFS v3 Server
@@ -98,281 +98,256 @@ The codec enforces **panic-free bounds checking** on every read/write:
 pub fn read_opaque(&mut self, max_len: usize) -> Option<&'a [u8]> {
     let len = self.read_u32()? as usize;
     if len > max_len { return None; }
-    self.read_fixed_opaque(len)  // advances past padded boundary
+    // ... padding handled by read_fixed_opaque
 }
 ```
 
-### TCP Record Marking (RFC 5531)
+### ONC RPC v2 Record Marking (RFC 5531)
 
-Each RPC message is framed as one or more fragments:
-
+TCP streaming uses 4-byte fragment headers:
 ```
-┌─────────────────────────┐
-│ Fragment Header (4 B)   │  bit 31 = last_fragment, bits 0..30 = length
-├─────────────────────────┤
-│ Fragment Data (len)     │
-└─────────────────────────┘
+bit 31 = last_fragment (1 = last)
+bits 0–30 = fragment_length (max 0x7FFF_FFFF)
 ```
 
-`read_rpc_record` reassembles up to `MAX_RPC_FRAGMENTS = 64` fragments into a single message ≤ `NFS_MAX_FRAME_LEN`.
+`read_rpc_record` reassembles multiple fragments up to `NFS_MAX_FRAME_LEN` (2 MiB). `write_rpc_record` emits a single last-fragment frame.
 
-### CALL Header Parsing
+### `RpcCallHeader` Parsing
 
-`RpcCallHeader::parse` extracts and validates:
+Parses: `xid`, `rpcvers=2`, `prog`, `vers`, `proc_num`, `cred_flavor`, `cred_body`, `verf_flavor`, `verf_body`. Supports `AUTH_NONE` and `AUTH_SYS` (extracts `uid`/`gid`). Malformed or oversized auth fields (>400 bytes) yield `GARBAGE_ARGS`.
+
+---
+
+## File Handle Encoding & Stale-Handle Semantics
+
+### `NfsFileHandle` (16 bytes, little-endian)
 
 ```rust
-pub struct RpcCallHeader {
-    pub xid: u32,
-    pub rpcvers: u32,        // must be 2
-    pub prog: u32,           // NFS_PROGRAM (100003) or MOUNT_PROGRAM (100005)
-    pub vers: u32,           // must be 3
-    pub proc_num: u32,       // procedure number
-    pub cred_flavor: u32,    // AUTH_NONE (0) or AUTH_SYS (1)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NfsFileHandle {
+    pub fs_generation: u64,
+    pub inode_id: u64,
 }
 ```
 
-- Credentials/verifiers are consumed (up to 400 bytes each per RFC 5531) but only `AUTH_NONE` and `AUTH_SYS` flavors are accepted.
-- `AUTH_SYS` (UNIX-style uid/gid) is parsed but not yet enforced for authorization; the server trusts loopback client identity.
-- Invalid/malformed records → `RPC_ACCEPT_GARBAGE_ARGS`; wrong `rpcvers` → `RPC_REJECT_RPC_MISMATCH`; unknown program → `RPC_ACCEPT_PROG_UNAVAIL`.
+- **Layout**: `[fs_generation: u64 LE][inode_id: u64 LE]`
+- **Root handle**: `inode_id = 0`
+- **Generation**: Random per-mount-session `fs_generation` (from `OsRng`, non-zero). On macOS this is generated once per `mount_and_serve_nfs` call. A differing generation or an unallocated `inode_id` triggers `NFS3ERR_STALE`.
+- **Bijection**: `to_bytes`/`from_bytes` round-trip is lossless; non-16-byte slices decode to `None`.
+
+This design preserves OIFS's single OS file descriptor per image—no per-file OS handles are opened.
 
 ---
 
-## Stateless 16-Byte File Handle
+## Mount Daemon (MOUNT v3, Program 100005)
 
-```
-┌────────────────────────────────────────────────────────┐
-│  NfsFileHandle (16 bytes)                              │
-├────────────────────────────────────────────────────────┤
-│  Bytes 0..7   : fs_generation (u64 LE)  ── per-mount   │
-│  Bytes 8..15  : inode_id      (u64 LE)  ── OIFS inode  │
-└────────────────────────────────────────────────────────┘
-```
-
-- **`fs_generation`**: Generated once per mount session via `generate_session_generation()` (nanoseconds ^ PID ^ constant). Prevents stale-handle collisions across remounts → `NFS3ERR_STALE`.
-- **Root handle**: `inode_id = 0`.
-- **Round-trip**: `to_bytes()` / `from_bytes()` is a lossless bijection verified by Kani proofs.
-- **Validation on decode**: Checks `fs_generation` matches current session AND `DiskManager::is_inode_allocated(inode_id)`.
-
----
-
-## MOUNT v3 (Program 100005, Version 3)
+All procedures run over the same loopback port as NFS v3.
 
 | Procedure | Number | Behavior |
 |-----------|--------|----------|
-| `MNTPROC3_NULL` | 0 | Health check, returns `RPC_ACCEPT_SUCCESS` |
-| `MNTPROC3_MNT` | 1 | Validates export path (`/` or `/oifs`); returns `MNT3_OK` + root file handle + `[AUTH_NONE, AUTH_SYS]` flavors |
+| `MNTPROC3_NULL` | 0 | Health check; returns success |
+| `MNTPROC3_MNT` | 1 | Validates export path (`/` or `/oifs`). If mount not yet sealed and caller UID authorized, returns `MNT3_OK` + root file handle + auth flavors (`AUTH_NONE`, `AUTH_SYS`). After `seal_mount()` returns `MNT3ERR_ACCES`. |
 | `MNTPROC3_DUMP` | 2 | Returns empty mountlist |
-| `MNTPROC3_UMNT` | 3 | Consumes path argument, returns success |
-| `MNTPROC3_UMNTALL` | 4 | Returns success |
-| `MNTPROC3_EXPORT` | 5 | Advertises single export entry `/` with no group restrictions |
+| `MNTPROC3_UMNT` | 3 | Acknowledges unmount |
+| `MNTPROC3_UMNTALL` | 4 | Acknowledges unmount all |
+| `MNTPROC3_EXPORT` | 5 | Advertises `/` export if not sealed; empty list after seal |
 
-> The server exports **only `/`** (or `/oifs` for backwards compatibility) and binds strictly to `127.0.0.1`.
+### Mount Sealing
+
+After the OS kernel client completes `mount_nfs`/`mount -t nfs`, `OifsNfsFs::seal_mount()` is called. This closes `MNTPROC3_MNT` to prevent unrelated local processes from minting root handles over `127.0.0.1:<port>`. `MNTPROC3_EXPORT` returns an empty list once sealed.
+
+### Authorization
+
+- **`allow_other = false` (default)**: Only owner UID (`options.uid`) or root (UID 0) may mount. `AUTH_SYS` required unless `require_auth_sys = false`.
+- **`allow_other = true`**: Any local UID may mount; `AUTH_NONE` accepted.
 
 ---
 
 ## NFS v3 Procedures (Program 100003, Version 3)
 
-All procedures validate the file handle (`decode_handle` → `NFS3ERR_STALE`/`NFS3ERR_BADHANDLE`) and enforce **read-only mode** (`NFS3ERR_ROFS` on mutations) before delegating to `DiskManager`.
+All mutating procedures enforce `is_read_only()` first and return `NFS3ERR_ROFS`.
 
-### Core Attribute & Lookup Procedures
-
-| Proc | Name | Key Behavior |
-|------|------|--------------|
-| `NFSPROC3_NULL` | 0 | Health check |
-| `NFSPROC3_GETATTR` | 1 | Returns `fattr3` mapping OIFS `Inode` → type, mode, nlink, uid, gid, size, used, fsid, fileid, atime/mtime/ctime |
-| `NFSPROC3_SETATTR` | 2 | Supports `size` (truncate), `mode`, `mtime`, `atime`; rejects with `NFS3ERR_ROFS` in read-only mode |
-| `NFSPROC3_LOOKUP` | 3 | **UTF-8 NFD→NFC normalization**; filters macOS metadata (`._*`, `.DS_Store`) with `NFS3ERR_NOENT`; handles `.` and `..`; records parent in `parent_map` |
-| `NFSPROC3_ACCESS` | 4 | Returns allowed bits (`READ`/`LOOKUP`/`MODIFY`/`EXTEND`/`DELETE`/`EXECUTE`); masks write bits in read-only mode |
-| `NFSPROC3_READ` | 6 | Serves offset/count via `DiskManager::read_at`; returns `eof` flag; caps at `NFS_MAX_IO_SIZE` |
-| `NFSPROC3_WRITE` | 7 | Writes at offset via `DiskManager::write_data`; honors `UNSTABLE`/`DATA_SYNC`/`FILE_SYNC`; returns session `writeverf3` (8 bytes from `fs_generation`) |
-
-### Directory & File Creation
-
-| Proc | Name | Key Behavior |
-|------|------|--------------|
-| `NFSPROC3_CREATE` | 8 | Modes: `UNCHECKED` (create/truncate), `GUARDED` (fail if exists), `EXCLUSIVE` (verifier match); optional `sattr3` for size |
-| `NFSPROC3_MKDIR` | 9 | Creates subdirectory; records parent; returns handle + attributes |
-
-### Removal & Rename
-
-| Proc | Name | Key Behavior |
-|------|------|--------------|
-| `NFSPROC3_REMOVE` | 12 | Unlinks file; returns `NFS3ERR_ISDIR` if target is directory |
-| `NFSPROC3_RMDIR` | 13 | Removes empty directory; returns `NFS3ERR_NOTEMPTY` if not empty, `NFS3ERR_NOTDIR` if file |
-| `NFSPROC3_RENAME` | 14 | Atomic cross-directory rename via `DiskManager::rename`; updates `parent_map` for moved directory; forgets overwritten inode's parent |
-
-### Directory Reading
-
-| Proc | Name | Key Behavior |
-|------|------|--------------|
-| `NFSPROC3_READDIR` | 16 | Cookie-based pagination; respects `count` byte budget; returns `cookieverf3`; emits `.` (cookie=1), `..` (cookie=2), then sorted entries |
-| `NFSPROC3_READDIRPLUS` | 17 | Same as `READDIR` plus `post_op_attr` and `post_op_fh` for each entry; honors separate `dircount`/`maxcount` budgets |
-
-### Filesystem Info
-
-| Proc | Name | Key Behavior |
-|------|------|--------------|
-| `NFSPROC3_FSSTAT` | 18 | Reports total/free/available bytes and inodes; `avail = 0` in read-only mode |
-| `NFSPROC3_FSINFO` | 19 | Advertises `rtmax`/`rtpref`/`wtmax`/`wtpref` = 128 KiB, `dtpref` = 32 KiB, `maxfilesize` = 512 GiB, `FSF3_HOMOGENEOUS \| FSF3_CANSETTIME` |
-| `NFSPROC3_PATHCONF` | 20 | Reports `linkmax=1`, `name_max=255`, `no_trunc=true`, `chown_restricted=true`, `case_insensitive=false`, `case_preserving=true` |
-| `NFSPROC3_COMMIT` | 21 | Flushes buffered writes via `DiskManager::flush`; returns `writeverf3` |
-
-### Unsupported Procedures (Clean `NFS3ERR_NOTSUPP`)
-
-`READLINK`, `SYMLINK`, `MKNOD`, `LINK` → return `NFS3ERR_NOTSUPP` with proper XDR reply structure.
-
----
-
-## Concurrency & Security Model
-
-### Loopback-Only Binding
-
-- Default `TcpListener::bind(("127.0.0.1", port))` — **never** `0.0.0.0` unless explicit opt-in added.
-- `mount_nfs`/`mount -t nfs` uses `port=<P>,mountport=<P>` to reach both programs on the same port.
-
-### Multi-Connection Server
-
-```
-accept_thread (background)
-    │
-    ├─▶ poll(listener_fd, 50ms) ──▶ accept()
-    │       │
-    │       ├─▶ active_conns < MAX_CONCURRENT_NFS_CONNS (256) ?
-    │       │       │
-    │       │       └─▶ spawn worker thread per connection
-    │       │
-    │       └─▶ else drop connection (backpressure)
-    │
-    └─▶ shutdown flag → join all workers
-```
-
-- Each worker calls `serve_tcp_connection`:
-  1. `poll_fd_readable(fd, 50ms)` → checks `shutdown` flag
-  2. `read_rpc_record` → reassembles full RPC message
-  3. `OifsNfsFs::dispatch_rpc` → produces reply payload
-  4. `write_rpc_record` → sends single last-fragment frame
+| Procedure | Number | Key Behavior |
+|-----------|--------|--------------|
+| `NFSPROC3_NULL` | 0 | Returns success |
+| `NFSPROC3_GETATTR` | 1 | Maps `Inode` → `fattr3` (type, mode, nlink, uid, gid, size, used, fsid, fileid, atime/mtime/ctime). Directories report size = `BLOCK_SIZE`. |
+| `NFSPROC3_SETATTR` | 2 | Supports `size` (truncate), `mode`/`mtime`/`atime`. Read-only → `NFS3ERR_ROFS`. Returns wcc_data (pre/post attributes). |
+| `NFSPROC3_LOOKUP` | 3 | **UTF-8 NFD→NFC normalization** via `normalize_filename_nfc`. Filters macOS Finder metadata (`._*`, `.DS_Store`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems`) with `NFS3ERR_NOENT` when `filter_macos_metadata = true`. Returns file handle + post-op attributes for dir and target. Handles `.` and `..` specially. |
+| `NFSPROC3_ACCESS` | 4 | Returns allowed bits (`READ`/`LOOKUP`/`MODIFY`/`EXTEND`/`DELETE`/`EXECUTE`). **Read-only masks `MODIFY`/`EXTEND`/`DELETE`**. |
+| `NFSPROC3_READLINK` | 5 | Returns `NFS3ERR_NOTSUPP` (symlinks not implemented) |
+| `NFSPROC3_READ` | 6 | Serves offset/count via `DiskManager::read_at`. Caps at `NFS_MAX_IO_SIZE` (1 MiB). Returns `eof` flag. Directory → `NFS3ERR_ISDIR`. |
+| `NFSPROC3_WRITE` | 7 | Writes at offset via `DiskManager::write_data`. Handles `UNSTABLE`/`DATA_SYNC`/`FILE_SYNC` stability. On `DATA_SYNC`/`FILE_SYNC` calls `DiskManager::flush`. Returns `writeverf3` (8 bytes from `fs_generation`). Read-only → `NFS3ERR_ROFS`. Directory → `NFS3ERR_ISDIR`. |
+| `NFSPROC3_CREATE` | 8 | Supports `UNCHECKED`, `GUARDED`, `EXCLUSIVE` modes. Normalizes name, filters macOS metadata. Read-only → `NFS3ERR_ROFS`. Returns new file handle + attributes + dir wcc. |
+| `NFSPROC3_MKDIR` | 9 | Creates subdirectory. Normalizes name, filters macOS metadata. Read-only → `NFS3ERR_ROFS`. Records parent in `ParentIndex`. |
+| `NFSPROC3_SYMLINK` | 10 | `NFS3ERR_NOTSUPP` |
+| `NFSPROC3_MKNOD` | 11 | `NFS3ERR_NOTSUPP` |
+| `NFSPROC3_REMOVE` | 12 | Unlinks file. Normalizes name. Read-only → `NFS3ERR_ROFS`. Returns dir wcc. |
+| `NFSPROC3_RMDIR` | 13 | Removes empty directory. Normalizes name. Read-only → `NFS3ERR_ROFS`. Forgets parent in `ParentIndex`. |
+| `NFSPROC3_RENAME` | 14 | Atomic cross-directory rename via `DiskManager::rename_detailed`. Normalizes both names. Read-only → `NFS3ERR_ROFS`. Updates `ParentIndex` for moved directory. Handles overwrite of destination. |
+| `NFSPROC3_LINK` | 15 | `NFS3ERR_NOTSUPP` (hard links not implemented) |
+| `NFSPROC3_READDIR` | 16 | Cookie-based pagination. Returns `.`, `..` (cookies 1, 2) then sorted directory entries. Respects `maxcount` byte budget. Emits `cookieverf3` from `write_verf`. |
+| `NFSPROC3_READDIRPLUS` | 17 | Like `READDIR` but includes `post_op_attr` and `post_op_fh` for each entry. Uses separate `dircount`/`maxcount` budgets. Records observed parent for subdirectories in `ParentIndex`. |
+| `NFSPROC3_FSSTAT` | 18 | Reports total/free/available bytes and inode slots (`avail = 0` in read-only mode). |
+| `NFSPROC3_FSINFO` | 19 | Advertises `rtmax`/`wtmax` = 1 MiB, `rtpref`/`wtpref` = 128 KiB, `dtpref` = 32 KiB, `maxfilesize` = 512 GiB, `FSF3_HOMOGENEOUS | FSF3_CANSETTIME`, `time_delta = 1 sec`. |
+| `NFSPROC3_PATHCONF` | 20 | Reports `linkmax=1`, `name_max=255`, `no_trunc=true`, `chown_restricted=true`, `case_insensitive=false`, `case_preserving=true`. |
+| `NFSPROC3_COMMIT` | 21 | Flushes via `DiskManager::flush`. Returns `writeverf3`. Read-only skips flush. |
 
 ### Read-Only Enforcement
 
-Every mutating procedure begins with:
+Every mutating procedure (`SETATTR`, `WRITE`, `CREATE`, `MKDIR`, `REMOVE`, `RMDIR`, `RENAME`, `COMMIT` for flush) begins with:
 
 ```rust
 if self.is_read_only() {
     w.write_u32(NFS3ERR_ROFS);
-    self.write_wcc_data(&mut w, inode_id, pre.as_ref(), pre.as_ref());
+    // ... return wcc_data with identical pre/post
     return w.into_bytes();
 }
 ```
 
-- `OifsNfsFs::is_read_only()` returns `options.read_only || dm.is_read_only()`.
-- `DiskManager::is_read_only()` is set by `open_read_only*` factories and enforced at the OS file descriptor, mmap protection, and API guard levels.
+`ACCESS` replies mask `MODIFY` | `EXTEND` | `DELETE` bits. `FSSTAT` reports `abytes = 0`, `afiles = 0`.
 
-### Authentication
+### macOS Finder Metadata Filtering
 
-| Flavor | Value | Handling |
-|--------|-------|----------|
-| `AUTH_NONE` | 0 | Accepted; anonymous access |
-| `AUTH_SYS` | 1 | Parsed (uid/gid/groups); extracted but not yet used for ACL decisions; loopback trust model |
+When `NfsMountOptions::filter_macos_metadata = true` (default), the following names are rejected with `NFS3ERR_NOENT` in `LOOKUP`, `CREATE`, `MKDIR`, `REMOVE`, `RMDIR`, `RENAME`:
 
-Future work: map `AUTH_SYS` uid/gid to `DiskManager` permission checks.
+- `._*` (any name starting with `._`)
+- `.DS_Store`
+- `.Spotlight-V100`
+- `.Trashes`
+- `.fseventsd`
+- `.TemporaryItems`
+
+This prevents metadata storms from macOS Finder/Spotlight. Implemented via `crate::fuse::is_macos_metadata_filename` (shared with FUSE engine).
+
+### UTF-8 Normalization
+
+All filename arguments in `LOOKUP`, `CREATE`, `MKDIR`, `REMOVE`, `RMDIR`, `RENAME` are passed through `crate::fuse::normalize_filename_nfc` before directory operations. This performs canonical composition for:
+- Korean Hangul Jamo (L+V → LV, LV+T → LVT)
+- Japanese Hiragana/Katakana dakuten (U+3099) and handakuten (U+309A)
+- Latin/Cyrillic combining diacritics
+
+ASCII and already-composed strings are zero-allocation fast paths.
 
 ---
 
-## Integration with DiskManager
+## Server Concurrency & Security Model
 
-`OifsNfsFs` wraps `Arc<DiskManager>` and delegates all storage operations:
+### Loopback-Only Binding
 
-| NFS Operation | DiskManager Call |
-|---------------|------------------|
-| `GETATTR` / `LOOKUP` / `ACCESS` | `read_allocated_inode`, `lookup`, `list_dir` |
-| `READ` | `read_at(inode_id, offset, buf)` |
-| `WRITE` | `write_data(inode_id, offset, data, compression_mode)` |
-| `CREATE` / `MKDIR` | `create_file`, `create_directory` |
-| `REMOVE` / `RMDIR` | `delete_file` |
-| `RENAME` | `rename(from_dir, from_name, to_dir, to_name)` |
-| `SETATTR` (truncate) | `truncate(inode_id, new_size)` |
-| `COMMIT` | `flush()` |
-| `FSSTAT` | `superblock()`, `analyze_fragmentation()` |
+`OifsNfsServer::bind` creates a `TcpListener` on `("127.0.0.1", options.port)`. The port is `0` for OS-assigned ephemeral port (actual port retrieved via `local_addr()`). Never binds `0.0.0.0`.
 
-**Read sessions**: `READDIR`/`READDIRPLUS` use `DiskManager::begin_read()` for a consistent snapshot, with an in-memory `dir_snapshots` cache keyed by `(dir_id, write_gen, size, modified_at)` for repeated pagination.
+### Multi-Connection Accept Loop
 
-**Parent map**: `OifsNfsFs` maintains a `parent_map` (fast array + fallback `FxHashMap`) to resolve `..` lookups without scanning directories. Updated on `CREATE`/`MKDIR`/`RENAME`/`RMDIR`.
+- Background accept thread (`oifs-nfs-<port>`) polls listener FD with 50 ms timeout
+- Up to `MAX_CONCURRENT_NFS_CONNS = 256` simultaneous connections tracked via atomic counter
+- Each accepted connection spawns a worker thread (`oifs-nfs-conn`) running `serve_tcp_connection`
+- Per-connection 30-second I/O timeout (`NFS_CONN_IO_TIMEOUT`)
+- `TCP_NODELAY` enabled; blocking I/O after accept
+
+### Linux Peer UID Verification
+
+On Linux, when `allow_other = false`, each incoming connection is verified against `/proc/net/tcp` to ensure the peer socket UID matches `options.uid` or is root (UID 0). States checked: `ESTABLISHED` (01), `FIN_WAIT1` (04), `FIN_WAIT2` (05). `LISTEN` (0A) and unmatched tuples fail closed.
+
+### Authentication
+
+- `AUTH_NONE`: Accepted when `allow_other = true` or `require_auth_sys = false`
+- `AUTH_SYS`: Parses `stamp`, `machinename`, `uid`, `gid`, `gids[≤16]`. Caller UID checked via `is_nfs_uid_authorized(caller_uid, owner_uid, allow_other)` → `allow_other || caller_uid == owner_uid || caller_uid == 0`
+- Invalid `AUTH_SYS` → `RPC_AUTH_BADCRED`
+- `require_auth_sys = true` (set by `mount_and_serve_nfs`) forces `AUTH_SYS` for all non-NULL NFS procedures when `!allow_other`
 
 ---
 
 ## CLI Integration (`src/bin/oifs.rs`)
 
+### Mount Command
+
 ```bash
-oifs mount <mountpoint> [--backend auto|nfs|fuse] [--port <u16>] [--read-only]
+oifs mount <mountpoint> --backend auto|nfs|fuse --port <u16> [--read-only] [--foreground] [--allow-other]
 ```
 
-| Platform | `--backend auto` Default |
-|----------|--------------------------|
-| macOS | **NFSv3** (zero kext, works out of the box) |
-| Linux | **FUSE** (`/dev/fuse`); `--backend nfs` for unprivileged containers |
-
-### Mount Flow (NFS backend)
-
-1. `OifsNfsServer::bind(dm, options)` → binds `127.0.0.1:port`, returns bound port.
-2. `mount_os_nfs(port, mountpoint, read_only)`:
-   - **macOS**: `mount_nfs -o nolocks,vers=3,tcp,rsize=131072,wsize=131072,port=P,mountport=P 127.0.0.1:/ <mp>`
-   - **Linux**: `mount -t nfs -o nolock,vers=3,proto=tcp,rsize=131072,wsize=131072,port=P,mountport=P 127.0.0.1:/ <mp>`
-3. `mount_and_serve_nfs` blocks until:
-   - External unmount detected via `is_mounted(mountpoint)` (dev comparison)
-   - `SIGINT`/`SIGTERM` → sets shutdown flag, unmounts, stops server, flushes `DiskManager` (if not read-only).
-
-### Graceful Shutdown
+### Backend Selection Logic
 
 ```rust
-// Signal handler (set_interrupt_handler)
-move || {
-    shutdown_flag.store(true, Release);
-    let _ = fuse::unmount(&mountpoint);  // or nfs unmount
-    if !read_only { let _ = dm.flush(); }
-    std::process::exit(0);
-}
+let resolved_backend = match backend.as_str() {
+    "auto" => {
+        #[cfg(target_os = "macos")] { "nfs" }
+        #[cfg(not(target_os = "macos"))] { "fuse" }
+    }
+    "nfs" => "nfs",
+    "fuse" => "fuse",
+    ...
+};
 ```
+
+- **macOS `auto`**: Defaults to **NFSv3** (zero kext, works out of the box). `--backend fuse` opts into macFUSE.
+- **Linux `auto`**: Defaults to **FUSE** (`/dev/fuse`). `--backend nfs` for unprivileged containers without `/dev/fuse`.
+
+### NFS Mount Options Construction
+
+```rust
+let nfs_opts = NfsMountOptions {
+    read_only: is_ro,
+    port: *port,
+    allow_other: *allow_other,
+    ..NfsMountOptions::default()
+};
+options.require_auth_sys = true; // enforced by mount_and_serve_nfs
+```
+
+### `mount_os_nfs` (OS Native Mount Helper)
+
+| OS | Command | Options |
+|----|---------|---------|
+| macOS | `mount_nfs` | `nolocks,vers=3,tcp,rsize=131072,wsize=131072,port=P,mountport=P` + `,rdonly` if read-only |
+| Linux | `mount -t nfs` | `nolock,vers=3,proto=tcp,rsize=131072,wsize=131072,port=P,mountport=P` + `,ro` if read-only |
+
+Both use `--` end-of-options and `./<mountpoint>` (via `safe_mountpoint_arg`) to prevent mountpoint injection.
+
+### Lifecycle
+
+1. `OifsNfsServer::bind` → starts accept thread
+2. `mount_os_nfs` → invokes OS mount command
+3. `server.fs().seal_mount()` → closes `MNTPROC3_MNT`
+4. Blocking loop polls `is_mounted(mountpoint)` every 100 ms; exits on external unmount or `shutdown` flag
+5. `server.stop()` → joins accept/worker threads
+6. `dm.flush()` if not read-only
 
 ---
 
-## Verification & Testing
+## DiskManager Integration
 
-### Protocol Integration Suite (`tests/nfs_test.rs`)
+`OifsNfsFs` holds `Arc<DiskManager>` and uses:
 
-| Test | Coverage |
-|------|----------|
-| `test_nfs_mount_and_all_v3_procedures_over_tcp` | Full MOUNT v3 + all 18 NFS v3 procedures via raw TCP + XDR |
-| `test_nfs_readdir_and_readdirplus_pagination_over_220_entries` | Multi-page `READDIR` (512 B budget) and `READDIRPLUS` (1 KiB budget) |
-| `test_nfs_read_only_enforces_rofs_and_byte_immutability` | Every mutating proc returns `NFS3ERR_ROFS`; image byte-for-byte identical after mount |
-| `test_nfs_file_io_and_encrypted_parity_plus_malformed_fuzzing` | `FileIo` + encrypted parity; malformed/truncated/oversized frames never panic |
+- **Read path**: `dm.read_allocated_inode(inode_id)`, `dm.read_at(inode_id, offset, buf)`
+- **Write path**: `dm.write_data(inode_id, offset, data, compression_mode)`, `dm.truncate(inode_id, size)`, `dm.flush()`
+- **Directory ops**: `dm.lookup`, `dm.create_or_open_regular_file`, `dm.create_directory`, `dm.unlink_file`, `dm.rmdir_empty`, `dm.rename_detailed`
+- **Metadata**: `dm.superblock()`, `dm.analyze_fragmentation()`, `dm.count_allocated_inodes()`
 
-### Kani Formal Verification (`#[cfg(kani)]`)
+All operations are stateless relative to the NFS connection—no per-file OS file descriptors are held.
 
-| Proof | Property Verified |
-|-------|-------------------|
-| `kani_xdr_padding_and_bounds` | `xdr_padded_len` aligns to 4B without overflow; `XdrReader::read_opaque` never panics, respects `max_len` |
-| `kani_rpc_record_marking_framing` | `parse_record_marking_header` and `RpcCallHeader::parse` are panic-free for arbitrary bytes |
-| `kani_nfs_filehandle_roundtrip` | `NfsFileHandle` serialization is a lossless bijection; rejects non-16-byte slices |
+### Read Sessions
+
+`READDIR`/`READDIRPLUS` use `dm.begin_read()` to obtain a consistent `ReadSession` snapshot for directory listing. `ParentIndex` observations are recorded against the session's epoch.
 
 ---
 
-## Configuration Reference
+## Formal Verification (Kani Proofs)
 
-```rust
-pub struct NfsMountOptions {
-    pub read_only: bool,                    // Enforce NFS3ERR_ROFS on mutations
-    pub port: u16,                          // 0 = OS-assigned ephemeral
-    pub compression_mode: CompressionMode,  // WRITE compression policy
-    pub filter_macos_metadata: bool,        // Reject ._*, .DS_Store with NFS3ERR_NOENT
-    pub uid: u32,                           // Effective UID in fattr3 (default: geteuid)
-    pub gid: u32,                           // Effective GID in fattr3 (default: getegid)
-}
-```
+The crate includes Kani proof harnesses under `#[cfg(kani)]`:
+
+| Proof | Properties Verified |
+|-------|---------------------|
+| `kani_xdr_padding_and_bounds` | `xdr_padded_len` alignment, `XdrReader::read_opaque` bounds, position alignment |
+| `kani_rpc_record_marking_framing` | `parse_record_marking_header` no panic, `RpcCallHeader::parse` panic-free |
+| `kani_nfs_filehandle_roundtrip` | `NfsFileHandle` serialization bijection, 16-byte requirement |
+| `kani_auth_sys_parsing_and_uid_gate` | `parse_auth_sys_uid_gid` panic-free, `is_nfs_uid_authorized` logic |
+
+Run with `cargo kani --package oifs --lib nfs` (requires Kani toolchain).
 
 ---
 
 ## Related Pages
 
-- [DiskManager & Persistence](disk_manager_and_persistence.md) — storage engine backing NFS procedures
-- [Concurrency & Session](concurrency_and_session.md) — thread model, locks, and session lifecycle
-- [Architecture Overview](overview.md) — high-level component map
+- [Disk Manager and Persistence](../architecture/disk_manager_and_persistence.md) — `DiskManager` read/write sessions, WAL, encryption
+- [FUSE Engine](../architecture/fuse_engine.md) — Alternative mounting backend, shared VFS helpers
+- [CLI Reference](../operations/cli_reference.md) — `oifs mount` flags and backend selection

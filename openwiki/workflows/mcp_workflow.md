@@ -1,18 +1,18 @@
 ---
 type: "Reference"
 title: "MCP Workflow"
-openwiki_generated: true
+description: "Documents the OIFS MCP server (oifs_mcp) that exposes the OIFS filesystem as Model Context Protocol tools over stdio for AI agent memory."
+tags: ["mcp", "workflow", "server", "tools", "filesystem"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-20T22:07:36.625Z
+    at: 2026-12-05T16:39:56.325Z
 sources:
   - id: openwiki-source-1d8ff572dc201d9ae2619645
     resource: repo://src/bin/oifs_mcp.rs
   - id: openwiki-source-b0f9117e3c34930435de9b17
     resource: repo://tests/mcp_server_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-20T22:07:36.625Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
 ---
-
 
 # MCP Workflow
 
@@ -32,7 +32,7 @@ The OIFS MCP server (`oifs_mcp`) exposes the OIFS filesystem as a set of tools v
    Example: `agent_memory.img`. The server creates the image on first run if it doesn't exist.
 
 3. **Optional encryption**  
-   Set `OIFS_PASSWORD` in the environment to open or create an encrypted image (AES-256-XTS with Argon2id key derivation).
+   Set `OIFS_PASSWORD` in the environment to open or create an encrypted image (AES-256-GCM or XChaCha20-Poly1305 with Argon2id key derivation, selectable via `--cipher`).
 
 ---
 
@@ -49,20 +49,34 @@ The binary communicates over stdio and is intended to be spawned by an MCP host 
 
 # Encrypted image (OIFS_PASSWORD must be set)
 OIFS_PASSWORD=secret ./target/release/oifs_mcp encrypted.img
+
+# Read-only mount with file I/O (no mmap)
+./target/release/oifs_mcp --read-only --no-mmap existing.img
+
+# Enable auto-grow with a 100 MB ceiling
+./target/release/oifs_mcp --auto-grow=100 growing.img
+
+# Load a trained Zstd dictionary from host at startup
+./target/release/oifs_mcp --dict /path/to/trained.dict image.img
 ```
 
 On startup the server logs to **stderr**:
 ```
-[oifs-mcp] image=agent_memory.img size=10MB encrypted=false
+[oifs-mcp] image=agent_memory.img size=10MB encrypted=false cipher=aes256-gcm journal=false read_only=false auto_grow=false
 ```
 
 The server then enters the MCP `stdio` transport loop, waiting for JSON-RPC 2.0 requests.
 
 ### Startup Behavior (from source)
 
-- **Image creation**: If the image file doesn't exist and `OIFS_PASSWORD` is set, `DiskManager::create_encrypted` is called. Otherwise `DiskManager::open_with_password` auto-creates a plain image.
+- **Image creation**: If the image file doesn't exist and `OIFS_PASSWORD` is set, `DiskManager::create_encrypted` is called with the selected cipher. Otherwise `DiskManager::open_with_options_and_cipher` auto-creates a plain image.
 - **Size handling**: The `--size` value (megabytes) is multiplied by `1024 * 1024` with checked arithmetic to prevent silent overflow.
 - **Single image per process**: The CLI accepts exactly one positional image argument. All tools operate exclusively inside that image.
+- **Storage mode**: `--no-mmap` selects pure positional `pread`/`pwrite` I/O (`StorageMode::FileIo`) instead of memory-mapped I/O.
+- **Read-only mounts**: `--read-only` opens the image with an `F_RDLCK` advisory lock, rejecting all mutating operations.
+- **Auto-grow**: `--auto-grow` (optionally with `=MAX_MB`) enables transparent growth on capacity exhaustion. The operator ceiling defaults to 16 GiB (`HARD_MCP_MAX_IMAGE_BYTES`) if no explicit cap is provided.
+- **Zstd dictionary**: `--dict` loads a trained Zstd dictionary from the host filesystem at startup, registering and activating it for the session.
+- **Encryption cipher**: `--cipher` selects `aes256-gcm` (default) or `xchacha20-poly1305` for newly created encrypted images.
 
 ---
 
@@ -82,7 +96,7 @@ See [`tests/mcp_server_test.rs`](repo://tests/mcp_server_test.rs#L1-L50) for a m
 
 ## Available Tools
 
-Eight tools are registered via the `#[tool_router]` macro. Every tool acquires `self.dm.lock().await` (a `TokioMutex<DiskManager>`), executes the operation, and returns a **JSON string** built with `serde_json` (never hand-rolled `format!`) to guarantee correct escaping.
+**Eighteen tools** are registered via the `#[tool_router]` macro. Every tool acquires `self.dm.lock().await` (a `TokioMutex<DiskManager>`), executes the operation in a blocking task via `tokio::task::spawn_blocking`, and returns a **JSON string** built with `serde_json` (never hand-rolled `format!`) to guarantee correct escaping.
 
 **Response convention**  
 - Success: `{"ok": true, ...}` with tool-specific fields.  
@@ -91,128 +105,77 @@ Eight tools are registered via the `#[tool_router]` macro. Every tool acquires `
 | Tool | Purpose |
 |------|---------|
 | `write_file` | Create or overwrite a file. Parent directories must already exist. |
-| `read_file` | Read a file's contents as UTF-8 text. |
-| `list_dir` | List entries at a path. Emits **JSON Lines (JSONL)** — one JSON object per line. |
+| `read_file` | Read a file's contents as UTF-8 text with anti-token-drain pagination (default 256 KiB cap; `offset` and `max_bytes` up to 4 MiB for large files). |
+| `list_dir` | List entries at a path as **JSON Lines (JSONL)** — one JSON object per line. Supports pagination (`offset`, `limit` up to 5000 entries). |
 | `mkdir` | Create a directory. Parent directories must exist (no `mkdir -p`). |
 | `delete_file` | Delete a file. |
 | `truncate_file` | Truncate or extend a file to a specific byte size. |
-| `append_file` | Append a line to a file (creates file if missing). Auto-adds trailing newline. Ideal for **JSONL memory logs**. |
-| `status` | Show filesystem stats: image path, total/used/free blocks, fragmentation ratio. |
-
-### Path Semantics
-
-- All paths are **relative to the image root** (inode 1). There is no working-directory concept.
-- Paths like `"notes/todo.txt"` or `"."` are resolved by `DiskManager::resolve_path` starting from root.
-- `write_file`, `mkdir`, and `append_file` use `resolve_parent` to locate the parent directory inode, then create the child. They **do not** auto-create intermediate directories — the agent must call `mkdir` for each level first.
-
----
-
-## Typical Agent Loop: write → append → list → read
-
-A common memory pattern for an agent across a conversation:
-
-```text
-1. write_file  →  create/overwrite a structured note (e.g., "context/project_plan.md")
-2. append_file →  stream JSONL observations to a log (e.g., "logs/memory.jsonl")
-3. list_dir    →  browse the sandbox to discover what exists (JSONL output)
-4. read_file   →  recall a specific note or log file
-```
-
-Because the `.img` file persists on disk, **the same image path reused in a later session restores all files**. The agent's memory survives process restarts, host restarts, and machine reboots.
-
-### Example JSONL Log with `append_file`
-
-```json
-{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"append_file","arguments":{"path":"logs/memory.jsonl","content":"{\"event\":\"observation\",\"ts\":1720000000,\"data\":{\"key\":\"value\"}}"}}}
-```
-
-Server response (success):
-```json
-{"ok":true,"inode":42,"total_bytes":1024}
-```
-
-Each call appends one line (the tool auto-adds `\n` if missing). The resulting `logs/memory.jsonl` is valid JSONL — one complete JSON object per line — ready for streaming parsers.
-
-### `list_dir` JSONL Output
-
-`list_dir` returns **one JSON object per line** (not a JSON array):
-
-```json
-{"name":"notes","kind":"dir","size":0}
-{"name":"logs","kind":"dir","size":0}
-{"name":"hello.txt","kind":"file","size":13}
-```
-
-This streaming-friendly format lets an agent process large directories incrementally.
+| `append_file` | Append a line to a file (creates file if missing). Auto-adds trailing newline. Uses a dedicated mutex for atomicity across concurrent appends. Ideal for **JSONL memory logs**. |
+| `status` | Show filesystem stats: image path, total/used/free blocks, fragmentation ratio, encryption state, auto-grow config, Zstd dictionary IDs. |
+| `rename_path` | Atomically rename or move a file or directory (POSIX overwrite semantics). |
+| `stat_path` | Inspect metadata of a file or directory (inode, kind, size, compressed size, timestamps, encryption flag, seekable-64k flag). |
+| `write_batch` | Execute multiple create_file, mkdir, delete, and rename operations atomically via `WriteBatch` with optional per-file compression modes. |
+| `resize_image` | Online grow or shrink the container image to a target size (supports in-place and inode-preserving cross-boundary relayout). Enforces operator ceiling (`--auto-grow=MAX_MB` or 16 GiB default). |
+| `vacuum_image` | Reclaim trailing free blocks and compact sparse space with configurable headroom, minimum image size, and relayout options. |
+| `configure_auto_grow` | Configure dynamic Auto-Grow policy at runtime (rejected on read-only mounts). Enforces operator ceiling. |
+| `train_zstd_dict` | Train a custom Zstd dictionary from sample files in a directory, optionally save it inside the image, and register/activate it. |
+| `load_zstd_dict` | Load and register a trained Zstd dictionary stored inside the OIFS image, optionally activate as default. |
+| `set_default_zstd_dict` | Set or clear (omit/null `dict_id`) the active default Zstd compression dictionary ID on this mount. |
+| `verify_integrity` | Run online structural consistency check (fsck) on the OIFS image; reports orphan inodes, leaked/missing/cross-linked blocks, corrupted inodes. |
 
 ---
 
-## Sandbox Isolation Model
+## Anti-Token-Drain Pagination
 
-- **One image per server process** — the CLI accepts a single image path. All file operations are confined to that `.img` file.
-- **No cross-image access** — an agent connected to one MCP server cannot reach another agent's image.
-- **Persistent state** — the image file persists on disk. Reusing the same path across sessions preserves agent memory.
-- **Encryption per image** — if `OIFS_PASSWORD` is set at startup, the entire image is encrypted (AES-256-XTS, Argon2id key derivation with salt stored in the superblock). The same password must be supplied on every subsequent launch. The MCP server itself has no key-management logic; it simply forwards the environment variable to `DiskManager`.
+Two hard caps protect agent context budgets:
 
-This model maps naturally to **one sandbox per agent session** or **one sandbox per project**.
+- **`read_file`**: Default 256 KiB per call (`DEFAULT_MCP_READ_MAX_BYTES`), hard cap 4 MiB (`HARD_MCP_READ_MAX_BYTES`). If a read would exceed the default cap without explicit `offset`/`max_bytes`, the response appends a truncation notice with the next offset to continue.
+- **`list_dir`**: Default 500 entries per call (`DEFAULT_MCP_LIST_LIMIT`), hard cap 5,000 entries (`HARD_MCP_LIST_LIMIT`). Paginated responses include a final JSONL line with `has_more`, `offset`, `returned`, `total_entries`, and `next_offset` fields.
 
 ---
 
-## Concurrency: Single-Threaded TokioMutex
+## Atomic Append for JSONL Logs
 
-`OifsMcpServer` wraps `DiskManager` in `Arc<TokioMutex<DiskManager>>`:
+`append_file` uses a dedicated `append_lock` (`Arc<Mutex<()>>`) to serialize appends to the same file. Each call:
+1. Resolves or creates the file.
+2. Appends the payload with an auto-added newline if missing.
+3. Writes with `CompressionMode::Never` for predictable line boundaries.
+4. Returns the new total byte count.
 
-```rust
-struct OifsMcpServer {
-    dm: Arc<TokioMutex<DiskManager>>,
-    image_path: PathBuf,
-    tool_router: ToolRouter<Self>,
-}
-```
-
-### Why This Is Acceptable for Agent Workloads
-
-- **MCP over stdio is inherently sequential** from a single agent's perspective: an LLM emits one tool call, waits for the result, then emits the next. The mutex serializes these naturally sequential requests.
-- **No fan-out from a single host** — the stdio transport pairs one stdin/stdout with one server process. Concurrent access would only occur if multiple agent hosts connected to the same process, which the transport prevents by design.
-- **Throughput implication**: The mutex adds negligible latency (microseconds) per tool call. For workloads requiring true parallelism (e.g., batch indexing, multi-agent coordination), the IPC/daemon path (`src/ipc.rs`) provides a multi-threaded alternative with a dedicated master process.
+This makes it safe for concurrent agents to append JSONL records (e.g., memory logs, event streams) without interleaving.
 
 ---
 
-## Encrypted Sandbox Workflow
+## WriteBatch Atomicity
 
-1. **Set the password** in the host environment:
-   ```bash
-   export OIFS_PASSWORD="strong-passphrase"
-   ```
-2. **Launch the server** (first run creates the encrypted image):
-   ```bash
-   ./target/release/oifs_mcp --size 50 agent_memory.img
-   ```
-   Startup log shows `encrypted=true`.
-3. **Reopen later** — the same `OIFS_PASSWORD` must be present in the environment, otherwise `DiskManager::open_with_password` returns `PasswordRequired`.
-
-The encryption is **image-scoped**: the entire `.img` file (superblock, inode table, data blocks, directory entries, filenames) is encrypted. Filenames use AES-SIV (deterministic authenticated encryption) so directory listings don't leak name lengths.
+`write_batch` collects an ordered list of operations (`create_file`, `mkdir`, `delete`, `rename`) into a `WriteBatch` and commits them atomically via the OIFS WAL. If any operation fails, the entire batch rolls back. The response includes `ops_executed`, `wal_transactions`, and `created_inodes` counts.
 
 ---
 
-## Quick Reference: Tool Parameters
+## Encryption and Ciphers
 
-| Tool | Required Parameters | Notes |
-|------|---------------------|-------|
-| `write_file` | `path: string`, `content: string` | Parent dir must exist. Overwrites. |
-| `read_file` | `path: string` | Returns UTF-8 content or error if non-UTF-8. |
-| `list_dir` | `path: string` (e.g., `"."` or `"notes"`) | Returns JSONL (one object per line). |
-| `mkdir` | `path: string` | Parent dir must exist. |
-| `delete_file` | `path: string` | |
-| `truncate_file` | `path: string`, `size: number` (bytes) | |
-| `append_file` | `path: string`, `content: string` | Creates file if missing. Auto-adds `\n`. |
-| `status` | *(none)* | Returns image path, block counts, fragmentation. |
+- **AES-256-GCM** (default): Hardware-accelerated on modern CPUs, 128-bit authentication tag.
+- **XChaCha20-Poly1305**: Software-friendly, 256-bit key, 192-bit nonce (safer for random nonce generation).
+
+Both use Argon2id key derivation from `OIFS_PASSWORD` with per-image salt stored in the superblock. The cipher is fixed at image creation (`--cipher`); existing encrypted images must be opened with the same cipher.
 
 ---
 
-## Related Pages
+## Configuration Reference
 
-- [MCP Server Architecture](../architecture/mcp_server.md) — internal structure, `rmcp` integration, tool registration.
-- [MCP Integration Guide](../integrations/mcp_integration.md) — Claude Desktop, Cursor, and custom client configuration.
-- [Basic Operations](../workflows/basic_operations.md) — lower-level `DiskManager` API and direct-mode flows.
-- [Encrypted Workflows](../workflows/encrypted_workflows.md) — Argon2id parameters, key hierarchy, IPC authentication.
+| Flag | Description |
+|------|-------------|
+| `--size <MB>` | Initial size when creating a new image (default: 10 MB). |
+| `--journal` | Enable metadata WAL journaling when creating a new image. |
+| `--no-mmap` | Use pure positional `pread`/`pwrite` I/O (zero mmap). |
+| `--read-only` | Open existing image in strict read-only mode (`F_RDLCK`). |
+| `--auto-grow[=MAX_MB]` | Enable transparent auto-grow on capacity exhaustion (optional cap in MB). |
+| `--dict <PATH>` | Load a trained Zstd dictionary file from host at startup. |
+| `--cipher <NAME>` | Encryption cipher for new encrypted images: `aes256-gcm` (default) or `xchacha20-poly1305`. |
+| `OIFS_PASSWORD` (env) | If set, opens (or creates) the image as encrypted. Required to open an existing encrypted image. |
+
+---
+
+## Testing
+
+The integration test [`tests/mcp_server_test.rs`](repo://tests/mcp_server_test.rs) exercises the full MCP handshake, all 18 tools, JSON escaping for hostile file names, atomic batch rollback, auto-grow, resize, vacuum, Zstd dictionary training/loading, and integrity verification.

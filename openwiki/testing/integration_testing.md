@@ -5,7 +5,7 @@ description: "Documents end-to-end integration tests for OIFS: FUSE live mount, 
 tags: ["integration-testing", "fuse", "nfs", "ffi", "ipc", "async", "testing"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-05T16:39:56.325Z
 sources:
   - id: openwiki-source-e0c73e47d42a2fa215e6ce2a
     resource: repo://tests/backward_compatibility_test.rs
@@ -45,7 +45,7 @@ sources:
     resource: repo://tests/signal_storm_test.rs
   - id: openwiki-source-7e83af15c06c419dab8a9232
     resource: repo://tests/transfer_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
 ---
 
 # Integration Testing
@@ -77,6 +77,7 @@ This guide describes the end-to-end integration tests that validate the OIFS fil
 | `tests/transfer_test.rs` | Transfer/Splice | Whole-image CoW clone, 3-tier cross-image transfer, sub-range splice/move |
 | `tests/seekable_chunked_test.rs` | Seekable Chunked | 64 KiB chunked compression, `read_at` across chunk boundaries, flag propagation |
 | `tests/session_and_cache_test.rs` | Session & Cache | `create_file_with_data` matrix, filter configs, durability modes, storage modes |
+| `tests/session_edge_cases_test.rs` | Session Edge Cases | IPC boundary conditions, corrupted rendezvous self-healing, high concurrency, remote fsck/defrag, mode interleaving |
 | `tests/signal_storm_test.rs` | Signal Storm | High-frequency POSIX signals without `SA_RESTART`, `EINTR` resilience on syscalls |
 | `tests/read_only_mode_test.rs` | Read-Only Mode | `F_RDLCK`, `PROT_READ`, 0444 images, encrypted read-only, mutation gate rejection |
 | `tests/protocol_ffi_stability_regressions_test.rs` | Protocol/FFI Stability | IPC pre-auth frame limits, NFS record parsing, FUSE error mapping, superblock checks |
@@ -102,7 +103,7 @@ Platform-specific library load paths are set at execution time:
 
 **C Workflow Verified**:
 
-1. **Version handshake**: `OIFS_CHECK_VERSION()` macro and `oifs_version_*` functions (major=1, minor=7, patch=0, string="1.7.0").
+1. **Version handshake**: `OIFS_CHECK_VERSION()` macro and `oifs_version_*` functions (major=1, minor=8, patch=0, string="1.8.0").
 2. **Loaded library path**: `oifs_loaded_path()` returns non-empty absolute path to the dynamic library.
 3. **I/O backend API**: `oifs_get_io_backend`, `oifs_set_io_backend` roundtrip (Mmap ↔ Pread).
 4. **Directory & file CRUD**: `oifs_mkdir`, `oifs_create_file`, `oifs_write_file`, `oifs_read_file`.
@@ -158,6 +159,15 @@ This is exercised in `tests/ffi_version_test.rs` which checks exact, older-minor
 - `oifs_write_file` with `OIFS_WRITE_POLICY_RAW`, `OIFS_WRITE_POLICY_SEEKABLE_64K`, `OIFS_WRITE_POLICY_DEFAULT`
 - `oifs_read_at_batch` for vectored I/O
 
+**Key behaviors verified**:
+- **Batch atomicity**: Mixed create/mkdir/rename/delete operations commit atomically; double-commit fails cleanly; invalid operation in batch rolls back entire transaction.
+- **Auto-grow**: Enabled with `growth_factor=1.5`, `min_increment=2 MiB`, `max_size=16 MiB`; triggered on write past EOF.
+- **Resize**: In-place grow within bitmap boundary; shrink with copy-on-write fallback when data exists beyond target.
+- **Vacuum**: Compacts sparse images with `min_headroom_bytes`, `headroom_percent`, `min_image_bytes`, `allow_relayout` options.
+- **Zstd dictionary**: Training from sample slices and from directory corpus; registration, default selection, unregistration, clearing.
+- **Write policies**: Raw (no compression), Seekable 64K (chunked), Default (auto).
+- **Read-only gate**: All mutating operations fail with error on read-only handles.
+
 ---
 
 ## C++ API Test (`include/oifs.hpp`)
@@ -168,7 +178,7 @@ This is exercised in `tests/ffi_version_test.rs` which checks exact, older-minor
 
 **Key Capabilities Tested**:
 
-1. **`oifs::PinnableSlice` true zero-copy** on `StorageMode::Mmap` (`slice.is_pinned() == true`, pointer stability across repeated reads, zero memcpy) and automatic 1-copy fallback (`slice.is_pinned() == false`) on `StorageMode::FileIo`, compressed (Stream/Seekable64K), and encrypted files.
+1. **`oifs::PinnableSlice` true zero-copy** on `StorageMode::Mmap` (`slice.is_pinned() == true`, pointer stability across repeated reads, zero memcpy) and automatic 1-copy fallback (`slice.is_pinned() == false`) on `StorageMode::FileIo`, compressed (`Stream` / `Seekable64K`), and encrypted files.
 2. **Out-of-order destruction safety**: destroying `oifs::ReadSession` before `oifs::FileReadHandle` and before a pinned `oifs::PinnableSlice` without use-after-free.
 3. **Scatter-gather & async**: `read_at_batch`, `oifs::AsyncFuture` (inline fast-path & cold path for `read_at_async`, `create_file_with_data_async` Group Commit, `write_file_async`, `flush_async`, early destruction drop-barrier UAF safety), C++ template lambda callback helpers (`read_at_async_cb`, `create_file_with_data_async_cb`).
 4. **Read-Only Mode**: `F_RDLCK`, `PROT_READ`, 0444 images, encrypted read-only, exhaustive mutation gate (`create_file`, `mkdir`, `write_file`, `delete_file`, `rename`, `truncate`, `set_auto_grow` all return `oifs::Error`).
@@ -397,51 +407,3 @@ cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test
 - **FUSE error mapping**: `disk_error_to_errno` maps `DiskManagerError` variants to correct `errno` (`EISDIR`, `ENOENT`, `EINVAL`, `EPERM`, `EROFS`, `ENOSPC`, `EIO`).
 - **macOS RENAME2 flags**: `FUSE_RENAME_NOREPLACE`, `FUSE_RENAME2`, `MACOS_RENAME_EXCL` constants.
 - **SuperBlock validation**: CRC check, format version bounds, root inode validity.
-
----
-
-## Cross-Platform Test Considerations
-
-The test suite handles cross-platform differences:
-
-| Concern | Implementation |
-|---------|----------------|
-| **Dynamic library naming** | `liboifs.so` (Linux), `liboifs.dylib` (macOS), `oifs.dll` (Windows) via `cfg!` |
-| **Library load path env vars** | `DYLD_LIBRARY_PATH` (macOS), `LD_LIBRARY_PATH` (Linux), `PATH` (Windows) set at exec |
-| **Compiler detection** | `clang`/`gcc` and `clang++`/`g++` probed via `--version`; test skipped if none found |
-| **Temp directories** | `tempfile::tempdir()` for isolated per-test paths |
-| **UTF-8 paths** | Assumed; `std::path::Path` uses OS encoding (UTF-8 on Linux/macOS, WTF-8 on Windows) |
-| **Loopback TCP** | NFS server binds `127.0.0.1:0` (ephemeral port) |
-| **Unix Domain Sockets** | IPC rendezvous at `~/.oifs/rendezvous` (mode 0600), socket at `~/.oifs/socket.<pid>` (0700 dir) |
-| **Little-endian on-disk** | All on-disk integers serialized little-endian (`to_le_bytes`/`from_le_bytes`) |
-| **Signal handling** | POSIX signals (`signal_storm_test`) skipped on Windows |
-| **FUSE/NFS mounts** | `#[ignore]` on platforms without kernel support; macFUSE on macOS, FUSE on Linux |
-
----
-
-## Running Integration Tests
-
-```bash
-# All integration tests (some require --ignored for live mounts)
-cargo test --test ffi_c_cpp_test
-cargo test --test ffi_extended_test
-cargo test --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
-cargo test --test nfs_live_mount_test -- --ignored --nocapture
-cargo test --test mcp_server_test
-cargo test --test encryption_test
-cargo test --test resize_vacuum_autogrow_test
-cargo test --test transfer_test
-cargo test --test seekable_chunked_test
-cargo test --test session_and_cache_test
-cargo test --test session_edge_cases_test
-cargo test --test signal_storm_test
-cargo test --test read_only_mode_test
-cargo test --test protocol_ffi_stability_regressions_test
-cargo test --test cpp_api_test  # requires C++ compiler (clang++/g++)
-```
-
-**CI Notes**:
-- FUSE live mount tests require macFUSE (macOS) or FUSE kernel module (Linux) in CI runners.
-- NFS live mount tests require `mount_nfs` privilege (typically root or `sudo` in CI).
-- C++ API tests require `clang++` or `g++` in PATH.
-- Signal storm tests are Linux/macOS only (POSIX signals).

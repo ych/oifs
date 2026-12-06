@@ -5,7 +5,7 @@ description: "Document ThreadSanitizer-based concurrency testing: data race dete
 tags: ["testing", "concurrency", "tsan", "data-races", "ipc", "session"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-05T16:39:56.325Z
 sources:
   - id: openwiki-source-886fbb2336c3635ef8adb3c3
     resource: repo://.github/workflows/rust.yml
@@ -33,7 +33,7 @@ sources:
     resource: repo://tests/session_ipc_test.rs
   - id: openwiki-source-5b30823597738f668b07d33c
     resource: repo://tests/shuttle_concurrency_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
 ---
 
 ThreadSanitizer (TSan) is a dynamic data race detector that can be used with OIFS to identify memory safety issues arising from concurrent access. The project includes specialized stress tests designed to expose data races, atomicity violations, and other concurrency-related bugs when executed under TSan's instrumentation. **There is no `tsan` Cargo feature and no CI integration for ThreadSanitizer**; tests are run locally using the nightly toolchain with `-Zsanitizer=thread`.
@@ -125,7 +125,7 @@ The authentication handshake in `IpcServer::run_worker` uses per-connection stat
 
 - **ShardedDirCache**: 32 independent `RwLock<FxHashMap<u64, DirIndex>>` shards using Fibonacci hashing
 - **BoundedInodeCache**: 32 shards with Second-Chance (Clock) eviction, each protected by `RwLock`
-- **ChunkReadCache** / **DecodedBlobCache**: 16-shard lock-free empty-bypass caches with atomic `entry_count` fast path
+- **ChunkReadCache** / **DecodedBlobCache**: 16-shard lock-free empty-bypass caches with atomic `entry_count` fast path (using `RwLock` without poison recovery)
 
 TSAN validates that concurrent access to different shards produces no false sharing or data races.
 
@@ -146,14 +146,29 @@ TSAN validates the locking hierarchy between `sync_mutex` and the main `RwLock<D
 
 TSAN validates the registry's mutex protection and the lock-free flag transitions.
 
+### 5. Auto-Defragmentation Coordinator (`src/auto_defrag.rs`)
+
+- Background worker holds only a `Weak<InnerLock>` reference to `DiskManagerInner`
+- Every defrag pass takes the inner **write lock** (`write_unpoisoned`), serializing against all metadata mutations
+- Configuration read via `lock_unpoisoned` at the start of each cycle
+- Worker exits when the last `DiskManager` clone is dropped (Weak upgrade fails)
+
+TSAN validates the lock acquisition order and the `Weak` reference lifecycle.
+
 ## Poison Recovery Helpers
 
-The `lock_unpoisoned` / `read_unpoisoned` / `write_unpoisoned` helpers in `src/lib.rs:94-138` recover from mutex/RwLock poisoning for caches, registries, and coordination primitives where a panic cannot leave data inconsistent:
+The `lock_unpoisoned` / `read_unpoisoned` / `write_unpoisoned` helpers in `src/lib.rs:94-138` recover from mutex/RwLock poisoning for selected subsystems where a panic cannot leave data inconsistent:
 
-- **Caches** (`ChunkReadCache`, `DecodedBlobCache`, `ShardedDirCache`, `BoundedInodeCache`): Use `read_unpoisoned`/`write_unpoisoned` — a panic mid-cache-operation cannot corrupt on-disk state
-- **Session registry**: Uses `lock_unpoisoned` — a panic during registry lookup cannot leave the HashMap inconsistent
-- **sync_mutex** (`DiskManager::sync_mutex`): Uses `lock_unpoisoned` — it's a pure coordination mutex guarding in-memory pending ranges
-- **DiskManagerInner** (main `RwLock<CachePadded<DiskManagerInner>>`): **Propagates poison** — a panic while holding the main lock may leave on-disk metadata inconsistent, so the poison is not recovered
+- **ShardedDirCache**: Uses `read_unpoisoned`/`write_unpoisoned` — a panic mid-directory-index operation cannot corrupt on-disk state
+- **Session registry** (`SESSION_REGISTRY`): Uses `lock_unpoisoned` — a panic during registry lookup cannot leave the HashMap inconsistent
+- **Auto-defrag state** (config, stats, shutdown mutex): Uses `lock_unpoisoned` — in-memory coordination state
+- **IPC client pool** (`IpcClient::pool`): Uses `lock_unpoisoned` — in-memory connection pool
+
+The following do **NOT** use poison recovery (they propagate poison):
+- **DiskManagerInner** (main `RwLock<CachePadded<DiskManagerInner>>`): A panic while holding the main lock may leave on-disk metadata inconsistent
+- **ChunkReadCache** / **DecodedBlobCache**: Use plain `.read().unwrap()`/`.write().unwrap()` — these caches are in-memory and reconstructible
+- **BoundedInodeCache**: Uses plain `.read().unwrap()`/`.write().unwrap()` — in-memory and reconstructible
+- **sync_mutex** (`DiskManager::sync_mutex`): Uses plain `.lock().unwrap()` — pure coordination mutex guarding in-memory pending ranges
 
 ## CI Status
 
@@ -182,3 +197,4 @@ No formal TSAN suppression file exists. The codebase avoids known false-positive
 | Compression + crypto | `rwlock_concurrency_test.rs` | Zstd, ChaCha20, filters pipeline |
 | IPC proxy | `session_ipc_test.rs` | IpcServer, IpcClient, failover |
 | Shuttle interleavings | `shuttle_concurrency_test.rs` | DiskManager, systematic scheduling |
+| Auto-defrag + writers | `auto_defrag.rs` | Weak ref, write lock, lock_unpoisoned |

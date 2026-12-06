@@ -5,7 +5,7 @@ description: Step-by-step guide to using the C FFI interface for integrating OIF
 tags: [ffi, c, integration, workflow, versioning, encryption, io-backend, async, zero-copy, fuse, diagnostics]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-24T19:09:23.676Z
+    at: 2026-12-05T16:39:56.325Z
 sources:
   - id: openwiki-source-c9e5b32aad7cafdb095c81a4
     resource: repo://src/ffi.rs

@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:7863a86593df4517477e93fe35394b3558e22242db8fa68be6446fc64c23c70c",
+  "pageVersion": "sha256:98d23c463e240abdbb4aa8a5e0d5e11507e86f1cb79070563690882e80e05df1",
   "claims": [
     {
       "id": "claim_e4324002aa984914bc33c806f659a82d",
       "statement": "OIFS provides configurable durability modes (Lazy, RangeAsync, Strict, LegacyWholeMmapAsync) that control when and how modifications are synchronized to physical storage.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L221-L246",
+          "resource": "repo://src/disk.rs#L251-L276",
           "version": "repo-lines-v1:sha256:a9a7a22282b1c98afa9e114a9dc2774be14e442ee9332611dbf514d350190380:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzMDRlNzFjZmUzYzdkNGQzMjdhNmU2OTRlNjNjZTc4MDRiYTdmZTMxOTU0MmFlMTlkNWJhNjViMDdiZDQ1NzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY4OTA2M2FkODRjN2U5NWI4YzJhZWVjMjY5MDJlZjJiYTRjZjA5MjM2OTlmYWFlOTI1NGI2N2FmM2NiYWYzODAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMxZDZlZDQ4NWEwNDkwM2NlOTMzMjZjNjg5N2I3YjcxZDRkOGM0Y2QxYjgwYmYxZTdjMzI5Yjc0ZjRmOWE5MDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQwNmYwMGE0YTYyZGNjYWRkZTVlMWNiYzBmOTJiZDVlYTg1YTBjODU0MTZiODIxYzNmMjlhZTZmNTRlYzIwZTkifQ"
         }
       ]
@@ -17,7 +17,7 @@
       "statement": "The Lazy durability mode (default) updates the shared mmap and OS page cache without per-mutation msync, surviving process crashes but requiring explicit flush or drop for power-loss safety.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L222-L229",
+          "resource": "repo://src/disk.rs#L252-L259",
           "version": "repo-lines-v1:sha256:413f18fc07a80c9076bec0aef38762867bc2d23ba62fa868fe66e2e0050c033e:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTNhYzg3NTg1YjZjNDA4NmVmMzE3OGE1YTMwN2EzMzUxNTQ2MjYzM2ZiMTdlNTkzMjU5MDk1YzI2NDc0MTBmNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMWYzZTQxN2Y2ZWQwNTdjYWM5YjdjMDljYTQ2YTA3NDNiYzlhMzM4OWEyYmU2MDQ4ZGZiM2I3YmIxZGE0ZWFlZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmYwODE5ZTMwOGY1MDYzYTEzODc0NGRjNDQ4ODhkOTIxZjY5Yjg0MDQxNDgyMTMxMDgxY2E4ZjNjMTExODA2MyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmExMDdkNWU4NDA5MDExMTQ1ZmQ4MGU5NWU1ZTNjN2M2ODM1YmIzMTI0Y2RlNGEyYmRmODAzZDEwOThlYjUxMyJ9"
         }
       ]
@@ -27,7 +27,7 @@
       "statement": "The RangeAsync durability mode asynchronously flushes only modified byte ranges per mutation via msync(MS_ASYNC).",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L231-L234",
+          "resource": "repo://src/disk.rs#L261-L264",
           "version": "repo-lines-v1:sha256:752be8ee5c6c70d4eaf050444258f40a5f599a391f286815e96d731f115d268c:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWEzYzEzMWQ0MTIwZmY0N2YwOGYyYmQzYjJjYWQ5ZGUyNTQzNDcxOTZiNDA0NDY4NDEyN2E1OTU5Zjk2MzYwMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2YyMjZmOWI0ZjdlZTRiZDUxMjQ3YjIyNDk5YjdjN2I2YWVkNDFiZjJlYWU4MGZkOTJjNTlkNGI4ZGFiYWFiMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjU3ZjViOGJlMzU3MjE3OGQ0NmVlNDQyMzZlZTYyZjE2ZjViNDVjNmI5MGI0NjZjNzVkN2NkMzA4OGI0MzE4OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjE3YjcwNzBkM2E4NDEyNGMwOWEyOTVkYThmY2NjODI5ZDc5MjA1ZWRkMDZmZDQwOTM5NjU5ZDAxMjM3MmM2NSJ9"
         }
       ]
@@ -37,7 +37,7 @@
       "statement": "The Strict durability mode synchronously flushes modified byte ranges via msync(MS_SYNC) on every mutation, guaranteeing physical storage persistence before returning.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L236-L239",
+          "resource": "repo://src/disk.rs#L266-L269",
           "version": "repo-lines-v1:sha256:ba56654b176bee071ecf56f4c3332d586079827e40414f6c23d1f8cc23c1e327:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGUzYmQwMDMzYTk2ZjRiZjU5ZmNmMDY0ZDE2ZTI1MTk1YWQ2MGVlZTEzYjhlM2RmMjJiZWM4NjBlNGEwNWU4ZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYWE4NmJmZjQzYjM0OWI5MjgyNzY3ZTJkMjYwMjEwMmU1MDJhOWZhODE3NWJiYTc2MjhiOTA0M2E5MmExYzU4YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGQ1OTczMDI1NjI2ZTNjZjY4YmIxNTM3YmZjYTg1YWMzNGM5MjZlMjdhNjIzOGIxMTFmZTFhNjE2Y2ZhY2UxOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTU5MDAwOTZlNWYwZWVlZDVhN2VlZDM3MzRiMTBkZWM0ZDNmMjU0MjFmZDU4YjRmNTA1ODg0ZThmNjY2ZmRjNSJ9"
         }
       ]
@@ -47,7 +47,7 @@
       "statement": "The LegacyWholeMmapAsync durability mode asynchronously flushes the entire virtual memory map after every mutation.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L239-L242",
+          "resource": "repo://src/disk.rs#L269-L272",
           "version": "repo-lines-v1:sha256:a1c7bdabc374cd8ca4c6aeec8f7ff0954b7cc011cb9d82c8eaa3e5df224cd958:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWE4NmJmZjQzYjM0OWI5MjgyNzY3ZTJkMjYwMjEwMmU1MDJhOWZhODE3NWJiYTc2MjhiOTA0M2E5MmExYzU4YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2NkYTU3ZGMzYjQyMDE3ZDAxNzAwMDE0MGY2NTdhNWYxMTIwZmJmMzI2ZDE1N2JiOWJkMjAxMTdkMWVmZDdjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWMxYWM5NWQxNzg0ZTRiNWU3MDA4ZTBjN2IyNTRmMDMwNjZmYmFmOGIzY2Y4MDAzZDI5YmEyMmY1NGQ4YzY2ZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjAxMzdmYTE4MmMwNTg2YWQwMmMxMTExMGZiNjY3Mjc0OWEwNTNkZTAzNDI1Y2IzYTAwOTc2OTIyNDU5NTRiZiJ9"
         }
       ]
@@ -57,7 +57,7 @@
       "statement": "The current durability mode is accessible via DiskManager::durability_mode and can be modified at runtime via set_durability_mode.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L2492-L2508",
+          "resource": "repo://src/disk.rs#L2644-L2660",
           "version": "repo-lines-v1:sha256:aa8a15b1de9f06658bba812ada3499ccb874dce0eafe6ae745d192d6f6bd40d5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUyMDIyZmY4MGU2ZjczMGUxNWE0Y2I0ZWI0NTEyNjI4YTg1MjIwOGUxZGE3ZWM5NzAwOTk5YjhiNDM4OGY0NzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI5ZDczZDdkMWJhOWRkM2EyMTI1YTk5YTEwNDI3Zjc3NTU0N2YwMDFkMTcyNzcwZmEzZTIwYWI3MjZjYTAyOGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZmZmQ1NGRiYWUyOThkNTE3OTYwOWJjYmJiYzdlMTMzN2QyM2JmNjIwMTZhOWE5ZmJjYmUzNzU2YTJkZjJlNDgifQ"
         }
       ]
@@ -77,8 +77,8 @@
       "statement": "The DiskManagerInner::Drop implementation flushes the journal region first (if journaled) then calls MmapMut::flush on the backing storage to ensure data persistence even without an explicit flush.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L782-L811",
-          "version": "repo-lines-v1:sha256:f9f46cf0f14792973c27f32ecc78ca893e51e4b9c8f29e0c306e243c7f6e0e01:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0ZDI1MTY3ZDBlN2UxNmRiNTRiMTliNTVlYjg2NzEwNWI2OGM3N2Q3NGMxNzRkNmRmNzUwMDU3MTY4NzUxMDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjYjZjODVkOWE2MTE1ZGI0ZjIyM2Q0ZTU4MjRhNGYxOTZkZmM5NTc2MTY3NjA3YzlmMDI1OWRhMGU4OTJkOGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU4YjY2YmJmOThkNTFhM2I5ZmNjMGU4N2M4MmMzYmNkMWUzZmRjMzg4NjEyZDI3NTY2ODJiMTUwM2RiMzA5YjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY0ZWFkOTEyMDZiNDQ2YTAzYzQzMTgyYjVjZWRkOWRmMjVlNDFlMGI5NmQyNjI4Y2ZlYTEwMzE0YzZjZWU2OTQifQ"
+          "resource": "repo://src/disk.rs#L836-L946",
+          "version": "repo-lines-v1:sha256:cb5e4340973ceff198334969cd83f7b595c5d6bb9913df2b36ec3f60f823c42c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTExLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkZWZjNjFhMWU2M2ZmNzk3YTgxYTUwM2M5MWYxNjdhMTc5ZDNlM2MwYWU5MWJlNzE5Njc4ZTEwMTYyNzMwYjcwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1Y2I2Yzg1ZDlhNjExNWRiNGYyMjNkNGU1ODI0YTRmMTk2ZGZjOTU3NjE2NzYwN2M5ZjAyNTlkYTBlODkyZDhiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1OGI2NmJiZjk4ZDUxYTNiOWZjYzBlODdjODJjM2JjZDFlM2ZkYzM4ODYxMmQyNzU2NjgyYjE1MDNkYjMwOWI0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmNGVhZDkxMjA2YjQ0NmEwM2M0MzE4MmI1Y2VkZDlkZjI1ZTQxZTBiOTZkMjYyOGNmZWExMDMxNGM2Y2VlNjk0In0"
         }
       ]
     },
@@ -87,8 +87,8 @@
       "statement": "When using RangeAsync or Strict durability modes, mutations trigger synchronization of only the specific byte ranges that were modified via sync_mutation_ranges, including inode bitmap, data bitmap, inode ranges, allocated data blocks, and directory data blocks.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L673-L743",
-          "version": "repo-lines-v1:sha256:be2e749198d92268ead8a0d87280df14d4d9243868ee0d439b049262a3dcbb28:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiODQxNzc2NjQzOThjZTkyYTU3MjZmODY5Yzc2ZDY0NDczNTQyZDQ1ZmY5NjhiMDBkMjI1YTdjOTk5MzQwMDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmMmZmZmY1NmRhNjczNTM2ZDA1ZWIzYzc1NTE3N2IzNTA5NDU0NTZkYTM2NjFkYjExYTY3Y2JhMTJiNTAwOTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZhYmFjMzg0ZmEwMjkyM2U3N2IwNzhhOGNiZTg3YTM5OGQwMzEwNTg4ZDBmM2FhYmFkMGRmN2VhZTlmOTUyY2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc3OTZkOTdmMTI1YTA2ZGY4ZTgwZGRiMWFmOTBhNDEwYWQ2N2FiYWFhNzNjOWJlYjFjZDAyNDc4YzdmYzA3ZGMifQ"
+          "resource": "repo://src/disk.rs#L695-L770",
+          "version": "repo-lines-v1:sha256:9d0bff502ebec28b2930920a3d80d53201b191697e7a68df8ed9e08ff7ed93d9:eyJzZWxlY3RlZExpbmVDb3VudCI6NzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiODQxNzc2NjQzOThjZTkyYTU3MjZmODY5Yzc2ZDY0NDczNTQyZDQ1ZmY5NjhiMDBkMjI1YTdjOTk5MzQwMDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmMmZmZmY1NmRhNjczNTM2ZDA1ZWIzYzc1NTE3N2IzNTA5NDU0NTZkYTM2NjFkYjExYTY3Y2JhMTJiNTAwOTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZhYmFjMzg0ZmEwMjkyM2U3N2IwNzhhOGNiZTg3YTM5OGQwMzEwNTg4ZDBmM2FhYmFkMGRmN2VhZTlmOTUyY2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc3OTZkOTdmMTI1YTA2ZGY4ZTgwZGRiMWFmOTBhNDEwYWQ2N2FiYWFhNzNjOWJlYjFjZDAyNDc4YzdmYzA3ZGMifQ"
         }
       ]
     },
@@ -127,12 +127,12 @@
       "statement": "The journal recovery mechanism (recover_journal) replays durable-but-unapplied transactions automatically on mount in three phases: validation of CRC32C-checked frames, redo of absolute post-image writes, and ring reset to clean state.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L2394-L2465",
-          "version": "repo-lines-v1:sha256:836c2faf17938e59b2daa58a2493007278deefe6859d1bb055e77bc8e00c9d20:eyJzZWxlY3RlZExpbmVDb3VudCI6NzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4MmRkMGYzZTM1OWUyOTFkZDg5NzcxNGM1MjYyNjRjMGQwMzg5NDc5MzMxNTRmZGIzZjU3ZTcwNDNjYzU2ZjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzODUzNmMxNDYyZTNjMDkwMWViZDhkYjFhMDcyZjJmOTY4ZWU1NDRkMmZkMDU2YzA5MDIwY2RlYzk3ODk3NzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVjODc5NTU3MDg1Y2UwZGZjODQ1YmNhYWNjY2ZkNjVlOGNiYjRkYTI3NmE0MmQ2NTI2NjM0NmIyNjc2YTk2MDEifQ"
+          "resource": "repo://src/disk.rs#L2552-L2618",
+          "version": "repo-lines-v1:sha256:13768959f1b4a9ceb2fefb116888cf615fc87676ef734c9f8acb7b3ba3fbbe55:eyJzZWxlY3RlZExpbmVDb3VudCI6NjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4MmRkMGYzZTM1OWUyOTFkZDg5NzcxNGM1MjYyNjRjMGQwMzg5NDc5MzMxNTRmZGIzZjU3ZTcwNDNjYzU2ZjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNjOTIxOTRiYWU0ZDY2NGI1MTkzMGNkM2JlMzExNDU1YTI3OTg0NDg4YmJkOTM2ZjgyNWMwMWFlYzU5ZTJkYzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzODUzNmMxNDYyZTNjMDkwMWViZDhkYjFhMDcyZjJmOTY4ZWU1NDRkMmZkMDU2YzA5MDIwY2RlYzk3ODk3NzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdlYWYwOTkyOGUyNjFkMmQ0NDU0OTIxZTkxZjcwZjk5NmUxOWQ0ZTk5MzBhMmU4NjZlOTg4MmU1NjI4ZGNlN2EifQ"
         },
         {
-          "resource": "repo://src/journal.rs#L1717-L1797",
-          "version": "repo-lines-v1:sha256:7966199be22a1abfd58e48dada7df5bd550be56776c319eebd971ec69b93606b:eyJzZWxlY3RlZExpbmVDb3VudCI6ODEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA1ZTM4ZmY2ZDU2NjEzMTA0OTkxZTI3ZDNlNjRlZTE5OTc0ZjAyMDExNTcwZjFhZjBjZTdmNjZkMjllZmIyODEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZiMmY4NGExOGQ0NjM0ZDM3ZDRkYmZlNzc0NjU1YjBkOTllMzA3ZjYyMjFkNTk1MTQ5YmQxYTlmMWYxNDIxMDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzOWI2MTFmYjIyOGI0YzU5NTBjYzZkZTAyOTIwM2ZiZWM2NjVkNDkyNmQwMGRhNWIzYjBkM2MzMzE4NTc4ZWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI0N2IzMjhjNmEyYTNmOTE2YjJjYmMxNTQwMWM4MTJiYjVlNzQyYjgyMTIxNTA0YzUwMzA5MjNmYzlhNmI0ZDUifQ"
+          "resource": "repo://src/journal.rs#L1802-L1855",
+          "version": "repo-lines-v1:sha256:670c0082b22a46e93f1d1e4ed9ab6795692258129ee2038e7c0c6c39981903f2:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA1ZTM4ZmY2ZDU2NjEzMTA0OTkxZTI3ZDNlNjRlZTE5OTc0ZjAyMDExNTcwZjFhZjBjZTdmNjZkMjllZmIyODEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU4Nzk0MmJlZDFmOGU4NGM5NTlmODlkZjJlOTg2MTVkMjUyOGI1NjhiMjNiZWNhZDQyZjhlZDc5YzAyMGVmYjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRjMzFhZjYzZGNiMDJiYTcyMmMwMWUwNWJiM2FhYjU3ODA3NGUzYzk4Mzg5OTExNjQ1ZjJmZDhkMTFlODg5MDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY0MDJkYTJhZTFlYWY5NjI4ZmUyMjM2M2EyZWU5NjAwY2YzNGJlY2I0MDZkOTI5ZjY3ODQ0YjdjOGM1Mjg1OTgifQ"
         }
       ]
     },
@@ -141,12 +141,12 @@
       "statement": "Durability mode guarantees differ for power-loss: Lazy requires explicit flush or Drop; RangeAsync provides async msync per-mutation; Strict provides sync msync per-mutation; LegacyWholeMmapAsync provides async full-map flush.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L218-L252",
+          "resource": "repo://src/disk.rs#L248-L282",
           "version": "repo-lines-v1:sha256:3d50f8e78e13c41f440eb3f80141d821d16d42256f506ba8fe95771a0f8fa398:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE4YmEzMGIyNjQ2ZmMzZGVhNzVmMjZkYmQ3Yjk1MmUwMGU2NzAwODZjNjQ5ZjAyNjNlZWFkM2RmY2E3M2ZkNjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmMjk0NDhiMmQxZjFhZWY3ZDU1NjExMTYyODQ5N2I3YzY5YmE0OWNhMTRkZjVkZDE2ZDI1ZWRjYzQwOTA3NDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJjOWUyYWI5N2NkM2Q0ZWQxZjFiZjNkZWI1MDRjZTE4ZmU0YjliZGJhMjYwNmUzY2U3MGFkNjUzOWE0ODljMTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk5OWJkZWZlZWFjYTYzNDBlMDI5MGRjODZlODg5Yzg5ZDVlMTg5YWE1YmE0NGI1ODViM2I3MDczNGY0YTYyZDgifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L673-L743",
-          "version": "repo-lines-v1:sha256:be2e749198d92268ead8a0d87280df14d4d9243868ee0d439b049262a3dcbb28:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiODQxNzc2NjQzOThjZTkyYTU3MjZmODY5Yzc2ZDY0NDczNTQyZDQ1ZmY5NjhiMDBkMjI1YTdjOTk5MzQwMDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmMmZmZmY1NmRhNjczNTM2ZDA1ZWIzYzc1NTE3N2IzNTA5NDU0NTZkYTM2NjFkYjExYTY3Y2JhMTJiNTAwOTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZhYmFjMzg0ZmEwMjkyM2U3N2IwNzhhOGNiZTg3YTM5OGQwMzEwNTg4ZDBmM2FhYmFkMGRmN2VhZTlmOTUyY2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc3OTZkOTdmMTI1YTA2ZGY4ZTgwZGRiMWFmOTBhNDEwYWQ2N2FiYWFhNzNjOWJlYjFjZDAyNDc4YzdmYzA3ZGMifQ"
+          "resource": "repo://src/disk.rs#L695-L770",
+          "version": "repo-lines-v1:sha256:9d0bff502ebec28b2930920a3d80d53201b191697e7a68df8ed9e08ff7ed93d9:eyJzZWxlY3RlZExpbmVDb3VudCI6NzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiODQxNzc2NjQzOThjZTkyYTU3MjZmODY5Yzc2ZDY0NDczNTQyZDQ1ZmY5NjhiMDBkMjI1YTdjOTk5MzQwMDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmMmZmZmY1NmRhNjczNTM2ZDA1ZWIzYzc1NTE3N2IzNTA5NDU0NTZkYTM2NjFkYjExYTY3Y2JhMTJiNTAwOTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZhYmFjMzg0ZmEwMjkyM2U3N2IwNzhhOGNiZTg3YTM5OGQwMzEwNTg4ZDBmM2FhYmFkMGRmN2VhZTlmOTUyY2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc3OTZkOTdmMTI1YTA2ZGY4ZTgwZGRiMWFmOTBhNDEwYWQ2N2FiYWFhNzNjOWJlYjFjZDAyNDc4YzdmYzA3ZGMifQ"
         }
       ]
     },
@@ -265,6 +265,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-28T16:26:56.661Z"
+    "at": "2026-12-05T16:39:56.325Z"
   }
 }

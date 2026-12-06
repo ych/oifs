@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:bee202360d9fd4e65455ab4319b711af35e2f0879468bd38b1d7160ac742dc75",
+  "pageVersion": "sha256:b97c0014022a2816cac26c051af91f02e9d1198003936d33828e31fbc960a880",
   "claims": [
     {
       "id": "claim_0db87b81151d443bb48e7980dabbd1b6",
@@ -13,66 +13,158 @@
       ]
     },
     {
-      "id": "claim_2c738084e0404822adf627d7f67ce79b",
-      "statement": "The server is launched via stdio, requires an image path argument, accepts an optional --size flag, and uses the OIFS_PASSWORD environment variable for encryption.",
-      "evidence": [
-        {
-          "resource": "repo://src/bin/oifs_mcp.rs#L370-L382",
-          "version": "repo-lines-v1:sha256:0b866bfc24884f561e61e294fe647ccc01a9cafc62623f9b44affdf2fe919999:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImExZDA2ZTA0OGNkMjcyNzM4ZDgzN2IwYzBlYzZhYWIwYjAzMTQ1N2U0NzVmZDQ5YWJiY2JhZmM1ZjczYzAyMGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNiYTJlNTQ1ZDNlNjBhZDI2M2YzNGNlNTY0MTI4ZWJkMTEzMmIzYjJkNGUzYTdkNmUyZTg1ODAyMTU4NTIzMDgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjliMmJiODBlZGUyNTNjNjRlN2VlMzdiZTUwMzc3OTMxYzYyOGFlZDNlZmM5YWYwZTY4ZGRiZDEyMjBjMTcxNTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFmY2Y3YWYxMmI0ZjgzNWEyZjBjOTQ3MGFlMWI3Y2U5YjUyY2EzNDhkNjlkNjM2OTI1NTk2ZjNhMjQ0MjkxZTcifQ"
-        }
-      ]
-    },
-    {
       "id": "claim_4411c3096c484e25ad6ed256100d92ad",
       "statement": "AI agent hosts must spawn the oifs_mcp process, send an MCP initialize request, send an initialized notification, and then invoke tools via tools/call.",
       "evidence": [
         {
-          "resource": "repo://tests/mcp_server_test.rs#L51-L85",
+          "resource": "repo://tests/mcp_server_test.rs#L56-L90",
           "version": "repo-lines-v1:sha256:f53b570c50719d6bacad1fd61a586a393b35aca89aadfaeebc3319ed6601b1c2:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY0MmNlNDUwZWU4OWYxYTU2OWE3MGZlMWRjMTcwZjczYjQxNTIwNTI0ZDUzMTEzOGZkNjc1MjcwZDViNTFiOTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYzNzQ2OGM0NmJkY2JlZjgwNDYxOTIyMGU5NjMwYWRhNWIwNzZlNjgzZmJiODE0NjFlOTQ1Y2YyOTI2YWRlNGUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdmOWFkNDYzYmU3MWM1ZjQyMDk0NmFmYmYwN2QwZmU5ZjVmMTFkYTgyZjFlOTQ5MDNjYzMzOTVkOGMxYTBiMzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNiOGZiODY0N2MyOGNiM2NkY2E0M2Q2YTM3YjU1NmJmNWJkNWJjMWZjMjU2NDNjMzg0OTMyM2U3ZjU4NDY4M2YifQ"
         }
       ]
     },
     {
-      "id": "claim_7a2596939c884e4092bfcb5c1daf9c79",
-      "statement": "The server registers eight tools via the #[tool_router] macro: write_file, read_file, list_dir, mkdir, delete_file, truncate_file, append_file, and status.",
-      "evidence": [
-        {
-          "resource": "repo://src/bin/oifs_mcp.rs#L156-L333",
-          "version": "repo-lines-v1:sha256:ddd9e28ea9079942ca0d6d0144bef0240dc048973d1d7bb69b60bac748ed9a90:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlMDY3Y2RlNWRkMGFhNWNlYjM2MjZmZWVmZWFjMjg5YmU1NTRjN2ZlZDAzZDEzY2E2MDhjNDQwYjQ0NDEzMmVkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyNjk0ZWMzNjdmNjA5ZGVhNmM1MTgzYjFhYjdjOGExNzA1MWIyNDYwYmVhNmY4MmY1NTg2ZjQ2ZjU4OWQ1N2ZhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyNWQ1NDlkYjg3NmVhMzUzZjc4ODY3NTY4MTg0NDIwNDIwN2Q3MTlmN2E2MjI4N2E0MzE0ZDg0ZmIxY2EzYTZiIn0"
-        }
-      ]
-    },
-    {
       "id": "claim_26d2cf258ff247aa99d94f09022f42be",
-      "statement": "The write_file tool creates or overwrites a file at a given path (requiring parent directories to exist), read_file returns a file's UTF-8 contents, and append_file appends content to a file (creating it if necessary) and is suited for JSONL memory logs.",
+      "statement": "The write_file tool creates or overwrites a file at a given path (requiring parent directories to exist), read_file returns a file's UTF-8 contents with pagination support, and append_file appends content to a file (creating it if necessary) with a dedicated mutex for atomicity, making it suited for JSONL memory logs.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs_mcp.rs#L161-L197",
-          "version": "repo-lines-v1:sha256:f4b3bfe7c57be32f63be5b1a7699ff0c196f92b747e17b5a6b9ad71e613164cb:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYwZGNhNTAwNzk5ODRjYTIxMWI5N2FmNmU4MDRhYTFjNjk0YmZhODdkNTQ5NTkxYTdiMzVlMGI1MGI4MWI1MDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVhZjZiZTZjMjJjMjFjNmU1NGE1MTNiYTExN2E1NGNmNDkwOTkwZDg1ZmY1MjQxZWUzZjhmZTUxODNhOGVhMDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIzM2Q0ODBjZDg0MWQ4YTU5YTg3MDY5MDZiY2ZjMDdlYmI5MWU1NTE1YTY2ZDhmYjk0NWIyMmI1ZjU2MTFmODMifQ"
+          "resource": "repo://src/bin/oifs_mcp.rs#L470-L500",
+          "version": "repo-lines-v1:sha256:36a47f454822e3c286848c6232dae0c5b26ecba2d672ee30b7fb38e62c94a00c:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZkMDYyMmNmOWNjMDFlNDc2ZTgzYTRjZmU3MzJlODM3YjU0MTMxOThiM2FhODU2NWI1YzI5ZTZiZDVmMTI1OWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVmZTIyYmIwYTA5Njc0NGNjMzI0MmMxZWY4YmZhNDg0ZDQxMDE4NGEwZmJhNzY1ODhjMzNmMWI1MDVkNDY4NDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjOWI3MjdlMmUyMjEzMmI4MzRmNjZjYzUxMjJlZWFmMTgwZGU1OTRhNjU4NDAxOTU1MWZkNDExYmNkMGFiZjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhjMGQ1OWNmODY0MTY4MzIwMzI1MWViZDBkOTI0MGRmYWUyMDE0ZjQxODg5ZTMyZDFiMWU3MTUyMDM3YzU3NGQifQ"
         },
         {
-          "resource": "repo://src/bin/oifs_mcp.rs#L256-L287",
-          "version": "repo-lines-v1:sha256:d97e355c506e36446c9291d24a146a2e4255c1746d3cb6791290ce53369a1c85:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY5ZDZiZGFkYzcwNGRmZDk1ZDJhMGM2YWY1NWUwYjMwMGNlMGJjZDg2ZTYyZGQyMjFhNDNkYTZhNjRiZmJiMWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmZmIxMzM1OWMzYmMyZGM0NTExYzk2MGRiODJmOTI5N2E5ZDdiNjg1NDczMWRlN2ZlNmYxNzU1Y2JkNmQyNjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVkNmE4YWI0MjRlYzI4NTk5MTljZTEyNWU0NTEzNTYyNjU2ZjYxMjQyN2JhODIwN2UyODNkNjQzYWMzMWQ1NjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYwZDA2MGU0ZTY0M2EwMzE5ODk2MzBiM2M2YzUzMWIyOGYyMTVlOWVhYWNhNDI3MWRkNWIyZWNkYTM5MDkxMmQifQ"
+          "resource": "repo://src/bin/oifs_mcp.rs#L500-L580",
+          "version": "repo-lines-v1:sha256:c8d3ff6d400be8e51188614c541789da746bdb3a2bf9cd83daaa7110d16a2082:eyJzZWxlY3RlZExpbmVDb3VudCI6ODEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVmZTIyYmIwYTA5Njc0NGNjMzI0MmMxZWY4YmZhNDg0ZDQxMDE4NGEwZmJhNzY1ODhjMzNmMWI1MDVkNDY4NDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRhY2Y3MWZjOGE1MGMxOWM0MTJjMWUyNDMxODQ0OWFmY2Q0OGZhOGVjOTE4NDI2NWRkZDgwZTZjOWNkMTIxNDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU3ODg3Y2I0MzFlOWMxNDU1MjJhNDgyOTA4ZDZlN2E1ZGNjNjhlNmM2YTY5OGQzOTc5ZjNhZjI3NjQ1OGI0NmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNiZjljNGUyNGU3Y2E5ZGNmNTU3YWM4NmVjMmQzNTYwYTMxMWRiZDM5NzRlZGMxNDc5M2Q1OTM5YmJhNmIzMjYifQ"
+        },
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L580-L630",
+          "version": "repo-lines-v1:sha256:671ac709e7df701743842a7befbed400541903168d03fd240e2d94ebd748add7:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRhY2Y3MWZjOGE1MGMxOWM0MTJjMWUyNDMxODQ0OWFmY2Q0OGZhOGVjOTE4NDI2NWRkZDgwZTZjOWNkMTIxNDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3OTMwY2RhNmY1NzRiNzliZGU5YTYwYjczZTdjMjBiNGM0YTViN2NiZWQ0ZmZlMmIzYWYwMTcyMzlmODg5MDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE2YzUyZTE4MjgyMTMwMDhiZWEwYWFiOTIwNzJlZWRhYTExZjIwYzNkMzBkMjQyZGIyMTBmZWM0MDY0YjgwZTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ1NWY1ZGNkZjJmNjcyNmZjZjU5MThiNjgzMDI0NzA5MDA1NTEwZjFiNzI0OTNiZjJiNmFjMGUxYWFmMzM0NWIifQ"
         }
       ]
     },
     {
       "id": "claim_4f9b83b84ac44c89abda94940f9b7d49",
-      "statement": "Each tool returns a JSON string indicating success ({\"ok\": true, ...}) or failure ({\"ok\": false, \"error\": \"...\"}), and all file and directory paths are relative to the root of the OIFS image.",
+      "statement": "Each tool returns a JSON string indicating success ({\"ok\": true, ...}) or failure ({\"ok\": false, \"error\": \"...\"}) built with serde_json for correct escaping, and all file and directory paths are relative to the root of the OIFS image.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs_mcp.rs#L170-L180",
-          "version": "repo-lines-v1:sha256:e57fae8236e6a78e7027520d8a095715506b7efa47b8cdf36542c39b6c295107:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwMGYzNmFiMTkyYTZmZWI1ODU1NjZkODlkNWNmZTFkYTViZTU2NDJiZjkwMWI1ODE2Y2Q3NGFjOGUzMmIyM2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRmN2U0NzE1ZDNmZTdmM2JiZDY4NzU4ZTk2YjI4YmRhZDRlNDI3YTUxYzg1ZGQ4OGVhMjIxZWFmNzVmNTViZjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM4ZTdjNTNkMWIzM2U1Njc5MjAwMDA3NGI1M2M1MTU4MTY5NWY2ZGI3Zjk4ZjUwZWU5OTdlMjNmNTk5YzViYzkifQ"
+          "resource": "repo://src/bin/oifs_mcp.rs#L370-L385",
+          "version": "repo-lines-v1:sha256:411a811b4661bc801281017c085bcf7a08edc4c8740fb63d5a912ea72e421249:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQzNTE2NTAzYTExN2E5ODNiYjJjZDVjZGQ2MzI2NmY3NTVhYTRhYWY4ZmFjYWI5NDEzNTVhNTZkM2E5NjI0OTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlmY2VkZTc5MmUzMWJmMWEzZDc2ZTgzMDhjYWNmOGRhMzZhNTc1MDU5N2Y1ZjMwZDEzZWMzYWZjNWE3NmE1YWQifQ"
         },
         {
-          "resource": "repo://src/bin/oifs_mcp.rs#L88-L90",
-          "version": "repo-lines-v1:sha256:42c0684625e6c2320bc208b7f41c51b199ca3e40e75796abecf4653fb34300ba:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZThiMmE3MzVmMzE3ZTlmMGNhOTZjYjY5MDRhMDM4YjFlYTYyNmQwZmJmNGJkMTQzYWNhYjY1Y2NjZWNmM2Q0OSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGNkMTI0YzI1Y2IzODUzZDQ2YjA5MzExZGU4NjgxZDg1NmY3NzA2MjkzMmFkM2EyZTAzMDU0ODM0YTY5ZDJiNSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTkxNmZiODVlZjQ3MTc1YTgxZTIyZjdmYTY0MDk0ZDQzOGNmNWJhNzJiMjMwNjFiMDlhODQ3ZTExMjYzNDZkZiJ9"
+          "resource": "repo://src/bin/oifs_mcp.rs#L470-L480",
+          "version": "repo-lines-v1:sha256:d0f11eef0ebe7712297bf837df7a31ec3afba245b33829baf45e1cddc26c5b91:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZkMDYyMmNmOWNjMDFlNDc2ZTgzYTRjZmU3MzJlODM3YjU0MTMxOThiM2FhODU2NWI1YzI5ZTZiZDVmMTI1OWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY0OWI5MWFiZmY0MTM0MWFmMGMyYjY5NzZhMzQ2NDk1NDQ4NzdjMTdhOTIwYzhkY2Q2MzA5MDRkMTlkMDg4ODEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjOWI3MjdlMmUyMjEzMmI4MzRmNjZjYzUxMjJlZWFmMTgwZGU1OTRhNjU4NDAxOTU1MWZkNDExYmNkMGFiZjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM4MmMzMWUyZWE3OGM3NDhjZjY0ZGVlZjUyNTk5NjBkZmM2ZjIzZmJiNTRjMjIzOGRmNjU0MzQxYzIyOTAxNTIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_26a45f629fa3445f86e27be2a6fba9e8",
+      "statement": "The server is launched via stdio, accepts an optional image path argument (defaulting to agent_memory.img), accepts an optional --size flag (default 10 MB), and uses the OIFS_PASSWORD environment variable for encryption with selectable cipher (AES-256-GCM or XChaCha20-Poly1305).",
+      "evidence": [
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L1-L60",
+          "version": "repo-lines-v1:sha256:a399480077274e63d20f77f5da2d1a7c160c006c528c7c60d5b39bca5d7bbda4:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBmNDJjNGRkN2JhZTVkNGZhMTE1ZGI0MjQ4YmRmNGVmMWZlZDBlZjQ0NDRlYzRlMDcyYzllZTExYmEzZWNmMWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRhOWVkNjk4M2E0ZDFhN2U4YWQwYWM4MTc2OTQ0ZmM3MWNhZDJmZDk4NTczYTM3N2RjNTc4N2QxMDYxZTFhMWEifQ"
+        },
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L1101-L1145",
+          "version": "repo-lines-v1:sha256:325e7f96a89f326b845d0f3558ed157c2a8a3758e98bea66241b4314077e2f35:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5NDIwOWYwMzczMjE0MmEyMDFiMjYwMDVkNmQzOTM5OGNlYTJkZTU1M2YyNzBhM2Q1Y2Q4YjVkODBlZDgxNDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjljMDY1OTM3ZThiMTc5NmMwOWFkOWJiYjNmMDE0ODhlYTlmOGNkYjQ0YmRhOWU3NTk3Y2UxYzg5NWQ1ZGE5OTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_a7e5d1b9bd994edb819d0c77b7165eaf",
+      "statement": "The server registers eighteen tools via the #[tool_router] macro: write_file, read_file, list_dir, mkdir, delete_file, truncate_file, append_file, status, rename_path, stat_path, write_batch, resize_image, vacuum_image, configure_auto_grow, train_zstd_dict, load_zstd_dict, set_default_zstd_dict, and verify_integrity.",
+      "evidence": [
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L156-L333",
+          "version": "repo-lines-v1:sha256:dbd299e2785b0a9da804cbf400116a108e490fed622807fb338fc5a9b26cea66:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxZDcwN2JhMjk0YTRiZTI3NzJmM2JlYWI5ZjdmOWVkYTkwNTJiNzRiMWViY2NiZDU5N2Y1NjNlZDJhMWJlNTU4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmMmU5ZmM4NDgzOTJkNGQxNzc3M2U3NjA2YWNiNGI4NWE5YWNmMzRmN2Q4ZTgwZjc0ZjVjZWVlOWVkZWEwYjFjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5YmJlYTQ2ODFlMTI0MTI2Zjc2YzQ5YmRkMjQ3MGVkZTA3ZTc5OTUzNDQ3OTZmZWViZGFhNjQzYzVmY2JhN2JkIn0"
+        },
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L450-L950",
+          "version": "repo-lines-v1:sha256:7878e6b63fbd742ec8188066425c8dc94a4eac2ae552f4daee873beb794ceb89:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhNzQ4ZjM0ODQzMGY5NmZmNjk5ZjdiMzdjM2M0NmMxNDA4NDA2YmM1NWY3NWQzMmZjNzA0ZGFlNTM2MTM0MDNmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxNWY5YTFjYTU2OGJjODRiNDBjMWI3OGVlOGFmMjVkZjlhMDM0Y2NkYzE2YTdkMDQ1NzkxZDk2NWFiYzNjNTE0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiZjY4OGE1NjQyODJjOGM3YmZhOTUwNGYxM2ExZTU2ZWM1NGRiOWVkN2ExMjFlNDU3OTIzMzJlZmFmOWY4OWY0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0NGI1YzNmZWQ2MDk3NjA2MGVmZGY5MDA2ZDI4MDJiY2EyMDUyZGQxMGU4ZmMyZDY3MDhmODFlN2IwODZjNzdmIn0"
+        },
+        {
+          "resource": "repo://tests/mcp_server_test.rs#L314-L328",
+          "version": "repo-lines-v1:sha256:f49517a7efc1368e612c6e07210c743b068b09e48473088456c9421aad2b9686:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM2MGUzODM0YzkzZTNkZWQyYzdkYmVhOGYyYjBmZGY3NzkyYTNkYThmZDI0NjA3Zjc3OTg0ZjNlMWMxMWIwNjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyMTgzNTMxMWMwMTVjNmU4MGExOTMwMGZiZGNlNjRjYmI2ZTg3MDg3ZTdjMDJiNDY3YzIyMDFhZDY1ZTJmYTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhiZTAzZWRmNmQ1NjA1ZDRlYmU2Y2NlMDc5ZmRjYTgwZGE0M2IzYzU2OGE2ZWY3Njk2OWUzMWU4NDZjY2ZmZmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYyZDgyOGEwMzdhYzFjODE1MzViMWQ1NTAwODMyMzIzYmZiYjg2NmEzYTNmODdlN2E2OGMxM2EyYmFlNTZmZmYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_94ebc01ad4d9453f9452ad6249cd9236",
+      "statement": "The read_file tool implements anti-token-drain pagination with a default 256 KiB cap (DEFAULT_MCP_READ_MAX_BYTES) and hard cap of 4 MiB (HARD_MCP_READ_MAX_BYTES); when a read would exceed the default cap without explicit offset/max_bytes, the response appends a truncation notice with the next offset.",
+      "evidence": [
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L30-L35",
+          "version": "repo-lines-v1:sha256:ae2413f26102de17447ddaf5726bffc268defce97790c0cbba85952cdc0bdae6:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYzNjYTk0Yjk3YjljMzQ0ZTliNGJkN2QzMmJiNTI1Yjk1NDMxMWU1NjBmYTFjM2IwMWVmODhhOGExODgyYWRkNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTAxYjgwMzZlYWE3MTU4MDRhOGQyYThkOGVlZmI5NDVmMmJlMTcxNDUyZjhjZTQxY2UxMTcxYmQzYzMwYTkwYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTdmZTRlZDI2NDZmZTFmYjY5MzRmNmM1NTg1YjU4MTcwM2FjNzQwNzkyN2JmMzY4YWRjYzUyMWNmNTYxODllZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjA1MjVjMjE4YTQ4ZjczZWY3MmE3MTcxZTEzNjhkMzAwOTAxNDM1Zjk4OWNkOTQ0MzE4ZmQ0Mjg2NTE3YTk1OSJ9"
+        },
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L350-L420",
+          "version": "repo-lines-v1:sha256:6699e4d60e28d3210f5ba47bf20d7fa9df3c76538b7322d7cc6bd8bb9baca4ef:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjODc1ODBkZGNjMGQxODUwN2EzNDhhMjc0OThlZGYwMzRjZDdlMTU3YTY2MGMxOGQ0MmFmNDNhOGYzODlmNjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVmZTIyYmIwYTA5Njc0NGNjMzI0MmMxZWY4YmZhNDg0ZDQxMDE4NGEwZmJhNzY1ODhjMzNmMWI1MDVkNDY4NDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRiMGIzMjM4MmQwODg5ZDU4NzA1ZmQwZmZhNGUxZDEzOTg5ODgxMDYyMDA1YjliMmEwNGIzMmJlMDY3NTA0YjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU1ODNmODg0MzUzNWMwZTIxNzI2ZWNlNjJmMzA4YzhlMzYyZDQ0ZWNiYWRkMDNjYzM1YzVjN2IwZjJjMDEwMjYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_8e6d28821e8349bb9bfc4deaecfe890e",
+      "statement": "The list_dir tool implements anti-token-drain pagination with a default 500 entry cap (DEFAULT_MCP_LIST_LIMIT) and hard cap of 5,000 entries (HARD_MCP_LIST_LIMIT); paginated responses include a final JSONL line with has_more, offset, returned, total_entries, and next_offset fields.",
+      "evidence": [
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L35-L38",
+          "version": "repo-lines-v1:sha256:9f8531256ae9a83daf5c6b432f3a4ad3520467f627bc8f2c460e70031800975f:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTAxYjgwMzZlYWE3MTU4MDRhOGQyYThkOGVlZmI5NDVmMmJlMTcxNDUyZjhjZTQxY2UxMTcxYmQzYzMwYTkwYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGNmMWU5MWQzYzAyNWM5ZTE0NjBhYTRjYWYyZmZiYjhhNmNiMzQwOGE0MmY0YzhmZTMzNzVlZmJjMmE1NTIyYiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTMyOTJjMTIxYWUzMjhhMWVkNzU3MzA3YzIwZWJkOWZkOGEyMmU2ZGY1OGIzNGYyZWJkZTg2YzRlNTNkODRiYiJ9"
+        },
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L450-L520",
+          "version": "repo-lines-v1:sha256:e44a7e602b7cd1a79592a7f78bbea2952c35b261574473c27f70364a7bfdf629:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE3NDhmMzQ4NDMwZjk2ZmY2OTlmN2IzN2MzYzQ2YzE0MDg0MDZiYzU1Zjc1ZDMyZmM3MDRkYWU1MzYxMzQwM2YiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmNDQzN2RlNDkyNjA3NzI3YjZhNTI4N2VjMTJmYTkyYjllNGEzYTkyMTBiMDYyZGNjZTlhYjVlYzBmZWUzNWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJmNjg4YTU2NDI4MmM4YzdiZmE5NTA0ZjEzYTFlNTZlYzU0ZGI5ZWQ3YTEyMWU0NTc5MjMzMmVmYWY5Zjg5ZjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc3NzU1MWQ0NDNmNWI3OGRmNGY0ZDNlODEwNTE1NTU3Yzc0YWY0OWYyNDUyZGM2YjE4NTljMDU2OGFlMzhkZDgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_22f900a488404e8990bfed725de224e7",
+      "statement": "The append_file tool uses a dedicated append_lock (Arc<Mutex<()>>) to serialize concurrent appends to the same file, auto-adds a trailing newline if missing, and writes with CompressionMode::Never for predictable line boundaries, making it safe for JSONL memory logs.",
+      "evidence": [
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L50-L52",
+          "version": "repo-lines-v1:sha256:8f94a3a5338aebc3990700e1305f56b749a4bd86aa337bb495b39ca412094e5c:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDEyY2EzNDVjY2Y3NWJmOWMwODA2YmNlNjk1YmU4ZGU4MDhiNzk5ODQyNTFhN2E1NGQyMDJjZjYxMDFkZDQ1MSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjkwNmNhZmJkMzc4MzU2ZDZlMjU1YmIwYTg1Y2NhYzIzMzMwNmYyNDA2ZWI3ZDAzMzUyNGE0Nzk4YzkwMzRjMiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjYwMjU5YTI2Yzc0Zjk4NjI4MmJkMDcyNzkzYTM4Y2FiNmRkNGMwNDI1Yzc2MjU4ODI3NmY1YzFkNTJjN2RiMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDE4YWVlOGExZTUxMzQ5ZGRlNTA2ZDhhYzZhZGUxZjVkN2JiOWM3ZTFlZWUxOGY2YjUwZGQ5YTMyOTliMDA1MiJ9"
+        },
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L580-L630",
+          "version": "repo-lines-v1:sha256:671ac709e7df701743842a7befbed400541903168d03fd240e2d94ebd748add7:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRhY2Y3MWZjOGE1MGMxOWM0MTJjMWUyNDMxODQ0OWFmY2Q0OGZhOGVjOTE4NDI2NWRkZDgwZTZjOWNkMTIxNDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3OTMwY2RhNmY1NzRiNzliZGU5YTYwYjczZTdjMjBiNGM0YTViN2NiZWQ0ZmZlMmIzYWYwMTcyMzlmODg5MDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE2YzUyZTE4MjgyMTMwMDhiZWEwYWFiOTIwNzJlZWRhYTExZjIwYzNkMzBkMjQyZGIyMTBmZWM0MDY0YjgwZTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ1NWY1ZGNkZjJmNjcyNmZjZjU5MThiNjgzMDI0NzA5MDA1NTEwZjFiNzI0OTNiZjJiNmFjMGUxYWFmMzM0NWIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_4c3987fc6281478b81a1712d6a35fc46",
+      "statement": "The write_batch tool collects ordered operations (create_file, mkdir, delete, rename) into a WriteBatch and commits them atomically via the OIFS WAL with full rollback on any failure; the response includes ops_executed, wal_transactions, and created_inodes counts.",
+      "evidence": [
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L640-L720",
+          "version": "repo-lines-v1:sha256:957bd3ff128397bf2a7b7bc3682adc449d919b4b0586705e1d03e2d292bdbfa7:eyJzZWxlY3RlZExpbmVDb3VudCI6ODEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE1YWM0MWVlMTQzMDE5NzllMzBkYjhlZGY3OTVkZmI3MmJlYjA0MjAzMjI1OWQ4MmUyNTdhYWNjNjYxODk5ODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5MzcwZTdiMjc0NjQyYzM3M2MyYmM5NTQ2MGE1ZGRmZDlhN2RmNDI1ZDhlZTY4NGY4ZTkyYjQ3MDFjMWJjOWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM2ZGFiNjRjZTY0ODA2YmZmYzkzNmQwMzdjN2VlNDUxYWI4YjU3ZTNhZDMwYWE2ZmUzZWU5NDVkYTQ5M2NhNGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ5NjBlNGUwODMxOGY1MTkyYzdhZDJlNzU4ZTE5YTRjNzcwMmVjNzQ3NjViNjk1NmE1ZGNkNzI4NmE1OGJjYTQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_3d5c9edea4784106a00083374c313b15",
+      "statement": "The server supports two encryption ciphers for new encrypted images: AES-256-GCM (default, hardware-accelerated) and XChaCha20-Poly1305 (software-friendly, 192-bit nonce), both using Argon2id key derivation from OIFS_PASSWORD with per-image salt; the cipher is fixed at image creation via --cipher.",
+      "evidence": [
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L1101-L1145",
+          "version": "repo-lines-v1:sha256:325e7f96a89f326b845d0f3558ed157c2a8a3758e98bea66241b4314077e2f35:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5NDIwOWYwMzczMjE0MmEyMDFiMjYwMDVkNmQzOTM5OGNlYTJkZTU1M2YyNzBhM2Q1Y2Q4YjVkODBlZDgxNDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjljMDY1OTM3ZThiMTc5NmMwOWFkOWJiYjNmMDE0ODhlYTlmOGNkYjQ0YmRhOWU3NTk3Y2UxYzg5NWQ1ZGE5OTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L60-L65",
+          "version": "repo-lines-v1:sha256:62c6ba7f31f164d4133b0e6b2058ca0c6d7c147f7d0d9b2a37d92a80df1e594a:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDEyY2EzNDVjY2Y3NWJmOWMwODA2YmNlNjk1YmU4ZGU4MDhiNzk5ODQyNTFhN2E1NGQyMDJjZjYxMDFkZDQ1MSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTAyMGNlNGE2ZGViNzA5YmY4NjRlODViZTlhMGUyYmQyY2Y0ZmU1ZGJkZjZkNDUwYzBkMzViZDNjOTliNjIwZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzM2YTEyOWIxMDY2MzkxMjhkNjAyOTY3NzJmYzM2OGJiYzRkNWIyYjVhNTE0YmZkMDlkNDlhODlkNDdmMGU5YiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMmRlNjRkMTliY2JhYzdmMzlmNzMxNDljYTQ2NDZiNzMyMDk1YjQ1N2UzM2QzNGFkZGQ1MTJlODczYzhlNmVjOSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_62d0c4a017604aafbfb01d3a1f3509ca",
+      "statement": "The server supports --read-only for strict F_RDLCK read-only mounts, --no-mmap for pure pread/pwrite I/O, --auto-grow[=MAX_MB] for transparent growth with operator ceiling (default 16 GiB), --dict for loading a host Zstd dictionary at startup, and --cipher for selecting the encryption cipher.",
+      "evidence": [
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L1070-L1145",
+          "version": "repo-lines-v1:sha256:28412920da451257703604093c9731d7acd1b9a4f449c5d39b750b28815acc0f:eyJzZWxlY3RlZExpbmVDb3VudCI6NzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBkNmE0NTZlNDk2ZDgxZjdlMjRlN2EzMTgwNTQwODFjODFmNGQ5ZGFiNzdmNGRiZjZjYWNhODAwODk0ZTZkZjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU1ZWY0ODEwMTU0ZjdjYjQ5Y2E3YjI5ZTQ2YTU0NDVkN2JlMDZhODFiNzE5YjBkNDA3Yzc4YWFiODUyOWEzMWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-20T22:07:36.625Z"
+    "at": "2026-12-05T16:39:56.325Z"
   }
 }

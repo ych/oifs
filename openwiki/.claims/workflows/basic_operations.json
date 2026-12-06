@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:74967cf200781d05ec54a0835a9b339c032b2bf7c68d91c20c36c73f43092e97",
+  "pageVersion": "sha256:8d7998209ef500527a77b3dbc49c332c17129734bd9ab6060813319d0097be01",
   "claims": [
     {
       "id": "claim_90204ae631c04cd990d7306eafe3b1bd",
       "statement": "The 'create' command in OIFS initializes a new filesystem image with optional encryption and size specification.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L786-L885",
-          "version": "repo-lines-v1:sha256:184d7c1deebfb2fddd8d10284e3e14d4a0b970aab5a3c23f86276affc1550698:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiZTEwNWM5ZjM0NmQxOTQ5ZTA2ZTc2NDUyN2U3NTIyNTZmYjJmZWI4NDQ3YTBlYTJhMjA4MmUwZTIxOTQyOTBlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlZGJkNjk0NWFlZDQ2YTUxNTRhOGY0ODlhZDY0MThiNjE3YWZhNzM5ZjMwNmRjMGQ4MDdhZDdhYzMxY2U3M2VjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxMDEyOGIyNTkxODk4ZTEzMmMzNGIwN2I2ZGE5YmFjMWVmNTFhNDk1ZGJlMWEyMzYzZDgxMzExNjE2NWRhY2Q2In0"
+          "resource": "repo://src/bin/oifs.rs#L921-L1036",
+          "version": "repo-lines-v1:sha256:7f5d417d05279b97080bfd3597aa29b63708ac10176e2123dadd9216a32bb6c8:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiZTEwNWM5ZjM0NmQxOTQ5ZTA2ZTc2NDUyN2U3NTIyNTZmYjJmZWI4NDQ3YTBlYTJhMjA4MmUwZTIxOTQyOTBlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlZGJkNjk0NWFlZDQ2YTUxNTRhOGY0ODlhZDY0MThiNjE3YWZhNzM5ZjMwNmRjMGQ4MDdhZDdhYzMxY2U3M2VjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxMDEyOGIyNTkxODk4ZTEzMmMzNGIwN2I2ZGE5YmFjMWVmNTFhNDk1ZGJlMWEyMzYzZDgxMzExNjE2NWRhY2Q2In0"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-28T16:26:56.661Z"
+    "at": "2026-12-05T16:39:56.325Z"
   }
 }

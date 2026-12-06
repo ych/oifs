@@ -5,7 +5,7 @@ description: "Guide for compression usage: filter analysis, mode selection (auto
 tags: ["compression", "zstd", "filters", "blosc2", "entropy", "seekable-64k", "cli", "performance", "numerical-data", "workflow"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-05T16:39:56.325Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -21,7 +21,7 @@ sources:
     resource: repo://tests/compression_modes_test.rs
   - id: openwiki-source-403ff6f20e4743988c888cbe
     resource: repo://tests/seekable_chunked_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
 ---
 
 # Compression Workflows
@@ -163,11 +163,11 @@ Command to import with recommended filter:
 ### Recommendation Algorithm
 
 1. **Multi-window sampling** (for files > 256 KB): Head 64 KB + middle 64 KB + tail 64 KB (each 8-byte aligned for filter integrity)
-2. **Candidate evaluation**: 13 standard filter combinations (None, Delta 1/2/4/8, Shuffle 2/4/8, BitShuffle 2/4/8, Delta+Shuffle 2/4/8)
+2. **Candidate evaluation**: 13 filter combinations across 4 typesizes (Delta 1/2/4/8, Shuffle 2/4/8, BitShuffle 2/4/8, Delta+Shuffle 2/4/8) plus the baseline "None" for 14 total evaluations
 3. **Parallel simulation**: Each candidate runs on the persistent worker pool with pooled Zstd contexts (zero allocation churn)
 4. **Selection criterion**: Minimum estimated compressed size (scaled from sample if sampled)
 
-**Source**: [`src/filters.rs` lines 897–1098](repo://src/filters.rs#L897-L1098) — `recommend_filters()` and `FilterRecommendation` struct; [`src/bin/oifs.rs` lines 678–780](repo://src/bin/oifs.rs#L678-L780) — CLI handler printing the report.
+**Source**: [`src/filters.rs` lines 1254–1280](repo://src/filters.rs#L1254-L1280) — 13 filtered candidates defined; [`src/filters.rs` lines 1086–1120](repo://src/filters.rs#L1086-L1120) — sampling logic; [`src/filters.rs` lines 1130–1170](repo://src/filters.rs#L1130-L1170) — parallel evaluation via `par_for_index`; [`src/bin/oifs.rs` lines 678–780](repo://src/bin/oifs.rs#L678-L780) — CLI handler printing the report.
 
 ### Using Recommended Filters with `put`
 
@@ -221,11 +221,11 @@ oifs -i disk.img put telemetry.bin --chunked --filter both --typesize 8
 
 - **Chunk size**: Fixed 65,536 bytes (logical); physical size varies by compression ratio
 - **Chunk metadata**: Stored as packed `ChunkEntry` in inode's block pointer array
-- **COW on overwrite**: `write_data()` at arbitrary offset reads affected chunks, modifies in memory, recompresses, writes new blocks, atomically swaps extent pointers
+- **Partial overwrite handling**: `write_chunked_64k_pipeline` reads affected chunks (via `ChunkReadCache` when available), merges new data in memory, recompresses/encrypts, allocates new blocks, and atomically swaps extent pointers in a WAL transaction
 - **Anti-inflation fallback**: If a compressed chunk is ≥ original 64 KB, it is stored uncompressed (`FLAG_RAW`)
 - **Truncation**: `truncate_chunked_64k` handles both expansion (sparse zero-fill) and contraction (freeing tail chunks), updating chunk metadata and invalidating read caches
 
-**Source**: [`src/disk/chunked.rs`](repo://src/disk/chunked.rs) — `write_chunked_64k`, `write_chunked_64k_pipeline`, `read_at_chunked_64k`, `truncate_chunked_64k`.
+**Source**: [`src/disk/chunked.rs` lines 1027–1320](repo://src/disk/chunked.rs#L1027-L1320) — `prepare_chunked_64k_stage1`, `write_chunked_64k_pipeline`, `prepare_chunk_payload_with_batch`, `commit_prepared_chunked_write`; [`src/disk/chunked.rs` lines 1–50](repo://src/disk/chunked.rs#L1-L50) — module overview.
 
 ### When to Use Seekable Mode
 

@@ -13,6 +13,7 @@ pub mod io_engine;
 pub mod ipc;
 pub mod journal;
 pub mod keyslot;
+pub mod kv;
 pub mod nfs;
 pub mod session;
 pub mod storage;
@@ -42,6 +43,10 @@ pub use ipc::{MasterInfo, SessionEvent, SessionMode};
 pub use journal::{JournalState, MetadataOp, Transaction};
 pub use keyslot::{
     Argon2Params, KemUnwrapper, KemWrapper, KeyslotInfo, KeyslotKind, KeyslotTable,
+};
+pub use kv::{
+    KvCompactStats, KvEntry, KvError, KvOptions, KvPinnedRangeIter, KvRangeIter, KvReadSession,
+    KvStats, KvTable, KvValue, KvWriteBatch,
 };
 pub use nfs::{NfsFileHandle, NfsMountOptions, OifsNfsFs, OifsNfsServer};
 pub use session::{OifsSession, SessionError};

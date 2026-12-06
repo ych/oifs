@@ -1,8 +1,9 @@
 mod engines;
 mod stats;
 
-use engines::{BUCKET_COUNT, HostFsEngine, OifsEngine, RedbEngine, make_key_name};
-use oifs::{DiskManager, StorageMode};
+use engines::{BUCKET_COUNT, HostFsEngine, OifsEngine, OifsKvEngine, RedbEngine, make_key_name};
+use oifs::disk::CompressionMode;
+use oifs::{DiskManager, FilterConfig, KvOptions, StorageMode};
 use redb::TableDefinition;
 use stats::{
     BenchDurability, BenchRow, XorShift64, compute_percentiles, copy_dir_recursive,
@@ -30,6 +31,7 @@ enum SuiteFilter {
     W3,
     W4,
     W5,
+    W6,
 }
 
 struct CliArgs {
@@ -58,7 +60,8 @@ fn parse_args() -> CliArgs {
                     "w3" => SuiteFilter::W3,
                     "w4" => SuiteFilter::W4,
                     "w5" => SuiteFilter::W5,
-                    other => panic!("Unknown --suite '{other}' (expected all|w1|w2|w3|w4|w5)"),
+                    "w6" => SuiteFilter::W6,
+                    other => panic!("Unknown --suite '{other}' (expected all|w1|w2|w3|w4|w5|w6)"),
                 };
             }
             "--durability" if i + 1 < args.len() => {
@@ -84,7 +87,7 @@ fn parse_args() -> CliArgs {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "Usage: oifs-bench [--suite all|w1|w2|w3|w4|w5] [--durability lazy|strict|both] [--rounds N] [--format md|json]"
+                    "Usage: oifs-bench [--suite all|w1|w2|w3|w4|w5|w6] [--durability lazy|strict|both] [--rounds N] [--format md|json]"
                 );
                 std::process::exit(0);
             }
@@ -111,6 +114,7 @@ fn make_keys(count: usize) -> Vec<(usize, String)> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_row(
     workload: &str,
     durability: &str,
@@ -273,6 +277,129 @@ fn run_w1_small_values(
             last_read_samples,
             None,
             "ReadSession + lookup + pinned_slice zero-copy",
+        ));
+    }
+
+    // OIFS-KV (Mmap & FileIo) for W1
+    for (engine_name, mode) in [
+        ("OIFS-KV (Mmap)", StorageMode::Mmap),
+        ("OIFS-KV (FileIo)", StorageMode::FileIo),
+    ] {
+        let mut batch_ms = Vec::with_capacity(rounds);
+        let mut read_ms = Vec::with_capacity(rounds);
+        let mut last_read_samples = Vec::with_capacity(N);
+        let mut disk_bytes = 0u64;
+
+        for r in 0..=rounds {
+            let dir = TempDir::new()?;
+            let img_path = dir.path().join("w1_kv.img");
+            let eng = OifsKvEngine::open(
+                &img_path,
+                16 * 1024 * 1024,
+                mode,
+                durability,
+                KvOptions::default(),
+            )?;
+
+            let t0 = Instant::now();
+            eng.batch_put(&keys, &payloads)?;
+            let elapsed_batch = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let mut acc_ck = 0u64;
+            let mut op_samples = if r == rounds { Vec::with_capacity(N) } else { Vec::new() };
+            let t1 = Instant::now();
+            {
+                let rs = eng.begin_read();
+                for &idx in &lookup_indices {
+                    let op_t = Instant::now();
+                    let val = rs.get_pinned(keys[idx].1.as_bytes())?.unwrap();
+                    acc_ck ^= verify_checksum(val.as_slice());
+                    if r == rounds {
+                        op_samples.push(op_t.elapsed().as_nanos() as u64);
+                    }
+                }
+            }
+            black_box(acc_ck);
+            let elapsed_read = t1.elapsed().as_secs_f64() * 1000.0;
+
+            drop(eng);
+            let used = disk_usage_bytes(&img_path);
+            if r > 0 {
+                batch_ms.push(elapsed_batch);
+                read_ms.push(elapsed_read);
+                disk_bytes = used;
+                if r == rounds {
+                    last_read_samples = op_samples;
+                }
+            }
+        }
+
+        let mut single_ms = Vec::with_capacity(rounds);
+        let mut single_samples = Vec::with_capacity(SINGLE_N);
+        for r in 0..=rounds {
+            let dir = TempDir::new()?;
+            let img_path = dir.path().join("w1_kv_single.img");
+            let eng = OifsKvEngine::open(
+                &img_path,
+                16 * 1024 * 1024,
+                mode,
+                durability,
+                KvOptions::default(),
+            )?;
+            let mut op_samples = if r == rounds { Vec::with_capacity(SINGLE_N) } else { Vec::new() };
+            let t0 = Instant::now();
+            for i in 0..SINGLE_N {
+                let op_t = Instant::now();
+                eng.single_put(&keys[i].1, &payloads[i])?;
+                if r == rounds {
+                    op_samples.push(op_t.elapsed().as_nanos() as u64);
+                }
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if r > 0 {
+                single_ms.push(ms);
+                if r == rounds {
+                    single_samples = op_samples;
+                }
+            }
+        }
+
+        rows.push(build_row(
+            "W1a Batch Put (10k x 256B)",
+            dur_str,
+            engine_name,
+            N,
+            total_bytes,
+            batch_ms,
+            Vec::new(),
+            Some(disk_bytes),
+            "Sorted 4KiB SST direct-flush (inline values + Bloom + Fence)",
+        ));
+        rows.push(build_row(
+            "W1b Single Put (100 x 256B)",
+            dur_str,
+            engine_name,
+            SINGLE_N,
+            (SINGLE_N * VAL_SIZE) as u64,
+            single_ms,
+            single_samples,
+            None,
+            if matches!(durability, BenchDurability::Strict) {
+                "KVWL WAL append + Strict OIFS WAL sync"
+            } else {
+                "KVWL WAL append (Lazy)"
+            },
+        ));
+        rows.push(build_row(
+            "W1c Random Point Read (10k x 256B)",
+            dur_str,
+            engine_name,
+            N,
+            total_bytes,
+            read_ms,
+            last_read_samples,
+            None,
+            "Fence binary search + pinned_slice 0-copy in-block search",
         ));
     }
 
@@ -631,6 +758,85 @@ fn run_w2_medium_values(
         ));
     }
 
+    // OIFS-KV (Mmap & FileIo) for W2 (4 KiB values -> separated blob inodes)
+    for (engine_name, mode) in [
+        ("OIFS-KV (Mmap)", StorageMode::Mmap),
+        ("OIFS-KV (FileIo)", StorageMode::FileIo),
+    ] {
+        let mut batch_ms = Vec::with_capacity(rounds);
+        let mut read_ms = Vec::with_capacity(rounds);
+        let mut last_samples = Vec::with_capacity(READ_N);
+        let mut disk_bytes = 0u64;
+
+        for r in 0..=rounds {
+            let dir = TempDir::new()?;
+            let img_path = dir.path().join("w2_kv.img");
+            let eng = OifsKvEngine::open(
+                &img_path,
+                48 * 1024 * 1024,
+                mode,
+                durability,
+                KvOptions::default(),
+            )?;
+
+            let t0 = Instant::now();
+            eng.batch_put(&keys, &payloads)?;
+            eng.kv.flush()?;
+            let elapsed_batch = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let mut acc_ck = 0u64;
+            let mut op_samples = if r == rounds { Vec::with_capacity(READ_N) } else { Vec::new() };
+            let t1 = Instant::now();
+            {
+                let rs = eng.begin_read();
+                for &idx in &lookup_indices {
+                    let op_t = Instant::now();
+                    let val = rs.get_pinned(keys[idx].1.as_bytes())?.unwrap();
+                    acc_ck ^= verify_checksum(val.as_slice());
+                    if r == rounds {
+                        op_samples.push(op_t.elapsed().as_nanos() as u64);
+                    }
+                }
+            }
+            black_box(acc_ck);
+            let elapsed_read = t1.elapsed().as_secs_f64() * 1000.0;
+
+            drop(eng);
+            let used = disk_usage_bytes(&img_path);
+            if r > 0 {
+                batch_ms.push(elapsed_batch);
+                read_ms.push(elapsed_read);
+                disk_bytes = used;
+                if r == rounds {
+                    last_samples = op_samples;
+                }
+            }
+        }
+
+        rows.push(build_row(
+            "W2a Batch Put (2k x 4KiB)",
+            dur_str,
+            engine_name,
+            N,
+            total_write_bytes,
+            batch_ms,
+            Vec::new(),
+            Some(disk_bytes),
+            "WiscKey blobs (1 WriteBatch) + SST BlobRef flush",
+        ));
+        rows.push(build_row(
+            "W2b Rand Read by Key (10k x 4KiB)",
+            dur_str,
+            engine_name,
+            READ_N,
+            total_read_bytes,
+            read_ms,
+            last_samples,
+            None,
+            "SST BlobRef -> blob pinned_slice zero-copy",
+        ));
+    }
+
     // redb for W2
     {
         let mut batch_ms = Vec::with_capacity(rounds);
@@ -928,6 +1134,130 @@ fn run_w3_large_values_and_slices(
         ));
     }
 
+    // OIFS-KV (Mmap raw & Mmap Seek64K+Delta) for W3
+    for (engine_name, compressed) in [
+        ("OIFS-KV (Mmap raw)", false),
+        ("OIFS-KV (Mmap Seek64K+Delta)", true),
+    ] {
+        let mut write_ms = Vec::with_capacity(rounds);
+        let mut seq_ms = Vec::with_capacity(rounds);
+        let mut slice_ms = Vec::with_capacity(rounds);
+        let mut last_slice_samples = Vec::with_capacity(SLICE_OPS);
+        let mut disk_bytes = 0u64;
+
+        let opts = if compressed {
+            KvOptions {
+                blob_compression: CompressionMode::Seekable {
+                    chunk_size: 65536,
+                    level: 1,
+                },
+                blob_filters: FilterConfig::delta_only(8),
+                ..KvOptions::default()
+            }
+        } else {
+            KvOptions::default()
+        };
+
+        for r in 0..=rounds {
+            let dir = TempDir::new()?;
+            let img_path = dir.path().join("w3_kv.img");
+            let eng = OifsKvEngine::open(
+                &img_path,
+                128 * 1024 * 1024,
+                StorageMode::Mmap,
+                durability,
+                opts.clone(),
+            )?;
+
+            let t0 = Instant::now();
+            eng.batch_put(&keys, &payloads)?;
+            eng.kv.flush()?;
+            let elapsed_w = t0.elapsed().as_secs_f64() * 1000.0;
+
+            let mut acc_seq = 0u64;
+            let t1 = Instant::now();
+            {
+                let rs = eng.begin_read();
+                for (_, name) in &keys {
+                    let v = rs.get_pinned(name.as_bytes())?.unwrap();
+                    acc_seq ^= verify_checksum(v.as_slice());
+                }
+            }
+            black_box(acc_seq);
+            let elapsed_seq = t1.elapsed().as_secs_f64() * 1000.0;
+
+            let mut acc_slice = 0u64;
+            let mut op_samples = if r == rounds { Vec::with_capacity(SLICE_OPS) } else { Vec::new() };
+            let t2 = Instant::now();
+            {
+                let rs = eng.begin_read();
+                for &(f_idx, off) in &slice_queries {
+                    let op_t = Instant::now();
+                    let s = rs
+                        .get_range_pinned(keys[f_idx].1.as_bytes(), off, SLICE_LEN)?
+                        .unwrap();
+                    acc_slice ^= verify_checksum(s.as_slice());
+                    if r == rounds {
+                        op_samples.push(op_t.elapsed().as_nanos() as u64);
+                    }
+                }
+            }
+            black_box(acc_slice);
+            let elapsed_slice = t2.elapsed().as_secs_f64() * 1000.0;
+
+            drop(eng);
+            let used = disk_usage_bytes(&img_path);
+            if r > 0 {
+                write_ms.push(elapsed_w);
+                seq_ms.push(elapsed_seq);
+                slice_ms.push(elapsed_slice);
+                disk_bytes = used;
+                if r == rounds {
+                    last_slice_samples = op_samples;
+                }
+            }
+        }
+
+        let note = if compressed {
+            "WiscKey blob Seekable 64K + Delta(8) + Zstd(1)"
+        } else {
+            "WiscKey blob raw + get_range_pinned"
+        };
+        rows.push(build_row(
+            "W3a Put (4 x 16MiB = 64MiB)",
+            dur_str,
+            engine_name,
+            FILES,
+            total_full_bytes,
+            write_ms,
+            Vec::new(),
+            Some(disk_bytes),
+            note,
+        ));
+        rows.push(build_row(
+            "W3b Seq Read (4 x 16MiB)",
+            dur_str,
+            engine_name,
+            FILES,
+            total_full_bytes,
+            seq_ms,
+            Vec::new(),
+            None,
+            note,
+        ));
+        rows.push(build_row(
+            "W3c Rand 4KiB Slice Read (2k ops)",
+            dur_str,
+            engine_name,
+            SLICE_OPS,
+            total_slice_bytes,
+            slice_ms,
+            last_slice_samples,
+            None,
+            "KvReadSession::get_range_pinned(key, off, 4096)",
+        ));
+    }
+
     // redb for W3
     {
         let mut write_ms = Vec::with_capacity(rounds);
@@ -1198,6 +1528,65 @@ fn run_w4_concurrent_reads(
             ));
         }
 
+        // OIFS-KV (Mmap) & OIFS-KV (FileIo)
+        for (engine_name, mode) in [
+            ("OIFS-KV (Mmap)", StorageMode::Mmap),
+            ("OIFS-KV (FileIo)", StorageMode::FileIo),
+        ] {
+            let dir = TempDir::new()?;
+            let img_path = dir.path().join("w4_kv.img");
+            let eng = Arc::new(OifsKvEngine::open(
+                &img_path,
+                48 * 1024 * 1024,
+                mode,
+                BenchDurability::Lazy,
+                KvOptions::default(),
+            )?);
+            eng.batch_put(&keys, &payloads)?;
+            eng.kv.flush()?;
+
+            let mut round_ms = Vec::with_capacity(rounds);
+            for r in 0..=rounds {
+                let t0 = Instant::now();
+                let handles: Vec<_> = (0..threads)
+                    .map(|tid| {
+                        let eng = Arc::clone(&eng);
+                        let keys = Arc::clone(&keys);
+                        thread::spawn(move || {
+                            let mut rng = XorShift64::new((tid as u64 + 1) * 0x9E37_79B9);
+                            let rs = eng.begin_read();
+                            let mut acc = 0u64;
+                            for _ in 0..OPS_PER_THREAD {
+                                let idx = rng.next_usize(N);
+                                let v = rs.get_pinned(keys[idx].1.as_bytes()).unwrap().unwrap();
+                                acc ^= verify_checksum(v.as_slice());
+                            }
+                            black_box(acc)
+                        })
+                    })
+                    .collect();
+                for h in handles {
+                    h.join().unwrap();
+                }
+                let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+                if r > 0 {
+                    round_ms.push(elapsed);
+                }
+            }
+
+            rows.push(build_row(
+                &label,
+                "ReadOnly",
+                engine_name,
+                total_ops,
+                total_bytes,
+                round_ms,
+                Vec::new(),
+                None,
+                "SST BlobRef -> blob pinned_slice zero-copy",
+            ));
+        }
+
         // redb
         {
             let dir = TempDir::new()?;
@@ -1425,6 +1814,155 @@ fn run_w5_cow_fork(
     Ok(())
 }
 
+fn run_w6_range_scan(
+    rounds: usize,
+    rows: &mut Vec<BenchRow>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    const N: usize = 10_000;
+    const VAL_SIZE: usize = 256;
+    const SCAN_SPAN: usize = 1_000;
+    const SCANS_PER_ROUND: usize = 50;
+    const TOTAL_ITEMS: usize = SCAN_SPAN * SCANS_PER_ROUND;
+    let total_bytes = (TOTAL_ITEMS * VAL_SIZE) as u64;
+
+    let keys = make_keys(N);
+    let payloads: Vec<Vec<u8>> = (0..N).map(|i| gen_code_like(i as u64 + 1, VAL_SIZE)).collect();
+
+    for (label_mode, mode) in [
+        ("Mmap", StorageMode::Mmap),
+        ("FileIo", StorageMode::FileIo),
+    ] {
+        let dir = TempDir::new()?;
+        let img_path = dir.path().join("w6_kv.img");
+        let eng = OifsKvEngine::open(
+            &img_path,
+            16 * 1024 * 1024,
+            mode,
+            BenchDurability::Lazy,
+            KvOptions::default(),
+        )?;
+        eng.batch_put(&keys, &payloads)?;
+        eng.kv.flush()?;
+
+        // 1. Apples-to-apples Rust Iterator: iter_range_pinned()
+        let mut iter_ms = Vec::with_capacity(rounds);
+        for r in 0..=rounds {
+            let mut acc_ck = 0u64;
+            let mut count = 0usize;
+            let t0 = Instant::now();
+            {
+                let rs = eng.begin_read();
+                for _ in 0..SCANS_PER_ROUND {
+                    for entry in rs.iter_range_pinned(Some(b"k_004000"), Some(b"k_005000"))? {
+                        let (_k, v) = entry?;
+                        acc_ck ^= verify_checksum(v.as_slice());
+                        count += 1;
+                    }
+                }
+            }
+            assert_eq!(count, TOTAL_ITEMS);
+            black_box(acc_ck);
+            let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+            if r > 0 {
+                iter_ms.push(elapsed);
+            }
+        }
+
+        // 2. Zero-overhead callback scan: for_each_range()
+        let mut fe_ms = Vec::with_capacity(rounds);
+        for r in 0..=rounds {
+            let mut acc_ck = 0u64;
+            let mut count = 0usize;
+            let t0 = Instant::now();
+            {
+                let rs = eng.begin_read();
+                for _ in 0..SCANS_PER_ROUND {
+                    rs.for_each_range(Some(b"k_004000"), Some(b"k_005000"), |_k, v| {
+                        acc_ck ^= verify_checksum(v);
+                        count += 1;
+                        true
+                    })?;
+                }
+            }
+            assert_eq!(count, TOTAL_ITEMS);
+            black_box(acc_ck);
+            let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+            if r > 0 {
+                fe_ms.push(elapsed);
+            }
+        }
+
+        rows.push(build_row(
+            "W6 Range Scan (50 x 1k / 10k x 256B)",
+            "ReadOnly",
+            &format!("OIFS-KV ({label_mode}) [iter_pinned]"),
+            TOTAL_ITEMS,
+            total_bytes,
+            iter_ms,
+            Vec::new(),
+            None,
+            "Zero-copy SST range Iterator (Mmap/CachedPage)",
+        ));
+        rows.push(build_row(
+            "W6 Range Scan (50 x 1k / 10k x 256B)",
+            "ReadOnly",
+            &format!("OIFS-KV ({label_mode}) [for_each]"),
+            TOTAL_ITEMS,
+            total_bytes,
+            fe_ms,
+            Vec::new(),
+            None,
+            "Zero-alloc callback directly over SST blocks",
+        ));
+    }
+
+    // redb 2.6 for W6
+    {
+        let dir = TempDir::new()?;
+        let db_path = dir.path().join("w6.redb");
+        let eng = RedbEngine::open(&db_path, BenchDurability::Lazy)?;
+        eng.batch_put(&keys, &payloads)?;
+
+        let mut scan_ms = Vec::with_capacity(rounds);
+        for r in 0..=rounds {
+            let mut acc_ck = 0u64;
+            let mut count = 0usize;
+            let t0 = Instant::now();
+            {
+                let rtx = eng.db.begin_read()?;
+                let table = rtx.open_table(KV_TABLE)?;
+                for _ in 0..SCANS_PER_ROUND {
+                    for entry in table.range("k_004000".."k_005000")? {
+                        let (_k, v) = entry?;
+                        acc_ck ^= verify_checksum(v.value());
+                        count += 1;
+                    }
+                }
+            }
+            assert_eq!(count, TOTAL_ITEMS);
+            black_box(acc_ck);
+            let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+            if r > 0 {
+                scan_ms.push(elapsed);
+            }
+        }
+
+        rows.push(build_row(
+            "W6 Range Scan (50 x 1k / 10k x 256B)",
+            "ReadOnly",
+            "redb 2.6",
+            TOTAL_ITEMS,
+            total_bytes,
+            scan_ms,
+            Vec::new(),
+            None,
+            "B-tree table.range(\"k_004000\"..\"k_005000\")",
+        ));
+    }
+
+    Ok(())
+}
+
 fn print_markdown(rows: &[BenchRow]) {
     let cpus = thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     println!(
@@ -1495,6 +2033,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if matches!(cli.suite, SuiteFilter::All | SuiteFilter::W5) {
         run_w5_cow_fork(cli.rounds, &mut rows)?;
+    }
+    if matches!(cli.suite, SuiteFilter::All | SuiteFilter::W6) {
+        run_w6_range_scan(cli.rounds, &mut rows)?;
     }
 
     match cli.format {

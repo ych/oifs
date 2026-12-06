@@ -1,6 +1,9 @@
 use crate::stats::BenchDurability;
 use oifs::disk::CompressionMode;
-use oifs::{DiskManager, DurabilityMode, FilterConfig, ReadSession, StorageMode};
+use oifs::{
+    DiskManager, DurabilityMode, FilterConfig, KvOptions, KvReadSession, KvTable, KvWriteBatch,
+    ReadSession, StorageMode,
+};
 use redb::{Database, Durability as RedbDurability, TableDefinition};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -144,6 +147,55 @@ impl OifsEngine {
         }
         let n = fh.read_at(offset, &mut scratch[..len])?;
         Ok(consume(&scratch[..n]))
+    }
+}
+
+pub struct OifsKvEngine {
+    pub kv: KvTable,
+}
+
+impl OifsKvEngine {
+    pub fn open(
+        path: &Path,
+        total_bytes: u64,
+        mode: StorageMode,
+        durability: BenchDurability,
+        opts: KvOptions,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let dm = match mode {
+            StorageMode::Mmap => DiskManager::open_journaled(path, total_bytes)?,
+            StorageMode::FileIo => DiskManager::open_file_io_journaled(path, total_bytes)?,
+        };
+        dm.set_durability_mode(match durability {
+            BenchDurability::Lazy => DurabilityMode::Lazy,
+            BenchDurability::Strict => DurabilityMode::Strict,
+        });
+        let kv = dm.kv_open_table_with_options("kv", opts)?;
+        Ok(Self { kv })
+    }
+
+    pub fn batch_put(
+        &self,
+        keys: &[(usize, String)],
+        payloads: &[Vec<u8>],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut wb = KvWriteBatch::with_capacity(keys.len());
+        for (i, (_, name)) in keys.iter().enumerate() {
+            wb.put(name.as_bytes(), payloads[i].as_slice());
+        }
+        self.kv.write_batch(wb)?;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn single_put(&self, name: &str, data: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        self.kv.put(name.as_bytes(), data)?;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn begin_read(&self) -> KvReadSession<'_> {
+        self.kv.read_session()
     }
 }
 

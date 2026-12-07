@@ -228,21 +228,18 @@ pub(crate) fn xaes256gcm_wrap_dek(
     dek: &[u8; 32],
 ) -> Result<[u8; 48], EncryptionError> {
     let aes_cipher = Aes256::new(wrap_key.into());
-    let k1 = xaes256gcm_derive_k1(wrap_key);
-    let mut buf = *dek;
-    let tag_res =
-        xaes256gcm_encrypt_in_place_detached_with_cipher(&aes_cipher, &k1, nonce, aad, &mut buf);
-    let tag = match tag_res {
-        Ok(t) => t,
-        Err(e) => {
-            buf.zeroize();
-            return Err(e);
-        }
-    };
+    let k1 = zeroize::Zeroizing::new(xaes256gcm_derive_k1(wrap_key));
+    let mut buf = zeroize::Zeroizing::new(*dek);
+    let tag = xaes256gcm_encrypt_in_place_detached_with_cipher(
+        &aes_cipher,
+        &k1,
+        nonce,
+        aad,
+        &mut buf[..],
+    )?;
     let mut out = [0u8; 48];
-    out[..32].copy_from_slice(&buf);
+    out[..32].copy_from_slice(&buf[..]);
     out[32..].copy_from_slice(&tag);
-    buf.zeroize();
     Ok(out)
 }
 
@@ -254,7 +251,7 @@ pub(crate) fn xaes256gcm_unwrap_dek(
     wrapped: &[u8; 48],
 ) -> Result<zeroize::Zeroizing<[u8; 32]>, EncryptionError> {
     let aes_cipher = Aes256::new(wrap_key.into());
-    let k1 = xaes256gcm_derive_k1(wrap_key);
+    let k1 = zeroize::Zeroizing::new(xaes256gcm_derive_k1(wrap_key));
     let mut plain = zeroize::Zeroizing::new([0u8; 32]);
     plain.copy_from_slice(&wrapped[..32]);
     let tag: [u8; 16] = wrapped[32..48]
@@ -265,7 +262,7 @@ pub(crate) fn xaes256gcm_unwrap_dek(
         &k1,
         nonce,
         aad,
-        &mut *plain,
+        &mut plain[..],
         &tag,
     )?;
     Ok(plain)
@@ -1202,9 +1199,10 @@ fn derive_filename_siv_nonce(key: &EncryptionKey, parent_inode: u64, name: &[u8]
     hasher.update(key.filename_siv_key());
     hasher.update(parent_inode.to_le_bytes());
     hasher.update(name);
-    let hash = hasher.finalize();
+    let mut hash = hasher.finalize_reset();
     let mut nonce = [0u8; 24];
     nonce.copy_from_slice(&hash[..24]);
+    hash.zeroize();
     nonce
 }
 
@@ -1451,17 +1449,27 @@ fn decrypt_filename_legacy_v1(
     let decrypted_bytes = cipher
         .decrypt(Nonce::from_slice(nonce), ciphertext_with_tag)
         .ok()?;
-    let plaintext = String::from_utf8(decrypted_bytes).ok()?;
+    let mut plaintext = match String::from_utf8(decrypted_bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            let mut raw = e.into_bytes();
+            raw.zeroize();
+            return None;
+        }
+    };
 
     let mut hasher = Blake2b512::new();
     hasher.update(b"OIFS_SIV_FILENAME_V1");
     hasher.update(key.as_bytes());
     hasher.update(parent_inode.to_le_bytes());
     hasher.update(plaintext.as_bytes());
-    let hash = hasher.finalize();
-    if ct_eq_slice(&hash[..12], nonce) {
+    let mut hash = hasher.finalize_reset();
+    let matches = ct_eq_slice(&hash[..12], nonce);
+    hash.zeroize();
+    if matches {
         Some(plaintext)
     } else {
+        plaintext.zeroize();
         None
     }
 }
@@ -2320,6 +2328,51 @@ mod tests {
                 .is_err(),
             "zeroized Aes256GcmSiv filename cipher schedule must not decrypt previous ciphertext"
         );
+    }
+
+    #[test]
+    fn test_w3_wrap_unwrap_and_legacy_filename_zeroize_guards() {
+        let wrap_key = [0x42u8; 32];
+        let nonce = [0x24u8; 24];
+        let aad = b"OIFS-W3-TEST-AAD";
+        let dek = [0xA5u8; 32];
+
+        let mut wrapped = xaes256gcm_wrap_dek(&wrap_key, &nonce, aad, &dek).unwrap();
+        let unwrapped = xaes256gcm_unwrap_dek(&wrap_key, &nonce, aad, &wrapped).unwrap();
+        assert_eq!(&*unwrapped, &dek);
+
+        wrapped[40] ^= 0x01;
+        assert!(xaes256gcm_unwrap_dek(&wrap_key, &nonce, aad, &wrapped).is_err());
+
+        let key = EncryptionKey::from_bytes([0x19u8; 32]);
+        let n1 = derive_filename_siv_nonce(&key, 7, b"secret.bin");
+        let n2 = derive_filename_siv_nonce(&key, 7, b"secret.bin");
+        let n3 = derive_filename_siv_nonce(&key, 8, b"secret.bin");
+        assert_eq!(n1, n2);
+        assert_ne!(n1, n3);
+
+        // Construct valid ChaCha20Poly1305 ciphertexts with non-UTF8 payload or mismatched SIV nonce
+        // so `decrypt_filename_legacy_v1` hits both error cleanup paths cleanly.
+        let cipher = ChaCha20Poly1305::new_from_slice(key.as_bytes()).unwrap();
+        let bad_nonce = [0x77u8; 12];
+        let invalid_utf8_ct = cipher
+            .encrypt(Nonce::from_slice(&bad_nonce), &[0xFFu8, 0xFEu8, 0xFDu8][..])
+            .unwrap();
+        let mut raw_bad_utf8 = Vec::with_capacity(12 + invalid_utf8_ct.len());
+        raw_bad_utf8.extend_from_slice(&bad_nonce);
+        raw_bad_utf8.extend_from_slice(&invalid_utf8_ct);
+        assert_eq!(decrypt_filename_legacy_v1(&key, 7, &raw_bad_utf8), None);
+
+        let mismatch_ct = cipher
+            .encrypt(
+                Nonce::from_slice(&bad_nonce),
+                b"valid_utf8_wrong_siv".as_slice(),
+            )
+            .unwrap();
+        let mut raw_mismatch = Vec::with_capacity(12 + mismatch_ct.len());
+        raw_mismatch.extend_from_slice(&bad_nonce);
+        raw_mismatch.extend_from_slice(&mismatch_ct);
+        assert_eq!(decrypt_filename_legacy_v1(&key, 7, &raw_mismatch), None);
     }
 }
 

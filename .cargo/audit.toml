@@ -1,0 +1,9 @@
+# Security audit configuration for `cargo audit` (CI + local verification).
+#
+# RUSTSEC-2025-0141 flags `bincode 1.3.x` as unmaintained (not a vulnerability CVE).
+# OIFS retains `bincode 1.3` solely for legacy format v1 inode decoding, `SuperBlock`,
+# and size-bounded IPC frame deserialization until the next breaking format major bump.
+[advisories]
+ignore = [
+    "RUSTSEC-2025-0141",
+]

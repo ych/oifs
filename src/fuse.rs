@@ -2232,8 +2232,14 @@ pub fn recv_fd_scm_rights(sock_fd: RawFd) -> std::io::Result<OwnedFd> {
         iov_len: data_byte.len(),
     };
     let fd_size = std::mem::size_of::<RawFd>() as u32;
+    // Size the ancillary buffer to hold the kernel maximum FD batch (macOS SCM_MAX_FD = 512,
+    // Linux SCM_MAX_FD = 253). On macOS XNU, `unp_externalize()` installs all sent FDs into
+    // our descriptor table before copying into `msg_control`; if `msg_controllen` is too small
+    // and `MSG_CTRUNC` triggers, XNU permanently leaks the uncopied FDs. Draining the full
+    // batch lets us deterministically `close()` every extra FD when `received_fds.len() != 1`.
+    const MAX_SCM_RIGHTS_DRAIN_FDS: u32 = 512;
     // SAFETY: `CMSG_SPACE` is a pure size calculation.
-    let cmsg_space = unsafe { libc::CMSG_SPACE(fd_size) } as usize;
+    let cmsg_space = unsafe { libc::CMSG_SPACE(MAX_SCM_RIGHTS_DRAIN_FDS * fd_size) } as usize;
     let mut cmsg_buf = vec![0u64; cmsg_space.div_ceil(std::mem::size_of::<u64>())];
     #[cfg(target_os = "linux")]
     let recv_flags = libc::MSG_CMSG_CLOEXEC;
@@ -2262,39 +2268,80 @@ pub fn recv_fd_scm_rights(sock_fd: RawFd) -> std::io::Result<OwnedFd> {
             return Err(err);
         }
 
+        // Extract every `RawFd` across all `SCM_RIGHTS` control messages BEFORE checking
+        // `MSG_CTRUNC` so even partially delivered FDs on a truncated ancillary buffer are
+        // cleanly closed instead of leaking into our descriptor table.
+        let cmsg_hdr_len = libc::CMSG_LEN(0) as usize;
+        let fd_bytes = std::mem::size_of::<RawFd>();
+        let mut received_fds: Vec<RawFd> = Vec::new();
+        let mut malformed_cmsg = false;
+
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+                let cmsg_len = (*cmsg).cmsg_len as usize;
+                if cmsg_len < cmsg_hdr_len {
+                    malformed_cmsg = true;
+                    break;
+                }
+                let data_len = cmsg_len - cmsg_hdr_len;
+                let fd_count = data_len / fd_bytes;
+                if fd_count == 0 || !data_len.is_multiple_of(fd_bytes) {
+                    malformed_cmsg = true;
+                }
+                let data_ptr = libc::CMSG_DATA(cmsg);
+                for idx in 0..fd_count {
+                    let mut fd: RawFd = -1;
+                    std::ptr::copy_nonoverlapping(
+                        data_ptr.add(idx * fd_bytes),
+                        (&mut fd as *mut RawFd).cast::<u8>(),
+                        fd_bytes,
+                    );
+                    if fd < 0 {
+                        malformed_cmsg = true;
+                    } else {
+                        let _ = libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                        received_fds.push(fd);
+                    }
+                }
+            }
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+
+        let close_all = |fds: &[RawFd]| {
+            for &fd in fds {
+                if fd >= 0 {
+                    let _ = libc::close(fd);
+                }
+            }
+        };
+
         if (msg.msg_flags & libc::MSG_CTRUNC) != 0 {
+            close_all(&received_fds);
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "SCM_RIGHTS ancillary data truncated",
             ));
         }
 
-        let min_cmsg_len = libc::CMSG_LEN(fd_size) as usize;
-        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
-        while !cmsg.is_null() {
-            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
-                if ((*cmsg).cmsg_len as usize) < min_cmsg_len {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "truncated SCM_RIGHTS control message",
-                    ));
-                }
-                let mut received_fd: RawFd = -1;
-                std::ptr::copy_nonoverlapping(
-                    libc::CMSG_DATA(cmsg),
-                    (&mut received_fd as *mut RawFd).cast::<u8>(),
-                    std::mem::size_of::<RawFd>(),
-                );
-                if received_fd < 0 {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "invalid file descriptor received via SCM_RIGHTS",
-                    ));
-                }
-                let _ = libc::fcntl(received_fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                return Ok(OwnedFd::from_raw_fd(received_fd));
-            }
-            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        if malformed_cmsg {
+            close_all(&received_fds);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "malformed or invalid SCM_RIGHTS control message",
+            ));
+        }
+
+        if received_fds.len() > 1 {
+            close_all(&received_fds);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "unexpected multiple file descriptors in SCM_RIGHTS message",
+            ));
+        }
+
+        if let Some(&fd) = received_fds.first() {
+            return Ok(OwnedFd::from_raw_fd(fd));
         }
 
         Err(std::io::Error::new(
@@ -2302,6 +2349,44 @@ pub fn recv_fd_scm_rights(sock_fd: RawFd) -> std::io::Result<OwnedFd> {
             "no SCM_RIGHTS file descriptor received on socket",
         ))
     }
+}
+
+/// Resolves the first existing trusted executable from explicit `candidates`, refusing relative
+/// paths, directories/non-regular files, non-executable files, and group/world-writable binaries.
+pub(crate) fn resolve_trusted_binary_from_paths(
+    candidates: &[&Path],
+    #[cfg_attr(not(unix), allow(unused_variables))] require_root_owner: bool,
+) -> Option<PathBuf> {
+    for &path in candidates {
+        if !path.is_absolute() {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let mode = meta.permissions().mode();
+            if (mode & 0o111) == 0 || (mode & 0o022) != 0 {
+                continue;
+            }
+            if require_root_owner && meta.uid() != 0 {
+                continue;
+            }
+        }
+        return Some(path.to_path_buf());
+    }
+    None
+}
+
+/// Resolves an OS mount/unmount system helper from trusted absolute paths without consulting `PATH`.
+pub(crate) fn resolve_trusted_system_binary(candidates: &[&str]) -> Option<PathBuf> {
+    let paths: Vec<&Path> = candidates.iter().map(Path::new).collect();
+    resolve_trusted_binary_from_paths(&paths, true)
 }
 
 /// Prefix a mountpoint path starting with `-` with `./` so host mount helpers
@@ -2329,23 +2414,32 @@ pub(crate) fn safe_mountpoint_arg(mountpoint: &Path) -> PathBuf {
 pub fn unmount<P: AsRef<Path>>(mountpoint: P) -> std::io::Result<()> {
     let mp = safe_mountpoint_arg(mountpoint.as_ref());
     #[cfg(target_os = "linux")]
-    let attempts: &[(&str, &[&str])] = &[
-        ("fusermount3", &["-u", "--"]),
-        ("fusermount", &["-u", "--"]),
-        ("umount", &["--"]),
+    let attempts: &[(&[&str], &[&str])] = &[
+        (&["/usr/bin/fusermount3", "/bin/fusermount3"], &["-u", "--"]),
+        (&["/usr/bin/fusermount", "/bin/fusermount"], &["-u", "--"]),
+        (&["/usr/bin/umount", "/bin/umount", "/sbin/umount"], &["--"]),
     ];
     #[cfg(target_os = "macos")]
-    let attempts: &[(&str, &[&str])] = &[("umount", &["--"]), ("diskutil", &["unmount"])];
+    let attempts: &[(&[&str], &[&str])] = &[
+        (&["/sbin/umount"], &["--"]),
+        (&["/usr/sbin/diskutil"], &["unmount"]),
+    ];
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let attempts: &[(&str, &[&str])] = &[("umount", &["--"])];
+    let attempts: &[(&[&str], &[&str])] = &[
+        (&["/sbin/umount", "/usr/bin/umount", "/bin/umount"], &["--"]),
+    ];
 
     let mut last_err = None;
-    for &(prog, args) in attempts {
-        match std::process::Command::new(prog).args(args).arg(&mp).status() {
+    for &(candidates, args) in attempts {
+        let Some(prog) = resolve_trusted_system_binary(candidates) else {
+            continue;
+        };
+        match std::process::Command::new(&prog).args(args).arg(&mp).status() {
             Ok(status) if status.success() => return Ok(()),
             Ok(status) => {
                 last_err = Some(std::io::Error::other(format!(
-                    "{prog} failed to unmount {} (exit {status})",
+                    "{} failed to unmount {} (exit {status})",
+                    prog.display(),
                     mp.display()
                 )));
             }
@@ -4125,7 +4219,7 @@ impl OifsFuseFs {
             }
             None => None,
         }) else {
-            // Try `fusermount` in PATH if provided (e.g. custom wrapper).
+            // Try trusted system `fusermount3`/`fusermount` locations if present.
             if let Ok(fuse_fd) = self.spawn_fusermount_scm_rights(mountpoint, &opts) {
                 let res =
                     self.serve_fuse_fd_with_platform(fuse_fd.as_raw_fd(), FuseAbiPlatform::MacOs);
@@ -4287,25 +4381,33 @@ impl OifsFuseFs {
         mountpoint: &Path,
         opts: &str,
     ) -> std::io::Result<OwnedFd> {
+        let fusermount_bin = resolve_trusted_system_binary(&[
+            "/usr/bin/fusermount3",
+            "/bin/fusermount3",
+            "/usr/bin/fusermount",
+            "/bin/fusermount",
+        ])
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "trusted system fusermount3/fusermount binary not found",
+            )
+        })?;
+
         let (parent_sock, child_sock) = create_cloexec_socketpair()?;
         use std::os::unix::io::AsRawFd;
         let child_fd = child_sock.as_raw_fd();
         let mp_arg = safe_mountpoint_arg(mountpoint);
 
-        let build_cmd = |bin: &str| {
-            let mut cmd = std::process::Command::new(bin);
-            cmd.env("_FUSE_COMMFD", child_fd.to_string())
-                .arg("-o")
-                .arg(opts)
-                .arg("--")
-                .arg(&mp_arg);
-            // SAFETY: Clears `FD_CLOEXEC` only inside the child immediately prior to `exec`.
-            unsafe { pre_exec_clear_cloexec(&mut cmd, child_fd) };
-            cmd
-        };
-        let mut child = build_cmd("fusermount3")
-            .spawn()
-            .or_else(|_| build_cmd("fusermount").spawn())?;
+        let mut cmd = std::process::Command::new(&fusermount_bin);
+        cmd.env("_FUSE_COMMFD", child_fd.to_string())
+            .arg("-o")
+            .arg(opts)
+            .arg("--")
+            .arg(&mp_arg);
+        // SAFETY: Clears `FD_CLOEXEC` only inside the child immediately prior to `exec`.
+        unsafe { pre_exec_clear_cloexec(&mut cmd, child_fd) };
+        let mut child = cmd.spawn()?;
 
         // Close parent's copy of child_sock before reading from parent_sock.
         drop(child_sock);
@@ -4436,6 +4538,141 @@ mod m13_tests {
             let output = child_proc.wait_with_output().unwrap();
             assert!(output.status.success());
             assert_eq!(output.stdout, b"cloexec_ok");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_w3_recv_fd_scm_rights_rejects_extra_fds_without_leak() {
+        use std::os::unix::io::AsRawFd;
+
+        fn make_pipe() -> (OwnedFd, OwnedFd) {
+            let mut fds = [-1 as libc::c_int; 2];
+            assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+        }
+
+        unsafe fn send_fds_scm_rights(sock_fd: RawFd, fds_to_send: &[RawFd]) {
+            let mut byte = [0x5Au8; 1];
+            let mut iov = libc::iovec {
+                iov_base: byte.as_mut_ptr().cast(),
+                iov_len: 1,
+            };
+            let payload_bytes = std::mem::size_of_val(fds_to_send) as u32;
+            let space = unsafe { libc::CMSG_SPACE(payload_bytes) } as usize;
+            let mut cmsg_buf = vec![0u64; space.div_ceil(std::mem::size_of::<u64>())];
+            let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = cmsg_buf.as_mut_ptr().cast();
+            msg.msg_controllen = space as _;
+            let cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
+            assert!(!cmsg.is_null());
+            unsafe {
+                (*cmsg).cmsg_level = libc::SOL_SOCKET;
+                (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+                (*cmsg).cmsg_len = libc::CMSG_LEN(payload_bytes) as _;
+                std::ptr::copy_nonoverlapping(
+                    fds_to_send.as_ptr().cast::<u8>(),
+                    libc::CMSG_DATA(cmsg),
+                    payload_bytes as usize,
+                );
+            }
+            let sent = unsafe { libc::sendmsg(sock_fd, &msg, 0) };
+            assert_eq!(sent, 1);
+        }
+
+        // 1. Valid single-FD delivery succeeds and sets FD_CLOEXEC.
+        let (rx, tx) = create_cloexec_socketpair().unwrap();
+        let (r0, _w0) = make_pipe();
+        unsafe { send_fds_scm_rights(tx.as_raw_fd(), &[r0.as_raw_fd()]) };
+        drop(r0);
+        let got = recv_fd_scm_rights(rx.as_raw_fd()).unwrap();
+        let flags = unsafe { libc::fcntl(got.as_raw_fd(), libc::F_GETFD) };
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
+        drop(got);
+
+        // 2. Delivering two FDs in one SCM_RIGHTS message must fail with InvalidData AND close
+        //    both received read-end FDs so the paired write ends immediately see broken pipes.
+        let (r1, w1) = make_pipe();
+        let (r2, w2) = make_pipe();
+        unsafe { send_fds_scm_rights(tx.as_raw_fd(), &[r1.as_raw_fd(), r2.as_raw_fd()]) };
+        drop(r1);
+        drop(r2);
+
+        let err = recv_fd_scm_rights(rx.as_raw_fd()).expect_err("multi-FD SCM_RIGHTS must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        // Writing to either pipe write-end must fail synchronously with EPIPE (Rust runtime
+        // ignores SIGPIPE), proving both received read-end FDs were closed with zero leaks.
+        for (idx, w) in [&w1, &w2].iter().enumerate() {
+            let byte = [b'x'; 1];
+            let rc = unsafe { libc::write(w.as_raw_fd(), byte.as_ptr().cast(), 1) };
+            let write_err = std::io::Error::last_os_error();
+            assert_eq!(
+                rc, -1,
+                "pipe #{idx} write end unexpectedly succeeded; extra SCM_RIGHTS FD leaked!"
+            );
+            assert_eq!(
+                write_err.raw_os_error(),
+                Some(libc::EPIPE),
+                "pipe #{idx} expected EPIPE after receiver closed extra SCM_RIGHTS FD, got {write_err}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_w3_trusted_system_binary_resolver_rejects_relative_and_writable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert!(resolve_trusted_system_binary(&["umount", "mount_nfs", "fusermount3"]).is_none());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sub_dir = tmp.path().join("subdir");
+        std::fs::create_dir(&sub_dir).unwrap();
+        let writable_world = tmp.path().join("world_exec");
+        std::fs::write(&writable_world, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&writable_world, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+        let writable_group = tmp.path().join("group_exec");
+        std::fs::write(&writable_group, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&writable_group, std::fs::Permissions::from_mode(0o775)).unwrap();
+
+        let non_exec = tmp.path().join("non_exec");
+        std::fs::write(&non_exec, b"data").unwrap();
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let safe_exec = tmp.path().join("safe_exec");
+        std::fs::write(&safe_exec, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&safe_exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(
+            resolve_trusted_binary_from_paths(
+                &[
+                    Path::new("relative_bin"),
+                    &sub_dir,
+                    &writable_world,
+                    &writable_group,
+                    &non_exec,
+                ],
+                false,
+            )
+            .is_none()
+        );
+        assert_eq!(
+            resolve_trusted_binary_from_paths(&[&writable_world, &safe_exec], false),
+            Some(safe_exec.clone())
+        );
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(resolve_trusted_binary_from_paths(&[&safe_exec], true).is_none());
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            assert!(resolve_trusted_system_binary(&["/sbin/mount_nfs"]).is_some());
+            assert!(resolve_trusted_system_binary(&["/sbin/umount"]).is_some());
+            assert!(resolve_trusted_system_binary(&["/usr/sbin/diskutil"]).is_some());
         }
     }
 }

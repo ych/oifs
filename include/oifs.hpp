@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -77,6 +79,35 @@ inline std::string fetch_thread_error(const char* unknown_msg) {
         return std::string(buf);
     }
     return std::string(unknown_msg);
+}
+
+inline std::size_t checked_narrow_size(uint64_t value,
+                                       uint64_t max_allowed,
+                                       const char* context) {
+    if (value > max_allowed) {
+        throw Error(std::string(context) + ": size exceeds addressable memory");
+    }
+    return static_cast<std::size_t>(value);
+}
+
+template <typename Entry>
+struct LsCaptureContext {
+    std::vector<Entry> entries;
+    std::exception_ptr error;
+};
+
+template <typename Ctx, typename PushFn>
+inline void ls_callback_capture(Ctx* ctx, PushFn&& push) noexcept {
+    if (ctx == nullptr || ctx->error) {
+        return;
+    }
+    try {
+        push(ctx->entries);
+    } catch (...) {
+        // Never allow C++ exceptions to unwind across the extern "C" ABI boundary;
+        // preserve the exception so the caller can rethrow it after the C call returns.
+        ctx->error = std::current_exception();
+    }
 }
 
 }  // namespace detail
@@ -932,7 +963,11 @@ public:
             return 0;
         }
         uint64_t avail = fsize - offset;
-        std::size_t to_read = static_cast<std::size_t>(max_len < avail ? max_len : avail);
+        uint64_t want = max_len < avail ? max_len : avail;
+        std::size_t to_read = detail::checked_narrow_size(
+            want,
+            static_cast<uint64_t>(std::numeric_limits<std::size_t>::max()),
+            "FileReadHandle::read_pinnable");
         uint8_t* buf = out.prepare_fallback(to_read);
         int64_t n = oifs_file_read_at(handle_.get(), offset, buf, to_read);
         if (n < 0) {
@@ -2341,14 +2376,17 @@ public:
     }
 
 private:
-    static void ls_callback(const char* name, uint64_t size, uint64_t mtime, void* user_data) {
-        auto* out = static_cast<std::vector<DirEntry>*>(user_data);
-        try {
-            out->push_back(
+    using LsContext = detail::LsCaptureContext<DirEntry>;
+
+    static void ls_callback(const char* name,
+                            uint64_t size,
+                            uint64_t mtime,
+                            void* user_data) noexcept {
+        auto* ctx = static_cast<LsContext*>(user_data);
+        detail::ls_callback_capture(ctx, [&](std::vector<DirEntry>& out) {
+            out.push_back(
                 DirEntry{name != nullptr ? std::string(name) : std::string{}, size, mtime});
-        } catch (...) {
-            // Never allow C++ exceptions to unwind across the extern "C" ABI boundary.
-        }
+        });
     }
 
     static ResizeStats to_resize_stats(const OIFSResizeStats& raw) noexcept {
@@ -2397,12 +2435,15 @@ private:
 
     std::vector<DirEntry> ls_impl(const char* c_path_or_null) const {
         ensure_open();
-        std::vector<DirEntry> entries;
+        LsContext ctx;
         int32_t rc = c_path_or_null == nullptr
-                         ? oifs_ls(handle_, &FileSystem::ls_callback, &entries)
-                         : oifs_ls_dir(handle_, c_path_or_null, &FileSystem::ls_callback, &entries);
+                         ? oifs_ls(handle_, &FileSystem::ls_callback, &ctx)
+                         : oifs_ls_dir(handle_, c_path_or_null, &FileSystem::ls_callback, &ctx);
+        if (ctx.error) {
+            std::rethrow_exception(ctx.error);
+        }
         check_zero(rc);
-        return entries;
+        return ctx.entries;
     }
 
     uint32_t register_zstd_dict_impl(ByteView dict_bytes, uint8_t set_as_default) {

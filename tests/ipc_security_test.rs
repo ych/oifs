@@ -643,3 +643,77 @@ fn test_w2_ipc_pre_auth_ping_and_challenge_reject_oversized_frame_and_enforce_cl
     assert!(inspected_tcp.read_timeout().unwrap().is_some());
     assert!(inspected_tcp.write_timeout().unwrap().is_some());
 }
+
+#[test]
+fn test_w3_ipc_master_file_rejects_permissive_mode_and_publishes_0600() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let img = TestImage::new("test_w3_ipc_master_mode");
+    let _master = OifsSession::open_network(&img.path, 4 * 1024 * 1024, None).unwrap();
+
+    let master_path = oifs::ipc::get_master_info_path(&img.path);
+    let mode = fs::metadata(&master_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, ".master must be published with 0600");
+
+    // Verify zero stale predictable tmp files are left behind beside `.master`.
+    let parent = master_path.parent().unwrap();
+    let leftovers: Vec<_> = fs::read_dir(parent)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .contains(".master.tmp.")
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "leftover tmp files: {leftovers:?}");
+
+    // Broaden `.master` permissions to 0644 -> `bind_or_connect` must NOT trust the
+    // rendezvous file or return a `Client` authenticated with the `0644` token.
+    fs::set_permissions(&master_path, fs::Permissions::from_mode(0o644)).unwrap();
+    let res = oifs::ipc::bind_or_connect(&img.path, &SessionMode::Network { bind_addr: None });
+    assert!(
+        !matches!(res, Ok(oifs::ipc::MasterOrClient::Client { .. })),
+        "0644 .master file must never be accepted as a valid client rendezvous target"
+    );
+}
+
+#[test]
+fn test_w3_ipc_pre_auth_retries_bounded_and_disconnects() {
+    use oifs::ipc::{IpcRequest, IpcResponse, read_framed, write_framed};
+
+    let img = TestImage::new("test_w3_ipc_preauth_retry");
+    let _master = OifsSession::open_network(&img.path, 4 * 1024 * 1024, None).unwrap();
+    let master_path = oifs::ipc::get_master_info_path(&img.path);
+    let info: oifs::ipc::MasterInfo =
+        serde_json::from_str(&fs::read_to_string(&master_path).unwrap()).unwrap();
+
+    let mut sock = std::net::TcpStream::connect(&info.addr).unwrap();
+    sock.set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+    sock.set_write_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+
+    // Send unauthorized pre-auth requests in a tight loop; the server must cap failed
+    // pre-auth attempts (MAX_PRE_AUTH_FAILURES = 3) and disconnect cleanly.
+    let mut responses = 0usize;
+    for _ in 0..10 {
+        let req = IpcRequest::AuthChallenge {
+            client_nonce: [0x12u8; 32],
+            has_password: false,
+            client_secret_mac: [0x34u8; 32],
+        };
+        if write_framed(&mut sock, &req).is_err() {
+            break;
+        }
+        match read_framed::<_, IpcResponse>(&mut sock) {
+            Ok(IpcResponse::Error(_)) => responses += 1,
+            Ok(other) => panic!("unexpected pre-auth success response: {other:?}"),
+            Err(_) => break,
+        }
+    }
+    assert!(
+        (1..=3).contains(&responses),
+        "expected server to disconnect after at most 3 failed pre-auth attempts, got {responses}"
+    );
+}

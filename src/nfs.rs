@@ -2403,7 +2403,14 @@ pub fn mount_os_nfs<P: AsRef<Path>>(port: u16, mountpoint: P, read_only: bool) -
         if read_only {
             opts.push_str(",rdonly");
         }
-        let output = Command::new("mount_nfs")
+        let mount_nfs_bin = crate::fuse::resolve_trusted_system_binary(&["/sbin/mount_nfs"])
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "trusted system /sbin/mount_nfs binary not found",
+                )
+            })?;
+        let output = Command::new(&mount_nfs_bin)
             .args(build_nfs_mount_args(mp, &opts, false))
             .output()?;
         if !output.status.success() {
@@ -2425,7 +2432,15 @@ pub fn mount_os_nfs<P: AsRef<Path>>(port: u16, mountpoint: P, read_only: bool) -
         if read_only {
             opts.push_str(",ro");
         }
-        let output = Command::new("mount")
+        let mount_bin =
+            crate::fuse::resolve_trusted_system_binary(&["/usr/bin/mount", "/bin/mount", "/sbin/mount"])
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "trusted system mount binary not found",
+                    )
+                })?;
+        let output = Command::new(&mount_bin)
             .args(build_nfs_mount_args(mp, &opts, true))
             .output()?;
         if !output.status.success() {

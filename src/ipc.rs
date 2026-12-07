@@ -593,6 +593,14 @@ pub const MAX_CONCURRENT_PEERS: usize = 256;
 /// indefinitely.
 pub const AUTH_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Maximum total pre-authentication requests allowed on a single connection
+/// before disconnecting the peer.
+const MAX_PRE_AUTH_REQUESTS: u8 = 8;
+
+/// Maximum failed/unauthorized pre-authentication requests allowed on a single
+/// connection before disconnecting the peer.
+const MAX_PRE_AUTH_FAILURES: u8 = 3;
+
 /// Maximum time allowed for reading/writing a single authenticated IPC frame.
 pub const IPC_FRAME_IO_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -1204,6 +1212,16 @@ fn read_master_file_nofollow(master_path: &Path) -> io::Result<String> {
             ),
         ));
     }
+    if (meta.mode() & 0o077) != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "Master rendezvous file {:?} has overly permissive mode {:04o} (expected 0600)",
+                master_path,
+                meta.mode() & 0o7777
+            ),
+        ));
+    }
     if meta.len() > 64 * 1024 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1443,32 +1461,49 @@ pub fn bind_or_connect<P: AsRef<Path>>(
             let json = serde_json::to_string(&info)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
 
-            static MASTER_TMP_SEQ: std::sync::atomic::AtomicU64 =
-                std::sync::atomic::AtomicU64::new(0);
-            let seq = MASTER_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let tmp_path = master_path.with_extension(format!(
-                "master.tmp.{}.{}",
-                std::process::id(),
-                seq
-            ));
-            use std::os::unix::fs::OpenOptionsExt;
-            {
-                let mut tmp_file = OpenOptions::new()
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut rng_bytes = [0u8; 8];
+            let mut tmp_path = PathBuf::new();
+            let mut tmp_file_opt = None;
+            for _ in 0..8 {
+                fill_random_bytes(&mut rng_bytes);
+                let rand_hex = u64::from_le_bytes(rng_bytes);
+                tmp_path = master_path.with_extension(format!(
+                    "master.tmp.{}.{rand_hex:016x}",
+                    std::process::id(),
+                ));
+                match OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .mode(0o600)
                     .custom_flags(libc::O_NOFOLLOW)
-                    .open(&tmp_path)?;
-                if let Err(e) = (|| -> io::Result<()> {
-                    tmp_file.write_all(json.as_bytes())?;
-                    tmp_file.flush()?;
-                    Ok(())
-                })() {
-                    let _ = fs::remove_file(&tmp_path);
-                    return Err(e);
+                    .open(&tmp_path)
+                {
+                    Ok(f) => {
+                        tmp_file_opt = Some(f);
+                        break;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e),
                 }
             }
-            restrict_permissions(&tmp_path, 0o600);
+            let mut tmp_file = tmp_file_opt.ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Failed to create unique master rendezvous temp file",
+                )
+            })?;
+            if let Err(e) = (|| -> io::Result<()> {
+                // Enforce 0600 via fchmod on the open descriptor to avoid path-based chmod TOCTOU.
+                tmp_file.set_permissions(fs::Permissions::from_mode(0o600))?;
+                tmp_file.write_all(json.as_bytes())?;
+                tmp_file.flush()?;
+                Ok(())
+            })() {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(e);
+            }
+            drop(tmp_file);
 
             let link_res = fs::hard_link(&tmp_path, &master_path);
             let _ = fs::remove_file(&tmp_path);
@@ -1764,6 +1799,8 @@ impl IpcServer {
 
                 let mut authenticated = false;
                 let mut challenge: Option<([u8; AUTH_NONCE_LEN], [u8; AUTH_NONCE_LEN])> = None;
+                let mut pre_auth_requests: u8 = 0;
+                let mut pre_auth_failures: u8 = 0;
                 let handshake_start = std::time::Instant::now();
                 let raw_fd = stream.as_raw_fd();
 
@@ -1826,6 +1863,10 @@ impl IpcServer {
                     // The name is only materialized when there is an
                     // event listener; `req.name()` is a `&'static str`.
                     let short_name = req.name();
+                    let was_authenticated = authenticated;
+                    if !was_authenticated {
+                        pre_auth_requests = pre_auth_requests.saturating_add(1);
+                    }
 
                     let resp = match req {
                         IpcRequest::Ping => IpcResponse::Success(IpcResponseData::Pong),
@@ -1931,11 +1972,20 @@ impl IpcServer {
                         }
                     };
 
+                    if !was_authenticated && matches!(resp, IpcResponse::Error(_)) {
+                        pre_auth_failures = pre_auth_failures.saturating_add(1);
+                    }
+
                     {
-                        let mut wr_stream = crate::sync::ShutdownAwareStream::new(
+                        let write_deadline = if was_authenticated {
+                            std::time::Instant::now() + IPC_FRAME_IO_TIMEOUT
+                        } else {
+                            handshake_start + AUTH_HANDSHAKE_TIMEOUT
+                        };
+                        let mut wr_stream = crate::sync::ShutdownAwareStream::with_deadline(
                             &mut stream,
                             &shutdown_worker,
-                            IPC_FRAME_IO_TIMEOUT,
+                            write_deadline,
                         );
                         if write_framed(&mut wr_stream, &resp).is_err() {
                             break;
@@ -1947,6 +1997,13 @@ impl IpcServer {
                             peer_id,
                             req_type: short_name.to_string(),
                         });
+                    }
+
+                    if !authenticated
+                        && (pre_auth_requests >= MAX_PRE_AUTH_REQUESTS
+                            || pre_auth_failures >= MAX_PRE_AUTH_FAILURES)
+                    {
+                        break;
                     }
                 }
             }) {

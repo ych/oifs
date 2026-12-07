@@ -2555,6 +2555,47 @@ static void test_rename_stat_exists_subdir_and_filters(const std::string& img_pa
         }
         OIFS_CHECK(caught_ls_file);
 
+        // W3-2: Verify 32-bit-safe checked_narrow_size guard & ls_callback exception capture
+        {
+            bool caught_narrow = false;
+            try {
+                (void)oifs::detail::checked_narrow_size(
+                    0x100000000ULL, 0xFFFFFFFFULL, "FileReadHandle::read_pinnable");
+            } catch (const oifs::Error&) {
+                caught_narrow = true;
+            }
+            OIFS_CHECK(caught_narrow);
+            OIFS_CHECK(oifs::detail::checked_narrow_size(
+                           4096ULL, 0xFFFFFFFFULL, "FileReadHandle::read_pinnable") == 4096);
+
+            oifs::ReadSession s = fs.begin_read();
+            oifs::FileReadHandle fh = s.open_file("alpha/sub/hello.txt");
+            oifs::PinnableSlice slice = fh.read_pinnable(0, UINT64_MAX);
+            OIFS_CHECK(slice.size() == hello.size());
+            OIFS_CHECK(std::memcmp(slice.data(), hello.data(), hello.size()) == 0);
+
+            oifs::detail::LsCaptureContext<oifs::DirEntry> ctx;
+            oifs::detail::ls_callback_capture(&ctx, [](std::vector<oifs::DirEntry>& out) {
+                out.push_back(oifs::DirEntry{"first", 1, 2});
+            });
+            oifs::detail::ls_callback_capture(&ctx, [](std::vector<oifs::DirEntry>&) {
+                throw std::bad_alloc();
+            });
+            oifs::detail::ls_callback_capture(&ctx, [](std::vector<oifs::DirEntry>& out) {
+                out.push_back(oifs::DirEntry{"should_be_skipped", 3, 4});
+            });
+            OIFS_CHECK(ctx.entries.size() == 1);
+            OIFS_CHECK(ctx.entries[0].name == "first");
+            OIFS_CHECK(static_cast<bool>(ctx.error));
+            bool caught_oom = false;
+            try {
+                std::rethrow_exception(ctx.error);
+            } catch (const std::bad_alloc&) {
+                caught_oom = true;
+            }
+            OIFS_CHECK(caught_oom);
+        }
+
         // 1. Atomic Rename (cross-directory + within-directory)
         fs.mkdir("beta");
         fs.rename("alpha/sub/hello.txt", "beta/moved.txt");

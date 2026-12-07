@@ -12,16 +12,18 @@ on:
     - cron: "0 8 * * 2,4,6"
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   update:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     environment: OPENROUTER_API_KEY
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           # Full history so `openwiki code --update` can diff HEAD against the
           # commit it last documented; a shallow clone hides that commit and the
@@ -30,8 +32,10 @@ jobs:
 
       - name: Preflight change gate
         id: preflight
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             echo "Manual workflow_dispatch: running OpenWiki update."
             exit 0
@@ -76,14 +80,14 @@ jobs:
 
       - name: Set up Node.js
         if: ${{ steps.preflight.outputs.should_run == 'true' }}
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: "22"
 
       - name: Install OpenWiki
         if: ${{ steps.preflight.outputs.should_run == 'true' }}
         # mermaid + jsdom are optional; they add high-fidelity validation of Mermaid diagrams. Remove if your wiki has none.
-        run: npm install --global openwiki@0.9.0 mermaid@11.16.0 jsdom@29.1.1
+        run: npm install --global --no-audit --no-fund openwiki@0.9.0 mermaid@11.16.0 jsdom@29.1.1
 
       - name: Run OpenWiki
         id: openwiki
@@ -152,7 +156,9 @@ jobs:
 
       - name: Annotate OpenWiki update pull request
         if: ${{ !cancelled() && steps.create-pr.outputs.pull-request-url != '' }}
-        run: echo "::notice title=OpenWiki update pull request::${{ steps.create-pr.outputs.pull-request-url }}"
+        env:
+          PR_URL: ${{ steps.create-pr.outputs.pull-request-url }}
+        run: echo "::notice title=OpenWiki update pull request::${PR_URL}"
 
       - name: Propagate OpenWiki failure
         if: ${{ steps.openwiki.outcome == 'failure' }}

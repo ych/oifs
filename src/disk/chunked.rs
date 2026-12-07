@@ -5,6 +5,30 @@
 
 use super::*;
 
+thread_local! {
+    static TL_CIPHER_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TL_DECOMP_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TL_IO_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TL_BOUNDARY_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Unwind-safe RAII guard that zeroes `[..wipe_len]` of a borrowed thread-local scratch buffer
+/// when dropped (used to scrub decrypted plaintext on worker threads without freeing capacity).
+struct WipeRefMutOnDrop<'a> {
+    guard: std::cell::RefMut<'a, Vec<u8>>,
+    wipe_len: usize,
+}
+
+impl Drop for WipeRefMutOnDrop<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.wipe_len > 0 {
+            let n = self.wipe_len.min(self.guard.len());
+            zeroize::Zeroize::zeroize(&mut self.guard[..n]);
+        }
+    }
+}
+
 pub(super) struct ChunkedStage1<'a> {
     initial_inode: Inode,
     initial_gen: u64,
@@ -446,12 +470,6 @@ impl DiskManager {
         chunk_valid_len: usize,
         dst: &mut [u8],
     ) -> Result<(), DiskManagerError> {
-        thread_local! {
-            static TL_CIPHER_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-            static TL_DECOMP_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-            static TL_IO_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-        }
-
         debug_assert_eq!(dst.len(), chunk_valid_len);
         // On an encrypted filesystem, reject any seekable file whose inode is not
         // marked encrypted to prevent unauthenticated plaintext injection.
@@ -555,16 +573,20 @@ impl DiskManager {
                 if scratch.len() < ct_len {
                     scratch.resize(ct_len.max(crate::inode::CHUNK_SIZE_64K), 0);
                 }
+                let mut wipe_guard = WipeRefMutOnDrop {
+                    guard: scratch,
+                    wipe_len: ct_len,
+                };
                 crate::encryption::decrypt_into_slice_for_scheme(
                     ct_with_tag,
-                    &mut scratch[..ct_len],
+                    &mut wipe_guard.guard[..ct_len],
                     key,
                     &nonce,
                     &aad_buf[..aad_len],
                     enc_scheme,
                 )
                 .map_err(|_| DiskManagerError::DecryptionFailed)?;
-                f(&scratch[..ct_len])
+                f(&wipe_guard.guard[..ct_len])
             })
         }
 
@@ -683,12 +705,20 @@ impl DiskManager {
                             if scratch.len() < crate::inode::CHUNK_SIZE_64K {
                                 scratch.resize(crate::inode::CHUNK_SIZE_64K, 0);
                             }
+                            let mut wipe_guard = WipeRefMutOnDrop {
+                                guard: scratch,
+                                wipe_len: if is_encrypted {
+                                    crate::inode::CHUNK_SIZE_64K
+                                } else {
+                                    0
+                                },
+                            };
                             let written = decompress_zstd(
                                 zstd_slice,
-                                &mut scratch[..crate::inode::CHUNK_SIZE_64K],
+                                &mut wipe_guard.guard[..crate::inode::CHUNK_SIZE_64K],
                             )?;
                             let n = written.min(dst.len());
-                            dst[..n].copy_from_slice(&scratch[..n]);
+                            dst[..n].copy_from_slice(&wipe_guard.guard[..n]);
                             if n < dst.len() {
                                 dst[n..].fill(0);
                             }
@@ -797,10 +827,6 @@ impl DiskManager {
         // Parallel multi-chunk fast path for large `read_at` spans (>= 192 KiB),
         // regardless of whether `file_offset` is 64 KiB-aligned.
         if to_read_total >= 3 * crate::inode::CHUNK_SIZE_64K {
-            thread_local! {
-                static TL_BOUNDARY_SCRATCH: std::cell::RefCell<Vec<u8>> =
-                    const { std::cell::RefCell::new(Vec::new()) };
-            }
             let chunk_sz = crate::inode::CHUNK_SIZE_64K;
             let chunk_sz_u64 = chunk_sz as u64;
             let first_chunk = (file_offset / chunk_sz_u64) as usize;
@@ -845,15 +871,21 @@ impl DiskManager {
                         if scratch.len() < chunk_valid_len {
                             scratch.resize(chunk_sz, 0);
                         }
+                        let mut wipe_guard = WipeRefMutOnDrop {
+                            guard: scratch,
+                            wipe_len: if inode.encrypted { chunk_valid_len } else { 0 },
+                        };
                         Self::read_single_chunk_into(
                             guard,
                             inode_id,
                             inode,
                             chunk_idx,
                             chunk_valid_len,
-                            &mut scratch[..chunk_valid_len],
+                            &mut wipe_guard.guard[..chunk_valid_len],
                         )?;
-                        dst.copy_from_slice(&scratch[in_chunk_off..in_chunk_off + slice_len]);
+                        dst.copy_from_slice(
+                            &wipe_guard.guard[in_chunk_off..in_chunk_off + slice_len],
+                        );
                         Ok(())
                     })
                 };
@@ -2822,5 +2854,84 @@ mod bugfix_repro_tests {
             range_covered(&events, tail_rng),
             "re-encoded tail chunk range {tail_rng:?} missing from Strict flush events: {events:?}"
         );
+    }
+
+    #[test]
+    fn test_w3_encrypted_chunked_reads_zeroize_thread_local_scratch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("w3_enc_scratch.img");
+        let dm = DiskManager::open_with_options(
+            &path,
+            8 * 1024 * 1024,
+            Some("w3-scratch-secret"),
+            false,
+            StorageMode::Mmap,
+        )
+        .unwrap();
+
+        // 4 full compressed 64K chunks + a partial tail (17 KiB) with compressible yet non-zero
+        // repeating pattern so every chunk hits compressed+encrypted paths (`FLAG_COMPRESSED`).
+        let payload_len = 4 * crate::inode::CHUNK_SIZE_64K + 17 * 1024;
+        let mut payload = vec![0u8; payload_len];
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b = ((i % 29) as u8) ^ 0xA5;
+        }
+        let ino = dm
+            .create_file_with_data(
+                0,
+                "secret_seek.bin",
+                &payload,
+                CompressionMode::Seekable {
+                    chunk_size: crate::inode::CHUNK_SIZE_64K as u32,
+                    level: 1,
+                },
+            )
+            .unwrap();
+
+        // 1. Direct `read_single_chunk_into` on the partial tail chunk exercises BOTH
+        //    `TL_CIPHER_SCRATCH` and `TL_DECOMP_SCRATCH` on the current thread.
+        {
+            let guard = dm.inner.read().unwrap();
+            let inode = DiskManager::read_inode_internal(&guard, ino).unwrap();
+            assert!(inode.encrypted);
+            let mut tail_dst = vec![0u8; 17 * 1024];
+            DiskManager::read_single_chunk_into(&guard, ino, &inode, 4, 17 * 1024, &mut tail_dst)
+                .unwrap();
+            assert_eq!(tail_dst, payload[4 * crate::inode::CHUNK_SIZE_64K..]);
+        }
+
+        // 2. Unaligned `read_at` spanning > 3 * 64 KiB exercises `TL_BOUNDARY_SCRATCH` on this
+        //    thread (or worker pool threads; check all calling-thread buffers as well).
+        let unaligned_off = 1234u64;
+        let unaligned_len = 3 * crate::inode::CHUNK_SIZE_64K + 5000;
+        let mut range_buf = vec![0u8; unaligned_len];
+        let got = dm.read_at(ino, unaligned_off, &mut range_buf).unwrap();
+        assert_eq!(got, unaligned_len);
+        assert_eq!(
+            range_buf,
+            payload[unaligned_off as usize..unaligned_off as usize + unaligned_len]
+        );
+
+        TL_CIPHER_SCRATCH.with(|c| {
+            let b = c.borrow();
+            assert!(
+                b.iter().all(|&x| x == 0),
+                "TL_CIPHER_SCRATCH must be completely zeroized after encrypted read"
+            );
+        });
+        TL_DECOMP_SCRATCH.with(|c| {
+            let b = c.borrow();
+            assert!(
+                b.iter().all(|&x| x == 0),
+                "TL_DECOMP_SCRATCH must be completely zeroized after encrypted partial chunk decompression"
+            );
+        });
+        TL_BOUNDARY_SCRATCH.with(|c| {
+            let b = c.borrow();
+            assert!(
+                b.iter().all(|&x| x == 0),
+                "TL_BOUNDARY_SCRATCH must be completely zeroized after encrypted boundary read"
+            );
+        });
     }
 }

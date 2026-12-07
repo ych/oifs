@@ -17,8 +17,8 @@ use oifs::inode::{BlockPath, ChunkEntry, MAX_LOGICAL_BLOCKS};
 use oifs::inode_format::{decode_for, decode_v2, encode_v2};
 use oifs::ipc::{IpcRequest, IpcResponse, MAX_FRAME_BYTES, read_framed, write_framed};
 use oifs::journal::{
-    JOURNAL_RING_BLOCKS, JournalRing, JournalState, MetadataOp, apply_op_in_place, coalesce_ops,
-    crc32c, decode_frame, encode_frame, encode_ops,
+    JOURNAL_RING_BLOCKS, JournalError, JournalRing, JournalState, MetadataOp, apply_op_in_place,
+    coalesce_ops, crc32c, decode_frame, encode_frame, encode_ops,
 };
 use oifs::superblock::SuperBlock;
 use std::io::Cursor;
@@ -297,6 +297,7 @@ fn journal_recover_terminates_on_arbitrary_ring() {
         .with_type::<(Vec<u8>, u64, u64)>()
         .for_each(|(noise, head, tail)| {
             let bs = BLOCK_SIZE as u64;
+            let ring_bytes = JOURNAL_RING_BLOCKS * bs;
             let mut region = vec![0u8; ((1 + JOURNAL_RING_BLOCKS) * bs) as usize];
             let n = noise.len().min(region.len());
             region[..n].copy_from_slice(&noise[..n]);
@@ -307,7 +308,26 @@ fn journal_recover_terminates_on_arbitrary_ring() {
                 cleanly_unmounted: false,
             };
             region[..40].copy_from_slice(&st.encode());
-            let mut ring = JournalRing::open(&mut region, bs).expect("open");
+            match JournalRing::open(&mut region, bs) {
+                Ok(mut ring) => {
+                    assert!(*head < ring_bytes && *tail < ring_bytes);
+                    let _ = ring.recover(|_| Ok(()));
+                }
+                Err(JournalError::CorruptFrame { offset: 0 }) => {
+                    assert!(*head >= ring_bytes || *tail >= ring_bytes);
+                }
+                Err(other) => panic!("unexpected open error: {other:?}"),
+            }
+
+            // Always also exercise recovery on an in-bounds ring cursor pair.
+            let st_in_bounds = JournalState {
+                head: *head % ring_bytes,
+                tail: *tail % ring_bytes,
+                tx_seq: 0,
+                cleanly_unmounted: false,
+            };
+            region[..40].copy_from_slice(&st_in_bounds.encode());
+            let mut ring = JournalRing::open(&mut region, bs).expect("in-bounds open");
             let _ = ring.recover(|_| Ok(()));
         });
 }

@@ -1552,6 +1552,9 @@ fn open_journal_region_header(
         })?;
     let state = JournalState::decode(&region[..header_bytes]).ok_or(JournalError::BadMagic)?;
     let (_, ring_bytes, _) = validate_journal_region_bounds(region.len(), block_size)?;
+    if state.head >= ring_bytes || state.tail >= ring_bytes {
+        return Err(JournalError::CorruptFrame { offset: 0 });
+    }
     Ok((header_bytes, ring_bytes, state))
 }
 
@@ -1652,7 +1655,16 @@ impl<'a> JournalRing<'a> {
     /// Number of bytes currently occupied by un-checkpointed transactions.
     pub fn used(&self) -> u64 {
         let ring = self.ring_bytes;
-        (self.state.head + ring - self.state.tail) % ring
+        if ring == 0 {
+            return 0;
+        }
+        let head = self.state.head % ring;
+        let tail = self.state.tail % ring;
+        if head >= tail {
+            head - tail
+        } else {
+            ring - (tail - head)
+        }
     }
 
     /// Mutable view of the record ring (header block excluded).

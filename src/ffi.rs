@@ -74,9 +74,10 @@ impl OIFSHandle {
     #[cold]
     #[inline(never)]
     fn clear_last_error_slow() {
-        FFI_LAST_ERROR.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if slot.msg.take().is_some() {
+        let _ = FFI_LAST_ERROR.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut()
+                && slot.msg.take().is_some()
+            {
                 FFI_ACTIVE_ERROR_THREADS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
             }
         });
@@ -85,9 +86,10 @@ impl OIFSHandle {
     #[cold]
     #[inline(never)]
     fn set_last_error_some(msg: String) {
-        FFI_LAST_ERROR.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            if slot.msg.replace(msg).is_none() {
+        let _ = FFI_LAST_ERROR.try_with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut()
+                && slot.msg.replace(msg).is_none()
+            {
                 FFI_ACTIVE_ERROR_THREADS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             }
         });
@@ -102,7 +104,10 @@ fn get_thread_last_error() -> Option<String> {
     if FFI_ACTIVE_ERROR_THREADS.load(std::sync::atomic::Ordering::Acquire) == 0 {
         return None;
     }
-    FFI_LAST_ERROR.with(|cell| cell.borrow().msg.clone())
+    FFI_LAST_ERROR
+        .try_with(|cell| cell.try_borrow().ok().and_then(|slot| slot.msg.clone()))
+        .ok()
+        .flatten()
 }
 
 /// Converts a C string pointer into a `&str`.
@@ -350,14 +355,13 @@ pub extern "C" fn oifs_open_with_password(
                 "Invalid UTF-8 password",
             ))
         })?;
-        if !std::path::Path::new(path_str).exists()
-            && let Some(pwd) = pwd_str
-            && !pwd.is_empty()
-        {
-            DiskManager::create_encrypted(path_str, size, pwd)
-        } else {
-            DiskManager::open_with_password(path_str, size, pwd_str)
+        if matches!(pwd_str, Some("")) {
+            return Err(crate::disk::DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Password cannot be empty (pass NULL for unencrypted)",
+            )));
         }
+        DiskManager::open_with_password(path_str, size, pwd_str)
     })
 }
 
@@ -383,14 +387,11 @@ pub extern "C" fn oifs_get_or_open_with_password(
     ffi_open_with_path(path, |path_str| {
         let pwd_str = unsafe { optional_cstr(password, false) }
             .map_err(|_| "Invalid UTF-8 password".to_string())?;
-        let session_res = if !std::path::Path::new(path_str).exists()
-            && let Some(pwd) = pwd_str
-            && !pwd.is_empty()
-        {
-            crate::session::OifsSession::get_or_create_encrypted(path_str, size, pwd)
-        } else {
-            crate::session::OifsSession::get_or_open_with_password(path_str, size, pwd_str)
-        };
+        if matches!(pwd_str, Some("")) {
+            return Err("Password cannot be empty (pass NULL for unencrypted)".to_string());
+        }
+        let session_res =
+            crate::session::OifsSession::get_or_open_with_password(path_str, size, pwd_str);
         match session_res {
             Ok(crate::session::OifsSession::Direct { dm, .. }) => Ok((*dm).clone()),
             Ok(crate::session::OifsSession::Remote { .. }) => {
@@ -1108,13 +1109,27 @@ pub extern "C" fn oifs_read_at_batch(
         return -1;
     }
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut ranges: Vec<(usize, usize)> = match ffi_try_vec_with_capacity(count) {
+        let Some(range_slots) = count.checked_add(1) else {
+            handle_ref.set_last_error(Some("Batch item count overflow".to_string()));
+            return -1;
+        };
+        let Some(items_bytes) = count.checked_mul(std::mem::size_of::<OIFSReadBatchItem>()) else {
+            handle_ref.set_last_error(Some("Batch item byte size overflow".to_string()));
+            return -1;
+        };
+        let items_start = items as usize;
+        let Some(items_end) = items_start.checked_add(items_bytes) else {
+            handle_ref.set_last_error(Some("Batch item pointer address overflow".to_string()));
+            return -1;
+        };
+        let mut ranges: Vec<(usize, usize)> = match ffi_try_vec_with_capacity(range_slots) {
             Ok(v) => v,
             Err(msg) => {
                 handle_ref.set_last_error(Some(msg.to_string()));
                 return -1;
             }
         };
+        ranges.push((items_start, items_end));
         let mut reqs = match ffi_try_vec_with_capacity(count) {
             Ok(v) => v,
             Err(msg) => {
@@ -1899,9 +1914,12 @@ pub extern "C" fn oifs_read_at_async_cb(
         let ud_addr = user_data as usize;
         crate::disk::submit_async_job(Box::new(move || {
             let ud = ud_addr as *mut c_void;
-            match dm.read_at_vec(inode_id, offset, max_len) {
-                Ok(v) => cb_fn(v.len() as i64, v.as_ptr(), v.len(), ud),
-                Err(_) => cb_fn(-1, ptr::null(), 0, ud),
+            let read_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                dm.read_at_vec(inode_id, offset, max_len)
+            }));
+            match read_res {
+                Ok(Ok(v)) => cb_fn(v.len() as i64, v.as_ptr(), v.len(), ud),
+                _ => cb_fn(-1, ptr::null(), 0, ud),
             }
         }));
         0
@@ -3856,6 +3874,95 @@ mod wave1_tests {
             -1,
             "oifs_train_zstd_dict must fail gracefully without SIGABRT on huge sample_count"
         );
+
+        oifs_close(handle);
+    }
+
+    #[test]
+    fn test_w2_ffi_last_error_safe_during_tls_teardown() {
+        let h = std::thread::spawn(|| {
+            struct TlsDropProbe;
+            impl Drop for TlsDropProbe {
+                fn drop(&mut self) {
+                    // Record error, clear/open with null during TLS destruction; must not panic!
+                    assert!(oifs_open(ptr::null(), 0).is_null());
+                    let mut err_buf = [0 as c_char; 64];
+                    let _ = oifs_last_error(ptr::null_mut(), err_buf.as_mut_ptr(), err_buf.len() as u32);
+                }
+            }
+            thread_local! {
+                static PROBE: std::cell::RefCell<Option<TlsDropProbe>> =
+                    const { std::cell::RefCell::new(Some(TlsDropProbe)) };
+            }
+            PROBE.with(|c| {
+                assert!(c.borrow().is_some());
+            });
+            set_thread_last_error(Some("tls error".to_string()));
+            assert!(!get_thread_last_error().is_none());
+        });
+        h.join().expect("thread TLS teardown must not panic");
+    }
+
+    #[test]
+    fn test_w2_ffi_open_with_password_rejects_empty_and_preserves_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("ffi_pwd_open.img");
+        let path_c = CString::new(img.to_str().unwrap()).unwrap();
+        let empty_c = CString::new("").unwrap();
+        let pwd_c = CString::new("strong-ffi-pwd").unwrap();
+
+        // Explicit non-NULL "" must fail instead of silently opening unencrypted.
+        assert!(oifs_open_with_password(path_c.as_ptr(), 4 * 1024 * 1024, empty_c.as_ptr()).is_null());
+        assert!(!img.exists());
+
+        // Concurrent/repeated opens must never truncate an already-initialized encrypted image.
+        let h1 = oifs_open_with_password(path_c.as_ptr(), 4 * 1024 * 1024, pwd_c.as_ptr());
+        assert!(!h1.is_null());
+        let fname = CString::new("/keep.txt").unwrap();
+        let data = b"must-not-be-truncated";
+        assert_eq!(oifs_write_file(h1, fname.as_ptr(), data.as_ptr(), data.len() as u64), 0);
+        oifs_close(h1);
+
+        let h2 = oifs_open_with_password(path_c.as_ptr(), 4 * 1024 * 1024, pwd_c.as_ptr());
+        assert!(!h2.is_null());
+        let mut out = vec![0u8; data.len() + 16];
+        assert_eq!(
+            oifs_read_file(h2, fname.as_ptr(), out.as_mut_ptr(), out.len() as u64),
+            data.len() as i64
+        );
+        assert_eq!(&out[..data.len()], data);
+        oifs_close(h2);
+    }
+
+    #[test]
+    fn test_w2_ffi_read_at_batch_rejects_overlap_with_items_descriptor_array() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("ffi_batch_alias.img");
+        let path_c = CString::new(img.to_str().unwrap()).unwrap();
+        let handle = oifs_open(path_c.as_ptr(), 4 * 1024 * 1024);
+        assert!(!handle.is_null());
+
+        let fname = CString::new("/a.bin").unwrap();
+        let payload = [0xABu8; 64];
+        assert_eq!(
+            oifs_write_file(handle, fname.as_ptr(), payload.as_ptr(), payload.len() as u64),
+            0
+        );
+        let h_ref = unsafe { &*handle };
+        let ino = h_ref.dm.resolve_path("/a.bin").unwrap();
+
+        let mut items = [OIFSReadBatchItem {
+            inode_id: ino,
+            offset: 0,
+            buf: ptr::null_mut(),
+            buf_size: 8,
+            result: 99,
+        }];
+        // Point `item.buf` straight back into the `items` descriptor array itself.
+        items[0].buf = items.as_mut_ptr().cast::<u8>();
+        let rc = oifs_read_at_batch(handle, items.as_mut_ptr(), items.len());
+        assert_eq!(rc, -1);
+        assert_eq!(items[0].result, -1);
 
         oifs_close(handle);
     }

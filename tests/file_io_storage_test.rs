@@ -751,15 +751,24 @@ fn test_file_io_read_only_paged_bitmap_and_single_block_pin_cow() {
         let nfs = OifsNfsFs::from_arc(std::sync::Arc::clone(&nfs_ro), NfsMountOptions::default());
 
         let encode_call = |xid: u32, prog: u32, vers: u32, proc_num: u32, args: &[u8]| {
-            let mut w = XdrWriter::with_capacity(48 + args.len());
+            let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+            let mut cred = XdrWriter::with_capacity(32);
+            cred.write_u32(0);
+            cred.write_string("localhost");
+            cred.write_u32(uid);
+            cred.write_u32(gid);
+            cred.write_u32(0);
+            let cred_bytes = cred.into_bytes();
+
+            let mut w = XdrWriter::with_capacity(64 + cred_bytes.len() + args.len());
             w.write_u32(xid);
             w.write_u32(RPC_MSG_CALL);
             w.write_u32(RPC_VERSION_2);
             w.write_u32(prog);
             w.write_u32(vers);
             w.write_u32(proc_num);
-            w.write_u32(RPC_AUTH_NONE);
-            w.write_u32(0);
+            w.write_u32(oifs::nfs::RPC_AUTH_SYS);
+            w.write_opaque(&cred_bytes);
             w.write_u32(RPC_AUTH_NONE);
             w.write_u32(0);
             let mut bytes = w.into_bytes();

@@ -577,3 +577,69 @@ fn test_w1_ipc_server_survives_aborted_tcp_rst_burst() {
     assert!(!proxy.is_direct());
     assert_eq!(proxy.read_data(fid).unwrap(), b"still-serving");
 }
+
+#[test]
+fn test_w2_ipc_pre_auth_ping_and_challenge_reject_oversized_frame_and_enforce_client_timeout() {
+    use std::io::{Read, Write};
+
+    // 1. `is_tcp_master_alive` must reject oversized Ping replies cleanly without multi-MiB reads.
+    let ping_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let ping_addr = ping_listener.local_addr().unwrap();
+    let ping_srv = std::thread::spawn(move || {
+        let (mut sock, _) = ping_listener.accept().unwrap();
+        let mut len_buf = [0u8; 4];
+        let _ = sock.read_exact(&mut len_buf);
+        let req_len = u32::from_le_bytes(len_buf) as usize;
+        let mut req_body = vec![0u8; req_len];
+        let _ = sock.read_exact(&mut req_body);
+        // Announce a 128 KiB frame (exceeds PRE_AUTH_MAX_FRAME_BYTES = 4096)
+        let _ = sock.write_all(&(128u32 * 1024).to_le_bytes());
+        let _ = sock.flush();
+    });
+    assert!(
+        !oifs::ipc::is_tcp_master_alive(&ping_addr.to_string()),
+        "oversized Ping reply must be rejected immediately"
+    );
+    ping_srv.join().unwrap();
+
+    // 2. `IpcClient::new` must configure client socket timeouts and reject oversized AuthChallenge.
+    let auth_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let auth_addr = auth_listener.local_addr().unwrap();
+    let auth_srv = std::thread::spawn(move || {
+        let (mut sock, _) = auth_listener.accept().unwrap();
+        let mut len_buf = [0u8; 4];
+        let _ = sock.read_exact(&mut len_buf);
+        let req_len = u32::from_le_bytes(len_buf) as usize;
+        let mut req_body = vec![0u8; req_len];
+        let _ = sock.read_exact(&mut req_body);
+        // Reply with a frame larger than CLIENT_AUTH_MAX_FRAME_BYTES (8192)
+        let _ = sock.write_all(&((oifs::ipc::CLIENT_AUTH_MAX_FRAME_BYTES as u32) + 1).to_le_bytes());
+        let _ = sock.flush();
+    });
+
+    let tcp = std::net::TcpStream::connect(auth_addr).unwrap();
+    let client = IpcClient::new(
+        oifs::ipc::IpcStream::Tcp(tcp),
+        std::path::PathBuf::from("mock.master"),
+    );
+    let err = client
+        .authenticate(&AuthCredential::Secret([0x11u8; 32]))
+        .expect_err("oversized AuthChallenge reply must fail client auth");
+    assert!(
+        err.to_string().contains("exceeds size limit"),
+        "unexpected error: {err}"
+    );
+    auth_srv.join().unwrap();
+
+    // 3. Also assert `IpcClient::new` leaves non-None read/write timeouts on client stream.
+    let t_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let t_addr = t_listener.local_addr().unwrap();
+    let raw_tcp = std::net::TcpStream::connect(t_addr).unwrap();
+    let inspected_tcp = raw_tcp.try_clone().unwrap();
+    let _c = IpcClient::new(
+        oifs::ipc::IpcStream::Tcp(raw_tcp),
+        std::path::PathBuf::from("mock2.master"),
+    );
+    assert!(inspected_tcp.read_timeout().unwrap().is_some());
+    assert!(inspected_tcp.write_timeout().unwrap().is_some());
+}

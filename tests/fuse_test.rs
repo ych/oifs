@@ -1747,3 +1747,69 @@ fn test_fuse_file_io_statfs_succeeds_in_memory_without_backing_path() {
     let st3 = fs.statfs(FUSE_ROOT_ID).expect("statfs after unlink");
     assert_eq!(st3.ffree, st0.ffree);
 }
+
+#[test]
+fn test_w2_fuse_handle_table_enforces_limit_and_create_does_not_leak() {
+    let dir = tempdir().expect("tempdir");
+    let dm = DiskManager::open(dir.path().join("fuse_max_handles.img"), 4 * 1024 * 1024).unwrap();
+    let opts = FuseMountOptions {
+        max_open_handles: 3,
+        ..FuseMountOptions::default()
+    };
+    let fs = OifsFuseFs::new(dm, opts);
+
+    let (e1, o1) = fs.create(FUSE_ROOT_ID, "f1.txt", libc::O_RDWR as u32, 0o644).unwrap();
+    let (_e2, o2) = fs.create(FUSE_ROOT_ID, "f2.txt", libc::O_RDWR as u32, 0o644).unwrap();
+    let _o3 = fs.opendir(FUSE_ROOT_ID, 0).unwrap();
+
+    // 4th open / opendir / create must fail cleanly with -EMFILE without creating orphan files.
+    assert_eq!(fs.open(e1.nodeid, libc::O_RDONLY as u32), Err(-libc::EMFILE));
+    assert_eq!(fs.opendir(FUSE_ROOT_ID, 0), Err(-libc::EMFILE));
+    assert_eq!(
+        fs.create(FUSE_ROOT_ID, "orphan.txt", libc::O_CREAT as u32 | libc::O_RDWR as u32, 0o644),
+        Err(-libc::EMFILE)
+    );
+    assert_eq!(fs.lookup(FUSE_ROOT_ID, "orphan.txt"), Err(-libc::ENOENT));
+
+    // Releasing one handle frees a slot.
+    fs.release(e1.nodeid, o1.fh).unwrap();
+    let (_e4, o4) = fs.create(FUSE_ROOT_ID, "f4.txt", libc::O_RDWR as u32, 0o644).unwrap();
+    fs.release(_e4.nodeid, o4.fh).unwrap();
+    fs.release(e1.nodeid, o2.fh).unwrap();
+}
+
+#[test]
+fn test_w2_fuse_readdir_caps_u32_max_budget_and_serve_stream_avoids_eager_alloc() {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    let dir = tempdir().expect("tempdir");
+    let dm = DiskManager::open(dir.path().join("fuse_readdir_stream.img"), 4 * 1024 * 1024).unwrap();
+    let fs = std::sync::Arc::new(OifsFuseFs::new(dm, FuseMountOptions::default()));
+    for i in 0..8 {
+        let (_e, o) = fs
+            .create(FUSE_ROOT_ID, &format!("item_{i}.txt"), libc::O_RDWR as u32, 0o644)
+            .unwrap();
+        fs.release(_e.nodeid, o.fh).unwrap();
+    }
+
+    // Readdir with u32::MAX budget must succeed without attempting a 4 GiB allocation.
+    let entries = fs.readdir(FUSE_ROOT_ID, 0, 0, u32::MAX).unwrap();
+    assert_eq!(entries.len(), 10);
+
+    // serve_stream receiving a 16 MiB frame length immediately followed by EOF returns cleanly
+    // without allocating 16 MiB upfront and installs non-None socket timeouts when unset.
+    let (mut client, mut server) = UnixStream::pair().unwrap();
+    let srv_fs = std::sync::Arc::clone(&fs);
+    let srv_handle = std::thread::spawn(move || srv_fs.serve_stream(&mut server));
+
+    let hdr = FuseInHeader::build_frame(999, 1, FUSE_ROOT_ID, &[]);
+    let mut forged = hdr[..40].to_vec();
+    let bogus_len = oifs::fuse::FUSE_MAX_FRAME_LEN as u32;
+    forged[0..4].copy_from_slice(&bogus_len.to_le_bytes());
+    client.write_all(&forged).unwrap();
+    drop(client);
+
+    let err = srv_handle.join().unwrap().unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+}

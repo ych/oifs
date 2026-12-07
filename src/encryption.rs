@@ -1262,18 +1262,28 @@ pub fn unlock_key_from_block0(
     if !sb.encrypted {
         return Err(EncryptionError::InvalidKey);
     }
+    let verify_sb_mac = |dek: &EncryptionKey| -> Result<(), EncryptionError> {
+        if (sb.encryption_version >= ENCRYPTION_SCHEME_AES256_GCM_V3 || sb.has_header_mac())
+            && !verify_superblock_mac(dek, sb)
+        {
+            return Err(EncryptionError::DecryptionFailed);
+        }
+        Ok(())
+    };
     match crate::keyslot::KeyslotTable::decode_from_block0(block0) {
         Ok(Some(table)) => {
             let dek = table.unwrap_dek_with_password(password)?;
             if !table.verify_mac(&dek, sb) {
                 return Err(EncryptionError::DecryptionFailed);
             }
-            if sb.has_header_mac() && !verify_superblock_mac(&dek, sb) {
-                return Err(EncryptionError::DecryptionFailed);
-            }
+            verify_sb_mac(&dek)?;
             Ok(dek)
         }
-        Ok(None) => derive_key(password, &sb.encryption_salt),
+        Ok(None) => {
+            let dek = derive_key(password, &sb.encryption_salt)?;
+            verify_sb_mac(&dek)?;
+            Ok(dek)
+        }
         Err(_) => Err(EncryptionError::DecryptionFailed),
     }
 }

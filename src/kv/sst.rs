@@ -17,7 +17,7 @@
 //! Every data block is exactly 4096 bytes so OIFS [`FileReadHandle::pinned_slice`] can
 //! hand out zero-copy `Mmap` or `DataPageCache` slices and binary search in place.
 
-use super::bloom::BloomFilter;
+use super::bloom::{BloomFilter, MAX_BLOOM_SERIALIZED_BYTES};
 use crate::journal::crc32c;
 
 pub const SST_MAGIC: [u8; 8] = *b"OIFSSST1";
@@ -344,6 +344,9 @@ impl SstFooter {
         if bloom_offset != expected_bloom_off {
             return Err("SST bloom offset mismatch");
         }
+        if (bloom_len as usize) > MAX_BLOOM_SERIALIZED_BYTES {
+            return Err("SST bloom filter exceeds sanity bound");
+        }
         let expected_fence_off = bloom_offset
             .checked_add(bloom_len as u64)
             .ok_or("SST fence offset overflow")?;
@@ -352,6 +355,12 @@ impl SstFooter {
         }
         if (fence_len as usize) > MAX_SST_FENCE_BYTES {
             return Err("SST fence table exceeds sanity bound");
+        }
+        let total_meta_u32 = bloom_len
+            .checked_add(fence_len)
+            .ok_or("SST metadata length overflow")?;
+        if usize::try_from(total_meta_u32).is_err() {
+            return Err("SST metadata length overflows usize");
         }
         let expected_file_size = fence_offset
             .checked_add(fence_len as u64)
@@ -374,7 +383,7 @@ impl SstFooter {
 
     #[inline]
     pub(crate) fn meta_len(&self) -> usize {
-        self.bloom_len as usize + self.fence_len as usize
+        (self.bloom_len as usize).saturating_add(self.fence_len as usize)
     }
 }
 
@@ -865,6 +874,31 @@ mod tests {
         let sp3 = decode_block_entry_span(blk, offs, 3).unwrap();
         assert_eq!(sp3.kind, RecordKind::BlobRef);
         assert_eq!(sp3.blob.unwrap().blob_id, 9);
+    }
+
+    #[test]
+    fn test_w2_sst_footer_rejects_oversized_bloom_len() {
+        let num_blocks = 1u32;
+        let bloom_offset = SST_BLOCK_SIZE as u64;
+        let oversized_bloom_len = (super::super::bloom::MAX_BLOOM_SERIALIZED_BYTES + 1) as u32;
+        let fence_offset = bloom_offset + oversized_bloom_len as u64;
+        let fence_len = 8u32;
+        let total_size = fence_offset + fence_len as u64 + SST_FOOTER_SIZE as u64;
+
+        let mut footer = [0u8; SST_FOOTER_SIZE];
+        footer[0..8].copy_from_slice(&SST_MAGIC);
+        footer[8..12].copy_from_slice(&SST_VERSION.to_le_bytes());
+        footer[12..16].copy_from_slice(&num_blocks.to_le_bytes());
+        footer[16..24].copy_from_slice(&1u64.to_le_bytes());
+        footer[24..32].copy_from_slice(&bloom_offset.to_le_bytes());
+        footer[32..36].copy_from_slice(&oversized_bloom_len.to_le_bytes());
+        footer[36..44].copy_from_slice(&fence_offset.to_le_bytes());
+        footer[44..48].copy_from_slice(&fence_len.to_le_bytes());
+        let crc = crc32c(&footer[0..60]);
+        footer[60..64].copy_from_slice(&crc.to_le_bytes());
+
+        let err = SstFooter::decode(&footer, total_size).unwrap_err();
+        assert!(err.contains("bloom"), "unexpected error: {err}");
     }
 }
 

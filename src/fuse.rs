@@ -109,6 +109,12 @@ pub const FUSE_GETXATTR_OUT_SIZE: usize = 8;
 
 /// Maximum FUSE request frame accepted over a stream (16 MiB).
 pub const FUSE_MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
+/// Default cap on concurrent open handles held inside [`FuseHandleTable`].
+pub const FUSE_DEFAULT_MAX_OPEN_HANDLES: usize = 65_536;
+/// Maximum `FUSE_READDIR` reply budget honored per call (1 MiB).
+pub const FUSE_MAX_READDIR_BYTES: usize = 1024 * 1024;
+/// Default socket read/write timeout applied by [`OifsFuseFs::serve_stream`].
+pub const FUSE_STREAM_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Minimum valid negotiated `max_write` payload size (4 KiB).
 pub const FUSE_MIN_MAX_WRITE: u32 = 4096;
 /// Legacy Linux (< 4.20, without `FUSE_MAX_PAGES`) maximum `max_write` payload size (128 KiB).
@@ -1783,6 +1789,8 @@ pub struct FuseMountOptions {
     /// `FUSE_MAX_PAGES`, or to `max_pages_limit * page_size` on Linux 4.20+/6.13+).
     /// On macOS, also emitted as `-o iosize=<bytes>`.
     pub max_write: u32,
+    /// Maximum number of simultaneous open file/directory handles tracked by [`FuseHandleTable`].
+    pub max_open_handles: usize,
 }
 
 impl Default for FuseMountOptions {
@@ -1802,6 +1810,7 @@ impl Default for FuseMountOptions {
             normalize_nfc: true,
             volname: None,
             max_write: FUSE_DEFAULT_MAX_WRITE,
+            max_open_handles: FUSE_DEFAULT_MAX_OPEN_HANDLES,
         }
     }
 }
@@ -2048,6 +2057,7 @@ impl SeqLockFuseHandleSlot {
 #[derive(Debug)]
 pub struct FuseHandleTable {
     next_fh: AtomicU64,
+    max_handles: usize,
     handles: RwLock<FxHashMap<u64, FuseFileHandle>>,
     fast_slots: Box<[SeqLockFuseHandleSlot; FUSE_FAST_HANDLE_SLOTS]>,
 }
@@ -2059,8 +2069,14 @@ impl Default for FuseHandleTable {
 }
 
 impl FuseHandleTable {
-    /// Creates an empty handle table starting handle allocation at `fh = 1`.
+    /// Creates an empty handle table starting handle allocation at `fh = 1` with the
+    /// default [`FUSE_DEFAULT_MAX_OPEN_HANDLES`] limit.
     pub fn new() -> Self {
+        Self::with_max_handles(FUSE_DEFAULT_MAX_OPEN_HANDLES)
+    }
+
+    /// Creates an empty handle table enforcing `max_handles` concurrent open entries.
+    pub fn with_max_handles(max_handles: usize) -> Self {
         let fast_vec: Vec<SeqLockFuseHandleSlot> = (0..FUSE_FAST_HANDLE_SLOTS)
             .map(|_| SeqLockFuseHandleSlot::empty())
             .collect();
@@ -2069,6 +2085,7 @@ impl FuseHandleTable {
             .unwrap_or_else(|_| unreachable!("fixed handle slot count"));
         Self {
             next_fh: AtomicU64::new(1),
+            max_handles,
             handles: RwLock::new(FxHashMap::default()),
             fast_slots,
         }
@@ -2079,19 +2096,27 @@ impl FuseHandleTable {
         &self.fast_slots[(fh as usize) & (FUSE_FAST_HANDLE_SLOTS - 1)]
     }
 
-    /// Inserts a new handle and returns its unique non-zero `fh` ID.
-    pub fn insert(&self, handle: FuseFileHandle) -> u64 {
-        let mut fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
-        if fh == 0 {
-            fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
-        }
+    /// Inserts a new handle if below `max_handles`, returning its unique non-zero `fh` ID
+    /// or `-libc::EMFILE` when the open-handle budget is exhausted.
+    pub fn try_insert(&self, handle: FuseFileHandle) -> Result<u64, i32> {
         let mut guard = crate::write_unpoisoned(&self.handles);
+        if self.max_handles == 0 || guard.len() >= self.max_handles {
+            return Err(-libc::EMFILE);
+        }
+        let mut fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
         while fh == 0 || guard.contains_key(&fh) {
             fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
         }
         guard.insert(fh, handle);
         self.fast_slot(fh).write(fh, handle);
-        fh
+        Ok(fh)
+    }
+
+    /// Inserts a new handle and returns its unique non-zero `fh` ID (panicking only if capped
+    /// without checking; prefer [`Self::try_insert`] on request paths).
+    pub fn insert(&self, handle: FuseFileHandle) -> u64 {
+        self.try_insert(handle)
+            .expect("FuseHandleTable open handle limit exceeded")
     }
 
     /// Looks up an active handle by `fh` via lock-free SeqLock with shard fallback.
@@ -2616,9 +2641,10 @@ pub struct OifsFuseState {
 impl OifsFuseState {
     /// Creates a fresh FUSE protocol state with the given [`FuseMountOptions`].
     pub fn new(options: FuseMountOptions) -> Self {
+        let handles = FuseHandleTable::with_max_handles(options.max_open_handles);
         Self {
             options,
-            handles: FuseHandleTable::new(),
+            handles,
             parents: crate::directory::ParentIndex::new(),
             dir_snapshots: DirSnapshotCache::new(),
             append_lock: Mutex::new(()),
@@ -2886,11 +2912,11 @@ impl OifsFuseState {
             dm.truncate(inode_id, 0)
                 .map_err(|e| disk_error_to_stale_errno(&e))?;
         }
-        let fh = self.handles.insert(FuseFileHandle {
+        let fh = self.handles.try_insert(FuseFileHandle {
             inode_id,
             flags,
             is_dir: false,
-        });
+        })?;
         Ok(FuseOpenOut {
             fh,
             open_flags: 0,
@@ -2918,12 +2944,28 @@ impl OifsFuseState {
         let outcome = dm
             .create_or_open_regular_file(parent_inode, name.as_ref(), excl, trunc.then_some(0))
             .map_err(|e| disk_error_to_errno(&e))?;
-        let fh = self.handles.insert(FuseFileHandle {
+        let entry = match self.build_entry_out(dm, outcome.inode_id, &outcome.inode) {
+            Ok(e) => e,
+            Err(err) => {
+                if outcome.created {
+                    let _ = dm.delete_file(parent_inode, name.as_ref());
+                }
+                return Err(err);
+            }
+        };
+        let fh = match self.handles.try_insert(FuseFileHandle {
             inode_id: outcome.inode_id,
             flags,
             is_dir: false,
-        });
-        let entry = self.build_entry_out(dm, outcome.inode_id, &outcome.inode)?;
+        }) {
+            Ok(fh) => fh,
+            Err(err) => {
+                if outcome.created {
+                    let _ = dm.delete_file(parent_inode, name.as_ref());
+                }
+                return Err(err);
+            }
+        };
         let open_out = FuseOpenOut {
             fh,
             open_flags: 0,
@@ -3064,11 +3106,11 @@ impl OifsFuseState {
         if inode.mode != FileType::Directory {
             return Err(-libc::ENOTDIR);
         }
-        let fh = self.handles.insert(FuseFileHandle {
+        let fh = self.handles.try_insert(FuseFileHandle {
             inode_id,
             flags,
             is_dir: true,
-        });
+        })?;
         Ok(FuseOpenOut {
             fh,
             open_flags: 0,
@@ -3122,7 +3164,7 @@ impl OifsFuseState {
             return Ok(Vec::new());
         }
 
-        let budget = max_bytes as usize;
+        let budget = (max_bytes as usize).min(FUSE_MAX_READDIR_BYTES);
         let mut used = 0usize;
         let mut page = Vec::new();
 
@@ -3638,8 +3680,15 @@ impl OifsFuseState {
                 };
                 match self.readdir(dm, hdr.nodeid, read_in.fh, read_in.offset, read_in.size) {
                     Ok(entries) => {
-                        let total_len: usize = entries.iter().map(FuseDirEntry::wire_len).sum();
-                        let mut body = Vec::with_capacity(total_len);
+                        let total_len: usize = entries
+                            .iter()
+                            .map(FuseDirEntry::wire_len)
+                            .sum::<usize>()
+                            .min(FUSE_MAX_READDIR_BYTES);
+                        let mut body = Vec::new();
+                        if body.try_reserve(total_len).is_err() {
+                            return FuseOutHeader::error_frame(unique, -libc::ENOMEM);
+                        }
                         for entry in &entries {
                             entry.encode_into(&mut body);
                         }
@@ -3941,6 +3990,13 @@ impl OifsFuseFs {
     /// Serves FUSE Kernel ABI v7.28 frames over a bidirectional Unix stream until clean EOF
     /// or a `FUSE_DESTROY` request is handled.
     pub fn serve_stream(&self, stream: &mut UnixStream) -> std::io::Result<()> {
+        if stream.read_timeout().ok().flatten().is_none() {
+            let _ = stream.set_read_timeout(Some(FUSE_STREAM_IO_TIMEOUT));
+        }
+        if stream.write_timeout().ok().flatten().is_none() {
+            let _ = stream.set_write_timeout(Some(FUSE_STREAM_IO_TIMEOUT));
+        }
+        const FUSE_STREAM_READ_CHUNK: usize = 64 * 1024;
         let mut hdr_buf = [0u8; FUSE_IN_HEADER_SIZE];
         loop {
             let mut read_so_far = 0usize;
@@ -3973,10 +4029,22 @@ impl OifsFuseFs {
                 ));
             }
 
-            let mut frame = vec![0u8; frame_len];
-            frame[..FUSE_IN_HEADER_SIZE].copy_from_slice(&hdr_buf);
-            if frame_len > FUSE_IN_HEADER_SIZE {
-                stream.read_exact(&mut frame[FUSE_IN_HEADER_SIZE..])?;
+            // Allocate and read frame payload incrementally in bounded 64 KiB chunks so a peer
+            // announcing up to 16 MiB and disconnecting immediately never forces a 16 MiB alloc.
+            let mut frame = Vec::new();
+            frame.extend_from_slice(&hdr_buf);
+            let mut pos = FUSE_IN_HEADER_SIZE;
+            while pos < frame_len {
+                let step = (frame_len - pos).min(FUSE_STREAM_READ_CHUNK);
+                frame.try_reserve(step).map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::OutOfMemory,
+                        "OOM allocating FUSE frame payload",
+                    )
+                })?;
+                frame.resize(pos + step, 0);
+                stream.read_exact(&mut frame[pos..pos + step])?;
+                pos += step;
             }
 
             let resp = self.dispatch_frame(&frame);

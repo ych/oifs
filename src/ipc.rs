@@ -506,6 +506,43 @@ pub fn is_loopback_bind(bind_addr: &str) -> bool {
     }
 }
 
+/// Maximum client-side response frame accepted during `AuthChallenge` / `AuthResponse`.
+///
+/// Sized for the signed `AuthChallenge` envelope plus a compact `KEYSLOT_REGION_LEN`
+/// (3,840 B) keyslot table while rejecting unauthenticated multi-megabyte replies.
+pub const CLIENT_AUTH_MAX_FRAME_BYTES: usize = 8192;
+
+fn configure_client_stream_timeouts(stream: &IpcStream, timeout: Duration) {
+    match stream {
+        IpcStream::Unix(u) => {
+            let _ = u.set_read_timeout(Some(timeout));
+            let _ = u.set_write_timeout(Some(timeout));
+        }
+        IpcStream::Tcp(t) => {
+            let _ = t.set_read_timeout(Some(timeout));
+            let _ = t.set_write_timeout(Some(timeout));
+        }
+    }
+}
+
+fn connect_tcp_with_timeout(addr_str: &str, timeout: Duration) -> io::Result<TcpStream> {
+    let addrs: Vec<_> = addr_str.to_socket_addrs()?.collect();
+    if addrs.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "No resolved socket addresses for TCP IPC endpoint",
+        ));
+    }
+    let mut last_err = None;
+    for addr in addrs {
+        match crate::retry_eintr(|| TcpStream::connect_timeout(&addr, timeout)) {
+            Ok(s) => return Ok(s),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("TCP connect failed")))
+}
+
 /// Probes a TCP master address to verify if it is alive (Clock-Free Active Ping Probe)
 pub fn is_tcp_master_alive(addr_str: &str) -> bool {
     let addrs: Vec<_> = match addr_str.to_socket_addrs() {
@@ -522,7 +559,7 @@ pub fn is_tcp_master_alive(addr_str: &str) -> bool {
             let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
             if write_framed(&mut stream, &IpcRequest::Ping).is_ok()
                 && let Ok(IpcResponse::Success(IpcResponseData::Pong)) =
-                    read_framed::<_, IpcResponse>(&mut stream)
+                    read_framed_with_limit::<_, IpcResponse>(&mut stream, PRE_AUTH_MAX_FRAME_BYTES)
             {
                 return true;
             }
@@ -1302,10 +1339,12 @@ fn read_master_info(master_path: &Path) -> io::Result<MasterInfo> {
 }
 
 fn tcp_client_from_info(master_path: PathBuf, info: &MasterInfo) -> io::Result<MasterOrClient> {
-    let stream = crate::retry_eintr(|| TcpStream::connect(&info.addr))?;
+    let stream = connect_tcp_with_timeout(&info.addr, AUTH_HANDSHAKE_TIMEOUT)?;
     let _ = stream.set_nodelay(true);
+    let ipc_stream = IpcStream::Tcp(stream);
+    configure_client_stream_timeouts(&ipc_stream, IPC_FRAME_IO_TIMEOUT);
     Ok(MasterOrClient::Client {
-        stream: IpcStream::Tcp(stream),
+        stream: ipc_stream,
         target_path: master_path,
         auth_secret: hex_decode(&info.auth_token),
     })
@@ -2154,6 +2193,7 @@ pub struct IpcClient {
 impl IpcClient {
     /// Creates a new IpcClient seeded with an initial connected [`IpcStream`].
     pub fn new(stream: IpcStream, target_path: PathBuf) -> Self {
+        configure_client_stream_timeouts(&stream, IPC_FRAME_IO_TIMEOUT);
         let transport = match &stream {
             IpcStream::Unix(_) => ClientTransport::Unix,
             IpcStream::Tcp(tcp) => ClientTransport::Tcp {
@@ -2175,8 +2215,16 @@ impl IpcClient {
     }
 
     fn rpc_on_stream(stream: &mut IpcStream, req: &IpcRequest) -> Result<IpcResponse, io::Error> {
+        Self::rpc_on_stream_with_limit(stream, req, MAX_FRAME_BYTES)
+    }
+
+    fn rpc_on_stream_with_limit(
+        stream: &mut IpcStream,
+        req: &IpcRequest,
+        max_resp_bytes: usize,
+    ) -> Result<IpcResponse, io::Error> {
         write_framed(stream, req)?;
-        read_framed(stream)
+        read_framed_with_limit(stream, max_resp_bytes)
     }
 
     fn decode_response(resp: IpcResponse) -> Result<IpcResponseData, io::Error> {
@@ -2213,13 +2261,14 @@ impl IpcClient {
             &client_secret_transcript(&client_nonce, has_password),
         );
 
-        let challenge_resp = Self::rpc_on_stream(
+        let challenge_resp = Self::rpc_on_stream_with_limit(
             stream,
             &IpcRequest::AuthChallenge {
                 client_nonce,
                 has_password,
                 client_secret_mac,
             },
+            CLIENT_AUTH_MAX_FRAME_BYTES,
         )
         .map_err(|err| AuthHandshakeError {
             err,
@@ -2275,13 +2324,15 @@ impl IpcClient {
             &key[..],
             &auth_transcript(0, &client_nonce, &server_nonce, &salt),
         );
-        let verify_resp =
-            Self::rpc_on_stream(stream, &IpcRequest::AuthResponse { client_mac }).map_err(
-                |err| AuthHandshakeError {
-                    err,
-                    stream_synchronized: false,
-                },
-            )?;
+        let verify_resp = Self::rpc_on_stream_with_limit(
+            stream,
+            &IpcRequest::AuthResponse { client_mac },
+            CLIENT_AUTH_MAX_FRAME_BYTES,
+        )
+        .map_err(|err| AuthHandshakeError {
+            err,
+            stream_synchronized: false,
+        })?;
         let verified = Self::decode_response(verify_resp).map_err(|err| AuthHandshakeError {
             err,
             stream_synchronized: true,
@@ -2322,10 +2373,10 @@ impl IpcClient {
             }
             ClientTransport::Tcp { peer_addr } => {
                 let tcp_res = if let Some(addr) = peer_addr {
-                    crate::retry_eintr(|| TcpStream::connect(addr))
+                    crate::retry_eintr(|| TcpStream::connect_timeout(&addr, AUTH_HANDSHAKE_TIMEOUT))
                 } else {
                     let info = read_master_info(&self.target_path)?;
-                    crate::retry_eintr(|| TcpStream::connect(&info.addr))
+                    connect_tcp_with_timeout(&info.addr, AUTH_HANDSHAKE_TIMEOUT)
                 };
                 tcp_res.map(|s| {
                     let _ = s.set_nodelay(true);
@@ -2333,18 +2384,24 @@ impl IpcClient {
                 })
             }
         };
-        connect_res.map_err(|e| {
-            if e.kind() == io::ErrorKind::NotFound || e.kind() == io::ErrorKind::ConnectionRefused {
-                io::Error::new(io::ErrorKind::NotConnected, e)
-            } else {
-                e
-            }
-        })
+        connect_res
+            .inspect(|stream| {
+                configure_client_stream_timeouts(stream, IPC_FRAME_IO_TIMEOUT);
+            })
+            .map_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound || e.kind() == io::ErrorKind::ConnectionRefused
+                {
+                    io::Error::new(io::ErrorKind::NotConnected, e)
+                } else {
+                    e
+                }
+            })
     }
 
     fn open_and_auth_secondary(&self, auth: &ClientAuthCache) -> Result<IpcStream, io::Error> {
         let mut stream = self.open_secondary_stream()?;
-        Self::run_auth_handshake(
+        configure_client_stream_timeouts(&stream, AUTH_HANDSHAKE_TIMEOUT);
+        let auth_res = Self::run_auth_handshake(
             &mut stream,
             auth.has_password,
             &auth.auth_secret,
@@ -2360,8 +2417,9 @@ impl IpcClient {
                 }
                 Ok(auth.key.clone())
             },
-        )
-        .map_err(|e| e.err)?;
+        );
+        configure_client_stream_timeouts(&stream, IPC_FRAME_IO_TIMEOUT);
+        auth_res.map_err(|e| e.err)?;
         Ok(stream)
     }
 
@@ -2431,8 +2489,9 @@ impl IpcClient {
         let mut checked = self.checkout_stream()?;
         let has_password = matches!(credential, AuthCredential::Password { .. });
         let session_secret = *credential.session_secret();
+        configure_client_stream_timeouts(checked.stream_mut(), AUTH_HANDSHAKE_TIMEOUT);
 
-        match Self::run_auth_handshake(
+        let handshake_res = Self::run_auth_handshake(
             checked.stream_mut(),
             has_password,
             &session_secret,
@@ -2470,12 +2529,14 @@ impl IpcClient {
                                     ),
                                     stream_synchronized: false,
                                 })?;
-                            let dek =
-                                table.unwrap_dek_with_password(password).map_err(|e| {
-                                    AuthHandshakeError {
-                                        err: io::Error::other(e.to_string()),
-                                        stream_synchronized: true,
-                                    }
+                            let dek = table
+                                .unwrap_dek_with_password_bounded(
+                                    password,
+                                    crate::keyslot::MAX_IPC_ARGON2_TOTAL_MEM_ITER_KIB,
+                                )
+                                .map_err(|e| AuthHandshakeError {
+                                    err: io::Error::other(e.to_string()),
+                                    stream_synchronized: true,
                                 })?;
                             Ok(combine_auth_keys(secret, dek.ipc_auth_key()))
                         } else {
@@ -2499,7 +2560,9 @@ impl IpcClient {
                     }
                 }
             },
-        ) {
+        );
+        configure_client_stream_timeouts(checked.stream_mut(), IPC_FRAME_IO_TIMEOUT);
+        match handshake_res {
             Ok(outcome) => {
                 {
                     let mut guard = crate::lock_unpoisoned(&self.pool);

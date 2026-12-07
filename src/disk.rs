@@ -3273,12 +3273,25 @@ impl DiskManager {
     {
         let mut map = FxHashMap::default();
         let num_blocks = Self::dir_num_blocks(inode);
+        let mut visited_blocks = if num_blocks > 1 {
+            Some(crate::FxHashSet::default())
+        } else {
+            None
+        };
         let mut may_have_holes = false;
         let mut tail_offset = None;
         for blk_idx in 0..num_blocks {
             let phys_blk = Self::resolve_logical_block_id(backing, inode, blk_idx);
             if phys_blk == 0 {
                 continue;
+            }
+            if let Some(ref mut seen) = visited_blocks
+                && !seen.insert(phys_blk)
+            {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Cross-linked directory block {phys_blk} detected"),
+                )));
             }
             let entries = Self::read_dir_entries_from_block(backing, phys_blk)?;
             let mut used_bytes = 0usize;
@@ -8445,6 +8458,11 @@ impl DiskManager {
 
         // 2. Slow path: scan physical directory blocks
         let num_blocks = Self::dir_num_blocks(&inode);
+        let mut visited_blocks = if num_blocks > 1 {
+            Some(crate::FxHashSet::default())
+        } else {
+            None
+        };
         let mut entries = Vec::new();
         let mut stored_entries = Vec::new();
         let mut last_tail: Option<(u64, u16)> = None;
@@ -8452,6 +8470,14 @@ impl DiskManager {
             let phys_blk = Self::resolve_logical_block_id(&guard.backing, &inode, blk_idx);
             if !guard.is_data_block(phys_blk) {
                 continue;
+            }
+            if let Some(ref mut seen) = visited_blocks
+                && !seen.insert(phys_blk)
+            {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Cross-linked directory block {phys_blk} detected in directory inode {dir_inode_id}"),
+                )));
             }
             let block_entries = Self::read_dir_entries_from_block(&guard.backing, phys_blk)?;
             let used: usize = block_entries.iter().map(|e| 18 + e.name.len()).sum();

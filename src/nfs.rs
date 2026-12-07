@@ -48,6 +48,8 @@ pub const NFS_MAX_IO_SIZE: u32 = 1024 * 1024;
 pub const NFS_PREFERRED_READDIR_SIZE: u32 = 32 * 1024;
 /// Fixed size of an OIFS stateless NFSv3 file handle in bytes.
 pub const NFS_FILE_HANDLE_LEN: usize = 16;
+/// Idle connection timeout applied to loopback NFSv3 TCP clients (`60s`).
+pub const NFS_CONN_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 // ONC RPC v2 constants
 pub const RPC_VERSION_2: u32 = 2;
@@ -653,7 +655,13 @@ pub struct NfsMountOptions {
     /// Permit non-owner local UIDs to access the loopback NFSv3 server (`--allow-other`).
     pub allow_other: bool,
     /// Require `RPC_AUTH_SYS` credentials matching `uid` (or root UID 0) when `!allow_other`.
+    /// Defaults to `true` for defense-in-depth on loopback mounts.
     pub require_auth_sys: bool,
+    /// Automatically close idle TCP connections after this duration without RPC requests.
+    pub idle_timeout: Duration,
+    /// Atomically seal `MOUNT v3` (`seal_mount()`) on the very first successful `MNTPROC3_MNT`
+    /// call so unauthenticated peers cannot mint handles in the post-bind window.
+    pub seal_on_first_mount: bool,
 }
 
 impl Default for NfsMountOptions {
@@ -668,7 +676,9 @@ impl Default for NfsMountOptions {
             uid,
             gid,
             allow_other: false,
-            require_auth_sys: false,
+            require_auth_sys: true,
+            idle_timeout: NFS_CONN_IDLE_TIMEOUT,
+            seal_on_first_mount: false,
         }
     }
 }
@@ -1096,6 +1106,19 @@ impl OifsNfsFs {
                 w.into_bytes()
             }
             MNTPROC3_EXPORT => {
+                if hdr.cred_flavor == RPC_AUTH_SYS {
+                    if !is_nfs_uid_authorized(
+                        hdr.cred_uid.unwrap_or(u32::MAX),
+                        self.options.uid,
+                        self.options.allow_other,
+                    ) {
+                        let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
+                        w.write_bool(false);
+                        return w.into_bytes();
+                    }
+                } else if self.options.require_auth_sys && !self.options.allow_other {
+                    return encode_auth_error_reply(xid, RPC_AUTH_TOOWEAK);
+                }
                 let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
                 if self.is_mount_sealed() {
                     w.write_bool(false);
@@ -1130,23 +1153,35 @@ impl OifsNfsFs {
                 } else if self.options.require_auth_sys && !self.options.allow_other {
                     return encode_auth_error_reply(xid, RPC_AUTH_TOOWEAK);
                 }
-                let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
                 let normalized = dirpath.trim_end_matches('/');
-                if normalized.is_empty() || normalized == "/oifs" {
-                    w.write_u32(MNT3_OK);
-                    let root_bytes = self.root_handle().to_bytes();
-                    w.write_opaque(&root_bytes);
-                    if self.options.require_auth_sys && !self.options.allow_other {
-                        w.write_u32(1);
-                        w.write_u32(RPC_AUTH_SYS);
-                    } else {
-                        // Supported auth flavors: [AUTH_NONE, AUTH_SYS]
-                        w.write_u32(2);
-                        w.write_u32(RPC_AUTH_NONE);
-                        w.write_u32(RPC_AUTH_SYS);
-                    }
-                } else {
+                if !(normalized.is_empty() || normalized == "/oifs") {
+                    let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
                     w.write_u32(MNT3ERR_NOENT);
+                    return w.into_bytes();
+                }
+                if self.options.seal_on_first_mount {
+                    if self.mount_sealed.swap(true, Ordering::AcqRel) {
+                        let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
+                        w.write_u32(MNT3ERR_ACCES);
+                        return w.into_bytes();
+                    }
+                } else if self.is_mount_sealed() {
+                    let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
+                    w.write_u32(MNT3ERR_ACCES);
+                    return w.into_bytes();
+                }
+                let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
+                w.write_u32(MNT3_OK);
+                let root_bytes = self.root_handle().to_bytes();
+                w.write_opaque(&root_bytes);
+                if self.options.require_auth_sys && !self.options.allow_other {
+                    w.write_u32(1);
+                    w.write_u32(RPC_AUTH_SYS);
+                } else {
+                    // Supported auth flavors: [AUTH_NONE, AUTH_SYS]
+                    w.write_u32(2);
+                    w.write_u32(RPC_AUTH_NONE);
+                    w.write_u32(RPC_AUTH_SYS);
                 }
                 w.into_bytes()
             }
@@ -2137,11 +2172,17 @@ fn serve_tcp_connection(mut stream: TcpStream, fs: Arc<OifsNfsFs>, shutdown: Arc
     let _ = stream.set_nodelay(true);
     let _ = stream.set_nonblocking(true);
     let raw_fd = stream.as_raw_fd();
+    let mut last_activity = std::time::Instant::now();
 
     loop {
         match poll_fd_readable(raw_fd, 50) {
             Ok(false) => {
                 if shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+                if !fs.options.idle_timeout.is_zero()
+                    && last_activity.elapsed() >= fs.options.idle_timeout
+                {
                     break;
                 }
                 continue;
@@ -2161,6 +2202,7 @@ fn serve_tcp_connection(mut stream: TcpStream, fs: Arc<OifsNfsFs>, shutdown: Arc
                 Ok(None) | Err(_) => break,
             }
         };
+        last_activity = std::time::Instant::now();
 
         let reply = fs.dispatch_rpc(&record);
         let mut wr_stream = crate::sync::ShutdownAwareStream::new(
@@ -2431,6 +2473,11 @@ pub fn is_mounted<P: AsRef<Path>>(mountpoint: P) -> bool {
 
 /// Starts a loopback NFSv3 server, mounts it onto `mountpoint`, and blocks until the
 /// filesystem is unmounted externally or `shutdown` is set to `true`.
+///
+/// Note on peer isolation: Linux verifies loopback socket ownership via `/proc/net/tcp`,
+/// whereas macOS loopback TCP lacks per-socket kernel UID queries and relies on
+/// `require_auth_sys = true` + single-mount atomic sealing (`seal_on_first_mount = true`)
+/// + CSPRNG handles; prefer `--backend fuse` or `--read-only` on untrusted multi-user macOS.
 pub fn mount_and_serve_nfs<P: AsRef<Path>>(
     dm: Arc<DiskManager>,
     mountpoint: P,
@@ -2440,6 +2487,7 @@ pub fn mount_and_serve_nfs<P: AsRef<Path>>(
     let mp = mountpoint.as_ref();
     let read_only = options.read_only || dm.is_read_only();
     options.require_auth_sys = true;
+    options.seal_on_first_mount = true;
     let mut server = OifsNfsServer::bind(Arc::clone(&dm), options)?;
     if let Err(e) = mount_os_nfs(server.port(), mp, read_only) {
         server.stop();

@@ -2385,7 +2385,13 @@ impl DiskManager {
                     "logical splice slice exceeds addressable memory",
                 ))
             })?;
-            let mut buf = vec![0u8; total];
+            if total > Self::MAX_READ_DATA_BYTES {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "logical splice slice exceeds maximum read size",
+                )));
+            }
+            let mut buf = Self::try_alloc_zeroed_vec(total)?;
             let mut got = 0usize;
             while got < total {
                 let r = self.read_at(src_inode_id, off + got as u64, &mut buf[got..])?;
@@ -2498,7 +2504,7 @@ impl DiskManager {
                     }
                     let cloned_src = src_guard.file.try_clone()?;
                     let s_gen = src_guard.inode_gen(src_inode_id);
-                    let mut populated = vec![false; num_units];
+                    let mut populated = crate::FxHashSet::default();
                     if is_seekable {
                         let mut chunks = Vec::new();
                         Self::for_each_logical_leaf_in_range(
@@ -2516,7 +2522,7 @@ impl DiskManager {
                                     && src_guard.is_data_block(start.saturating_add(cnt - 1))
                                 {
                                     let rel = chunk_idx - src_start_unit;
-                                    populated[rel] = true;
+                                    populated.insert(rel);
                                     chunks.push(ChunkExtent {
                                         chunk_idx: rel,
                                         entry,
@@ -2535,7 +2541,7 @@ impl DiskManager {
                             |logical_idx, phys_blk| {
                                 if src_guard.is_data_block(phys_blk) {
                                     let rel = logical_idx - src_start_unit;
-                                    populated[rel] = true;
+                                    populated.insert(rel);
                                     push_logical_block_run(&mut runs, rel, phys_blk);
                                 }
                             },
@@ -2605,7 +2611,7 @@ impl DiskManager {
                                     old_dst_spans.push(span);
                                 }
                                 let rel = dst_unit - dst_start_unit;
-                                if !populated_rel_units[rel] {
+                                if !populated_rel_units.contains(&rel) {
                                     dst_holes_to_clear.push(dst_unit);
                                 }
                             },
@@ -3323,17 +3329,33 @@ impl DiskManager {
                 let start_unit = (src_off / unit_size) as usize;
                 let total_units = inode.size.div_ceil(unit_size) as usize;
                 let remove_units = eff_len.div_ceil(unit_size) as usize;
+                let remove_end = start_unit.saturating_add(remove_units);
                 let new_size = inode.size.saturating_sub(eff_len);
+                let new_total_units = new_size.div_ceil(unit_size) as usize;
 
-                let mut table = vec![0u64; total_units];
-                Self::for_each_logical_leaf(&guard, &inode, total_units, |idx, raw| {
-                    if idx < total_units {
-                        table[idx] = raw;
-                    }
-                });
-
-                let removed_entries = shift_table_collapse(&mut table, start_unit, remove_units);
-                let new_total_units = table.len();
+                let mut removed_entries: Vec<u64> = Vec::new();
+                let mut tail_populated: Vec<(usize, u64)> = Vec::new();
+                let mut old_populated_from_start: Vec<usize> = Vec::new();
+                Self::for_each_logical_leaf_in_range(
+                    &guard,
+                    &inode,
+                    start_unit,
+                    total_units,
+                    |idx, raw| {
+                        old_populated_from_start.push(idx);
+                        if idx < remove_end {
+                            removed_entries.push(raw);
+                        } else {
+                            tail_populated.push((idx - remove_units, raw));
+                        }
+                    },
+                );
+                let occupied_after: crate::FxHashSet<usize> =
+                    tail_populated.iter().map(|&(idx, _)| idx).collect();
+                let slots_to_clear: Vec<usize> = old_populated_from_start
+                    .into_iter()
+                    .filter(|idx| !occupied_after.contains(idx))
+                    .collect();
 
                 let mut spans: Vec<(u64, u64)> = Vec::new();
                 for raw in removed_entries {
@@ -3357,17 +3379,9 @@ impl DiskManager {
                     )?;
                     let mut ops = Vec::new();
 
-                    // Write shifted slots `[start_unit..new_total_units)`.
-                    for (idx, &raw) in table.iter().enumerate().skip(start_unit) {
-                        if raw == 0 {
-                            crate::journal::sim_clear_logical_slot(
-                                &guard.backing,
-                                &mut inode,
-                                idx,
-                                &mut sim,
-                                &mut ops,
-                            );
-                        } else if is_seekable {
+                    // Write shifted populated slots `[start_unit..new_total_units)`.
+                    for &(idx, raw) in &tail_populated {
+                        if is_seekable {
                             crate::journal::sim_set_logical_chunk_entry(
                                 &guard.backing,
                                 &mut inode,
@@ -3388,8 +3402,8 @@ impl DiskManager {
                         }
                     }
 
-                    // Clear vacated trailing slots `[new_total_units..total_units)`.
-                    for idx in new_total_units..total_units {
+                    // Clear vacated populated slots (holes that had no shifted predecessor + EOF tail).
+                    for idx in slots_to_clear {
                         crate::journal::sim_clear_logical_slot(
                             &guard.backing,
                             &mut inode,
@@ -3445,10 +3459,8 @@ impl DiskManager {
                         },
                     )?;
                 } else {
-                    for (idx, &raw) in table.iter().enumerate().skip(start_unit) {
-                        if raw == 0 {
-                            Self::clear_logical_slot_in_place(&mut guard, &mut inode, idx)?;
-                        } else if is_seekable {
+                    for &(idx, raw) in &tail_populated {
+                        if is_seekable {
                             Self::set_logical_chunk_entry(
                                 &mut guard,
                                 &mut inode,
@@ -3460,7 +3472,7 @@ impl DiskManager {
                             Self::set_logical_block_ptr_in_place(&mut guard, &mut inode, idx, raw)?;
                         }
                     }
-                    for idx in new_total_units..total_units {
+                    for idx in slots_to_clear {
                         Self::clear_logical_slot_in_place(&mut guard, &mut inode, idx)?;
                     }
                     let pruned_indirect = Self::prune_trailing_indirect_blocks_in_place(

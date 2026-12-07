@@ -18,7 +18,13 @@ use std::io::Read as _;
 use std::sync::Arc;
 use tempfile::tempdir;
 
-fn build_rpc_call(xid: u32, prog: u32, vers: u32, proc_num: u32, args: &[u8]) -> Vec<u8> {
+fn build_rpc_call_auth_none(
+    xid: u32,
+    prog: u32,
+    vers: u32,
+    proc_num: u32,
+    args: &[u8],
+) -> Vec<u8> {
     let mut w = XdrWriter::with_capacity(48 + args.len());
     w.write_u32(xid);
     w.write_u32(RPC_MSG_CALL);
@@ -33,6 +39,11 @@ fn build_rpc_call(xid: u32, prog: u32, vers: u32, proc_num: u32, args: &[u8]) ->
     let mut bytes = w.into_bytes();
     bytes.extend_from_slice(args);
     bytes
+}
+
+fn build_rpc_call(xid: u32, prog: u32, vers: u32, proc_num: u32, args: &[u8]) -> Vec<u8> {
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    build_rpc_call_auth_sys(xid, prog, vers, proc_num, uid, gid, args)
 }
 
 fn nfs_reply_status(reply: &[u8]) -> u32 {
@@ -625,7 +636,7 @@ fn test_nfs_enforces_auth_sys_uid_seal_mount_and_csprng_handles() {
     ga_args.write_opaque(&root_fh);
     let ga_bytes = ga_args.into_bytes();
 
-    let auth_none_ga = nfs_a.dispatch_rpc(&build_rpc_call(
+    let auth_none_ga = nfs_a.dispatch_rpc(&build_rpc_call_auth_none(
         5,
         NFS_PROGRAM,
         NFS_VERSION_3,

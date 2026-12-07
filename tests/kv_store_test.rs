@@ -663,3 +663,101 @@ fn test_kv_pinned_range_iter_and_for_each_zero_copy() {
         assert_eq!(fe_collected, exp);
     }
 }
+
+#[test]
+fn test_w2_kv_blob_confused_deputy_rejected_and_forged_value_len_clamped() {
+    let tmp = TempDir::new().unwrap();
+    let img = tmp.path().join("kv_blob_sec.img");
+    let secret_ino;
+    let blob_ino;
+    let blob_id = 1u64;
+    let real_val = vec![0x5Au8; 8192];
+
+    {
+        let dm = DiskManager::open_with_storage_mode(&img, 16 * 1024 * 1024, StorageMode::FileIo)
+            .unwrap();
+        let root = dm.superblock().root_inode;
+        secret_ino = dm
+            .create_file_with_data(
+                root,
+                "secret.txt",
+                b"TOP_SECRET_OUTSIDE_KV_NAMESPACE",
+                CompressionMode::Never,
+            )
+            .unwrap();
+        let kv = dm.kv_open_table("tbl").unwrap();
+        kv.put(b"big", &real_val).unwrap();
+        kv.flush().unwrap();
+
+        let kv_root = dm.lookup(root, ".oifs_kv").unwrap();
+        let tbl_dir = dm.lookup(kv_root, "tbl").unwrap();
+        let blobs_dir = dm.lookup(tbl_dir, "blobs").unwrap();
+        blob_ino = dm.lookup(blobs_dir, &format!("b_{blob_id:016x}")).unwrap();
+
+        // Patch block 0 in `sst_0000000000000001.sst` so BlobRef points to `/secret.txt`.
+        let sst_ino = dm.lookup(tbl_dir, "sst_0000000000000001.sst").unwrap();
+        let mut sst_bytes = dm.read_data(sst_ino).unwrap();
+        let mut needle = [0u8; 24];
+        needle[0..8].copy_from_slice(&blob_id.to_le_bytes());
+        needle[8..16].copy_from_slice(&blob_ino.to_le_bytes());
+        needle[16..24].copy_from_slice(&(real_val.len() as u64).to_le_bytes());
+        let pos = sst_bytes[..4088]
+            .windows(24)
+            .position(|w| w == needle)
+            .expect("locate serialized BlobRef");
+        sst_bytes[pos + 8..pos + 16].copy_from_slice(&secret_ino.to_le_bytes());
+        let blk_crc = crc32c(&sst_bytes[..4092]);
+        sst_bytes[4092..4096].copy_from_slice(&blk_crc.to_le_bytes());
+        dm.write_data_truncated(sst_ino, &sst_bytes, CompressionMode::Never)
+            .unwrap();
+        dm.flush().unwrap();
+    }
+
+    // Reopen and verify every KV read/scan/verify path rejects the confused-deputy blob_inode_id.
+    {
+        let dm = DiskManager::open_with_storage_mode(&img, 0, StorageMode::FileIo).unwrap();
+        let kv = dm.kv_open_table("tbl").unwrap();
+        assert!(matches!(kv.get(b"big"), Err(KvError::CorruptData(_))));
+        assert!(matches!(
+            kv.get_range(b"big", 0, 16),
+            Err(KvError::CorruptData(_))
+        ));
+        assert!(matches!(kv.verify(), Err(KvError::CorruptData(_))));
+        {
+            let rs = kv.read_session();
+            let mut it = rs.iter_range_pinned(Some(b"big"), None).unwrap();
+            assert!(matches!(it.next(), Some(Err(KvError::CorruptData(_)))));
+        }
+
+        // Now restore the genuine `blob_ino` but forge `value_len = u64::MAX` to test OOM clamping.
+        let root = dm.superblock().root_inode;
+        let kv_root = dm.lookup(root, ".oifs_kv").unwrap();
+        let tbl_dir = dm.lookup(kv_root, "tbl").unwrap();
+        let sst_ino = dm.lookup(tbl_dir, "sst_0000000000000001.sst").unwrap();
+        let mut sst_bytes = dm.read_data(sst_ino).unwrap();
+        let mut bad_ref = [0u8; 24];
+        bad_ref[0..8].copy_from_slice(&blob_id.to_le_bytes());
+        bad_ref[8..16].copy_from_slice(&secret_ino.to_le_bytes());
+        bad_ref[16..24].copy_from_slice(&(real_val.len() as u64).to_le_bytes());
+        let pos = sst_bytes[..4088]
+            .windows(24)
+            .position(|w| w == bad_ref)
+            .expect("locate patched BlobRef");
+        sst_bytes[pos + 8..pos + 16].copy_from_slice(&blob_ino.to_le_bytes());
+        sst_bytes[pos + 16..pos + 24].copy_from_slice(&u64::MAX.to_le_bytes());
+        let blk_crc = crc32c(&sst_bytes[..4092]);
+        sst_bytes[4092..4096].copy_from_slice(&blk_crc.to_le_bytes());
+        dm.write_data_truncated(sst_ino, &sst_bytes, CompressionMode::Never)
+            .unwrap();
+        dm.flush().unwrap();
+    }
+
+    let dm = DiskManager::open_with_storage_mode(&img, 0, StorageMode::FileIo).unwrap();
+    let kv = dm.kv_open_table("tbl").unwrap();
+    let rs = kv.read_session();
+    let sliced = rs
+        .get_range_pinned(b"big", 0, usize::MAX)
+        .unwrap()
+        .expect("value present");
+    assert_eq!(sliced.as_slice(), real_val.as_slice());
+}

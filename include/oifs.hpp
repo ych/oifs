@@ -2200,16 +2200,26 @@ public:
         auto* heap_cb = new DecayFn(std::forward<Fn>(cb));
         OifsAsyncReadCallback trampoline =
             [](int64_t status, const uint8_t* data, std::size_t data_len, void* user_data) {
-                std::unique_ptr<DecayFn> fn(static_cast<DecayFn*>(user_data));
+                DecayFn* raw = static_cast<DecayFn*>(user_data);
                 try {
                     ByteView view(status >= 0 ? data : nullptr, status >= 0 ? data_len : 0);
                     if constexpr (std::is_invocable_v<DecayFn, int64_t, ByteView>) {
-                        (*fn)(status, view);
+                        (*raw)(status, view);
                     } else {
-                        (*fn)(status, data, data_len);
+                        (*raw)(status, data, data_len);
                     }
+                    DecayFn* to_delete = raw;
+                    raw = nullptr;
+                    delete to_delete;
                 } catch (...) {
-                    // Never allow C++ exceptions to unwind across the extern "C" ABI boundary.
+                    // Never allow C++ exceptions (including functor destruction) to unwind
+                    // across the extern "C" ABI boundary.
+                    if (raw != nullptr) {
+                        try {
+                            delete raw;
+                        } catch (...) {
+                        }
+                    }
                 }
             };
         if (oifs_read_at_async_cb(handle_, inode_id, offset, len, trampoline, heap_cb) != 0) {
@@ -2234,11 +2244,21 @@ public:
         using DecayFn = std::decay_t<Fn>;
         auto* heap_cb = new DecayFn(std::forward<Fn>(cb));
         OifsAsyncStatusCallback trampoline = [](int64_t status_or_inode, void* user_data) {
-            std::unique_ptr<DecayFn> fn(static_cast<DecayFn*>(user_data));
+            DecayFn* raw = static_cast<DecayFn*>(user_data);
             try {
-                (*fn)(status_or_inode);
+                (*raw)(status_or_inode);
+                DecayFn* to_delete = raw;
+                raw = nullptr;
+                delete to_delete;
             } catch (...) {
-                // Never allow C++ exceptions to unwind across the extern "C" ABI boundary.
+                // Never allow C++ exceptions (including functor destruction) to unwind
+                // across the extern "C" ABI boundary.
+                if (raw != nullptr) {
+                    try {
+                        delete raw;
+                    } catch (...) {
+                    }
+                }
             }
         };
         if (oifs_create_file_with_data_async_cb(handle_,

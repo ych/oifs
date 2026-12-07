@@ -346,6 +346,15 @@ fn test_ffi_error_fast_path_recovers_when_error_thread_exits() {
 }
 
 fn call_nfs_proc(nfs: &OifsNfsFs, xid: u32, proc_num: u32, args: &[u8]) -> Vec<u8> {
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let mut cred = XdrWriter::with_capacity(32);
+    cred.write_u32(0);
+    cred.write_string("localhost");
+    cred.write_u32(uid);
+    cred.write_u32(gid);
+    cred.write_u32(0);
+    let cred_bytes = cred.into_bytes();
+
     let mut req = XdrWriter::new();
     req.write_u32(xid);
     req.write_u32(RPC_MSG_CALL);
@@ -353,9 +362,8 @@ fn call_nfs_proc(nfs: &OifsNfsFs, xid: u32, proc_num: u32, args: &[u8]) -> Vec<u
     req.write_u32(NFS_PROGRAM);
     req.write_u32(NFS_VERSION_3);
     req.write_u32(proc_num);
-    // AUTH_NONE cred & verf
-    req.write_u32(0);
-    req.write_opaque(&[]);
+    req.write_u32(oifs::nfs::RPC_AUTH_SYS);
+    req.write_opaque(&cred_bytes);
     req.write_u32(0);
     req.write_opaque(&[]);
     let mut full = req.into_bytes();

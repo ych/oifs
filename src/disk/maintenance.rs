@@ -120,33 +120,29 @@ impl DiskManager {
         })
     }
 
-    /// Write the in-memory superblock (plus active Block 0 Keyslot prefix when present) into block 0.
+    /// Write the in-memory superblock (plus active Block 0 Keyslot table, zero-padded to 4 KiB)
+    /// into block 0, committing in-memory MAC updates only after the disk write succeeds.
     pub(super) fn persist_superblock(guard: &mut DiskManagerInner) -> Result<(), DiskManagerError> {
-        if guard.superblock.encrypted
+        let mut next_sb = guard.superblock;
+        let mut next_keyslots = guard.keyslots.clone();
+        if next_sb.encrypted
             && let Some(key) = guard.encryption_key.as_ref()
         {
-            if guard.superblock.has_header_mac()
-                || guard.superblock.encryption_version
+            if next_sb.has_header_mac()
+                || next_sb.encryption_version
                     >= crate::encryption::ENCRYPTION_SCHEME_CONTEXT_BOUND
             {
-                guard.superblock.header_mac =
-                    crate::encryption::compute_superblock_mac(key, &guard.superblock);
+                next_sb.header_mac =
+                    crate::encryption::compute_superblock_mac(key, &next_sb);
             }
-            let sb = guard.superblock;
-            if let Some(ref mut table) = guard.keyslots {
-                table.recompute_mac(key, &sb);
+            if let Some(ref mut table) = next_keyslots {
+                table.recompute_mac(key, &next_sb);
             }
         }
-        if let Some(ref table) = guard.keyslots {
-            let compact_len = table.encode_compact()?.len();
-            let blk0 = Self::build_block0_bytes(&guard.superblock, Some(table))?;
-            let prefix_len =
-                (crate::keyslot::KEYSLOT_BLOCK_OFFSET + compact_len).min(BLOCK_SIZE);
-            guard.backing.write_all_at(0, &blk0[..prefix_len])?;
-        } else {
-            let serialized = bincode::serialize(&guard.superblock)?;
-            guard.backing.write_all_at(0, &serialized)?;
-        }
+        let blk0 = Self::build_block0_bytes(&next_sb, next_keyslots.as_ref())?;
+        guard.backing.write_all_at(0, &blk0)?;
+        guard.superblock = next_sb;
+        guard.keyslots = next_keyslots;
         Ok(())
     }
 

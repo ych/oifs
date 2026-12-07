@@ -632,6 +632,75 @@ static void test_batch_read_async_futures_and_callbacks(const std::string& async
         std::unique_lock<std::mutex> lk(mtx);
         cv.wait(lk, [&] { return throw_cb_ran; });
     }
+
+    // Throwing functor destructors (destroyed after invoking the functor) must ALSO be caught
+    // inside the C++ trampoline so exceptions never unwind across extern "C".
+    struct ThrowingDtorReadCb {
+        std::mutex* m;
+        std::condition_variable* c;
+        bool* ran;
+        bool should_throw_on_dtor = true;
+        ThrowingDtorReadCb(std::mutex* m_, std::condition_variable* c_, bool* r_)
+            : m(m_), c(c_), ran(r_) {}
+        ThrowingDtorReadCb(ThrowingDtorReadCb&& other) noexcept
+            : m(other.m), c(other.c), ran(other.ran), should_throw_on_dtor(other.should_throw_on_dtor) {
+            other.should_throw_on_dtor = false;
+        }
+        ThrowingDtorReadCb(const ThrowingDtorReadCb&) = delete;
+        void operator()(int64_t, oifs::ByteView) {
+            std::lock_guard<std::mutex> lk(*m);
+            *ran = true;
+            c->notify_all();
+        }
+        ~ThrowingDtorReadCb() noexcept(false) {
+            if (should_throw_on_dtor) {
+                throw std::runtime_error("intentional throwing destructor in read callback");
+            }
+        }
+    };
+    bool dtor_read_ran = false;
+    fs.read_at_async_cb(
+        static_cast<uint64_t>(created_cb_inode),
+        0,
+        cb_payload.size(),
+        ThrowingDtorReadCb(&mtx, &cv, &dtor_read_ran));
+    {
+        std::unique_lock<std::mutex> lk(mtx);
+        cv.wait(lk, [&] { return dtor_read_ran; });
+    }
+
+    struct ThrowingDtorCreateCb {
+        std::mutex* m;
+        std::condition_variable* c;
+        bool* ran;
+        bool should_throw_on_dtor = true;
+        ThrowingDtorCreateCb(std::mutex* m_, std::condition_variable* c_, bool* r_)
+            : m(m_), c(c_), ran(r_) {}
+        ThrowingDtorCreateCb(ThrowingDtorCreateCb&& other) noexcept
+            : m(other.m), c(other.c), ran(other.ran), should_throw_on_dtor(other.should_throw_on_dtor) {
+            other.should_throw_on_dtor = false;
+        }
+        ThrowingDtorCreateCb(const ThrowingDtorCreateCb&) = delete;
+        void operator()(int64_t) {
+            std::lock_guard<std::mutex> lk(*m);
+            *ran = true;
+            c->notify_all();
+        }
+        ~ThrowingDtorCreateCb() noexcept(false) {
+            if (should_throw_on_dtor) {
+                throw std::runtime_error("intentional throwing destructor in create callback");
+            }
+        }
+    };
+    bool dtor_create_ran = false;
+    fs.create_file_with_data_async_cb(
+        "/dtor_throw_create.txt",
+        oifs::ByteView("ok"),
+        ThrowingDtorCreateCb(&mtx, &cv, &dtor_create_ran));
+    {
+        std::unique_lock<std::mutex> lk(mtx);
+        cv.wait(lk, [&] { return dtor_create_ran; });
+    }
 }
 
 static void test_read_only_mode(const std::string& ro_path, const std::string& ro_enc_path) {

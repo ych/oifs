@@ -7,6 +7,8 @@
 const BLOOM_HEADER_BYTES: usize = 8;
 const MAX_BLOOM_BITS: usize = 64 * 1024 * 1024;
 const MIN_BLOOM_BITS: usize = 64;
+/// Maximum serialized byte length of an SST Bloom filter (`8 MiB + 8 B`).
+pub(crate) const MAX_BLOOM_SERIALIZED_BYTES: usize = MAX_BLOOM_BITS / 8 + BLOOM_HEADER_BYTES;
 
 /// Computes an independent `(h1, h2)` hash pair over `key` with `h2` forced odd.
 #[inline]

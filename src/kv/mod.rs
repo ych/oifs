@@ -317,6 +317,8 @@ impl MemTable {
 struct KvState {
     memtable: MemTable,
     pending_mem_dead_blobs: Vec<BlobRef>,
+    /// Authoritative `blob_id -> blob_inode_id` mapping sourced from `blobs_dir_inode`.
+    known_blobs: crate::FxHashMap<u64, u64>,
     /// L0 SSTs ordered oldest -> newest (lookups search in reverse!).
     l0: Vec<SstMeta>,
     /// L1 SSTs ordered by ascending non-overlapping `min_key`.
@@ -453,7 +455,7 @@ fn load_sst_meta(dm: &DiskManager, entry: ManifestSstEntry) -> Result<SstMeta, K
     let footer = SstFooter::decode(&footer_buf, actual_size)
         .map_err(|msg| KvError::CorruptData(format!("SST {}: {msg}", entry.sst_id)))?;
     let meta_len = footer.meta_len();
-    let mut meta_buf = vec![0u8; meta_len];
+    let mut meta_buf = DiskManager::try_alloc_zeroed_vec(meta_len)?;
     let mn = dm.read_at(entry.inode_id, footer.bloom_offset, &mut meta_buf)?;
     if mn != meta_len {
         return Err(KvError::CorruptData(format!(
@@ -628,6 +630,7 @@ impl KvTable {
         };
 
         // Advance IDs past any existing objects & clean orphan tmp/SST/stale WAL files on RW mount.
+        let mut known_blobs = crate::FxHashMap::default();
         if !ro {
             let entries = dm.list_dir(table_dir_inode)?;
             for de in entries {
@@ -648,6 +651,7 @@ impl KvTable {
             let blob_entries = dm.list_dir(blobs_dir_inode)?;
             for be in blob_entries {
                 if let Some(bid) = parse_prefixed_hex(&be.name, "b_", "") {
+                    known_blobs.insert(bid, be.inode);
                     manifest.next_blob_id = manifest.next_blob_id.max(bid + 1);
                 }
             }
@@ -673,6 +677,7 @@ impl KvTable {
                 state: RwLock::new(KvState {
                     memtable,
                     pending_mem_dead_blobs: dead_from_replay,
+                    known_blobs,
                     l0,
                     l1,
                     next_sst_id,
@@ -933,6 +938,9 @@ impl KvTable {
         st.next_blob_id = st.next_blob_id.max(next_blob_id);
         let mut dead = std::mem::take(&mut st.pending_mem_dead_blobs);
         for (k, mv) in resolved {
+            if let MemValue::Blob(b) = &mv {
+                st.known_blobs.insert(b.blob_id, b.blob_inode_id);
+            }
             st.memtable.apply(k, mv, &mut dead);
         }
         st.pending_mem_dead_blobs = dead;
@@ -998,7 +1006,11 @@ impl KvTable {
             )
         };
 
+        let mut created_blobs = Vec::new();
         for (k, v) in resolved {
+            if let MemValue::Blob(b) = &v {
+                created_blobs.push((b.blob_id, b.blob_inode_id));
+            }
             if let Some(prev) = merged.insert(k, v)
                 && let Some(b) = prev.blob_ref()
             {
@@ -1064,6 +1076,12 @@ impl KvTable {
             st.memtable.entries.clear();
             st.memtable.approx_bytes = 0;
             st.pending_mem_dead_blobs.clear();
+            for (bid, bino) in created_blobs {
+                st.known_blobs.insert(bid, bino);
+            }
+            for b in &dead_blobs {
+                st.known_blobs.remove(&b.blob_id);
+            }
             st.l0.extend(new_ssts);
             st.next_sst_id = next_sst_id;
             st.next_blob_id = st.next_blob_id.max(next_blob_id);
@@ -1360,6 +1378,9 @@ impl KvTable {
 
         {
             let mut st = self.inner.state.write().unwrap();
+            for b in &dead_blobs {
+                st.known_blobs.remove(&b.blob_id);
+            }
             st.l0.clear();
             st.l1 = new_l1;
             st.next_sst_id = next_sst_id;
@@ -1493,7 +1514,8 @@ impl KvTable {
                 }
                 for e in &entries {
                     if let RawBlockValue::Blob(b) = e.value {
-                        let inode = dm.read_allocated_inode(b.blob_inode_id)?;
+                        let verified_ino = rs.verify_blob_inode(b)?;
+                        let inode = dm.read_allocated_inode(verified_ino)?;
                         let expected_size = if inode.encrypted
                             && inode.compressed_size == 0
                             && (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) == 0
@@ -1536,7 +1558,8 @@ impl KvTable {
         }
         for v in rs.state.memtable.entries.values() {
             if let MemValue::Blob(b) = v {
-                let inode = dm.read_allocated_inode(b.blob_inode_id)?;
+                let verified_ino = rs.verify_blob_inode(*b)?;
+                let inode = dm.read_allocated_inode(verified_ino)?;
                 let expected_size = if inode.encrypted
                     && inode.compressed_size == 0
                     && (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) == 0
@@ -1565,15 +1588,17 @@ enum LookupOutcome<'s> {
     NotFound,
 }
 
-fn pin_or_read_blob<'s>(
-    dm_session: &'s ReadSession<'_>,
+fn pin_or_read_blob<'s, 't>(
+    session: &'s KvReadSession<'t>,
     blob: BlobRef,
 ) -> Result<KvValue<'s>, KvError> {
+    let verified_ino = session.verify_blob_inode(blob)?;
     if blob.value_len == 0 {
         return Ok(KvValue::Pinned(PinnedReadSlice::Mmap(&[])));
     }
-    let fh = dm_session.open_file(blob.blob_inode_id)?;
-    if let Ok(len) = usize::try_from(blob.value_len)
+    let fh = session.dm_session.open_file(verified_ino)?;
+    let effective_len = blob.value_len.min(fh.size());
+    if let Ok(len) = usize::try_from(effective_len)
         && let Some(pinned) = fh.pinned_slice(0, len)?
     {
         return Ok(KvValue::Pinned(pinned));
@@ -1608,6 +1633,36 @@ pub struct KvReadSession<'t> {
 }
 
 impl<'t> KvReadSession<'t> {
+    /// Verifies that `blob.blob_inode_id` is the authentic inode for `blobs/b_<blob_id>`
+    /// inside this KV table's `blobs/` namespace, preventing confused-deputy arbitrary inode reads.
+    fn verify_blob_inode(&self, blob: BlobRef) -> Result<u64, KvError> {
+        if let Some(&expected_ino) = self.state.known_blobs.get(&blob.blob_id) {
+            if expected_ino == blob.blob_inode_id {
+                return Ok(expected_ino);
+            }
+            return Err(KvError::CorruptData(format!(
+                "Blob {} inode mismatch: ref={}, expected={expected_ino}",
+                blob.blob_id, blob.blob_inode_id
+            )));
+        }
+        let actual_ino = self
+            .dm_session
+            .lookup(self.table.inner.blobs_dir_inode, &blob_filename(blob.blob_id))
+            .map_err(|_| {
+                KvError::CorruptData(format!(
+                    "Blob {} missing from table blobs namespace",
+                    blob.blob_id
+                ))
+            })?;
+        if actual_ino != blob.blob_inode_id {
+            return Err(KvError::CorruptData(format!(
+                "Blob {} inode mismatch: ref={}, directory={actual_ino}",
+                blob.blob_id, blob.blob_inode_id
+            )));
+        }
+        Ok(actual_ino)
+    }
+
     fn lookup_sst(&self, sst: &SstMeta, key: &[u8]) -> Result<LookupOutcome<'_>, KvError> {
         if !sst.may_contain_key(key) {
             return Ok(LookupOutcome::NotFound);
@@ -1671,7 +1726,7 @@ impl<'t> KvReadSession<'t> {
         {
             return match mv {
                 MemValue::Inline(v) => Ok(Some(KvValue::Borrowed(v.as_slice()))),
-                MemValue::Blob(b) => Ok(Some(pin_or_read_blob(&self.dm_session, *b)?)),
+                MemValue::Blob(b) => Ok(Some(pin_or_read_blob(self, *b)?)),
                 MemValue::Tombstone => Ok(None),
             };
         }
@@ -1680,7 +1735,7 @@ impl<'t> KvReadSession<'t> {
             match self.lookup_sst(sst, key)? {
                 LookupOutcome::FoundInline(v) => return Ok(Some(v)),
                 LookupOutcome::FoundBlob(b) => {
-                    return Ok(Some(pin_or_read_blob(&self.dm_session, b)?));
+                    return Ok(Some(pin_or_read_blob(self, b)?));
                 }
                 LookupOutcome::Tombstone => return Ok(None),
                 LookupOutcome::NotFound => continue,
@@ -1693,7 +1748,7 @@ impl<'t> KvReadSession<'t> {
                 match self.lookup_sst(&self.state.l1[pp - 1], key)? {
                     LookupOutcome::FoundInline(v) => return Ok(Some(v)),
                     LookupOutcome::FoundBlob(b) => {
-                        return Ok(Some(pin_or_read_blob(&self.dm_session, b)?));
+                        return Ok(Some(pin_or_read_blob(self, b)?));
                     }
                     LookupOutcome::Tombstone | LookupOutcome::NotFound => return Ok(None),
                 }
@@ -1758,16 +1813,23 @@ impl<'t> KvReadSession<'t> {
             }
         };
 
-        if offset >= blob.value_len || len == 0 {
+        let verified_ino = self.verify_blob_inode(blob)?;
+        let fh = self.dm_session.open_file(verified_ino)?;
+        let effective_len = blob.value_len.min(fh.size());
+        if offset >= effective_len || len == 0 {
             return Ok(Some(KvValue::Pinned(PinnedReadSlice::Mmap(&[]))));
         }
-        let fh = self.dm_session.open_file(blob.blob_inode_id)?;
         if let Some(pinned) = fh.pinned_slice(offset, len)? {
             return Ok(Some(KvValue::Pinned(pinned)));
         }
-        let avail = usize::try_from(blob.value_len - offset).unwrap_or(usize::MAX);
+        let avail = usize::try_from(effective_len - offset).unwrap_or(usize::MAX);
         let to_read = len.min(avail);
-        let mut buf = vec![0u8; to_read];
+        if to_read > DiskManager::MAX_READ_DATA_BYTES {
+            return Err(KvError::CorruptData(format!(
+                "Requested blob slice {to_read} exceeds maximum read size"
+            )));
+        }
+        let mut buf = DiskManager::try_alloc_zeroed_vec(to_read)?;
         let n = fh.read_at(offset, &mut buf)?;
         buf.truncate(n);
         Ok(Some(KvValue::Owned(buf)))
@@ -2027,7 +2089,7 @@ impl<'t> KvReadSession<'t> {
                             }
                         }
                         RecordKind::BlobRef => {
-                            let kv = pin_or_read_blob(&self.dm_session, span.blob.unwrap())?;
+                            let kv = pin_or_read_blob(self, span.blob.unwrap())?;
                             if !f(key, kv.as_slice()) {
                                 return Ok(());
                             }
@@ -2338,7 +2400,7 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
     #[inline]
     fn take_current_pinned(
         &self,
-        dm_session: &'s ReadSession<'t>,
+        session: &'s KvReadSession<'t>,
     ) -> Result<Option<(KvValue<'s>, KvValue<'s>)>, KvError> {
         match self {
             Self::MemTable { cur, .. } => {
@@ -2350,7 +2412,7 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
                         Ok(Some((KvValue::Borrowed(k), KvValue::Borrowed(val.as_slice()))))
                     }
                     MemValue::Blob(b) => {
-                        let blob_val = pin_or_read_blob(dm_session, *b)?;
+                        let blob_val = pin_or_read_blob(session, *b)?;
                         Ok(Some((KvValue::Borrowed(k), blob_val)))
                     }
                     MemValue::Tombstone => Ok(None),
@@ -2371,7 +2433,7 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
                         cur_block.slice_kv(sp.val_off, sp.val_len),
                     ))),
                     RecordKind::BlobRef => {
-                        let blob_val = pin_or_read_blob(dm_session, sp.blob.unwrap())?;
+                        let blob_val = pin_or_read_blob(session, sp.blob.unwrap())?;
                         Ok(Some((cur_block.slice_kv(sp.key_off, sp.key_len), blob_val)))
                     }
                 }
@@ -2562,7 +2624,7 @@ impl<'s, 't> Iterator for KvPinnedRangeIter<'s, 't> {
             let src = &mut self.sources[0];
             loop {
                 src.current_key()?;
-                match src.take_current_pinned(&self.session.dm_session) {
+                match src.take_current_pinned(self.session) {
                     Ok(Some(pair)) => {
                         if let Err(e) = src.advance() {
                             return Some(Err(e));
@@ -2598,7 +2660,7 @@ impl<'s, 't> Iterator for KvPinnedRangeIter<'s, 't> {
 
             let (left, right) = self.sources.split_at_mut(winner_idx + 1);
             let winner = &mut left[winner_idx];
-            let pair_opt = match winner.take_current_pinned(&self.session.dm_session) {
+            let pair_opt = match winner.take_current_pinned(self.session) {
                 Ok(p) => p,
                 Err(e) => return Some(Err(e)),
             };

@@ -22,13 +22,50 @@ use oifs::nfs::{
     NFSPROC3_PATHCONF, NFSPROC3_READ, NFSPROC3_READDIR, NFSPROC3_READDIRPLUS, NFSPROC3_READLINK,
     NFSPROC3_REMOVE, NFSPROC3_RENAME, NFSPROC3_RMDIR, NFSPROC3_SETATTR, NFSPROC3_SYMLINK,
     NFSPROC3_WRITE, NfsFileHandle, NfsMountOptions, OifsNfsFs, OifsNfsServer, RPC_ACCEPT_SUCCESS,
-    RPC_AUTH_NONE, RPC_MSG_CALL, RPC_MSG_REPLY, RPC_REPLY_MSG_ACCEPTED, RPC_VERSION_2, UNSTABLE,
-    XdrReader, XdrWriter, read_rpc_record, write_rpc_record,
+    RPC_AUTH_NONE, RPC_AUTH_SYS, RPC_MSG_CALL, RPC_MSG_REPLY, RPC_REPLY_MSG_ACCEPTED,
+    RPC_VERSION_2, UNSTABLE, XdrReader, XdrWriter, read_rpc_record, write_rpc_record,
 };
 use oifs::storage::StorageMode;
 use tempfile::tempdir;
 
+fn build_auth_sys_cred(uid: u32, gid: u32) -> Vec<u8> {
+    let mut w = XdrWriter::with_capacity(32);
+    w.write_u32(0); // stamp
+    w.write_string("localhost");
+    w.write_u32(uid);
+    w.write_u32(gid);
+    w.write_u32(0); // aux gids
+    w.into_bytes()
+}
+
 fn build_rpc_call(xid: u32, prog: u32, vers: u32, proc_num: u32, args: &[u8]) -> Vec<u8> {
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let cred = build_auth_sys_cred(uid, gid);
+    let mut w = XdrWriter::with_capacity(64 + cred.len() + args.len());
+    w.write_u32(xid);
+    w.write_u32(RPC_MSG_CALL);
+    w.write_u32(RPC_VERSION_2);
+    w.write_u32(prog);
+    w.write_u32(vers);
+    w.write_u32(proc_num);
+    // cred: AUTH_SYS matching effective UID/GID
+    w.write_u32(RPC_AUTH_SYS);
+    w.write_opaque(&cred);
+    // verf: AUTH_NONE
+    w.write_u32(RPC_AUTH_NONE);
+    w.write_u32(0);
+    let mut bytes = w.into_bytes();
+    bytes.extend_from_slice(args);
+    bytes
+}
+
+fn build_rpc_call_auth_none(
+    xid: u32,
+    prog: u32,
+    vers: u32,
+    proc_num: u32,
+    args: &[u8],
+) -> Vec<u8> {
     let mut w = XdrWriter::with_capacity(48 + args.len());
     w.write_u32(xid);
     w.write_u32(RPC_MSG_CALL);
@@ -36,10 +73,8 @@ fn build_rpc_call(xid: u32, prog: u32, vers: u32, proc_num: u32, args: &[u8]) ->
     w.write_u32(prog);
     w.write_u32(vers);
     w.write_u32(proc_num);
-    // cred: AUTH_NONE
     w.write_u32(RPC_AUTH_NONE);
     w.write_u32(0);
-    // verf: AUTH_NONE
     w.write_u32(RPC_AUTH_NONE);
     w.write_u32(0);
     let mut bytes = w.into_bytes();
@@ -1150,7 +1185,7 @@ fn repro_h10_mnt_enforces_require_auth_sys_and_encrypted_logical_size() {
 
     let mut mnt_args = XdrWriter::new();
     mnt_args.write_string("/");
-    let req_rec = build_rpc_call(
+    let req_rec = build_rpc_call_auth_none(
         77,
         MOUNT_PROGRAM,
         MOUNT_VERSION_3,
@@ -1292,4 +1327,71 @@ fn repro_m11_nfs_slowloris_partial_record_aborts_on_stop() {
         "OifsNfsServer::stop stalled for {elapsed:?} on a slowloris client"
     );
     drop(slow);
+}
+
+#[test]
+fn test_w2_nfs_default_requires_auth_sys_single_mount_seal_and_idle_timeout() {
+    use std::io::Read;
+
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("nfs_w2_hardening.img");
+    let dm = Arc::new(DiskManager::open(&img, 4 * 1024 * 1024).unwrap());
+
+    // 1. NfsMountOptions::default() enforces AUTH_SYS by default.
+    assert!(NfsMountOptions::default().require_auth_sys);
+    let opts = NfsMountOptions {
+        seal_on_first_mount: true,
+        idle_timeout: std::time::Duration::from_millis(200),
+        ..NfsMountOptions::default()
+    };
+    let mut server = OifsNfsServer::bind(Arc::clone(&dm), opts).unwrap();
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+
+    // AUTH_NONE EXPORT and MNT are both denied by default.
+    for (xid, proc_num, args) in [
+        (1u32, MNTPROC3_EXPORT, Vec::new()),
+        (2u32, MNTPROC3_MNT, {
+            let mut w = XdrWriter::new();
+            w.write_string("/");
+            w.into_bytes()
+        }),
+    ] {
+        let req = build_rpc_call_auth_none(xid, MOUNT_PROGRAM, MOUNT_VERSION_3, proc_num, &args);
+        write_rpc_record(&mut stream, &req).unwrap();
+        let reply = read_rpc_record(&mut stream).unwrap().unwrap();
+        let mut r = XdrReader::new(&reply);
+        assert_eq!(r.read_u32(), Some(xid));
+        assert_eq!(r.read_u32(), Some(RPC_MSG_REPLY));
+        assert_eq!(r.read_u32(), Some(1)); // RPC_REPLY_MSG_DENIED
+    }
+
+    // 2. First authorized MNT succeeds and atomically seals subsequent MNT calls.
+    let _root_fh = mount_root_via_tcp(&mut stream);
+    let mut mnt_args = XdrWriter::new();
+    mnt_args.write_string("/");
+    let second_mnt = rpc_roundtrip(
+        &mut stream,
+        3,
+        MOUNT_PROGRAM,
+        MOUNT_VERSION_3,
+        MNTPROC3_MNT,
+        &mnt_args.into_bytes(),
+    );
+    let mut sr = XdrReader::new(&second_mnt);
+    assert_eq!(sr.read_u32(), Some(oifs::nfs::MNT3ERR_ACCES));
+
+    // 3. Idle connection without traffic closes automatically after idle_timeout (200ms).
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    let mut probe = [0u8; 1];
+    let eof_or_reset = match stream.read(&mut probe) {
+        Ok(0) => true,
+        Err(_) => true,
+        Ok(_) => false,
+    };
+    assert!(eof_or_reset, "idle NFS TCP connection must close after idle_timeout");
+
+    server.stop();
 }

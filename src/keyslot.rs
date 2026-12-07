@@ -39,13 +39,21 @@ const ARGON2_PAYLOAD_LEN: usize = 100; // salt[16] + m[4] + t[4] + p[4] + nonce[
 const RAWKEY_PAYLOAD_LEN: usize = 88; // key_id[16] + nonce[24] + wrapped[48]
 const XWING_PAYLOAD_LEN: usize = 1208; // recipient_id[16] + ct[1120] + nonce[24] + wrapped[48]
 
-/// Hardened bounds for persisted Argon2id cost parameters.
+/// Hardened upper bound for persisted Argon2id cost parameters.
 pub const MIN_ARGON2_M_COST_KIB: u32 = 8;
 pub const MAX_ARGON2_M_COST_KIB: u32 = 1_048_576; // 1 GiB upper bound against DoS headers
 pub const MIN_ARGON2_T_COST: u32 = 1;
 pub const MAX_ARGON2_T_COST: u32 = 32;
 pub const MIN_ARGON2_P_COST: u32 = 1;
 pub const MAX_ARGON2_P_COST: u32 = 16;
+
+/// Maximum cumulative Argon2id `sum(m_cost_kib * t_cost)` work budget permitted
+/// during a single IPC challenge authentication (`4 GiB * iter`).
+///
+/// Covers a full 8-slot table of default OWASP parameters (`8 * 64 MiB * 3 = 1.5 GiB*iter`)
+/// or a single heavy `1 GiB * 4` slot while rejecting `8 x 1 GiB x t=32` (`256 GiB*iter`)
+/// amplification challenges before running KDFs.
+pub const MAX_IPC_ARGON2_TOTAL_MEM_ITER_KIB: u64 = 4 * 1024 * 1024;
 
 /// Persisted Argon2id key derivation parameters stored per password keyslot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -689,7 +697,17 @@ impl KeyslotTable {
 
     /// Attempts to unwrap the DEK from any Argon2id password slot matching `password`.
     pub fn unwrap_dek_with_password(&self, password: &str) -> Result<EncryptionKey, EncryptionError> {
-        let mut saw_password_slot = false;
+        self.unwrap_dek_with_password_bounded(password, u64::MAX)
+    }
+
+    /// Attempts to unwrap the DEK from any Argon2id password slot matching `password`,
+    /// enforcing a cumulative `sum(m_cost_kib * t_cost) <= max_total_mem_iter_kib` DoS budget.
+    pub fn unwrap_dek_with_password_bounded(
+        &self,
+        password: &str,
+        max_total_mem_iter_kib: u64,
+    ) -> Result<EncryptionKey, EncryptionError> {
+        let mut accum_work_kib = 0u64;
         for entry in &self.entries {
             if let KeyslotEntryData::Argon2idPassword {
                 salt,
@@ -698,7 +716,11 @@ impl KeyslotTable {
                 wrapped_dek,
             } = &entry.data
             {
-                saw_password_slot = true;
+                let slot_work = (params.m_cost_kib as u64).saturating_mul(params.t_cost as u64);
+                accum_work_kib = accum_work_kib.saturating_add(slot_work);
+                if accum_work_kib > max_total_mem_iter_kib {
+                    return Err(EncryptionError::KeyDerivationFailed);
+                }
                 let Ok(kek) = params.derive_kek(password, salt) else {
                     continue;
                 };
@@ -708,7 +730,6 @@ impl KeyslotTable {
                 }
             }
         }
-        let _ = saw_password_slot;
         Err(EncryptionError::DecryptionFailed)
     }
 

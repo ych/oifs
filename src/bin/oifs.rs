@@ -143,9 +143,17 @@ struct Cli {
     #[arg(short, long)]
     image: Option<PathBuf>,
 
-    /// Password for encrypted filesystem (optional, will prompt if needed)
+    /// Password for encrypted filesystem (optional, will prompt if needed; prefer --password-file or --password-fd to avoid argv exposure)
     #[arg(short, long)]
     password: Option<String>,
+
+    /// Read filesystem password from a host file instead of passing --password on argv (single trailing newline trimmed)
+    #[arg(long = "password-file", global = true, value_name = "PATH")]
+    password_file: Option<PathBuf>,
+
+    /// Read filesystem password from an inherited OS file descriptor instead of --password on argv (single trailing newline trimmed)
+    #[arg(long = "password-fd", global = true, value_name = "FD")]
+    password_fd: Option<i32>,
 
     /// Enable local IPC (Inter-Process Communication) mode for multi-process concurrency
     #[arg(long = "ipc", global = true)]
@@ -383,6 +391,9 @@ enum Commands {
         /// Password for encrypted destination image (optional)
         #[arg(long = "to-password")]
         to_password: Option<String>,
+        /// Read password for encrypted destination image from host file
+        #[arg(long = "to-password-file", value_name = "PATH")]
+        to_password_file: Option<PathBuf>,
         /// Sub-range byte offset in source file (enables `splice_range_to`)
         #[arg(long = "offset")]
         offset: Option<u64>,
@@ -427,12 +438,18 @@ enum Commands {
     },
     /// Change an encrypted container's password in O(1) without re-encrypting file data
     Passwd {
-        /// Current password (falls back to global --password, OIFS_PASSWORD, or prompt)
+        /// Current password (falls back to global --password / --password-file / --password-fd, OIFS_PASSWORD, or prompt)
         #[arg(long = "old-password")]
         old_password: Option<String>,
         /// New password (prompts when omitted outside --json mode)
         #[arg(long = "new-password")]
         new_password: Option<String>,
+        /// Read new password from a host file (single trailing newline trimmed)
+        #[arg(long = "new-password-file", value_name = "PATH")]
+        new_password_file: Option<PathBuf>,
+        /// Read new password from an inherited OS file descriptor (single trailing newline trimmed)
+        #[arg(long = "new-password-fd", value_name = "FD")]
+        new_password_fd: Option<i32>,
         /// Custom Argon2id memory cost in KiB for the rotated keyslot (default: 65536 = 64 MiB)
         #[arg(long = "argon2-mem-kib")]
         argon2_mem_kib: Option<u32>,
@@ -459,6 +476,12 @@ enum KeyslotCommands {
         /// New secondary password (prompts when omitted outside --json mode)
         #[arg(long = "new-password")]
         new_password: Option<String>,
+        /// Read new secondary password from a host file (single trailing newline trimmed)
+        #[arg(long = "new-password-file", value_name = "PATH")]
+        new_password_file: Option<PathBuf>,
+        /// Read new secondary password from an inherited OS file descriptor
+        #[arg(long = "new-password-fd", value_name = "FD")]
+        new_password_fd: Option<i32>,
         /// Custom Argon2id memory cost in KiB (default: 65536 = 64 MiB)
         #[arg(long = "argon2-mem-kib")]
         argon2_mem_kib: Option<u32>,
@@ -550,6 +573,130 @@ fn read_password(prompt: &str) -> Result<Zeroizing<String>, Box<dyn std::error::
     Ok(Zeroizing::new(trimmed))
 }
 
+const MAX_CLI_PASSWORD_FILE_BYTES: usize = 64 * 1024;
+
+fn read_secret_from_reader<R: std::io::Read>(
+    mut reader: R,
+) -> Result<Zeroizing<String>, Box<dyn std::error::Error>> {
+    use std::io::Read;
+    let mut raw = Zeroizing::new(Vec::new());
+    (&mut reader)
+        .take((MAX_CLI_PASSWORD_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut raw)?;
+    if raw.len() > MAX_CLI_PASSWORD_FILE_BYTES {
+        return Err("Password input exceeds 64 KiB maximum".into());
+    }
+    let bytes = std::mem::take(&mut *raw);
+    let mut s = Zeroizing::new(String::from_utf8(bytes)?);
+    if s.ends_with('\n') {
+        s.pop();
+        if s.ends_with('\r') {
+            s.pop();
+        }
+    }
+    Ok(s)
+}
+
+fn resolve_secret_input(
+    mut argv_pwd: Option<String>,
+    file: Option<&Path>,
+    fd: Option<i32>,
+) -> Result<Option<Zeroizing<String>>, Box<dyn std::error::Error>> {
+    let sources = usize::from(argv_pwd.is_some())
+        + usize::from(file.is_some())
+        + usize::from(fd.is_some());
+    if sources > 1 {
+        if let Some(mut p) = argv_pwd.take() {
+            p.zeroize();
+        }
+        return Err("Specify at most one of password flag, *-file, or *-fd".into());
+    }
+    if let Some(pwd) = argv_pwd.take() {
+        return Ok(Some(Zeroizing::new(pwd)));
+    }
+    if let Some(path) = file {
+        let f = std::fs::OpenOptions::new().read(true).open(path)?;
+        return Ok(Some(read_secret_from_reader(f)?));
+    }
+    if let Some(fd_num) = fd {
+        if fd_num < 0 {
+            return Err("Invalid negative file descriptor for password input".into());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::FromRawFd;
+            let dup_fd = unsafe { libc::dup(fd_num) };
+            if dup_fd < 0 {
+                return Err(format!(
+                    "Failed to read password from fd {fd_num}: {}",
+                    std::io::Error::last_os_error()
+                )
+                .into());
+            }
+            // SAFETY: `dup_fd` is a newly duplicated open descriptor owned solely by `file`.
+            let file = unsafe { std::fs::File::from_raw_fd(dup_fd) };
+            return Ok(Some(read_secret_from_reader(file)?));
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = fd_num;
+            return Err("--password-fd is only supported on Unix platforms".into());
+        }
+    }
+    Ok(None)
+}
+
+fn write_private_file_atomic(output: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    match std::fs::symlink_metadata(output) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("Refusing to overwrite symlink {:?}", output),
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+
+    if let Some(parent) = output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file_name = output
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("dict");
+    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+    let tmp_path = output.with_file_name(tmp_name);
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+
+    let mut tmp_file = opts.open(&tmp_path)?;
+    let write_res = (|| -> std::io::Result<()> {
+        tmp_file.write_all(data)?;
+        tmp_file.sync_all()?;
+        drop(tmp_file);
+        std::fs::rename(&tmp_path, output)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
 fn apply_cli_dicts(
     session: &OifsSession,
     dicts: &[PathBuf],
@@ -596,9 +743,8 @@ fn warn_legacy_v1_if_needed(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
 struct CliSessionCtx<'a> {
-    password: &'a Option<String>,
+    password: std::cell::RefCell<Option<Zeroizing<String>>>,
     mode: &'a oifs::ipc::SessionMode,
     json_mode: bool,
     auto_defrag: Option<&'a AutoDefragConfig>,
@@ -614,21 +760,56 @@ impl CliSessionCtx<'_> {
         writable: bool,
         apply_dicts: bool,
     ) -> Result<OifsSession, Box<dyn std::error::Error>> {
+        self.open_with_mode(image, writable, apply_dicts, self.mode, false)
+    }
+
+    fn open_standalone_and_scrub(
+        &self,
+        image: &Path,
+    ) -> Result<OifsSession, Box<dyn std::error::Error>> {
+        let session = self.open_with_mode(
+            image,
+            false,
+            true,
+            &oifs::ipc::SessionMode::Standalone,
+            true,
+        )?;
+        Ok(session)
+    }
+
+    fn take_password(&self) -> Option<Zeroizing<String>> {
+        self.password.borrow_mut().take()
+    }
+
+    fn open_with_mode(
+        &self,
+        image: &Path,
+        writable: bool,
+        apply_dicts: bool,
+        mode: &oifs::ipc::SessionMode,
+        scrub_password_after_open: bool,
+    ) -> Result<OifsSession, Box<dyn std::error::Error>> {
         if writable && self.read_only {
             return Err(oifs::disk::DiskManagerError::ReadOnly.into());
         }
         if !image.exists() {
             return Err(format!("Image {:?} does not exist.", image).into());
         }
+        let pwd_ref = self.password.borrow();
         let session = open_session(
             image,
-            self.password,
-            self.mode,
+            pwd_ref.as_deref().map(String::as_str),
+            mode,
             self.json_mode,
             self.auto_defrag,
             self.auto_grow,
             self.read_only,
         )?;
+        drop(pwd_ref);
+        if scrub_password_after_open {
+            // Scrub plaintext password buffer BEFORE long-running mount loops.
+            let _ = self.password.borrow_mut().take();
+        }
         if apply_dicts {
             apply_cli_dicts(&session, self.dicts)?;
         }
@@ -686,7 +867,7 @@ fn inode_compression_and_filters(
 /// (interactive prompt is suppressed in `--json` mode to keep stdout pure).
 fn open_session(
     image_path: &Path,
-    password_arg: &Option<String>,
+    password_arg: Option<&str>,
     mode: &oifs::ipc::SessionMode,
     json_mode: bool,
     auto_defrag: Option<&AutoDefragConfig>,
@@ -695,12 +876,12 @@ fn open_session(
 ) -> Result<OifsSession, Box<dyn std::error::Error>> {
     let resolve_password = || -> Result<Zeroizing<String>, Box<dyn std::error::Error>> {
         let password = if let Some(pwd) = password_arg {
-            Zeroizing::new(pwd.clone())
+            Zeroizing::new(pwd.to_string())
         } else if let Ok(env_pwd) = std::env::var("OIFS_PASSWORD") {
             Zeroizing::new(env_pwd)
         } else if json_mode {
             return Err(
-                "Encrypted filesystem requires --password or OIFS_PASSWORD env in --json mode"
+                "Encrypted filesystem requires --password, --password-file, --password-fd, or OIFS_PASSWORD env in --json mode"
                     .into(),
             );
         } else {
@@ -846,10 +1027,15 @@ struct LsEntry {
     modified: String,
 }
 
-fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     if cli.no_mmap {
         oifs::storage::set_default_storage_mode(oifs::StorageMode::FileIo);
     }
+    let global_password = resolve_secret_input(
+        cli.password.take(),
+        cli.password_file.as_deref(),
+        cli.password_fd,
+    )?;
     // Background auto-defragmentation configuration (`--auto-defrag[=THRESHOLD]`).
     let auto_defrag: Option<AutoDefragConfig> = cli.auto_defrag.map(|threshold| {
         AutoDefragConfig::new(threshold)
@@ -993,7 +1179,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("Image path must be provided via -i / --image")?;
 
     let session_ctx = CliSessionCtx {
-        password: &cli.password,
+        password: std::cell::RefCell::new(global_password),
         mode: &session_mode,
         json_mode: cli.json,
         auto_defrag: auto_defrag.as_ref(),
@@ -1039,19 +1225,20 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     Some(c) => oifs::EncryptionCipher::parse(c)?,
                     None => oifs::EncryptionCipher::default(),
                 };
-                let password = if let Some(pwd) = cli.password.clone() {
+                let password = if let Some(pwd) = session_ctx.take_password() {
                     if pwd.is_empty() {
                         return Err("Password cannot be empty".into());
                     }
-                    Zeroizing::new(pwd)
+                    pwd
                 } else if let Ok(env_pwd) = std::env::var("OIFS_PASSWORD") {
+                    let env_pwd = Zeroizing::new(env_pwd);
                     if env_pwd.is_empty() {
                         return Err("Password cannot be empty".into());
                     }
-                    Zeroizing::new(env_pwd)
+                    env_pwd
                 } else if cli.json {
                     return Err(
-                        "Encrypted create requires --password or OIFS_PASSWORD env in --json mode"
+                        "Encrypted create requires --password, --password-file, --password-fd, or OIFS_PASSWORD env in --json mode"
                             .into(),
                     );
                 } else {
@@ -1676,6 +1863,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 });
             } else {
                 const MAX_CLI_TRAVERSAL_DEPTH: usize = 256;
+                const MAX_CLI_LS_ENTRIES: usize = 1_000_000;
                 fn collect_ls(
                     dm: &OifsSession,
                     inode_id: u64,
@@ -1696,6 +1884,12 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
                     let entries = dm.list_dir(inode_id)?;
                     for dir_entry in entries {
+                        if results.len() >= MAX_CLI_LS_ENTRIES {
+                            return Err(format!(
+                                "ls entry count exceeded limit ({MAX_CLI_LS_ENTRIES})"
+                            )
+                            .into());
+                        }
                         let entry_inode = dm.read_inode(dir_entry.inode)?;
                         let full_path = if current_path.is_empty() || current_path == "." {
                             dir_entry.name.clone()
@@ -2019,11 +2213,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
 
-            let standalone_ctx = CliSessionCtx {
-                mode: &oifs::ipc::SessionMode::Standalone,
-                ..session_ctx
-            };
-            let session = standalone_ctx.open(image, false, true)?;
+            let session = session_ctx.open_standalone_and_scrub(image)?;
             let dm = match session {
                 OifsSession::Direct { dm, .. } => dm,
                 OifsSession::Remote { .. } => {
@@ -2034,6 +2224,12 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let is_ro = cli.read_only || dm.is_read_only();
 
             if resolved_backend == "nfs" {
+                #[cfg(target_os = "macos")]
+                if *foreground && !cli.json && !*allow_other {
+                    eprintln!(
+                        "ℹ️  macOS loopback NFSv3 enforces AUTH_SYS UID checks + single-mount auto-sealing + CSPRNG handles (for kernel-level peer UID isolation use --backend fuse or --read-only)."
+                    );
+                }
                 let nfs_opts = oifs::nfs::NfsMountOptions {
                     read_only: is_ro,
                     port: *port,
@@ -2126,6 +2322,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             move_file,
             overwrite,
             to_password,
+            to_password_file,
             offset,
             len,
             dst_offset,
@@ -2179,9 +2376,23 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 return Err(oifs::DiskManagerError::ReadOnly.into());
             }
 
+            let src_pwd = session_ctx.take_password();
+            let resolved_to_pwd = if let Some(p) = resolve_secret_input(
+                to_password.clone(),
+                to_password_file.as_deref(),
+                None,
+            )? {
+                Some(p)
+            } else if let Ok(env_to) = std::env::var("OIFS_TO_PASSWORD") {
+                Some(Zeroizing::new(env_to))
+            } else {
+                None
+            };
+            let dst_pwd_ref = resolved_to_pwd.as_ref();
+
             let src_session = open_session(
                 image,
-                &cli.password,
+                src_pwd.as_deref().map(String::as_str),
                 &session_mode,
                 cli.json,
                 None,
@@ -2194,7 +2405,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 let s = open_session(
                     to,
-                    to_password,
+                    dst_pwd_ref.map(|p| p.as_str()),
                     &session_mode,
                     cli.json,
                     None,
@@ -2204,6 +2415,8 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 apply_cli_dicts(&s, &cli.dict)?;
                 Some(s)
             };
+            drop(src_pwd);
+            drop(resolved_to_pwd);
             let dst_session = owned_dst.as_ref().unwrap_or(&src_session);
 
             let split_parent_name =
@@ -2475,12 +2688,7 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 };
                 let dict_bytes =
                     session.train_zstd_dict_from_dir(dir_id, *max_size, *max_samples)?;
-                if let Some(parent) = output.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(output, &dict_bytes)?;
+                write_private_file_atomic(output, &dict_bytes)?;
                 let dict_id = oifs::zstd_pool::dict_id_from_bytes(&dict_bytes).unwrap_or(0);
                 if cli.json {
                     println!(
@@ -2596,6 +2804,8 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Commands::Passwd {
             old_password,
             new_password,
+            new_password_file,
+            new_password_fd,
             argon2_mem_kib,
             argon2_time,
             argon2_lanes,
@@ -2608,13 +2818,15 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             let (_, argon2_params) =
                 resolve_cli_argon2_params(*argon2_mem_kib, *argon2_time, *argon2_lanes)?;
-            let old_pwd = if let Some(p) = old_password.clone().or_else(|| cli.password.clone()) {
+            let old_pwd = if let Some(p) = old_password.clone() {
                 Zeroizing::new(p)
+            } else if let Some(p) = session_ctx.take_password() {
+                p
             } else if let Ok(env_p) = std::env::var("OIFS_PASSWORD") {
                 Zeroizing::new(env_p)
             } else if cli.json {
                 return Err(
-                    "oifs passwd requires --old-password, --password, or OIFS_PASSWORD in --json mode"
+                    "oifs passwd requires --old-password, --password, --password-file, --password-fd, or OIFS_PASSWORD in --json mode"
                         .into(),
                 );
             } else {
@@ -2624,10 +2836,19 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 return Err("Current password cannot be empty".into());
             }
 
-            let new_pwd = if let Some(p) = new_password.clone() {
-                Zeroizing::new(p)
+            let new_pwd = if let Some(p) = resolve_secret_input(
+                new_password.clone(),
+                new_password_file.as_deref(),
+                *new_password_fd,
+            )? {
+                p
+            } else if let Ok(env_np) = std::env::var("OIFS_NEW_PASSWORD") {
+                Zeroizing::new(env_np)
             } else if cli.json {
-                return Err("oifs passwd requires --new-password in --json mode".into());
+                return Err(
+                    "oifs passwd requires --new-password, --new-password-file, --new-password-fd, or OIFS_NEW_PASSWORD in --json mode"
+                        .into(),
+                );
             } else {
                 let p1 = read_password("Enter new password: ")?;
                 if p1.is_empty() {
@@ -2696,6 +2917,8 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             KeyslotCommands::AddPassword {
                 new_password,
+                new_password_file,
+                new_password_fd,
                 argon2_mem_kib,
                 argon2_time,
                 argon2_lanes,
@@ -2705,10 +2928,16 @@ fn run_cli(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let (_, argon2_params) =
                     resolve_cli_argon2_params(*argon2_mem_kib, *argon2_time, *argon2_lanes)?;
-                let new_pwd = if let Some(p) = new_password.clone() {
-                    Zeroizing::new(p)
+                let new_pwd = if let Some(p) = resolve_secret_input(
+                    new_password.clone(),
+                    new_password_file.as_deref(),
+                    *new_password_fd,
+                )? {
+                    p
+                } else if let Ok(env_np) = std::env::var("OIFS_NEW_PASSWORD") {
+                    Zeroizing::new(env_np)
                 } else if cli.json {
-                    return Err("keyslot add-password requires --new-password in --json mode".into());
+                    return Err("keyslot add-password requires --new-password, --new-password-file, --new-password-fd, or OIFS_NEW_PASSWORD in --json mode".into());
                 } else {
                     let p1 = read_password("Enter additional password: ")?;
                     let p2 = read_password("Confirm additional password: ")?;

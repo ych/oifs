@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:98d23c463e240abdbb4aa8a5e0d5e11507e86f1cb79070563690882e80e05df1",
+  "pageVersion": "sha256:0dbbea03c4bd3792708603df71bf012e39fc2b5280b3b0995d161f39f2029abc",
   "claims": [
     {
       "id": "claim_e4324002aa984914bc33c806f659a82d",
@@ -57,7 +57,7 @@
       "statement": "The current durability mode is accessible via DiskManager::durability_mode and can be modified at runtime via set_durability_mode.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L2644-L2660",
+          "resource": "repo://src/disk.rs#L3111-L3127",
           "version": "repo-lines-v1:sha256:aa8a15b1de9f06658bba812ada3499ccb874dce0eafe6ae745d192d6f6bd40d5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUyMDIyZmY4MGU2ZjczMGUxNWE0Y2I0ZWI0NTEyNjI4YTg1MjIwOGUxZGE3ZWM5NzAwOTk5YjhiNDM4OGY0NzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI5ZDczZDdkMWJhOWRkM2EyMTI1YTk5YTEwNDI3Zjc3NTU0N2YwMDFkMTcyNzcwZmEzZTIwYWI3MjZjYTAyOGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZmZmQ1NGRiYWUyOThkNTE3OTYwOWJjYmJiYzdlMTMzN2QyM2JmNjIwMTZhOWE5ZmJjYmUzNzU2YTJkZjJlNDgifQ"
         }
       ]
@@ -77,8 +77,8 @@
       "statement": "The DiskManagerInner::Drop implementation flushes the journal region first (if journaled) then calls MmapMut::flush on the backing storage to ensure data persistence even without an explicit flush.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L836-L946",
-          "version": "repo-lines-v1:sha256:cb5e4340973ceff198334969cd83f7b595c5d6bb9913df2b36ec3f60f823c42c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTExLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkZWZjNjFhMWU2M2ZmNzk3YTgxYTUwM2M5MWYxNjdhMTc5ZDNlM2MwYWU5MWJlNzE5Njc4ZTEwMTYyNzMwYjcwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1Y2I2Yzg1ZDlhNjExNWRiNGYyMjNkNGU1ODI0YTRmMTk2ZGZjOTU3NjE2NzYwN2M5ZjAyNTlkYTBlODkyZDhiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1OGI2NmJiZjk4ZDUxYTNiOWZjYzBlODdjODJjM2JjZDFlM2ZkYzM4ODYxMmQyNzU2NjgyYjE1MDNkYjMwOWI0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmNGVhZDkxMjA2YjQ0NmEwM2M0MzE4MmI1Y2VkZDlkZjI1ZTQxZTBiOTZkMjYyOGNmZWExMDMxNGM2Y2VlNjk0In0"
+          "resource": "repo://src/disk.rs#L838-L957",
+          "version": "repo-lines-v1:sha256:53ec023d187f64ce36df6c8d6a89b07ef7c05eb6e1908135fddf1bbd57b7f70b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkZWZjNjFhMWU2M2ZmNzk3YTgxYTUwM2M5MWYxNjdhMTc5ZDNlM2MwYWU5MWJlNzE5Njc4ZTEwMTYyNzMwYjcwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1Y2I2Yzg1ZDlhNjExNWRiNGYyMjNkNGU1ODI0YTRmMTk2ZGZjOTU3NjE2NzYwN2M5ZjAyNTlkYTBlODkyZDhiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1OGI2NmJiZjk4ZDUxYTNiOWZjYzBlODdjODJjM2JjZDFlM2ZkYzM4ODYxMmQyNzU2NjgyYjE1MDNkYjMwOWI0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmNGVhZDkxMjA2YjQ0NmEwM2M0MzE4MmI1Y2VkZDlkZjI1ZTQxZTBiOTZkMjYyOGNmZWExMDMxNGM2Y2VlNjk0In0"
         }
       ]
     },
@@ -87,7 +87,7 @@
       "statement": "When using RangeAsync or Strict durability modes, mutations trigger synchronization of only the specific byte ranges that were modified via sync_mutation_ranges, including inode bitmap, data bitmap, inode ranges, allocated data blocks, and directory data blocks.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L695-L770",
+          "resource": "repo://src/disk.rs#L697-L772",
           "version": "repo-lines-v1:sha256:9d0bff502ebec28b2930920a3d80d53201b191697e7a68df8ed9e08ff7ed93d9:eyJzZWxlY3RlZExpbmVDb3VudCI6NzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiODQxNzc2NjQzOThjZTkyYTU3MjZmODY5Yzc2ZDY0NDczNTQyZDQ1ZmY5NjhiMDBkMjI1YTdjOTk5MzQwMDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmMmZmZmY1NmRhNjczNTM2ZDA1ZWIzYzc1NTE3N2IzNTA5NDU0NTZkYTM2NjFkYjExYTY3Y2JhMTJiNTAwOTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZhYmFjMzg0ZmEwMjkyM2U3N2IwNzhhOGNiZTg3YTM5OGQwMzEwNTg4ZDBmM2FhYmFkMGRmN2VhZTlmOTUyY2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc3OTZkOTdmMTI1YTA2ZGY4ZTgwZGRiMWFmOTBhNDEwYWQ2N2FiYWFhNzNjOWJlYjFjZDAyNDc4YzdmYzA3ZGMifQ"
         }
       ]
@@ -127,11 +127,11 @@
       "statement": "The journal recovery mechanism (recover_journal) replays durable-but-unapplied transactions automatically on mount in three phases: validation of CRC32C-checked frames, redo of absolute post-image writes, and ring reset to clean state.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L2552-L2618",
+          "resource": "repo://src/disk.rs#L3019-L3085",
           "version": "repo-lines-v1:sha256:13768959f1b4a9ceb2fefb116888cf615fc87676ef734c9f8acb7b3ba3fbbe55:eyJzZWxlY3RlZExpbmVDb3VudCI6NjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4MmRkMGYzZTM1OWUyOTFkZDg5NzcxNGM1MjYyNjRjMGQwMzg5NDc5MzMxNTRmZGIzZjU3ZTcwNDNjYzU2ZjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNjOTIxOTRiYWU0ZDY2NGI1MTkzMGNkM2JlMzExNDU1YTI3OTg0NDg4YmJkOTM2ZjgyNWMwMWFlYzU5ZTJkYzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzODUzNmMxNDYyZTNjMDkwMWViZDhkYjFhMDcyZjJmOTY4ZWU1NDRkMmZkMDU2YzA5MDIwY2RlYzk3ODk3NzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdlYWYwOTkyOGUyNjFkMmQ0NDU0OTIxZTkxZjcwZjk5NmUxOWQ0ZTk5MzBhMmU4NjZlOTg4MmU1NjI4ZGNlN2EifQ"
         },
         {
-          "resource": "repo://src/journal.rs#L1802-L1855",
+          "resource": "repo://src/journal.rs#L1814-L1867",
           "version": "repo-lines-v1:sha256:670c0082b22a46e93f1d1e4ed9ab6795692258129ee2038e7c0c6c39981903f2:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA1ZTM4ZmY2ZDU2NjEzMTA0OTkxZTI3ZDNlNjRlZTE5OTc0ZjAyMDExNTcwZjFhZjBjZTdmNjZkMjllZmIyODEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU4Nzk0MmJlZDFmOGU4NGM5NTlmODlkZjJlOTg2MTVkMjUyOGI1NjhiMjNiZWNhZDQyZjhlZDc5YzAyMGVmYjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRjMzFhZjYzZGNiMDJiYTcyMmMwMWUwNWJiM2FhYjU3ODA3NGUzYzk4Mzg5OTExNjQ1ZjJmZDhkMTFlODg5MDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY0MDJkYTJhZTFlYWY5NjI4ZmUyMjM2M2EyZWU5NjAwY2YzNGJlY2I0MDZkOTI5ZjY3ODQ0YjdjOGM1Mjg1OTgifQ"
         }
       ]
@@ -145,7 +145,7 @@
           "version": "repo-lines-v1:sha256:3d50f8e78e13c41f440eb3f80141d821d16d42256f506ba8fe95771a0f8fa398:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE4YmEzMGIyNjQ2ZmMzZGVhNzVmMjZkYmQ3Yjk1MmUwMGU2NzAwODZjNjQ5ZjAyNjNlZWFkM2RmY2E3M2ZkNjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmMjk0NDhiMmQxZjFhZWY3ZDU1NjExMTYyODQ5N2I3YzY5YmE0OWNhMTRkZjVkZDE2ZDI1ZWRjYzQwOTA3NDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJjOWUyYWI5N2NkM2Q0ZWQxZjFiZjNkZWI1MDRjZTE4ZmU0YjliZGJhMjYwNmUzY2U3MGFkNjUzOWE0ODljMTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk5OWJkZWZlZWFjYTYzNDBlMDI5MGRjODZlODg5Yzg5ZDVlMTg5YWE1YmE0NGI1ODViM2I3MDczNGY0YTYyZDgifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L695-L770",
+          "resource": "repo://src/disk.rs#L697-L772",
           "version": "repo-lines-v1:sha256:9d0bff502ebec28b2930920a3d80d53201b191697e7a68df8ed9e08ff7ed93d9:eyJzZWxlY3RlZExpbmVDb3VudCI6NzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiODQxNzc2NjQzOThjZTkyYTU3MjZmODY5Yzc2ZDY0NDczNTQyZDQ1ZmY5NjhiMDBkMjI1YTdjOTk5MzQwMDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmMmZmZmY1NmRhNjczNTM2ZDA1ZWIzYzc1NTE3N2IzNTA5NDU0NTZkYTM2NjFkYjExYTY3Y2JhMTJiNTAwOTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZhYmFjMzg0ZmEwMjkyM2U3N2IwNzhhOGNiZTg3YTM5OGQwMzEwNTg4ZDBmM2FhYmFkMGRmN2VhZTlmOTUyY2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc3OTZkOTdmMTI1YTA2ZGY4ZTgwZGRiMWFmOTBhNDEwYWQ2N2FiYWFhNzNjOWJlYjFjZDAyNDc4YzdmYzA3ZGMifQ"
         }
       ]
@@ -169,12 +169,12 @@
       "statement": "crash_vfs_power_loss_test.rs performs adversarial intra-barrier fault injection: within each sync epoch it tests last-write-only persistence, random subset drops with reordering (6 variants per epoch), and 512-byte torn-sector truncations plus 32-byte torn WAL ring frame truncations on both plain and encrypted images.",
       "evidence": [
         {
-          "resource": "repo://tests/crash_vfs_power_loss_test.rs#L300-L400",
-          "version": "repo-lines-v1:sha256:99ef02c470d938b8115edeeae3628ab77f8d38f30ed37facdedf2835b57d1938:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjZDZkZjEyZjVhMGNkNTRlODY3YjVhYzFjZTQ1ZjRiZjcwZGViNTgyY2JlMWZkNmRjMTQxMzhkMmJkYmFjM2FiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5M2IwNTk3ODk2MjFjNGIyYWE5NjU5N2RiZDU0NDFmNTIxMDZlNDlmNWJmYjdhYmY1ZTc3Yzg5YTQ0NDNlYzAwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4NzU3NDIxZmYxZTQ2ODYxMDAzZjE4MGJkOTNmYmI1MjY5ZmUxMDBmMWFhN2FlOWM4ZWI4NDM0OGQ4MzZlODkwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4NDczOWJmMzNiOTExZWRjZjc5MWE0ZTU1NWFhNTNmM2FkOGM0MzMxZGQwY2NjMTViMjFkYzBkZmU2ZjVlYTU3In0"
+          "resource": "repo://tests/crash_vfs_power_loss_test.rs#L296-L380",
+          "version": "repo-lines-v1:sha256:5e4c66b2b54a446a29375c87cc043cb97909a258afff8bfabf716b5b861d5a13:eyJzZWxlY3RlZExpbmVDb3VudCI6ODUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5M2JjYjYwODA1MDQzNDYwMTA5YmJiNWE5YmQxZjgxNjhlZGMwZGE5NjlmMGFlZjc3NzM1MmE2ZGIxZDdkZTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg4MzAzZTMyYzc5ODFhN2U0YzEyNjdjM2VkZDVkM2FkZTk0MzExNGE3NTdkZGVkYjhlZDBkNTM4YjgzNDhkM2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc3YzBhM2UyZTA3ZTgwZDVjMzU1NjFiM2UwYWVmZWRjYTg2YWY2NzFlZWNkYmEyMjdiNmY5ZTEzZDM4OWUzMmIifQ"
         },
         {
-          "resource": "repo://tests/crash_vfs_power_loss_test.rs#L400-L500",
-          "version": "repo-lines-v1:sha256:2fe44c4b96a950e46ec3fefe56dec59c1bc30b40be887cf17ac416785eaf0f61:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5M2IwNTk3ODk2MjFjNGIyYWE5NjU5N2RiZDU0NDFmNTIxMDZlNDlmNWJmYjdhYmY1ZTc3Yzg5YTQ0NDNlYzAwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4OGFjOGZlM2YzMDdhMTkxMWMzYjRmNmY1MjgzYjc0ZTRjZmUyODFmNTcyMDIzNDA5ZGQ3M2EwOGEwMjAzZTJmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2ZjNhNzg1OGQzN2MxN2JlMGY5MDg3MzkxZDZlNTY4OTFlMWU0Mzc5ODhkYWVmZmUxNjg0NDlkYmY3NzQxNmIxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5Mjk2NTU1MGQ2OWM3NDMwYjhmOGQzZTM1M2EwYThlMGZiNjUyMjJkZTczYmU4ZjFhM2JlOWFjOWRhYTZhYmE3In0"
+          "resource": "repo://tests/crash_vfs_power_loss_test.rs#L382-L500",
+          "version": "repo-lines-v1:sha256:58351af4fc9b47cbefdca615db4f139f4f9641a13a7fcd516aa3410d54b94107:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3NTUyZDliYjU1ODM4ZDFjZWU4Y2M0YTZlOWUyNTI4OTZiMzgwYjYyMzAxMWQwMWY1MGJmM2QyOWFmMDYxODcyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4OGFjOGZlM2YzMDdhMTkxMWMzYjRmNmY1MjgzYjc0ZTRjZmUyODFmNTcyMDIzNDA5ZGQ3M2EwOGEwMjAzZTJmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiZjY0NGVlMzE0NzIyZGZhMDlmNGRkMzkxOTFiODdkYWEzZjNiYjZjNzE1Nzc4N2NkYTVlZmY5MTYzZDI2OTk2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5Mjk2NTU1MGQ2OWM3NDMwYjhmOGQzZTM1M2EwYThlMGZiNjUyMjJkZTczYmU4ZjFhM2JlOWFjOWRhYTZhYmE3In0"
         }
       ]
     },
@@ -265,6 +265,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-05T16:39:56.325Z"
+    "at": "2026-12-08T19:50:59.331Z"
   }
 }

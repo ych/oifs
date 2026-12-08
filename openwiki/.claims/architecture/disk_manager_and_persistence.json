@@ -1,14 +1,22 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:bd0d7531b0dcf2bfba5379ef1aba8c6637749fd7da6a38758e6db011c66fdc32",
+  "pageVersion": "sha256:64f281a34bd6ebf7f1aadd9185f99b2cdf29c77a95e6e2512dea238ae58e9d14",
   "claims": [
     {
       "id": "claim_2ab581ececd1487b994cf6cdc99cea2a",
-      "statement": "DiskManager initializes and opens filesystem images via init_or_open_with_key_and_cipher, acquiring an exclusive POSIX advisory lock (F_SETLK) on the file and either creating a fresh superblock or validating an existing one.",
+      "statement": "DiskManager initializes and opens filesystem images via init_or_open_with_key_and_cipher_and_argon2, acquiring an exclusive POSIX advisory lock (F_SETLK with F_WRLCK for read-write, F_RDLCK for read-only) on the file and either creating a fresh superblock or validating an existing one.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L2175-L2280",
-          "version": "repo-lines-v1:sha256:066f870c71c608c6213169233c34ae0c86f06b4bcd9549df138abd4e0f69464e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhZTU5MjM3YTMzMTM0OTMxZjhkZWY1YjEyYzEyNTg1NzEyMmRjOGVjMWNjZGJhZWQyZDFhNWQ5MTZlYzYwYTNlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwYzY0NzljYzIzMDQ0MGZkNDFlODIyNDIxODY3OTY5ODU1OWQyODkzYmQ2N2I0MzgwYWZhYjgxMWIzOGE1NWFhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5OTliZGVmZWVhY2E2MzQwZTAyOTBkYzg2ZTg4OWM4OWQ1ZTE4OWFhNWJhNDRiNTg1YjNiNzA3MzRmNGE2MmQ4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2NTg4OGFmYzQ2Mzg0MGFjM2ZmNGQ4MTFmZGJhZmYyMWI0ODAwOWRlMTNlZDBmYmIwYjdhZmM3MzJhNjVjNzAzIn0"
+          "resource": "repo://src/disk.rs#L2450-L2580",
+          "version": "repo-lines-v1:sha256:9b128553ac6a7d04ce016cab7c9dca3f8f204928e7599d2c12cb70280d0bcd94:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwOTUyMDZkM2NlMDcyNjE4Y2M2YjViNDE1YmFlMzM5MGI1N2FlMzI3NGY5OTYzYWNiZWNhNzEzMzY5ZGU0MTgyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNmIwNDQ5MTQ2OTcyMmU4MzYzYTk0ZTQwNDQ1MzhlMDEzYTJhMjE3ZTM2YjFlNTY4YmE2MGFjYjdiNGM4ZjJlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4NjczMjNjZDBjMzczZDhiZGZkNWY5N2FlOWNiY2IyNGQ1ODYyYWUzNzg1Y2VhNjU5NzYyZjc3MmNiNmQxMTc3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlMjlmYmNjMmE0OTQ2MTBkODk1MTliYjcwZmE2OTBlZDNjOGZiMjM5YzcxOWU3ZGVkMjMzYjBjOGY3OGI1MGQwIn0"
+        },
+        {
+          "resource": "repo://src/disk.rs#L2550-L2565",
+          "version": "repo-lines-v1:sha256:a30cd36a1d7120709e8e367919817f721f22d14f320f8289f87b5b51813ee21d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjNTNjMDhjNTc0ZTJkOTEzNTQ5YWRmNzMyOGZkNTAzZGM3YzFiMWU3YTA0YjM1ZTE3OWY5YjFmYTRmYzBlMmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBkZDhhNTY4MzAxNjJhMGUwYTM1YWM0MTg4MDlkN2U5ZmQ4Zjc5YzUxNzRmZjYxMDAyYjQ2ZmUzZmI5ZmI4MGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVkNjUyMjdkMDVhZDk3OTM4Y2UzZjQ3YTU1YzZmMzlkMmEwMDM3YmE1MjQ3NjllZGI1NzBkMTk2NjVhMDQ2ZGIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ1ZGE3MGRiMjgxYzE2YTkyYTZlM2ZkODY1MDgyMDY4N2Y1OGYzNWE3NzNlOWY0ZGNjMzAwZmQ1NzgwNTlhYzQifQ"
+        },
+        {
+          "resource": "repo://src/disk.rs#L2600-L2640",
+          "version": "repo-lines-v1:sha256:b54b97af8c3d1f8077fb5db33904e12ec1c637d7cc0f19d690ccbade9d5afbd8:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI4MmE0NzFlZTUzZGQ2YTU4NjBmYjAzMmU5ODgyNDFhYmQ5ZTVkNWY2MDAxNWNmYjI2OGNmMTliNmJmNGY4MWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUyMmI2YTM3MGFjMDI1YmIzMTMwNGE0MGI2Y2VjNjE4ZTU0M2E0ZWI3MDczMDFlNzU1NjJmZDBiMGE0MGJhYjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVhMWNhY2Q5MmVmZmRmN2NkYTEwNDkzZDkxZjgyMmI2Y2Q2M2I5MWY3Yjg1ZjE0ZjNkZmEwZTllMDA5ZWJjZjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI5MWRhMGUwOGVmYjA3ZWJhYTkwMTI2MWViZmFjNTQwODE2Mzk3YzljMDU1ZGM5MDQyOGIyOTljOTg3ZTc5MDEifQ"
         }
       ]
     },
@@ -21,7 +29,7 @@
           "version": "repo-lines-v1:sha256:fc66d14beed661dd479c52dbc1815b455254a00968f56d92f749a1a8af361db1:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNiNWY4NGMxYTg2MGIyNTkzMDA3MjE2MWQ2YTk2N2RmNTI1YWM2MDg1ZDA1ZTdhYjI5NmZkYTM3MWZhNGE0YzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczMmM2NzEwMjY4ZTNiOWZmNWVlNjk5YTU1YjNhZGFjOGUwMDg2MWFhNjMxODY1ZTAxMWNiMzU5NjViNmZjY2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcyMTkyYWQ1MzlkZjY1ZmQ2NTY0ZWYzNTBmY2U0NGY3ZTc5MWNhMzYxZjgwYmMxZGExZjhlMmFhYTA4YTNiMWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAwMTExNDYyYzQzZGQwNjI0NTBlNDRkYTI2OTEyZGU1Y2M2OGNhMzlmMGMxMjk0OWVlZWFmODFmZWE4NTc3ODAifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L601-L733",
+          "resource": "repo://src/disk.rs#L603-L735",
           "version": "repo-lines-v1:sha256:cdbc8463a279f859f171bf75bbe2527bbc958f737da6bb10f9773780066d5f66:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyYWMyYmM3NWI3YTFiODdkMGYxZTIyYzBjMjQ1ZmJjOTM2YjZlZGMwMmMyNjY0ODljMTM5YmFjMTYyYTIyMDc3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzYjRiMzY1YmI2Zjg5ODYxMjAyMDc4MTQxMTNmNTAzZDNmNTRhZWRmYTI2YTE0NzdmNTA5YjMxZWNlMGYxYzgyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3ZmEzOTUzYmZkMzQ0ZTIzZDc3YzdiMjc1ZjdkMDUzM2M4MTBjYTNhNjNhMjE1OWQxNWVkMGMyNzdmNDQwM2Y1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3ZGNkMTVhZWYwZWIzNDA5MmFlYWE0ZjA5ZTFjZTI3NGU0ZThjMTNlMzFhNDlmOGE5OTI5ZTBmOGY3ZTUxYTc0In0"
         }
       ]
@@ -31,7 +39,7 @@
       "statement": "DiskManager::read_data_internal gathers physical blocks across direct, single-indirect, double-indirect, and triple-indirect tiers using 64-bit word pointer resolution, followed by a reverse pipeline of XChaCha20-Poly1305 decryption, Zstd decompression, and pre-compression filter unapplication.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L5572-L5822",
+          "resource": "repo://src/disk.rs#L6133-L6383",
           "version": "repo-lines-v1:sha256:ba28190b03d8f93d425007dfcccf97fb33b40c16e3b2fac3e90004206f3d4d50:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzMzZhNWZjMDUyMTFmN2QxMmM2MjVlMjk1MDdhY2Q5N2NkMGZmMDVjOTI4YjEwZDE0OGRiNDdiNzg4NmNiODVlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0NjU5YzJhZjM2YWY4ZDNjNThkNmNhNjIzYjNjMDZhMjA4MmE0YzFhNWVjM2E2N2EzNzgwN2Y2ZjUyMjYwNmEwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwYzk0NWEwNDc2NGU3ZWE3YzViNWEzYTZkZmM2OWQzZTk3NWUxMzlmMzE5Yjg2M2FkMDUwMmE4OTg2YTU4MTk1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmZjZiNGUyYjczZDNlYTc3NjAyMjgzZmE2MWE2MzAzMGJhNjkyNTAyNmJiMmUwYTBhZWY5NTRmOWM1NzYyMTc3In0"
         }
       ]
@@ -41,7 +49,7 @@
       "statement": "DiskManager::write_data_with_filters uses a three-stage approach: Stage 1 (shared read lock) inspects the inode and detects Seekable 64K fast path or captures state for standard path; Stage 2 (zero filesystem locks) performs CPU-bound filtering/compression/encryption via plan_write_prepared producing a WritePlan with four cases (FullOverwrite, CompressedAppend, Recompress, Raw); Stage 3 (exclusive write lock) verifies inode_gen staleness, uses prepared plan or re-computes, then commits via journal (single WAL transaction) or legacy in-place path, and syncs per durability mode.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L6930-L7530",
+          "resource": "repo://src/disk.rs#L7491-L8091",
           "version": "repo-lines-v1:sha256:8bf9ef10b8ee9db2b4ba4bd1ac724caca804ded51abf57d8fcdcaba71d279c92:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmNDQ5MzNiZWJmNzhiMThhZDY3ODI5NDMzNTY3Y2M5ODFjZWI3YjNhZThiMmU0ZTYwOTY0ZTlmMDQ0ODIyZjU1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxZjgzMDFjYjU2YjJkYzVmNzdlMTVhMGUwNzc0ZjU0ZmFlMzE3NDI3MWFjOTA2NTI2OGY4MGMzNWNjYmZmNGU3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjNzBjZjU3MGE2NjEzZTdmNDkyMzRmMmQyZjczZWRhNzI1NzczMDZhYWEzODk5OTU3YTA5ZTI4M2YyZDgzZmY0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5NjY5MWZlMzVlNjNmMDgwNjBlNGE0NjM1OWFkMTkyY2M4MDNkZTgwNDU5MGVhNDkxNDk5YWRjNjUzYTU0OTg5In0"
         }
       ]
@@ -51,11 +59,11 @@
       "statement": "DiskManager wraps DiskManagerInner in Arc<SendRwLock<CachePadded<DiskManagerInner>>> for concurrent multi-threaded access using a custom writer-preferring lock with Send+Sync guards, and exposes ReadSession/FileReadHandle for zero-copy reads directly from memory-mapped blocks or pinned FileIo pages into user buffers without heap allocation for raw files.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L941-L944",
+          "resource": "repo://src/disk.rs#L952-L955",
           "version": "repo-lines-v1:sha256:2705d777f4ef06f99e7118a61b42acd82c165865d23fcf8aea134e12f1f305b0:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODNlYTE2ZmQxZGU4MGM5NmE2NWY5ZmJiMmFiOGRkYjAwYzhmYTNhNWRjY2FjZTFkZWZlYjAxZjViYzAzNTg1MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODE0MmQyOTQyOTVlYWJiY2IxYWExZjBiZTg3MTIyNDE3ZmRiMDExYzc0ZTc2YzQxMDEwNGJlNGNiZDY3OTA0MSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOThmZWExYzdhYjBhYTk1YzhlZTljYzRjMzk4NGQ0NzI1NjZlNjYzZjJiOWUwNWM3MzUwZWMyMDVhZjAyMTIxYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWE3MDQ5OTA2MWM4M2ZmNDNiNzZhNDkzMzk2MWEyZDZlZjU1YWQ2ZjY2MDIyYzA3ZTZmZWI0NmQ2M2M0NjRlNCJ9"
         },
         {
-          "resource": "repo://src/disk.rs#L9931-L10480",
+          "resource": "repo://src/disk.rs#L10505-L11054",
           "version": "repo-lines-v1:sha256:103636444fe6736ac8e20b0c3450750b17bf0d4d557d8776dc16d940d8a8c3be:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzYzY3N2Q0M2FmN2Q1MmI1YzcwN2JmMWRmZjhmMDQ2YWI5ZjM4ZmI5YTYyNTQ3ZmQ4ODA4ZTcwNWM1NjQwN2Y3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjYTdjZThkYmRhZTNiZmEzZmQ1Nzg4MWVjZWVhZGU5M2Y0NGIxOWQwODBiYmEyMjE5MTRkODk5NTFiMWMxY2UxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyYmU1YWY3ZjQ1MGFmMmFhYjk5YTZlN2Y5ZTJhODhkOTUxYTRlNmY5NjM1ZGI5ZGY0MzBlNjY3OGNkOTNkZjZiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0OGRjOThjMDdhYjU1MGMwOTQxNmI4M2NlMjVjMjM5NGIwNGMxN2Q3ZjU1ZDNhZTg5MjkyYjlmOTIzZTUzZmQ3In0"
         }
       ]
@@ -69,7 +77,7 @@
           "version": "repo-lines-v1:sha256:f3271c2258ab3ce8365cae5028b5ebdfc4c881c4b7f3ac5bd65f334acfef61ec:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzMDRlNzFjZmUzYzdkNGQzMjdhNmU2OTRlNjNjZTc4MDRiYTdmZTMxOTU0MmFlMTlkNWJhNjViMDdiZDQ1NzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY4ZjEwMTBlNmFkMjg5Njg3MTYyMmE0ODc1N2EzOTkyNzRiOWFiNzY3NzAxOWE3NTQ0ZDBkZjVkODU4MTU4ZTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMxZDZlZDQ4NWEwNDkwM2NlOTMzMjZjNjg5N2I3YjcxZDRkOGM0Y2QxYjgwYmYxZTdjMzI5Yjc0ZjRmOWE5MDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQxMDU1NjQzNDJmODgwYzgzMGRjYTU2YmM1NzQ0Y2UwYTNkOTY4NzZmMDg0MGQ4MDU3ODM0MmU0Yjg3Njk0NjkifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L11189-L11211",
+          "resource": "repo://src/disk.rs#L11763-L11785",
           "version": "repo-lines-v1:sha256:528599fa9f99f5305616a20231363ba0ebbaedc2008838c9a7cf18e0b2fe534b:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM5NDRiYzcxMDM5ZjA3ZWIzY2E5ZDU5MmI0MGE4MDE1YWE2MjRlMDEwZWEyMjM4MTUxMDllNWY4MGEzNzJjNmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk0Y2QzMjM0Y2I4NjZkNGE1NzgyZGMwNGJhZWRjYjY4YjdmMzBmMjI5MGMyN2M0MGVmM2NhOTgxYmZlM2RkNDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZjZDgzYThiNjgyMGI2MmZmOThkNWM2OWNjOWFmY2Y3NTY1NmNlOWI2MDEyMGNiYWVhMGM1MzlmNDYwYjlmMGMifQ"
         }
       ]
@@ -79,11 +87,11 @@
       "statement": "DiskManager integrates a pluggable IoEngine allowing runtime switching between Mmap, Pread, and IoUring backends via set_io_backend, and supports batched concurrent reads across files via read_at_batch under a single lock.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L2685-L2700",
+          "resource": "repo://src/disk.rs#L3152-L3167",
           "version": "repo-lines-v1:sha256:36f7e6fa4779fa387204ddf683150ec8b6855a6f960dbfd791a4dde6296af3f1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlNjNjMzQ2ZWMxMmNmZjhmYjVlOTc0MjlkYmFlZmI1MzBjZWRhYjAwNDgxMWUzODlhZmIxNzFkZWVkZGMxMTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRhNjc1NTRmMDhmNGU3NjQwMGJjNGRmZmMwNzM1ZTUzNjA5NDZiYzMwZTI3MjQzZThkZmVmYjIyNWMzMWY2MTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1OWQ2NzZhMzk0YjVmYWU4NjVmMWNlNjFkOTJjMjQ5OWZhOTE5ZTI3NmVhMDRiY2NkZGUzYjViMDNhZmU2MTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ2YmMwODcwM2U2ZTY5MWYzODFjNjYxOTkyZjI2YjIzNTdhYThiYWY1YzkwODAxZjQ0OWYzMjYwMjI5NjM0YTcifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L5971-L6017",
+          "resource": "repo://src/disk.rs#L6532-L6578",
           "version": "repo-lines-v1:sha256:e7a83a5b92c3729064eb2d6b6ea4230228ac592cf3187a8f0499611ef32c4e85:eyJzZWxlY3RlZExpbmVDb3VudCI6NDcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZhZTIxMDFiZTk2NTY2YTM3NGI0NTBkNzkwZmRjNjAyYWNlYTA1MTNhYjVlZDg5YzkyODdlNTEyZjRiMDcwMjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNhYjM3Y2EyMjU0ZDBkOTgyZmM2ZjE4MjdiMDYwYzIyYTA0OWQwZWY5ZTQxYTA1YzA3N2RlMDdjOTc0Zjc5ZDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFjYjdjNTcwMDM4MDhhZDU3NmRiYTA1NjkyZTM4MzQ5ZGI0OTRjZWJmN2I3MjQ3NmY1OWI2ZjE4Y2JiMGM2MWYifQ"
         }
       ]
@@ -91,6 +99,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-04T06:48:39.641Z"
+    "at": "2026-12-08T19:50:59.331Z"
   }
 }

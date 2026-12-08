@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:82666e7b377b41f6f14a913666d0d4efebb15bb2327905ac3657144b1be06853",
+  "pageVersion": "sha256:3ada76bd371262995048ec4beb08f005c4a61a9b8d8b68ce6c36b7ea3684a7f9",
   "claims": [
     {
       "id": "claim_b41d3ddcf5224bbe8a8b154bb6e354e7",
       "statement": "IoBackend defines three selectable payload reading mechanisms — Mmap (default memory-map copies), Pread (positional pread(2) per extent), and IoUring (asynchronous kernel submission via pooled io_uring rings) — while metadata and mutations consistently remain on the shared memory map.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L2667-L2700",
+          "resource": "repo://src/disk.rs#L3134-L3167",
           "version": "repo-lines-v1:sha256:74bd595fe2149f3dcdea0a587daf4c3cb8acaafa4ab208770e1cbcdf4f395954:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU4YjBmYWJjZjZkNGM3MWJlYmJiNjY2NWExMTgyMWZhZDZlY2M5MjdiYzBhZDk2ZDdiYTc4MGE2YzY4MTg3MTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRhNjc1NTRmMDhmNGU3NjQwMGJjNGRmZmMwNzM1ZTUzNjA5NDZiYzMwZTI3MjQzZThkZmVmYjIyNWMzMWY2MTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ2YmMwODcwM2U2ZTY5MWYzODFjNjYxOTkyZjI2YjIzNTdhYThiYWY1YzkwODAxZjQ0OWYzMjYwMjI5NjM0YTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ2YmMwODcwM2U2ZTY5MWYzODFjNjYxOTkyZjI2YjIzNTdhYThiYWY1YzkwODAxZjQ0OWYzMjYwMjI5NjM0YTcifQ"
         },
         {
@@ -67,7 +67,7 @@
       "statement": "DiskManager::read_at_batch processes multiple concurrent ReadRequests under a single read lock, gathering extents into batched I/O engine targets for high-throughput parallel execution.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L5971-L6024",
+          "resource": "repo://src/disk.rs#L6532-L6585",
           "version": "repo-lines-v1:sha256:b1d648728192b0dbd7710b36b6435f47974cf55f286ffad3683ca6462a8eec7e:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZhZTIxMDFiZTk2NTY2YTM3NGI0NTBkNzkwZmRjNjAyYWNlYTA1MTNhYjVlZDg5YzkyODdlNTEyZjRiMDcwMjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMxNTMwMGU2NzNmZmNjMWI3MzcyYzNhYjczY2VmNzUzMWNlYzVhNDllNzNlMTZmMTJlMTI1ZDNkM2QzOTc2OTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNhYjM3Y2EyMjU0ZDBkOTgyZmM2ZjE4MjdiMDYwYzIyYTA0OWQwZWY5ZTQxYTA1YzA3N2RlMDdjOTc0Zjc5ZDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM2ODZjN2IxNzM1M2UyODNkZDMyMzJkYjEzZjJlYzQyNWNjN2UzNTc3MDc5YzAwYmE1MTQwYTg3MzUxMTI5NDQifQ"
         }
       ]
@@ -77,11 +77,11 @@
       "statement": "Async read engine provides an Inline Fast-Path that completes immediately on the calling thread for Mmap, DataPageCache, ChunkReadCache, and DecodedBlobCache hits, without thread context switches or heap allocation.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L10801-L11000",
+          "resource": "repo://src/disk.rs#L11375-L11574",
           "version": "repo-lines-v1:sha256:4c8870ceeeaf5b353cb28e67431bd766150781c78fa6473b92e5f6b6114bc7cf:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxNzI3MDAxN2U2NGU1YmY0MzhmYTczY2M0NTIxNzE3M2UwYWJhY2E0NzZhMzEwMmNmZmJlMjk4NTliYjA3ODQyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJkYjI3YTJmM2EyODVmZDBiODEzMGI3NjI3M2RhNWE1MTZjOWZiMzFkNWQ0NzY0YjNlYjE1NjhjOTk5YmJiZTk2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4NDgxZGM4ZTI2ZTEwOWQ3NDBkN2U1YTNmYWIwZjJjNzc4MGQ4OGVjMTExZmI5OTI3MGQwODFhNjA4M2NiYmMyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiZWM0ODU0YTcyMzk2MDM4ZWI3OTJlZmFkZTM3NjA1ZTdhMTI4OTlhMTM0NjJlNjJjYzcxOGE2MzVkOTRiZDJlIn0"
         },
         {
-          "resource": "repo://src/disk.rs#L11027-L11130",
+          "resource": "repo://src/disk.rs#L11601-L11704",
           "version": "repo-lines-v1:sha256:209a2aa32fa6c448a04a16e3a0d5183180cc82cc4e65d4692c6c8c5fb3bfb827:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNWRjZjQ5YmFiZGUzYmQ4ZDY4MmYwNmNhNTk5MmM1NWQxOTdkNzJmZTAxZWE5NzUyMjc2ZTVmOTNkYjA0ZWRjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMGYzMGJjOGFlNmJjNWRkN2I5MTE0YzIwMGUxYTI0NWU3MGE1Yjg2ZDYzMDcwMWM4MGY0MDM1Y2Q0NDdkMjU1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5YjgxOWUwMTJjMDgyM2U0ZmYwMTY0ZGU5NDBkNDBjY2Y5M2RjYzBjZmQyMGM2NTM1N2E3ZTRjY2YxMTNkODgxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiOWNmMjIyMzg5NzQ3ZjVkOTljM2FiN2ZlMjA5NzMzNmRiNDE0MTQzNzY2OTk0MWIzMjA2ZTNmZTQ5MzgxZGIzIn0"
         }
       ]
@@ -91,7 +91,7 @@
       "statement": "Async write engine implements group commit for DurabilityMode::Strict: a dedicated worker thread batches up to 128 concurrent write operations, defers individual flush() barriers via DeferStrictSyncGuard, then issues one flush per distinct DiskManager before notifying completions.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L10601-L10800",
+          "resource": "repo://src/disk.rs#L11175-L11374",
           "version": "repo-lines-v1:sha256:79f981f90dc95daafb9ecef05ed5aeccbdfef4892f759556a0bd6a89662a02ea:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4YWIyMDIxZWJjZWFlYmNiYzBjNDdhY2M1MDY4YzI2MzZmN2JmMmRmYmYwNWEzZjVkNDdhYzcxNGNkNWM0ZDI4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlMTM5YjUyMzY4MTlmYTMwZWMzYTNhYjdiMmNjZTI5ODJlNTY1ZDgzZGFiNjEwNmU2YjM2NmQwNzYzYjA2M2RlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyYzNiNDI3ZjQ2YWEwZmQxM2M4MGQ2Yzk2ZWFjYzg4MWJjNDQ5OWU0MmQ4MGIzOTIwZjUwZmYxMTk5OWY3YjkzIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4M2UxZjNjOTNjZTBlZDNkMTM5MTg1YTJmYTViOGQwNzA3NjgwYzIzNGY4MDFmNjI5MjMxOWQ4MDVhNzlkNGU4In0"
         }
       ]
@@ -101,30 +101,16 @@
       "statement": "OIFSAsyncFuture wraps OifsAsyncTask with a drop barrier (wait_on_drop) that blocks oifs_async_free until background reads finish writing into caller buffers, preventing use-after-free.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L10530-L10537",
+          "resource": "repo://src/disk.rs#L11104-L11111",
           "version": "repo-lines-v1:sha256:13e52a9442373fa9acdd2ed5aa5d917f689de647f4051bb2661c2f5d6438a2b5:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzhjNjhhZjllODA3NzU2NWIyMzA1YzYyOThkNjBlYjBmOTk0ODM0NDVkZTQ5YTMyYjZjOWJlODA1ODdiOGY0ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTllNzYzNTVjZjExOTk0ODBjM2Y5OTgzNmIxNDg2Yzg0MWQ4OTFmYWFkOTA0YzYwOGUwOTMwMjJkMzc1N2FlZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTcwNDg2YTRkODZkY2I5ZGQ2YTM4YWMxZDBkYjljMTZlODQzOWQ4ZWRkMjMwMDk5NTQ0ZTEwMjhkNzA5ZWViNSJ9"
         },
         {
-          "resource": "repo://src/ffi.rs#L1516-L1565",
+          "resource": "repo://src/ffi.rs#L1568-L1617",
           "version": "repo-lines-v1:sha256:8004ca30d75f38e28a4fdbe48ff2a756e49159315d8150e2d865fedcc86b6edd:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxYjQ0MmUyMzdiM2U1OTAyOGE0NWIyNDlhM2VhYmMwNTI3MjBkMjA0Y2QwNDg0OTRjZDBjMjc1MGNkNDNjOTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUyODM1Y2M2MjNhMmQ5MDFlYzgyYzhiNzE2OWNmZmNkMzE4ODNkMDA3ZmE1MjhiMWRjMTIwOTI1M2UwNmYyNWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI3ZmVkNjFmNjI5ZGU4YzhlZDFmZjhkZjMzYjJiMDVmZTMwZGFmYjEwNzZiOGY4MTczMTAyN2IzNGE2MWRlYmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQzM2MxNTNiNmJhMjJlMWE4OTVlMWNlOTRjNDM5N2FkMjk0MzQ0ZDAzMjVlY2Y5M2U2MDc0Njc4YTYwYTk2NzEifQ"
         },
         {
-          "resource": "repo://src/ffi.rs#L1774-L1777",
+          "resource": "repo://src/ffi.rs#L1865-L1868",
           "version": "repo-lines-v1:sha256:f46533173cc54b9e417577b13e532bb4f8cadac70b9c2cd8bdc3ccd8c3f5a575:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGI4OWExYTI3ZjEzYjQ1NTQyNDcxOGM1NjhjZTExNDFkMzAwZTYwNTMxNTQ5OTJmMTI0MzlkZmEzYjEyMzhlYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDMyOGRmYjhlYWFiNzg0ZjZjODY0ZTYwMGZmYzFjYzEzY2E2MWNiYWQ1YmI3NzkxNGZiMTYyYjJmZGM5NzQ2ZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjU1NDFlZmM0MDBmZjQ3MGE0YzY2OTMzZGU1ZDRlMjRkYTcyNzMyM2E4MjUwMDRhODM3NjFkMmMwNzJlMzg4ZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzVmMTcwOGM1NWUxZmMxZGI3YmRkODc1OWU0ZTllNmY2M2E2ZmM5NDA2NzVjY2Q0NjMwODJkN2EzNzJiMTUzOCJ9"
-        }
-      ]
-    },
-    {
-      "id": "claim_6c5ca1a4b58b410593dbe73f5c8528dc",
-      "statement": "FFI exposes both polling (oifs_async_poll/oifs_async_wait) and callback-based (oifs_read_at_async_cb, oifs_create_file_with_data_async_cb, oifs_write_file_async_cb) async APIs for C consumers.",
-      "evidence": [
-        {
-          "resource": "repo://src/ffi.rs#L1696-L1752",
-          "version": "repo-lines-v1:sha256:c0c684f59d095ed08be8e26b2c2e175d4c205a8662fab52024164be5d6eea62b:eyJzZWxlY3RlZExpbmVDb3VudCI6NTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3NzY4ODc0Y2RjN2ZjYzcwZjFkNTBhOWU0Mjg0MDk4NzNhZmRhZDE5N2I2ZGExZmUzZDlmYWM0NDk4MTFiNTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcxMGRiMzRmMTJmMDFhMDIxMjc2YzU0MTgxNDk1YjM5MTdjM2I0YzRhMTI1Zjc1M2VlZWI2ODY2NjczODI5NjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkzZmQ5ODc5YzQxZTRmZjAyZDM5ZjdiNzM2NWI3YjUyMTE5NGEwYmY4MjgxNzBlYTRjNWM3ZDhlNTViOWNmYTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk1N2M5YWJiMWRjNDkwNTNlNDE0ZjZiMzQ4M2I3Yjc5MzY2MGI0ODQwZGZlYjJmOTVkZmFlNDllODFhY2VjZDYifQ"
-        },
-        {
-          "resource": "repo://src/ffi.rs#L1781-L1955",
-          "version": "repo-lines-v1:sha256:bdae487ba207184179a7bb51cbf3d06aa5e695c74d93faedc1c4038865cbec6d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3MmQ4ZjI4MDA1ZGZlZDhjMzM0ZGI1ZDBlYjNkMWY2NjQ3Y2IyZWFhMjc5ODRkYmRiMjM0MTdjNjIxNmEzNDViIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmNmE5ZDhmNGZiMWQwNGQyYjEyZTMzM2QyY2JlYzEwMDJjYzIzYzRmNGIzMzRlNDVkZWQ1YThkNjY0ZGVlZGExIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzNWYxNzA4YzU1ZTFmYzFkYjdiZGQ4NzU5ZTRlOWU2ZjYzYTZmYzk0MDY3NWNjZDQ2MzA4MmQ3YTM3MmIxNTM4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJjZGZlMWJjYmE1MDRkMTMxMjdmOGNlOGQ4ODczYjE2YmE1MmMxMmQzZjEyNmVlMzhhZjBjOTE3MzE2MWUxYWU3In0"
         }
       ]
     },
@@ -133,11 +119,11 @@
       "statement": "ReadSession holds the filesystem's shared read lock once for its entire lifetime, allowing batched lookups, inode stats, directory listings, and positional reads without per-call RwLock acquisition.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L5831-L5832",
+          "resource": "repo://src/disk.rs#L6392-L6393",
           "version": "repo-lines-v1:sha256:649cbd9841557793ad06655e57c93b907dd66a7a7c6596f1bcf316ba980745ed:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYzgxMjM3MGEyOGYzZjE3ZTczOTlkNDNmYzZhMDc0YzkzODdkN2ZiZmYwYTA1MzE4ZWFlYjI0NTMwNTNiYzIyMiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzk2NTk3ZmFiMjRmZjJkZGJmYmIxNWY5MmVmMTEyYWJmZGM5MTRjZjViMzhmMGI3MjFjNzU1OTVkMjVkMzI1NiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTkzMjdmNzk0ZDVkNGM0MGM4N2UwYjdhN2UyMjdlNzJmMzM1ZTU3YWRjMDg2MGVmMjlkZTkzNDJkMmQ4ZDVmMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDM3MThiYTNiOWJiOWVjYTcxMjcyOGUxMTMwYTM3NDM2ZWI4NmJiZTdiYzhjNmFkNjE4MDUxMzg3MDZjZTcyMiJ9"
         },
         {
-          "resource": "repo://src/disk.rs#L9926-L10175",
+          "resource": "repo://src/disk.rs#L10500-L10749",
           "version": "repo-lines-v1:sha256:cdca11b28b2d47c7ccd36959794fe28f380db14597b5d151a50f5759ba6b9fcd:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2MzVjYzBiZTZhZGU0MzAxNDkzOTViNzg4MGEzMjQ2OTQxMjE2OGE5NDAwMDExNmU2ZDk2MjIyZTc4YTk3OGI0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmOGMzN2NhMDM4NTE1Mzc3M2Q1N2E3Njk3YWJlNjJlZTQxZjY5ZjQyM2ZjMGM2NGQ4YjlhMDA5MzEwYmQ2YjkwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkOWE1MzVkN2M2ZTljNTkyNjM4MGQ5MWYyNDI3MjQ0ZDJmOWVmOGEwNzI3Y2UwODQ3NjA0ZGZmMWI3MzIxMWFkIn0"
         }
       ]
@@ -147,7 +133,7 @@
       "statement": "FileReadHandle pins a validated regular file inode within a ReadSession, eliminating both outer RwLock acquisition and BoundedInodeCache lookups for repeated reads, and provides a single-block fast path for raw uncompressed files under both StorageMode::Mmap and StorageMode::FileIo.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L10142-L10380",
+          "resource": "repo://src/disk.rs#L10716-L10954",
           "version": "repo-lines-v1:sha256:2c39a9c940563f74ce0b53c5c4256ef9aaeff2e3cca95731909cf34ddd59dd25:eyJzZWxlY3RlZExpbmVDb3VudCI6MjM5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJiNjEwNTY2MmRiMmEyMDE2ODNhNTFlZTBlNTI2ZWUwMGQxOGRkNjBmMGZiNWJhMDhlNTQyYzc4MGQ1ZjNkOTgzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0NjcwNjM0NGUwZjdiZGIxYjZlZmNiODQ3MDFmZjQxNWJmZDliM2U0NGZhZWQwNzVlOGQzMTBjNDI3NzQ3ZjRiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxOWU3NjM1NWNmMTE5OTQ4MGMzZjk5ODM2YjE0ODZjODQxZDg5MWZhYWQ5MDRjNjA4ZTA5MzAyMmQzNzU3YWVlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5OTliZGVmZWVhY2E2MzQwZTAyOTBkYzg2ZTg4OWM4OWQ1ZTE4OWFhNWJhNDRiNTg1YjNiNzA3MzRmNGE2MmQ4In0"
         }
       ]
@@ -157,7 +143,7 @@
       "statement": "FileReadHandle::mmap_slice returns a zero-copy slice into the mmap when the file is raw (uncompressed, unencrypted, non-seekable, no filters), the filesystem uses StorageMode::Mmap, and the requested range is physically contiguous with no sparse holes.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L10215-L10265",
+          "resource": "repo://src/disk.rs#L10789-L10839",
           "version": "repo-lines-v1:sha256:3bd4f8f2d10e2192be2cd4157011381d99847015af762366bf04593436463fc0:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc3YmY0NWIzZTY5ZmI3ZTc0YWZkN2JhZDU4YjNlNzU5ZTIzNWY4NTI3MTAwNWMyOWNjNjZmMjVkYjk3YWQxMjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNlMzk0MTNiNzU5NmZjZjVmY2Y1MzYxOGRiYjcyZjMxZGQ0MTYwYzUxZTU5YzEyZjQ2YzVhZjYzZWNkODg2ZWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ3NDAyMmVmNGE5MDZlMGNkYTI2ZDVkOGQwZmRkMDJjMzIxOGQ5ZDgwNjNhNDA0ODBhNGQ5MzQ4ZmEzMTAwMDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJkZDkwZmU4MWMwODIzYWFkZWExODljMGQ2OTkyNGE1OGYzZTEwNTY4ZWMwZGJmNTJjMTNkODRkYTkzMzk2NzUifQ"
         }
       ]
@@ -167,11 +153,11 @@
       "statement": "The Inline Fast-Path for async reads probes Mmap, DataPageCache, ChunkReadCache, and DecodedBlobCache under a non-blocking try_read() lock, completing via OifsAsyncTask::ready in ~50ns with zero heap allocation and no thread context switch.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L10801-L11000",
+          "resource": "repo://src/disk.rs#L11375-L11574",
           "version": "repo-lines-v1:sha256:4c8870ceeeaf5b353cb28e67431bd766150781c78fa6473b92e5f6b6114bc7cf:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxNzI3MDAxN2U2NGU1YmY0MzhmYTczY2M0NTIxNzE3M2UwYWJhY2E0NzZhMzEwMmNmZmJlMjk4NTliYjA3ODQyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJkYjI3YTJmM2EyODVmZDBiODEzMGI3NjI3M2RhNWE1MTZjOWZiMzFkNWQ0NzY0YjNlYjE1NjhjOTk5YmJiZTk2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4NDgxZGM4ZTI2ZTEwOWQ3NDBkN2U1YTNmYWIwZjJjNzc4MGQ4OGVjMTExZmI5OTI3MGQwODFhNjA4M2NiYmMyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiZWM0ODU0YTcyMzk2MDM4ZWI3OTJlZmFkZTM3NjA1ZTdhMTI4OTlhMTM0NjJlNjJjYzcxOGE2MzVkOTRiZDJlIn0"
         },
         {
-          "resource": "repo://src/disk.rs#L11027-L11130",
+          "resource": "repo://src/disk.rs#L11601-L11704",
           "version": "repo-lines-v1:sha256:209a2aa32fa6c448a04a16e3a0d5183180cc82cc4e65d4692c6c8c5fb3bfb827:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNWRjZjQ5YmFiZGUzYmQ4ZDY4MmYwNmNhNTk5MmM1NWQxOTdkNzJmZTAxZWE5NzUyMjc2ZTVmOTNkYjA0ZWRjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMGYzMGJjOGFlNmJjNWRkN2I5MTE0YzIwMGUxYTI0NWU3MGE1Yjg2ZDYzMDcwMWM4MGY0MDM1Y2Q0NDdkMjU1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5YjgxOWUwMTJjMDgyM2U0ZmYwMTY0ZGU5NDBkNDBjY2Y5M2RjYzBjZmQyMGM2NTM1N2E3ZTRjY2YxMTNkODgxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiOWNmMjIyMzg5NzQ3ZjVkOTljM2FiN2ZlMjA5NzMzNmRiNDE0MTQzNzY2OTk0MWIzMjA2ZTNmZTQ5MzgxZGIzIn0"
         }
       ]
@@ -181,14 +167,32 @@
       "statement": "OifsAsyncTask implements Future for zero-dependency .await, while also providing is_ready(), try_take(), wait_for_completion(), and wait() for synchronous polling and blocking.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L10408-L10600",
+          "resource": "repo://src/disk.rs#L10982-L11174",
           "version": "repo-lines-v1:sha256:8c151f88b992b83d2e1df180dd4a294a06907d7807e5fdfc02c2a8c8ca3bc787:eyJzZWxlY3RlZExpbmVDb3VudCI6MTkzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzNDJmNjlmYTgzMTE1NTdjOGQwOTc4MTliZDZiZTI2YzhlMTA3YWE5YjJjM2QyMzhmYjFhZGVhZmQzM2UyMzE1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiMzljODdiYzdmYjE2NzMwYzFlMGM4NzAzOWRhMjM1YmE5NjM4ZTI4MzRmOWRjMmNlN2U5NmQ1NWNhZjJlMjBmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3MmE4ZGVmYzczMDk2ZmIwOWViOGFhNDJmZWU4YWIwMzIwMDZlMGRjYThmYzE0YzE1YTRiNWM2NWMzZjBkYTMyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5YTk5MDQ4YzgyZWU5ZTEwYzhmNmM5MjFkNzUzYzNhNjg2YjYyN2M0MDE2NTUyNjlhNDgxMzU1NWQxN2M3NzkxIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_8f5ce3fc542140d7841a75bcd9ffcd85",
+      "statement": "FFI exposes both polling (oifs_async_poll/oifs_async_wait) and callback-based (oifs_read_at_async_cb, oifs_create_file_with_data_async_cb) async APIs for C consumers; there is no oifs_write_file_async_cb callback variant.",
+      "evidence": [
+        {
+          "resource": "repo://src/ffi.rs#L1704-L1765",
+          "version": "repo-lines-v1:sha256:b6d4651cd5b85e91d64e8ed9f3c83c508ddb99f05a8b200e727a7a6118abcaa0:eyJzZWxlY3RlZExpbmVDb3VudCI6NjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA4YzZjODQ3NjNiNjc5YTFjMGNiMDhlODMxMTVjNjBkNDIwZjY3NjMxMmMyNjk1NjIzY2Y4NmNiNzI5ZjRhN2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIyODM0NmIxM2Q4YzE1MTE1MzIyMGYyZTlkMTk4ZWRhYTE2YzhkMDVmMGZhYjExYWY5ZmMwMDMyM2MxMzIwZjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhhZmMxMDFkNDU1ZjFiM2RlMDExYjA0YzY1MzYxNTQ1NmJkZjNhNjA2YjBlMGEzZTM0MmM1MWE3MjE0MzJlOWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVjYzE5ODhhZmYwODg1ODBkNGRlZWIzM2I5ZmNmMjNjY2FkMDkwYzUxYmIwMTllYmM2MTE1NzFhZjMzYzQ2Y2IifQ"
+        },
+        {
+          "resource": "repo://src/ffi.rs#L1775-L1840",
+          "version": "repo-lines-v1:sha256:8f441e55302d060e749f2893ef73c71b7d9159ee72d9088bb18b33dd9e27aa37:eyJzZWxlY3RlZExpbmVDb3VudCI6NjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjOGE1OTAzZmI1NWEzNjVmZTdlN2U4YzJiOGIwZTI0MTdiYTFjYzU4MzFlNTJlNDE2YWQ0YTBhOTMxOTA1MjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU2Mjg3NTI1YjFjYWYwOTExYTA4NjZiMmQyODJhNzlmNjlkNTA1MzQyNjRlZWI2NGZjMGJiYzYxMTRiN2UwYjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjliZTlhOTUwOGIxM2EyY2E3ZmNiZmY4OTJiZjk0ZjI4ZTI1MzQwZGFlNjhmYjFhZDdiYTQyNGUyNDI1ZjYyODcifQ"
+        },
+        {
+          "resource": "repo://src/ffi.rs#L1872-L1955",
+          "version": "repo-lines-v1:sha256:f2d74174a981ca8803a6b52b0863b9fe36b6da609013fddee2552a16c55fe11f:eyJzZWxlY3RlZExpbmVDb3VudCI6ODQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyZDhmMjgwMDVkZmVkOGMzMzRkYjVkMGViM2QxZjY2NDdjYjJlYWEyNzk4NGRiZGIyMzQxN2M2MjE2YTM0NWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZjMTliZmI2ODkzYmU2ZjZlNjUxMmY0ZjFhZDI3YzFhMjA3ZWI1OTkyMzBlOTIyNjdkNjNhZWEwZGE2YjFmMDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM1ZjE3MDhjNTVlMWZjMWRiN2JkZDg3NTllNGU5ZTZmNjNhNmZjOTQwNjc1Y2NkNDYzMDgyZDdhMzcyYjE1MzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIwODViNjc0ZTU3MDE5ZWQwMjFhZTQ1N2NmYTA5NzhlNDJkNGY2ZDExNGY5ZTI3ZDc0NjdlZGVjYTc4YTBmOWYifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-04T06:48:39.641Z"
+    "at": "2026-12-08T19:50:59.331Z"
   }
 }

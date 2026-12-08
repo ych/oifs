@@ -1,11 +1,11 @@
 ---
 type: "Reference"
 title: "Testing & Verification"
-description: "Multi-tier verification strategy: empirical unit/integration tests (84+ test suites), Bolero property/fuzz testing (16+ harnesses), Shuttle DPOR concurrency testing (8 scenarios), Kani formal verification (145 proofs across 20+ modules), ThreadSanitizer data-race detection, TLA+ model checking, and release_check.sh gate script."
+description: "Multi-tier verification strategy: empirical unit/integration tests (84+ test suites), Bolero property/fuzz testing (16+ harnesses), Shuttle DPOR concurrency testing (8 scenarios), Kani formal verification (145+ proofs across 20+ modules), ThreadSanitizer data-race detection, TLA+ model checking, and release_check.sh gate script."
 tags: ["testing", "verification", "kani", "shuttle", "bolero", "tsan", "release-gate", "formal-verification", "tla+"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-05T16:39:56.325Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
@@ -95,7 +95,7 @@ sources:
     resource: repo://tests/shuttle_concurrency_test.rs
   - id: openwiki-source-7e83af15c06c419dab8a9232
     resource: repo://tests/transfer_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 # Testing & Verification
@@ -116,7 +116,7 @@ OIFS employs a multi-tiered verification strategy designed to ensure absolute da
 │ Concrete values  │       │ Permutes thread  │       │ Mathematical     │
 │ End-to-end I/O   │       │ interleavings    │       │ proofs for ALL   │
 │ FFI, CLI, MCP    │       │ Catches races &  │       │ symbolic inputs  │
-│ 84+ test suites  │       │ deadlocks        │       │ 145 Kani proofs  │
+│ 84+ test suites  │       │ deadlocks        │       │ 145+ Kani proofs │
 └──────────────────┘       └──────────────────┘       └──────────────────┘
         ▲                            ▲                            ▲
         │                            │                            │
@@ -287,7 +287,7 @@ cargo test --test shuttle_concurrency_test test_shuttle_sharded_dir_cache_multi_
 ### Kani Formal Verification
 
 <!-- openwiki: broken internal link [../formal_verification/README.md] file "../formal_verification/README.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-Kani proofs (**145**) are embedded directly in production source modules under `#[cfg(kani)]` modules named `kani_proofs` or `verification`. They are **not** in separate test files. See [docs/formal_verification/README.md](../formal_verification/README.md) for the full proof inventory.
+Kani proofs (**145+**) are embedded directly in production source modules under `#[cfg(kani)]` modules named `kani_proofs` or `verification`. They are **not** in separate test files. See [docs/formal_verification/README.md](../formal_verification/README.md) for the full proof inventory.
 
 ```bash
 # Run all ~145 proofs in parallel (8 CBMC workers)
@@ -330,6 +330,10 @@ cargo kani --lib --harness proof_block_path_roundtrip_all_indices
 | `fuse.rs` | 3 | Protocol-level proofs |
 | `nfs.rs` | 3 | Protocol-level proofs |
 | `storage.rs` | 7 | Storage layer invariants |
+| `keyslot.rs` | 3 | Key derivation, slot encoding |
+| `kv/bloom.rs` | 2 | Bloom filter merge/contains |
+| `kv/sst.rs` | 3 | SSTable encoding/bounds |
+| `kv/wal.rs` | 1 | WAL append invariants |
 
 ### ThreadSanitizer (TSAN)
 
@@ -424,7 +428,7 @@ The pre-release verification script runs an 8-step gate. It is the authoritative
 | **Empirical** | `cargo test --release` | 84+ integration suites | Concrete end-to-end correctness | `tests/*.rs` |
 | **Property/Fuzz** | Bolero (`cargo bolero test`) | 16+ harnesses | Roundtrip invariants, panic-freedom | `tests/bolero_fuzz_test.rs` |
 | **Concurrency (DPOR)** | Shuttle (`cargo test --test shuttle`) | 8 scenarios | Race/deadlock freedom under exploration | `tests/shuttle_concurrency_test.rs` |
-| **Formal (SMT)** | Kani (`cargo kani --lib`) | 145 proofs | ∀-quantified safety, bijectivity, layout | `src/*.rs` under `#[cfg(kani)]` |
+| **Formal (SMT)** | Kani (`cargo kani --lib`) | 145+ proofs | ∀-quantified safety, bijectivity, layout | `src/*.rs` under `#[cfg(kani)]` |
 | **Protocol** | TLA+ (TLC) | 1 spec | Linearizability of COW swap | `docs/formal_verification/OifsCowProtection.tla` |
 | **Dynamic Race** | TSAN (nightly) | Stress suites | Data race detection | `tests/*_stress_test.rs`, `tests/*_ipc_test.rs` |
 

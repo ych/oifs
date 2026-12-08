@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: Fsck Workflow
+title: FSCK Workflow
 description: Step-by-step guide to running OIFS fsck (CLI and API), interpreting the consistency report (orphan inodes, leaked blocks, missing blocks, cross-linked blocks, corrupted inodes), when manual fsck is needed versus journaled auto-recovery on mount, and the meaning of the is_clean flag.
 tags: [fsck, integrity, verification, diagnostics, journal, recovery]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-05T16:39:56.325Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -17,12 +17,12 @@ sources:
     resource: repo://src/ipc.rs
   - id: openwiki-source-c1e8d5f8bb6497980a6b4166
     resource: repo://src/session.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 ## Purpose
 
-The OIFS filesystem check (`fsck`) verifies structural consistency by comparing allocation bitmaps with directory reachability. It detects five types of metadata corruption: orphan inodes, leaked blocks, missing blocks, cross-linked blocks, and corrupted inodes. Unlike continuous runtime integrity guarantees, `fsck` treats the on-disk state as untrusted and reports discrepancies without automatic repair.
+The OIFS filesystem check (`fsck`) verifies structural consistency by comparing allocation bitmaps with directory reachability. It detects five types of metadata corruption: orphan inodes, leaked blocks, missing blocks, cross-linked blocks, and corrupted inodes. Unlike continuous runtime integrity guarantees, `fsck` treats the on-disk state as untrusted and reports discrepancies **without automatic repair** — it is a diagnostic tool only.
 
 ## Running fsck
 
@@ -95,6 +95,15 @@ JSON format (`--json`):
 }
 ```
 
+### Exit Codes
+
+| Exit Code | Meaning |
+|-----------|---------|
+| `0` | Filesystem is clean (`is_clean == true`) |
+| `1` | Filesystem has inconsistencies (`is_clean == false`) or an error occurred |
+
+In `--json` mode, a non-clean report returns exit code 1 via `AlreadyReportedExit(1)`. In human-readable mode, a non-clean report prints the summary and returns exit code 1 with the error message "Filesystem consistency check failed".
+
 ## Interpreting Results — Field-by-Field Remediation
 
 The `is_clean` flag is `true` only when **all five vectors are empty**. Any non-empty vector means the filesystem has structural corruption.
@@ -107,11 +116,11 @@ The `is_clean` flag is `true` only when **all five vectors are empty**. Any non-
 | `cross_linked_blocks` | **Critical** | A single physical block referenced by ≥2 distinct inodes. Writes to one file corrupt the other. | **Requires manual investigation**. Copy the block data to a fresh block for all but one inode, update that inode's pointer, then clear the cross-link. |
 | `corrupted_inodes` | **Critical** | Inodes that failed format decoding or CRC32C verification. Includes orphan inodes that cannot be read. | **Requires manual investigation**. Indicates on-disk metadata corruption beyond bitmap mismatches. |
 
-> **Note**: OIFS `fsck` is a diagnostic tool; it does **not** perform automatic repairs. Future versions may implement repair options based on the reported inconsistencies.
+> **Note**: OIFS `fsck` is **read-only** and performs **no automatic repairs** (no dry-run, auto-repair, or interactive repair modes exist). The `FsckReport` provides the data needed for manual or scripted remediation. A future `repair_integrity` API could implement the safe subset (orphan inodes + leaked blocks) automatically while flagging the rest for operator review.
 
-## Cross-Linked Block Resolution Strategy
+## Cross-Linked Block Detection and Resolution
 
-Cross-linked blocks are detected during the single-pass BFS traversal of the directory tree (`verify_integrity_on`). The algorithm maintains two bitsets over the data block range:
+Cross-linked blocks are detected during the single-pass BFS traversal of the directory tree in `verify_integrity_on`. The algorithm maintains two bitsets over the data block range:
 
 - `seen_data`: blocks referenced by ≥1 reachable inode
 - `cross_linked_data`: blocks referenced by ≥2 reachable inodes
@@ -144,7 +153,7 @@ This requires manual intervention or a future repair tool; `fsck` itself does no
 
 After a crash or power loss, a non-journaled image may have inconsistent metadata because in-place updates can be torn. **Run `fsck` before mounting** to diagnose the damage. The test in `tests/fsck_test.rs` demonstrates this by corrupting the data bitmap and confirming `verify_integrity` detects the missing block.
 
-### Journaled images (`create_encrypted_journaled` / `open_journaled`)
+### Journaled images (`--journal` at creation)
 
 On every mount, `DiskManager::open` calls `recover_journal` **before** publishing the manager:
 
@@ -182,7 +191,7 @@ If the report indicates corruption:
 
 ## Tests
 
-See the diagnostic workflow verification in [`tests/fsck_test.rs`](repo://tests/fsck_test.rs#L6-L68) which:
-1. Creates a clean filesystem and verifies a clean report.
-2. Introduces bitmap corruption by clearing an allocated block's bit.
-3. Confirms the corrupted filesystem reports the expected missing block.
+See the diagnostic workflow verification in:
+- [`tests/fsck_test.rs`](repo://tests/fsck_test.rs#L6-L68) — Creates a clean filesystem, verifies a clean report, introduces bitmap corruption, and confirms the corrupted filesystem reports the expected missing block.
+- [`tests/fsck_extended_test.rs`](repo://tests/fsck_extended_test.rs) — Extended tests for orphan inode detection, leaked blocks, missing blocks, and cross-linked blocks.
+- Crash safety validation in [`src/disk/maintenance.rs`](repo://src/disk/maintenance.rs#L2173) — Tests that verify `is_clean` after defragmentation, migration, and journaled operations.

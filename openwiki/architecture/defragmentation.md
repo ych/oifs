@@ -1,11 +1,10 @@
 ---
-type: architecture
-title: Online Defragmentation and Auto-Defrag
-description: How OIFS analyzes filesystem fragmentation using 64-bit bitmap scanning and performs both safe (out-of-place rebuild with atomic rename) and WAL-atomic in-place defragmentation, including ChunkEntry relocation for seekable files, shift_table_collapse for chunk table compaction, and a background auto-defrag coordinator.
-tags: [defragmentation, fragmentation, atomic-rename, wal, chunkentry, auto-defrag, contiguous-allocation, filters, shift-table-collapse]
+type: "Reference"
+title: "Defragmentation"
+openwiki_generated: true
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-04T06:48:39.641Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-466dba2e8868026185b26560
     resource: repo://src/auto_defrag.rs
@@ -15,8 +14,9 @@ sources:
     resource: repo://src/disk/maintenance.rs
   - id: openwiki-source-a249d539653d0c5ebcb1b76c
     resource: repo://tests/defrag_seekable_chunk_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
+
 
 ## Responsibility and ownership
 
@@ -66,7 +66,7 @@ sequenceDiagram
     participant Temp as Temp Image
     participant FS as Filesystem
     User->>DM: defragment(DefragMode::Safe)
-    DM->>FS: fs::copy(source, .defrag.tmp)
+    DM->>FS: Byte-for-byte copy to .defrag.tmp
     DM->>Temp: Open with preserved encryption key
     DM->>Temp: Scan inodes, preserve directory blocks
     DM->>Temp: Extract file data + compression/filter config
@@ -85,7 +85,7 @@ sequenceDiagram
 
 ### 1. Snapshot creation
 
-The entire active image file is copied byte-for-byte via `std::fs::copy` semantics implemented directly on the backing storage ([`defragment_safe`](repo://src/disk/maintenance.rs#L582-L598)). The destination defaults to `.{name}.defrag.{pid}.{seq}.tmp` when no output path is provided. This guarantees that if the defragmentation process is killed mid-stream, the original image file remains untouched and uncorrupted.
+The entire active image file is copied byte-for-byte directly from the `ImageBacking` using `read_exact_at` / `file_write_all_at` ([`defragment_safe`](repo://src/disk/maintenance.rs#L582-L604)), not via `std::fs::copy`. The destination defaults to `.{name}.defrag.{pid}.{seq}.tmp` when no output path is provided. This guarantees that if the defragmentation process is killed mid-stream, the original image file remains untouched and uncorrupted.
 
 ### 2. Inode scan and metadata preservation
 
@@ -99,138 +99,198 @@ The temporary image is opened via `DiskManager::open_with_key_and_storage_mode` 
 
 The entire data bitmap of the temporary image is wiped using `bitmap_slice.fill(0)` ([`defragment_safe`](repo://src/disk/maintenance.rs#L662)). Then, only the preserved directory block IDs (`directory_blocks`) are re-marked as allocated ([`defragment_safe`](repo://src/disk/maintenance.rs#L664-L671)). All other data blocks become completely free and unallocated.
 
-### 4. Sequential file rewrite
+### 4. Contiguous file rewrite (streaming, bounded memory)
 
-Files are streamed one-by-one from the **original** image (still locked in `guard`) into the temporary image ([`defragment_safe`](repo://src/disk/maintenance.rs#L678-L693)). `read_data_internal` reads each file's payload with its original compression and filters applied; `write_data_with_filters` rewrites it contiguously into the temp image using the preserved `comp_mode` and `filter_cfg`. This uses bounded scratch buffers (256 KiB) and never holds more than one file's data in memory.
+Files are streamed one-by-one from the original (still-locked) image into the temporary image using `read_data_internal` and `write_data_with_filters` ([`defragment_safe`](repo://src/disk/maintenance.rs#L684-L692)). This avoids loading entire files into memory and preserves the exact compression mode and filter configuration recorded in step 2. Seekable 64K chunked files are rewritten using their `CompressionMode::Seekable` path, which allocates contiguous runs for each chunk via `allocate_contiguous`.
 
-### 5. Flush and verify
+### 5. Flush, verify, and atomic swap
 
-The temporary image is flushed ([`defragment_safe`](repo://src/disk/maintenance.rs#L695)), then its fragmentation is measured (`analyze_fragmentation`) and a full `verify_integrity` (fsck) pass runs ([`defragment_safe`](repo://src/disk/maintenance.rs#L697-L708)). If fsck reports any inconsistency, the temp file is simply unlinked and the original image is left completely untouched.
+The temporary image is flushed, its fragmentation is re-measured, and a full `verify_integrity` (fsck) pass runs ([`defragment_safe`](repo://src/disk/maintenance.rs#L694-L712)). Only if the filesystem is clean does the atomic rename proceed: the temp file is opened with `O_NOFOLLOW`, its identity verified against the original snapshot, then `std::fs::rename` swaps it into place ([`defragment_safe`](repo://src/disk/maintenance.rs#L714-L754)). The parent directory is synced, and the live `DiskManager` handle reloads from disk (`reload_from_disk`), clearing all caches and bumping inode generations. On any verification failure, the temp file is unlinked and the original image is left completely untouched.
 
-### 6. Atomic swap
+## In-place WAL-atomic defragmentation (COW)
 
-After verification passes, the temp file is opened exclusively with `O_NOFOLLOW`, synced, and atomically renamed over the original image ([`defragment_safe`](repo://src/disk/maintenance.rs#L710-L738)). The parent directory is `sync_all`'d for durability. The `DiskManager` then hot-swaps its internal `file`, `backing`, `superblock`, and caches to the new image — no remount required. **There is no `.old` intermediate rename**; the single `rename(temp, source)` is the atomic commit point, and failure before it leaves the original intact.
+[`defragment_inplace_on`](repo://src/disk/maintenance.rs#L707-L812) reorganizes blocks directly within the live image. On journaled images it uses a **round-based copy-on-write** algorithm; on non-journaled images it falls back to a **legacy cycle-aware permutation** with no crash safety.
 
-## In-place defragmentation (WAL-atomic COW rounds)
+### Journaled path: round-based COW with WAL transactions
 
-[`defragment_inplace_on`](repo://src/disk/maintenance.rs#L817-L930) drives the in-place path. On journaled images it delegates to [`defragment_inplace_journaled_cow`](repo://src/disk/maintenance.rs#L1157-L1784); on legacy images it uses [`defragment_inplace_legacy`](repo://src/disk/maintenance.rs#L932-L1155).
+[`defragment_inplace_journaled_cow`](repo://src/disk/maintenance.rs#L1028-L1784) executes as follows:
 
-### Journaled COW round design
+```mermaid
+sequenceDiagram
+    participant DM as DiskManager
+    participant WAL as Journal Ring
+    participant BM as Bitmap Mirror
+    DM->>DM: Quiesce (drain async, flush, checkpoint WAL)
+    DM->>DM: Collect all inodes, assign contiguous targets
+    loop Each Round
+        DM->>BM: Select relocatable units with FREE targets
+        DM->>DM: Copy payload blocks to free destinations
+        DM->>DM: Flush destination blocks (Strict mode)
+        DM->>WAL: Stage metadata ops (pointer updates, bitmap flips)
+        DM->>WAL: Commit single bounded transaction
+        DM->>DM: Apply via apply_journal_ops
+        DM->>BM: Advance in-memory allocation bitmap mirror
+        DM->>DM: Sync metadata per DurabilityMode
+        DM->>WAL: Checkpoint WAL ring
+    end
+    DM->>DM: Verify integrity (fsck)
+```
 
-Each round performs an **atomic copy-on-write relocation** of a batch of blocks:
+**Phase 0 – Quiesce**  
+Drains pending async ranges, flushes dirty pages, and checkpoints the WAL ring to `used() == 0` so the ring is clean before the first round ([`defragment_inplace_on`](repo://src/disk/maintenance.rs#L725-L748)).
 
-1. **Plan units**: All inodes are decoded into [`RelocUnit`](repo://src/disk/maintenance.rs#L1163-L1185) structures. Each unit represents either:
-   - A contiguous payload run (direct block, or a `ChunkEntry` run for seekable 64K files)
-   - An indirect pointer block (SIB, DIB, TIB)
-   Every unit knows its `curr_start` (current physical block), `target_start` (desired contiguous block), `block_count`, and an `owner` enum identifying which inode slot or indirect table entry must be updated.
+**Phase 1 – Target assignment**  
+All allocated inodes are collected in one pass (directories first, then regular files, then others) without thrashing `inode_cache` ([`defragment_inplace_on`](repo://src/disk/maintenance.rs#L750-L780)). For each inode, `collect_inode_block_layout` expands all block pointers—including **seekable 64K `ChunkEntry` runs**—into their constituent physical blocks ([`collect_inode_block_layout`](repo://src/disk/maintenance.rs#L337-L430)). Contiguous target addresses are assigned sequentially from `data_block_start`, building an `old_to_new` map for every block (payload and indirect).
 
-2. **Select movable batch**: From pending units, pick those whose `target_start..target_start+block_count` is currently free in an **in-memory allocation bitmap mirror** ([`alloc_bm_bytes`](repo://src/disk/maintenance.rs#L1283)), and whose WAL transaction estimate fits within half the journal ring (`max_payload_per_tx`). If no unit qualifies because a target is blocked by another pending unit's *source* range, a **cycle breaker** selects a blocker and evacuates it to scratch space disjoint from a pinned **goal unit**'s target range ([`defragment_inplace_journaled_cow`](repo://src/disk/maintenance.rs#L1320-L1390)).
+**Phase 2 – Round-based COW passes**  
+Each **RelocUnit** represents a contiguous run (single block or multi-block seekable chunk run) with its current start, block count, target start, owner metadata, and optional `chunk_entry` ([`defragment_inplace_journaled_cow`](repo://src/disk/maintenance.rs#L1040-L1070)). The algorithm maintains an in-memory `alloc_bm_bytes` mirror of the data bitmap.
 
-3. **Copy payload**: For each unit in the batch, `copy_block` copies `block_count` blocks from `curr_start` to `target_start` ([`defragment_inplace_journaled_cow`](repo://src/disk/maintenance.rs#L1400-L1415)). In `Strict` durability mode, destination ranges are `flush_range` synced before WAL commit.
+- **Unit selection**: Iterates pending units; selects those whose target range is currently free in the bitmap mirror and whose estimated WAL payload fits within half the journal ring.
+- **Cycle breaking**: If all remaining units have occupied targets, picks a **pinned goal** and evacuates the smallest blocker to a high-address scratch run disjoint from the goal's target range using `find_free_run_avoiding`.
+- **Payload copy**: Copies each selected unit's blocks to its free destination via `copy_block`; flushes destination ranges in Strict mode.
+- **WAL staging**: Stages metadata ops into a single transaction:
+  - Pointer updates: `WriteInode` for inode direct/SIB/DIB/TIB slots; `WriteBlockSlice` for indirect block slots. For seekable chunks, the new slot value is a rebuilt `ChunkEntry` with `start_block = target_start`, preserving `block_count`, `flags`, `compressed_len`.
+  - Bitmap flips: `SetDataBitmapRange { start, count, allocated: true }` for destinations; `allocated: false` for sources.
+  - Indirect block relocations: staged as full-block `WriteBlockSlice` when the indirect block itself moves.
+- **Commit & apply**: Commits the bounded WAL transaction, applies via `apply_journal_ops`, updates the in-memory bitmap mirror, and updates `RelocUnit.curr_start` and `chunk_entry` to the new location.
+- **Sync & checkpoint**: Syncs metadata ranges per `DurabilityMode`; checkpoints the WAL ring (full checkpoint in Strict mode, header-only otherwise) before the next round reuses the freed source blocks.
 
-4. **Stage WAL ops**: Metadata updates are staged into a single transaction:
-   - `WriteInode` for inodes whose direct/indirect pointers changed
-   - `WriteBlockSlice` for indirect block pointer slots (SIB/DIB/TIB entries)
-   - `SetDataBitmapRange` alloc for destination, free for source
-   - `ChunkEntry` rewrites embed the new `start_block` while preserving `block_count`, `flags`, `compressed_len` ([`defragment_inplace_journaled_cow`](repo://src/disk/maintenance.rs#L1420-L1500))
+**Phase 3 – Finalization**  
+Updates `free_block_hint`, remaps directory cache block IDs via `remap_dir_cache_and_clear_payloads`, bumps inode generations, clears payload caches, and runs `verify_integrity` before returning.
 
-5. **Commit WAL**: `commit_journal_tx` writes the transaction to the journal ring and, in `Strict` mode, issues a two-barrier durable commit (frame → header) ([`commit_journal_tx`](repo://src/disk.rs#L3510-L3620)). Non-strict modes use a fast append.
+### Non-journaled path: legacy cycle-aware permutation
 
-6. **Apply in-place**: `apply_journal_ops` replays the same ops against live metadata, updating inode pointers, indirect blocks, and the on-disk data bitmap ([`apply_journal_ops`](repo://src/disk.rs#L3622-L3665)).
+[`defragment_inplace_legacy`](repo://src/disk/maintenance.rs#L819-L1026) assigns targets identically, then performs a direct block permutation using a single scratch buffer to rotate cycles. It rebuilds the data bitmap as a contiguous prefix `[0..used_blocks)`. **No crash safety**: a mid-permutation crash can leave the image inconsistent. This path is only used on non-journaled images.
 
-7. **Advance mirrors**: The in-memory allocation bitmap (`alloc_bm_bytes`) is updated: clear source range, set destination range; `RelocUnit.curr_start` becomes `target_start`; `indirect_blocks` indices are updated ([`defragment_inplace_journaled_cow`](repo://src/disk/maintenance.rs#L1515-L1545)).
+## Seekable 64K chunked files and defragmentation
 
-8. **Sync metadata & checkpoint**: Modified ranges (data bitmap, inodes, indirect blocks, payload destinations in range-async modes) are synced per `DurabilityMode`. The WAL ring is checkpointed (discarding applied transactions) before the next round ([`defragment_inplace_journaled_cow`](repo://src/disk/maintenance.rs#L1550-L1590)).
+Files created with `CompressionMode::Seekable { chunk_size: 65536, ... }` set `INODE_FLAG_SEEKABLE_64K` on their inode. Their pointer slots (direct, SIB, DIB, TIB) store packed `ChunkEntry` values instead of raw block IDs. A `ChunkEntry` encodes `(start_block: u32, block_count: u16, flags: u8, compressed_len: u32)` in 64 bits.
 
-Rounds repeat until `pending` is empty. Finally, `free_block_hint` is advanced, `dir_cache` block IDs are remapped, and payload/inode caches are invalidated ([`remap_dir_cache_and_clear_payloads`](repo://src/disk/maintenance.rs#L1790-L1805)).
+### Handling during defragmentation
 
-### Legacy in-place path
+Both defragmentation paths treat seekable files specially:
 
-`defragment_inplace_legacy` builds a complete `old_to_new` permutation map for all blocks, then executes a cycle-aware block permutation using a scratch buffer for cycle leaders ([`defragment_inplace_legacy`](repo://src/disk/maintenance.rs#L932-L1155)). It updates inode pointers, indirect block contents, and the data bitmap in one pass without journaling. This path is used only on non-journaled images.
+1. **Collection** (`collect_inode_block_layout`, [`repo://src/disk/maintenance.rs#L337-L430`](repo://src/disk/maintenance.rs#L337-L430)):  
+   When `is_seekable` is true, each non-zero pointer slot is decoded as a `ChunkEntry`. The run `start_block .. start_block + block_count` is expanded into individual block IDs for target planning, with boundary validation against the data area.
 
-### Seekable 64K ChunkEntry handling
+2. **Target assignment** (journaled: [`defragment_inplace_journaled_cow`](repo://src/disk/maintenance.rs#L1100-L1180); legacy: [`defragment_inplace_legacy`](repo://src/disk/maintenance.rs#L860-L890)):  
+   A new contiguous run of equal `block_count` is allocated at the next target address. The `old_to_new` map records the mapping for every block in the run. A parallel `old_entry_to_new` (legacy) or `RelocUnit.chunk_entry` (journaled) records the new packed `ChunkEntry` value with `start_block = target_start`, preserving `block_count`, `flags`, `compressed_len`.
 
-Seekable files (`INODE_FLAG_SEEKABLE_64K`) store packed `ChunkEntry` values in pointer slots instead of raw block IDs. Both defrag paths expand these entries into contiguous block runs for target planning:
+3. **Rewrite** (safe: [`defragment_safe`](repo://src/disk/maintenance.rs#L626-L635); journaled: WAL `WriteInode`/`WriteBlockSlice` with rebuilt `ChunkEntry`):  
+   The inode's pointer slot is updated to the new packed value. In the journaled path, the `chunk_entry` field of `RelocUnit` carries the new `ChunkEntry` through the round, and the staged WAL op writes the rebuilt 64-bit value.
 
-- **Safe path**: `collect_inode_block_layout` expands `ChunkEntry` into individual blocks for the `payload_blocks` list ([`collect_inode_block_layout`](repo://src/disk/maintenance.rs#L186-L212)). When rewriting, the original `ChunkEntry` config (chunk size, flags, compressed length) is preserved in `file_meta_list` and passed to `write_data_with_filters`.
+4. **Verification**: `defrag_seekable_chunk_test.rs` exercises both safe and in-place modes, confirming content preservation and fsck cleanness after relocation ([`repo://tests/defrag_seekable_chunk_test.rs`](repo://tests/defrag_seekable_chunk_test.rs)).
 
-- **Legacy in-place**: `collect_inode_block_layout` expands entries; `old_entry_to_new` maps each packed `ChunkEntry` value to a new packed value with updated `start_block` ([`defragment_inplace_legacy`](repo://src/disk/maintenance.rs#L970-L985)).
+### Chunk table compaction (`shift_table_collapse`)
 
-- **Journaled in-place**: `RelocUnit.chunk_entry` holds the original entry; the WAL stages a `WriteInode` (for direct slots) or `WriteBlockSlice` (for indirect slots) with the new packed value constructed via `ChunkEntry::new(new_start, block_count, flags, compressed_len)` ([`defragment_inplace_journaled_cow`](repo://src/disk/maintenance.rs#L1430-L1450)).
+When a seekable file is truncated or a range is punched, [`shift_table_collapse`](repo://src/disk/transfer.rs#L3800-L3900) shifts the logical chunk-entry table left to remove gaps, and `punch_table_slot` frees the corresponding physical extents via `SetDataBitmapRange { allocated: false }`. This keeps the chunk table dense and avoids fragmentation within the file's logical layout.
 
-This preserves seekable file semantics: the logical chunk boundaries and compression metadata remain identical, only the physical start block changes.
+## Auto-defragmentation coordinator
 
-## Auto-defrag coordinator
+The background [`AutoDefragController`](repo://src/auto_defrag.rs) runs a daemon thread that periodically measures fragmentation and triggers in-place passes.
 
-[`AutoDefragController`](repo://src/auto_defrag.rs#L169-L215) runs a daemon thread (`oifs-auto-defrag`) that holds a `Weak<InnerLock>` so it never keeps a `DiskManager` alive past its last owner.
+### Configuration (`AutoDefragConfig`)
 
-### Configuration
+| Field | Default | Purpose |
+|-------|---------|---------|
+| `enabled` | `false` | Master switch; `set_auto_defrag` starts/stops the worker |
+| `fragmentation_threshold` | `0.25` | Trigger ratio. `NaN` → default; clamped to `[0.0, 1.0]` in `sanitized()` |
+| `check_interval` | `300s` | Period between measurements. Raised to `10ms` minimum (`MIN_CHECK_INTERVAL`) in `sanitized()` |
+| `min_free_blocks` | `0` | Skip pass if free blocks < this (avoids stalling on near-full images) |
+| `allow_journaled` | `true` | If `false`, skips passes on WAL-enabled images |
 
-[`AutoDefragConfig`](repo://src/auto_defrag.rs#L16-L50) controls:
-- `enabled`: Whether the worker runs (default `false`)
-- `fragmentation_threshold`: Ratio above which a pass triggers (default `0.25`, clamped to `0.0..=1.0`, `NaN` sanitized to default)
-- `check_interval`: Measurement period (default 300s, minimum 10ms to prevent hot loops)
-- `min_free_blocks`: Skip pass if fewer free blocks exist (default 0)
-- `allow_journaled`: Permit in-place defrag on WAL-enabled images (default `true`)
+### Worker behavior
 
-[`sanitized()`](repo://src/auto_defrag.rs#L68-L82) normalizes the config: replaces `NaN` threshold with default, clamps threshold, raises sub-minimum intervals.
+The worker holds only `Weak<InnerLock>` and exits cleanly when the last `DiskManager` is dropped ([`run_worker`](repo://src/auto_defrag.rs#L323-L368)). On each tick:
 
-### Worker loop
+1. Measures fragmentation via `analyze_fragmentation_on`.
+2. Skips if ratio < threshold, free blocks < `min_free_blocks`, or journaled + `!allow_journaled`.
+3. Runs `defragment_inplace_on` (WAL-atomic COW on journaled images).
+4. Records stats: `checks`, `passes`, `skipped`, `errors`, `last_fragmentation_ratio`, `last_pass`, `last_error`.
 
-The worker ([`run_worker`](repo://src/auto_defrag.rs#L330-L385)):
-1. Sleeps on a `Condvar` with timeout = `check_interval`, woken early on config change or shutdown.
-2. Upgrades `Weak<InnerLock>`; if upgrade fails (manager dropped), exits.
-3. Takes a **read lock** and calls `analyze_fragmentation_on` ([`run_once`](repo://src/auto_defrag.rs#L255-L278)).
-4. Checks skip conditions ([`skip_reason`](repo://src/auto_defrag.rs#L280-L305)):
-   - `fragmentation_ratio < threshold`
-   - `free_blocks < min_free_blocks`
-   - Journaled image but `allow_journaled == false`
-5. If not skipped, takes a **write lock** and calls `defragment_inplace_on` (journaled or legacy path).
-6. Records stats: `checks`, `passes`, `skipped`, `errors`, `last_fragmentation_ratio`, `last_pass` (`DefragStats`), `last_error`.
+### Threshold guidance
 
-### Shutdown
+| Threshold | Behavior |
+|-----------|----------|
+| 0.10–0.15 | Aggressive; keeps free space highly contiguous for seekable 64K workloads |
+| **0.25 (default)** | Balanced; triggers before fragmentation impacts allocation latency |
+| 0.40+ | Conservative; only defragments when free space severely scattered |
 
-[`shutdown()`](repo://src/auto_defrag.rs#L234-L240) signals stop, notifies the condvar, and joins the thread. It is called from `DiskManager` drop via the owned `AutoDefragController`, ensuring the worker exits promptly when the last handle closes.
+### Scheduling considerations
 
-## DefragStats
+- Worker takes the **inner write lock** for the entire pass, serializing against all metadata mutations.
+- On journaled images, each round commits a WAL transaction; pass duration scales with `used_blocks` but is broken into bounded transactions.
+- Set `min_free_blocks` to at least the largest file expected to be written contiguously (e.g., `16384` for 64 MiB files at 4 KiB blocks).
+- Auto-defrag is **automatically disabled** on read-only mounts.
 
-Both `defragment_safe` and `defragment_inplace_on` return [`DefragStats`](repo://src/disk.rs#L230-L245):
+## Cross-image CoW extent migration (transfer/splice subsystem)
 
-- `files_processed`: Regular files relocated (directories excluded)
-- `bytes_moved`: Total payload bytes copied
-- `blocks_freed`: Reduction in `free_runs` count (`stats_before.free_runs - stats_after.free_runs`), approximating contiguous free runs gained
-- `frag_before`: Fragmentation ratio before defrag
-- `frag_after`: Fragmentation ratio after defrag (typically `0.0` when fully compacted)
+While defragmentation rewrites blocks within a single image, the **transfer/splice subsystem** ([`src/disk/transfer.rs`](repo://src/disk/transfer.rs)) provides a 3-tier **zero-copy CoW extent cloning** pipeline used by `transfer_file_to`, `splice_range_to`, and `clone_image`:
 
-## Shift-table collapse for chunk tables
+```mermaid
+flowchart TD
+    A[Transfer Request] --> B{Encrypted?}
+    B -->|Yes| C[Logical Re-encode]
+    B -->|No| D[Plan Splice Partition]
+    D --> E[Head: Logical RW]
+    D --> F[Body: 3-Tier Fast Path]
+    D --> G[Tail: Logical RW]
+    F --> H{Tier 1: Reflink}
+    H -->|Supported| I[ioctl FICLONERANGE]
+    H -->|EOPNOTSUPP/ENOTTY/EXDEV/ENOSYS| J{Tier 2: copy_file_range}
+    J -->|Supported| K[In-kernel copy]
+    J -->|No| L[Tier 3: RawBlockCopy]
+    L --> M[pread/pwrite extents]
+```
 
-[`shift_table_collapse`](repo://src/disk/transfer.rs#L504-L537) is a zero-allocation slice operation that collapses a half-open unit range `[start_unit..start_unit+remove_units)` out of a logical block/chunk pointer table (used by seekable 64K files), shifting trailing entries left and returning removed non-zero entries for block reclamation. The core [`shift_table_collapse_slice`](repo://src/disk/transfer.rs#L498-L528) operates on `&mut [u64]` with no allocations. This is used by punch/truncate paths to compact chunk tables after hole punching or truncation.
+### Three tiers
 
-## Journal interaction during defrag
+1. **Tier 1 — Reflink** (`TransferMethod::Reflink`): Linux `ioctl(FICLONERANGE)` clones extents between two `.img` files on Btrfs, XFS (`reflink=1`), bcachefs, NFSv4.2, Lustre Lreflink. Zero-copy, zero-space, CoW semantics.
+2. **Tier 2 — CopyFileRange** (`TransferMethod::CopyFileRange`): Linux `copy_file_range(2)` copies data in-kernel without userspace bounce buffers (ext4, cross-OST Lustre).
+3. **Tier 3 — RawBlockCopy** (`TransferMethod::RawBlockCopy`): Portable `pread`/`pwrite` of raw compressed extents, skipping Zstd decompression, inverse SIMD filters, and re-compression.
 
-- **Safe defrag**: Before snapshotting, the live image's WAL is checkpointed (`checkpoint_journal`, `sync_journal_region`) so the copy captures a clean state ([`defragment_safe`](repo://src/disk/maintenance.rs#L550-L575)). The temp image opens with a fresh WAL; no journal operations are needed during the rebuild since it's a new image. The atomic swap replaces the entire image including its journal region.
+### Encryption boundary
 
-- **In-place journaled defrag**: Every round commits a bounded WAL transaction via `commit_journal_tx`. Metadata updates are applied via `apply_journal_ops` *after* commit, ensuring crash recovery replays the same ops. The WAL ring is checkpointed between rounds once the in-place metadata is durable per `DurabilityMode`. In `Strict` mode, `sync_mutation_ranges` flushes all mutated ranges (data bitmap, inodes, indirect blocks, payload destinations) before checkpoint. In range-async modes, dirty pages remain in page cache and the ring is retained for mount-time recovery.
+If either source or destination image is encrypted (independent Argon2id salts, inode-bound AEAD AAD), the pipeline forces `TransferMethod::LogicalReencode` (decrypt + re-encrypt) because raw extents are bound to the source inode's encryption context.
+
+### Splice partition (Head/Body/Tail)
+
+`plan_splice_partition` aligns sub-range copies to 4 KiB (uncompressed) or 64 KiB (seekable) boundaries. The aligned `Body` uses the 3-tier fast path; unaligned `Head`/`Tail` use logical read-modify-write. `shift_table_collapse` and `punch_table_slot` implement `CollapseRange` / `PunchHole` trim modes by shifting logical pointer/chunk tables left and freeing removed extents.
+
+### Relevance to defragmentation
+
+Although the in-place defragmenter copies blocks via `copy_block` (not reflink), the same `ChunkEntry` rebase logic, logical run coalescing (`coalesce_logical_runs`), and indirect block pointer rewriting are shared. A future optimization could use `FICLONERANGE` to clone a file's extents into a temporary image during safe defrag, but the current bounded-memory stream-rewrite is simpler and works on all storage backends.
+
+## Integrity verification (`verify_integrity` / fsck)
+
+[`DiskManager::verify_integrity`](repo://src/disk/maintenance.rs#L1590-L1595) performs a structural consistency check equivalent to `fsck`. It traverses the directory tree from the root inode, records all referenced inodes and data blocks in compact `u64` bitsets, and compares against the on-disk allocation bitmaps ([`verify_integrity_on`](repo://src/disk/maintenance.rs#L1597-L1780)).
+
+### Five corruption categories
+
+| Category | `FsckReport` field | Definition |
+|----------|-------------------|------------|
+| Orphan Inodes | `orphan_inodes` | Allocated in inode bitmap, not referenced by any directory |
+| Leaked Blocks | `leaked_blocks` | Allocated in data bitmap, not mapped by any inode |
+| Missing Blocks | `missing_blocks` | Referenced by inode, but free in data bitmap (**critical**) |
+| Cross-Linked Blocks | `cross_linked_blocks` | Block mapped by > 1 inode (**critical**) |
+| Corrupted Inodes | `corrupted_inodes` | Allocated inode fails format decoding or CRC32C verification |
+
+`is_clean` is true only when all five vectors are empty. The CLI command `oifs fsck` and IPC `IpcRequest::VerifyIntegrity` expose this report.
 
 ## Invariants and failure semantics
 
-| Scenario | Safe Mode | In-Place Journaled |
-|----------|-----------|---------------------|
-| Power loss during copy | Original intact; temp discarded | WAL recovery replays committed rounds; uncommitted round lost |
-| Power loss during atomic rename | POSIX `rename` is atomic; either old or new image | N/A (no rename) |
-| Power loss during metadata apply | N/A (metadata built in temp) | WAL replay re-applies committed tx; idempotent |
-| Verification failure | Temp unlinked; original untouched | `verify_integrity` runs after all rounds; failure returns error but image is consistent (WAL ensures metadata matches applied ops) |
-| OOM during file rewrite | Bounded 256 KiB scratch; one file at a time | Payload copy is block-at-a-time; WAL transaction bounded by half ring size |
+| Invariant | Enforced by |
+|-----------|-------------|
+| Original image unmodified until atomic rename succeeds | Safe defrag copies to temp first; rollback on any failure |
+| Journaled in-place defrag never loses data on crash | WAL orders payload copies before metadata commits; checkpoint retires each round |
+| Seekable `ChunkEntry` runs stay contiguous | `allocate_contiguous` for new runs; `RelocUnit.block_count` moves whole run atomically |
+| Auto-defrag never keeps a `DiskManager` alive | Worker holds `Weak<InnerLock>`; exits on upgrade failure |
+| No hot loop regardless of config | `MIN_CHECK_INTERVAL = 10ms` enforced in `sanitized()` |
+| `NaN` threshold never reaches worker | Replaced by `DEFAULT_FRAGMENTATION_THRESHOLD` in `sanitized()` |
 
-## Extension points
+### Failure modes
 
-- **Custom defrag modes**: Add variants to `DefragMode` and dispatch in `defragment`.
-- **Auto-defrag policies**: `AutoDefragConfig` can be extended with time-of-day windows, I/O priority, or per-mount thresholds.
-- **Defrag callbacks**: `DiskManager::defragment` could accept a progress callback for long-running safe defrags.
-- **Chunk table compaction**: `shift_table_collapse` is public and can be used by external tools for seekable file maintenance.
-
-## Related pages
-
-- [Block Allocation](../architecture/block_allocation.md) — Contiguous allocation hints used by defrag
-- [Journal](../architecture/journal.md) — WAL structure and commit protocol
-- [Defragmentation Workflow](../workflows/defragmentation_workflow.md) — Step-by-step operational guide
+- **Safe defrag**: Any I/O error, verification failure, or rename error triggers rollback (temp unlinked). Active handle is **not** reloaded.
+- **In-place COW**: Crash mid-round leaves WAL with committed transaction for that round only. On replay, round's updates are reapplied (idempotent) and next round starts from new state.
+- **Legacy in-place**: Crash mid-permutation can leave image inconsistent. Only used on non-journaled images.
+- **Auto-defrag**: Errors increment `errors` and store `last_error`; worker continues on next tick.

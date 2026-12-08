@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:2c2e5107aa36c5dcd879d171aea7b0ee0d409c64ef3dd55a62916f9b07c052c8",
+  "pageVersion": "sha256:bedd6228741ef9ee2c64de1279b25af8839ae89b0e7e2adfbc7d2672588b1c6f",
   "claims": [
     {
       "id": "claim_fa4050d6cc934a0e8248f7e9c261db33",
       "statement": "The C FFI provides oifs_open and oifs_open_with_password for direct image opening, and oifs_get_or_open and oifs_get_or_open_with_password to reuse existing process-level sessions through OifsSession.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L158-L284",
-          "version": "repo-lines-v1:sha256:612f375e8f7d219aab10e34bc3e1df12ed6f0cf8d919f4e41dc420bf9b816bcb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTI3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0OTgxM2RiZTAyZDRiYjM3MjQyOWM3YjZlNWY5NWFhYzU1Njg4OWQ4OWY5NmY1ZGU2YjE3ZmQxNTU4MzZmNGY2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxOWU3NjM1NWNmMTE5OTQ4MGMzZjk5ODM2YjE0ODZjODQxZDg5MWZhYWQ5MDRjNjA4ZTA5MzAyMmQzNzU3YWVlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzNjMwYmVhZDg3MzhkZGRlMDEwYjcxMjlmNjQ0ZWM0MDk0YzRlMTQ5MzNhNGQwNTQ0ZjgyZWQ2NzM5ZGRmNDdhIn0"
+          "resource": "repo://src/ffi.rs#L346-L390",
+          "version": "repo-lines-v1:sha256:752126722842e5e8a261da387e27b4ab1a97656ee105a08f810b9023a5b10b73:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI4MDJlY2RhMDMwYWM3YWZmNjk3NjU5OWFiYzNiZWFkMDNlZWI5MjI1Y2FlNDZmZmQ5Y2VkZjJmOTVhMzVjZTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFjMGE5NDE2ODQyOWM0YTFiZGE3ZWU2YjA0ZGZkYzA4NzQ4YmYwZjFlMDU1MDZmYzY0ZGFhNjQ0ZTUxMmRlYTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0N2JlNGI2YzlkMWNmYzZjNmRiMTFiOWNmZTZjN2IxNjQxZTgyMGMxZDc1ZWZlNWY3MWY1MjBhYzQwN2JjYzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE4MjhjMDY2ODkxMjViYWYyNjMwMTVjMGM0NWU0MjQ0ZWFjNGQzNWJiOTdlMDA5Yjg4MWU3NDVhNWMwZjJkNjUifQ"
         }
       ]
     },
@@ -17,8 +17,8 @@
       "statement": "oifs_ls uses a C-compatible ListCallback function pointer (name, size, mtime, user_data) with user_data context to stream directory entries, reporting entry names, file sizes, and modification timestamps.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L296-L359",
-          "version": "repo-lines-v1:sha256:854fa7b3ec02a5a9e474169600fc0f12d6b97f270025100bb22168f1534659e3:eyJzZWxlY3RlZExpbmVDb3VudCI6NjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYwNWRjZTM4MWY0MjIyNDk4YzIzODZkMDVhYjEyZGFjMzQ4NmIyN2E1NzIxYzJhMGYxOGJhODcwYzVhMjE0YjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFkNDI1Zjc0YWQ0MDRhMmJmMWYxMzg2MzhlZGFhMTJhZDU4ZDM2ZTJhOWU5MDk4NmU5YzYyZjY2NDdkMjYwOGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYzZjQ0MDU3ZGQwYTc3YTVlYjBmOGMwMjI0ZjU5MDFjNmZhYjZmYTJmYzUwYWZlMzg0MDM1MDU0ZmRhZjk5ZTMifQ"
+          "resource": "repo://src/ffi.rs#L427-L455",
+          "version": "repo-lines-v1:sha256:2128461d764f2e33b440a03e08f5c5289ef437e41b67acd5c8a30b49a49b54e1:eyJzZWxlY3RlZExpbmVDb3VudCI6MjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNlOGFlYzUxNzU3MTdlZTNjMTEyNGJmZTdkMTQ1NGE0MDY0NmE5MTMyYjAzNjU0OTIyNzlkNzIxNjg0MzhlMjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg4NTUxYjVjZDQ0N2UzOTY0NDdlYmFkMDk3NzExNjQ0ZTM2MWUyZTQwYTc1OWI5ZWQ5OTJiZmFjYWI3MjI1NGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY1NDMyOTgyZWI4YzU0NzYwZmNhYWU2OGMwYWEwN2IzZjc2MmU0ODI4ZDdjZDI5MzcxYTk4ZGI5YTNhOTFiMmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE5ZjliYTVmMWUyM2JiMjJiODljMTIwODIyOTJmY2EyOTFmNjhhMTk4Yjk4YmI2MjY4M2ZkMGFlMTFlODZmYjAifQ"
         }
       ]
     },
@@ -27,16 +27,8 @@
       "statement": "All FFI functions validate against null pointers. For non-UTF-8 strings, constructor functions return NULL without setting last_error, while other functions set last_error and return -1. Functions that return an error code export detailed error messages via oifs_last_error with guaranteed null-termination.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L218-L274",
-          "version": "repo-lines-v1:sha256:3c8fd5d16a417dedd91ee17753223ce366ce25e1f300d7eaa73433458ffcf450:eyJzZWxlY3RlZExpbmVDb3VudCI6NTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM1Y2RlZjgwODVhZTc0YWI2MzZkNjQ1OWY1YzZkNWZiZmIwZGIyNjRmMWIwZDc1YmFjNTE5YzliM2Y2NzE3YWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZiZjI0YThjM2Q1YzI3ODZiY2FmZjdiMDVlYWQ2MDA5MGNiZGVkZTUxY2UwMWViOWRmNGUxMWUyYjk4NGNhNzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBmYzk1Y2YxNjk2MjYxYTgwMjI5MTQ2MGRkZjA0MzM4MGFjZWE1ZTE0ZGYxMGI0YTVmMDQ2MjYzMDRmOWNmNjEifQ"
-        },
-        {
-          "resource": "repo://src/ffi.rs#L875-L921",
-          "version": "repo-lines-v1:sha256:e5d95068d7064502233658b289aa978ba05867117f5a9b16e6485717aa48aad4:eyJzZWxlY3RlZExpbmVDb3VudCI6NDcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFjYjhjYjQxYzJlMjg1OWRmNWFkNzI0MWU2MDkyZGEwNjNmMmMwYWUxNzFkZTMyZDlkZWUxNTIzNDM1MzY3MGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM4YmJlY2M4N2NmOTAwYTcwYWFjMDdjMWEzY2UzMjU3M2UzZmRhZTBhMDBiOTc1YWI4NTM1OWE1YTdjODE4ZTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNiNjg2ZmVmYzNhMTgzNjYxMGJlZGZiM2M5ZjllOWRhY2VlNTM0MDA2ODI5MGVjM2JhZmMwNWZmN2ZjZmM4MTEifQ"
-        },
-        {
-          "resource": "repo://src/ffi.rs#L184-L215",
-          "version": "repo-lines-v1:sha256:459b14dd10aa61e89d596f5dbb726663821168aff55d2e1e0ea8f2f7f813c110:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU0YWE1ZDJiNDA0YjMxNGQ5NjEzNjRiMDAyZWMwNzFiZGJjMjJlMjEyNDc5N2YzNDgxODAzYTYzYTMxYTg0OWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI4NTFkZmY2YWQ3MzY5NzlmMTA5MDI4ZmUwYjQ4YzFhYTE2YTA4MTJlZWUzYzJkNzVhNmY4NWI4ZWQxYTc4OGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFmNzlkZWVhMDg3ODlmMTg1OTQ1YTExMTFlM2UzMjRhZTFlNDNmNzI0ZjcwOTkwMDVmZDBkZDlmZGZlNjgwOWIifQ"
+          "resource": "repo://src/ffi.rs#L561-L578",
+          "version": "repo-lines-v1:sha256:dd5935120bb5a0952e29c8e6a450555dc7b4b0251805fea3cfea0acba5f50680:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM5OTkzZmUwZmJhZGVjMjNiMjI5ZWZlMTlhZjhhOWJiZjk5OTI4NWE1MGU3MmU1N2I5NDhiMTliMzFhOTEyOTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNkM2MxOTQ0MDQ0M2Y4MjNlYzE4MmUwYjgwNjM3Mjc0MmFkYTdhZjZkOGRjYzFkYTJhOWRmMzFlODYzZTJkNDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZmZTNhMDg3NzFiZjZlNzY2NTRkY2VjZGE2NDgzNDFjZGQ0ODM5ZjQwOWUxMjg3NDQwZjVmOGVlNDhhMTNmMTQifQ"
         }
       ]
     },
@@ -45,7 +37,7 @@
       "statement": "oifs_set_io_backend and oifs_get_io_backend expose runtime I/O engine configuration to foreign C callers, converting backend discriminants and returning the effective backend after automatic fallback.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L924-L955",
+          "resource": "repo://src/ffi.rs#L694-L725",
           "version": "repo-lines-v1:sha256:4c5f9d58a6e6e1ffb58ce33019311679be42c573262e03904015a0df069396f2:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ5ODEzZGJlMDJkNGJiMzcyNDI5YzdiNmU1Zjk1YWFjNTU2ODg5ZDg5Zjk2ZjVkZTZiMTdmZDE1NTgzNmY0ZjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFiYmQ5Y2NiOWMzMTUzNDQyNzdmNzkyYjg2MGJkYTJjZGJmNDY2MzEzZjIxZjNlOGIwMDM4NGI0YmE2ODUwN2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJhNmNjOGFjZTY5NWViYTQ1NzM5ZjZkNTRiOGJjMTQ4NDZjMjMwNGMwZmMyODBkYzExMGY2ZTgwZWQxN2NjNzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIyZTA4ZmE1ZjMwYjkxMDM0M2ViZTY3YmNiYmM5ZTdiMzBjY2NkNTRmNmJiMzQwZTliMmUzMWEwM2I2NGJkM2EifQ"
         }
       ]
@@ -55,8 +47,8 @@
       "statement": "The C FFI exposes version handshake functions: oifs_version_major, oifs_version_minor, oifs_version_patch, oifs_version_code, oifs_version_string, and oifs_check_version to allow host programs to verify compatibility with the loaded dynamic library.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L958-L1031",
-          "version": "repo-lines-v1:sha256:3d59aee7ce14fff9b4613f25109d285709d6d94de1eb7bc212908c615cc134aa:eyJzZWxlY3RlZExpbmVDb3VudCI6NzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxMWU4YjYyZTMzYmM0ODQxYzg2YTUyYmJmZDQyNGFlNDFlMGJiZWE4MjQyMmQxMGUwZDIwYjlmMzA1ZmI0MGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE0YTZmYjFlNGM4MmIwZWNhZWQ1OGExM2U3ZjU3NmQ4NTJjZmEwNTlhOGVlNGIzOTQxNzE1OTMxYTc3ZTdjOTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVjNDhhZjNmNjE5NmE3N2JlMzBjYzQ4NGFjZWE1YzhiMzU4ZGE3MmM5NzVkMDUxMTBiMDAzYmEzNTYyYmY3Y2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjliMWJkMDM5MTQwZWU0NDE0Y2NjZWI2YjQ2ZTc0MWYzZDQ5NGM5Mjk0NzRhMTVlMTBhNzdkYWFiYmUyNTJlMTkifQ"
+          "resource": "repo://src/ffi.rs#L695-L760",
+          "version": "repo-lines-v1:sha256:7b1ea9176c3986554f97ef3f94322d4ffd7beca23b3a1726ce3e17f5950653bb:eyJzZWxlY3RlZExpbmVDb3VudCI6NjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlYmI3MzVlM2RjNzcxYWNiZWRlMmNlZTU1MzYyZTc1YjZjZmQ2OTQzYjZjOTZjNWQ3MDNhMjRlYzI2MDBlZmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMxNGVhZjY0OWM0YTIzOTkzMTk0NDYzMDNkNmM0MTg2Yzc0MTZhZDZiYWUyZTdiNWQ5ODUyZmI5MzNjYTlmZjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNiNjg2ZmVmYzNhMTgzNjYxMGJlZGZiM2M5ZjllOWRhY2VlNTM0MDA2ODI5MGVjM2JhZmMwNWZmN2ZjZmM4MTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0ZGU1YWZiODkzOTNhYzgxNWU1MWIzMjliNGM4NDE2Y2EyMDFmZTk2Y2Q0NWQwNzBhMjA5NGUzOGU4N2U3YmIifQ"
         }
       ]
     },
@@ -65,12 +57,8 @@
       "statement": "The C FFI provides a complete zero-copy read path via oifs_begin_read, oifs_session_open_file/inode, oifs_file_mmap_slice, and oifs_file_read_at, amortizing RwLock acquisition and inode lookups across multiple reads.",
       "evidence": [
         {
-          "resource": "repo://include/oifs.h#L269-L299",
-          "version": "repo-lines-v1:sha256:b46f4d609378331d36bdca3aa6cfb4cd2910105270ed03f0a9fa07e2717ba7c5:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIyOWViMmY4MjNlMmQ0ODM1OTA5OGM3ZmM2NjRmOTI0NWM4ZjY5MmFhOGU3MjEzMDVmNThlNWNkODNjZTg2ZjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEwYjQ0YzFlYzFjMmRiNTcyZGNkZGRhZWU3NGUwODkwOGY5YTk1YTMzOThlZjVmMzhmODBiOTQ3NmJlNThhZWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNmMWYyYzk5NDA5MGIzYjdmM2ZiZjI1MzFmNGMwOThhM2ZlMDgwMzgwNzFkMzYxYjMxNDcwZmEzMjRjYzI3N2UiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJmZjQ0YzljMzhhZmZkNWE3NzQ5YTM4NGUwMzUwZDNiZWVhYjY1MzFiZjQ2ZDBkYWFlY2VkN2ZlMTRhYTZiMDEifQ"
-        },
-        {
-          "resource": "repo://src/ffi.rs#L1984-L2134",
-          "version": "repo-lines-v1:sha256:a20a33f08e79f490e58f5f9def636c4de01604d4ce724b4ff60dc474953ee9c6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0OTgxM2RiZTAyZDRiYjM3MjQyOWM3YjZlNWY5NWFhYzU1Njg4OWQ4OWY5NmY1ZGU2YjE3ZmQxNTU4MzZmNGY2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhNmNkMTgwYzQ3ZGM3NmIxMTQ0NTBmYTZkZWI0MTFmOWE5MzU1YzRiNjg0MmRiYWFhN2NiYzgwZjBlMjQ5OTZjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlZTFkNjhiZWU5Mzk3YmY3ODM1YzY1YzI1MmRmZmU5ZTE4Y2UxZjVlNDE1Mzc0MmMwYmE3YmVlNTc1NmM3YmVmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0OGVkNGM3NjVmNGVkM2NmMGMyNWM4ZmNmMjYwY2FlMjM1NzViYTU1MGVkZjkwYTdiNjA1ZWZhZTFlODBlNzZiIn0"
+          "resource": "repo://src/ffi.rs#L1568-L1630",
+          "version": "repo-lines-v1:sha256:f89ead5abeedf841ba540c541db88b8a736157a7b11a9b646088d95f07a23240:eyJzZWxlY3RlZExpbmVDb3VudCI6NjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxYjQ0MmUyMzdiM2U1OTAyOGE0NWIyNDlhM2VhYmMwNTI3MjBkMjA0Y2QwNDg0OTRjZDBjMjc1MGNkNDNjOTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYjU5OTk1YmFjOTcwOTBkMmQ2OTRlODNkOThjNWFlZDgyZGZhZmZjMTA2ZjczNTgwNWFmOTVjOWNhYjk2MWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI3ZmVkNjFmNjI5ZGU4YzhlZDFmZjhkZjMzYjJiMDVmZTMwZGFmYjEwNzZiOGY4MTczMTAyN2IzNGE2MWRlYmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAyYzFmZmIyZGExZjk3MTVhN2QyYTBkYjgzZDdkMmRkNGRhMTU1YzMzOWEwZDY2YjFhYjc4OWNkOWEwNWQ0NTIifQ"
         }
       ]
     },
@@ -79,8 +67,8 @@
       "statement": "PinnableSlice in oifs.hpp implements RocksDB-style zero-copy/1-copy fallback: on StorageMode::Mmap with raw contiguous extents it pins the mmap address directly (is_pinned()==true, 0 memcpy), otherwise falls back to internal vector buffer (is_pinned()==false, 1-copy).",
       "evidence": [
         {
-          "resource": "repo://include/oifs.hpp#L566-L686",
-          "version": "repo-lines-v1:sha256:c6b0a912581c20864a31061fbfb6bec50a9f78119c2f048b9dad7cfd55204f38:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNzc2MWI3YjE0Y2VmYTEwY2Q2ZmQzNTExYWUwZjc0ZjJlY2UwZWVmZGFmYjlhMGE1YmMyOGVjOTFhOTE4YTg2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiNGI2Mzg5YjRkOTc3YTBmNTEzMjdmMjg4MWU5NDIyMzI4ZTY4YTA3YTc0NWIyN2ZhMGM4Y2IzMGQwYTc0ZWY5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkNzA0ZWNmYTk5Mjg3N2VkZDRjYmE3MzU5YTYzYjI1NDg1ZDI5MDZmMTEwNjdlYjIxN2VjNTgwYjA1NTk5ZjcyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4NzJhMDMyOTVhYWMzNWZlNGI5YmUyYTkyMTEyZmRhNmM5Njk3MmQxMWExMzE0NDQ5MWNjNDY3ZWEzZjUyMmRlIn0"
+          "resource": "repo://include/oifs.hpp#L719-L890",
+          "version": "repo-lines-v1:sha256:4556a15485e0599875c1bb8ad31f2bdb91911cd12f9db55aba26808a076d4464:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3MTU5NTY3ZWZlNmU5ODM1OWVhYzQzMmIzZTM0OWUzYTg3OTUzMTAzYzZhYTllNmNiODc1YmU0Zjg1NDIwYWM4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhNmQ3N2I2YzMzZWQxNGViNmU3MTE1MmM5OTk1NWM1NjhiMzExZWI4NTU4YTE5YTliNGVlZjY4NTliNjI5YzMwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkMmE4ZmU2ODQ4YTc1NjBmYTM3YmExZGFlZmZmMzkwZGEyM2Q4MDcwZTc5MWRmOTBlOGM3N2QwOTQ5Y2Y4M2M5In0"
         }
       ]
     },
@@ -89,12 +77,8 @@
       "statement": "Group Commit write pipeline: concurrent async writes under OIFS_DURABILITY_STRICT share a single physical flush() per batch via submit_group_write_op, preserving WAL-first crash consistency while amplifying throughput 10-30x.",
       "evidence": [
         {
-          "resource": "repo://include/oifs.h#L299-L339",
-          "version": "repo-lines-v1:sha256:44a5d4a1a2fb5561e060408ae4ebe86fec654b97c2dc851e1f5928338b9e8e5d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEwYjQ0YzFlYzFjMmRiNTcyZGNkZGRhZWU3NGUwODkwOGY5YTk1YTMzOThlZjVmMzhmODBiOTQ3NmJlNThhZWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYwYTk4Y2FmYWRjYWRjOTcwYTkwYTYxZGZkMjRlZDBjMGVjNWZiMDdiZGQwZjU0ZDkyZjI2NjU5MjMyMmUzODIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI1N2IxMGRlZDExZWI3ZjI5ZmE1YWM2YWI4ZTc2ZjhjNjhiNGZhMzIzY2MzN2RhODQ0NGJmZjBkNWRiZjIxZDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYzOTZjMzgwZGE2ZDg2MTY0ZjYwOTRjMGM0YTk2ODgxMDcxNDZhMDBjZjM5ZTFhNGI1MWM3OWViOGMzMDg1N2UifQ"
-        },
-        {
-          "resource": "repo://src/ffi.rs#L2284-L2434",
-          "version": "repo-lines-v1:sha256:b1c62d59c59a006b76da217ef166c7eadbae9788ac5d6082dfb578e51d493c62:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwNWZiOTg1ZTE2MjBmMzJkNTdjMDE1Nzc5Y2U0OTMwOTk3MWFlOThkOWE0YjE5NzYwMDgwNWNlNGVkNmMxNzNhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5MTFlOGI2MmUzM2JjNDg0MWM4NmE1MmJiZmQ0MjRhZTQxZTBiYmVhODI0MjJkMTBlMGQyMGI5ZjMwNWZiNDBjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2ZDNlZjczYjc5YWM4Y2UxMGUwN2MyMTNkMDY4ZTYyZTEyMjZjYTAxODQ4ZTM3ZGM3YTUyMzdiMThhZjFmNDhiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkY2Q3YmQ2MGFkZWY5YTBjZTdiYjA2OWE3YTFmYzdjZjg0ZTdjNzgyYTUwNDBkOTMzYjFkZTRjMDJjNGYyMTFkIn0"
+          "resource": "repo://src/ffi.rs#L1679-L1690",
+          "version": "repo-lines-v1:sha256:bda7c279382af85d5286380127e88a44b5ddd013b203d7114ffb4f7e52b18230:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNhZWUyNzcwOGY1NWFmOWZkNWE1MTI3YTVkYzg3YzBkZGQwZGJkZTA1Y2IyODdkNGY2ZmQ5NWM0ZTIzYWE5OWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUzNThlNzYzYWRlYjI1ZTBlMzA0Nzg1ZmJkN2NkYzM5YTZkMjRlN2Q3MjFmYTE1OGFmOGE0M2E4MzhlYmZjMGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAxNGE1ZDYzZmQxYjJjMDQ1OWQ3ZGExNDJhZTY3NWQ4MmQwMGYyNDAzYzM5MTYyMmY2ZTRkYjI4YzAzYjYxMTkifQ"
         }
       ]
     },
@@ -103,12 +87,8 @@
       "statement": "ByteView, MutableByteSpan, and Span<T> in oifs.hpp provide non-owning contiguous memory views with C++20 std::span interoperability, alignment/size validation for typed spans, and conversion helpers (as_bytes, to_vector).",
       "evidence": [
         {
-          "resource": "repo://include/oifs.hpp#L459-L575",
-          "version": "repo-lines-v1:sha256:16200d6ab263d5c7444aec7cadf37d54356823a845323808f0bdd6c18b7a8acf:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzYWJiODY1Y2UzMjNkYTdmNWUyMjQ1NzExODJlNWU3YWZkMDQ4NTFhNGVjYmY2OTY0Yzg0MDZhZDNhYTlmMmU1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5ODVkNmIyZGRlNzlhMjZiN2E1Y2JhMzM4OTMzMGRiMGEyZTAwMmMxNTlmODA1YzA2Mjk0NzRkYmZlOTc3YzEyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzNDkyMDRiZjFlNjliNzdiYTkyYmIzZDE4ODAyMjMxMzdlN2MxYzBlMTdhNTcwNTU5OTNlMDEyOGM0NDIzZjcyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJhYjkxMzM5ZTgyN2ZlOGFmYjllYWUxOGI3NjlhNjk4NTA3NjVkNDRmMTI5MjBlZjA2NTk4MjJjNmIxMjk2NWNjIn0"
-        },
-        {
-          "resource": "repo://include/oifs.hpp#L575-L660",
-          "version": "repo-lines-v1:sha256:4951f6197db689081cd25e4b7a1b1b666360d34f0357816d53b7847f53037d59:eyJzZWxlY3RlZExpbmVDb3VudCI6ODYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk4NWQ2YjJkZGU3OWEyNmI3YTVjYmEzMzg5MzMwZGIwYTJlMDAyYzE1OWY4MDVjMDYyOTQ3NGRiZmU5NzdjMTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM2MmE0ZmE2NjJkZjE4YzMwOTJlNWE3YzgxMTc1YjUwNmEzN2M1YTk1OTA2Yzc0NmVhYzI5ODdjNDdkOGJmOGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjZmJmYjkxM2ZjMWNlM2Y0ZjAwYTc0NTc4MjJmOWE1ZmJiNWM4YWE4NDgxMWJlNjNjZDYwYzgyYzQ1ZjQ4ODAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU1MGZmMDdhYWFkYWExM2M5MTZiZjJmZjI5ODBhZmQ3OWY2YzQzOTgzZTI0MTU2M2FjMDJmNDQ3MTFjN2I3MjgifQ"
+          "resource": "repo://include/oifs.hpp#L212-L412",
+          "version": "repo-lines-v1:sha256:b565e4dade92e56d85cf944c23b7070a6526e6a7c2aeb0fff56ad8bf5aaf1a1f:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmNDU3OGM4N2Q2ZDhhZmEzNzZhNWRkNTllNDQ5MTMxZTY0ZmJhZGRmMjk4NzYyZWNlZGI2MzllNDdlZDkyZDY4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1NDMyOWJjNjQyM2Q3NzlmODQzYTc4ZGZkNTVlNDMzMjYwNjRjMjcwOTllYTc0OTgyODUxYmY4YWJhNjI5ZDQ5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1ZWU0NTc1NDkwODI0MTU0ZGNiZjAyNzcxOWY2Mjk5NGI5OTk0Nzk3ZTNkYzQxZmIyZTlkMjZhNDc1MTllM2NmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4YzNmYTUyYjJhNzJmZGNhNzZhNjViNzcwY2JhYmVhNjljZWNiYzI1NDVlMjE0ZDAxMGMzYjAwMjI1ODZlMDViIn0"
         }
       ]
     },
@@ -131,8 +111,8 @@
       "statement": "AsyncFuture in oifs.hpp provides C++20 co_await integration: await_ready() returns true for inline fast-path hits (zero suspension), await_suspend() spawns a background thread to wait on oifs_async_wait, and await_resume() returns the result or throws Error.",
       "evidence": [
         {
-          "resource": "repo://include/oifs.hpp#L1512-L1612",
-          "version": "repo-lines-v1:sha256:24b3bfdf24bb769d2d69fedc7e011f36909ab019a81b250b320f25803c4790e1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjYzA3YjZiMzZhY2I3YjQ5NjA1Yzc1NmI1NGU2Y2M4MmVhYjViZjQ2YzhiZTE3ZmU3MjlmMWFjNjM3N2VkZjFjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzYmI1ODA5OTIyODM5ZjZkNjA2YTQ4YTFlMGMyOGNjZmQ5OGEwMzIzM2Y0NGMwMGNjOWRkMjY2ZmE4YTU0NWYyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5OTliZGVmZWVhY2E2MzQwZTAyOTBkYzg2ZTg4OWM4OWQ1ZTE4OWFhNWJhNDRiNTg1YjNiNzA3MzRmNGE2MmQ4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxNDVmZmNmZWM1N2Q2MDI1MWU1NTcwZGIzMmIyOTc1OWRkMmNiZWJjYWJkZDlmNzNmMWQwYTcxMzM5NDlkZDM1In0"
+          "resource": "repo://include/oifs.hpp#L1079-L1230",
+          "version": "repo-lines-v1:sha256:9e2b4d73a0aab53ac6a8505700ec3dbb6d7764effc1a286a8a51736a6b9e150c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5NGJlZGYzMTE4YzZkMmExYzU0ODcwMzQxZGNhMmY1YzJmZWQyOWY1YTEwMDg0YWY4YjhmYWYzZWJjMTU2NGI2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1NTIyYzQyY2QxOWM2ZDAzZDgwOGM0NTI3MjA1NTI4MjViN2VhMWM1YjQ5MWIyMTg1MTFjYWM3NDE1Y2Y5ZDliIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5MTIyYTg3MzZlOTgyNTlhOWQ4YzE3ZTc2OWY3NTJjMDMwZWNmZTFhODI2M2NjYWQwMDZmZDVmMTFiNzFkNGNkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwMWFlZmEyY2NiNTU5ZTU3MWQzZGJmMDMwNTdkOTIyOWZlYmQyY2E1MzAyOTI1NjgzZjQ0OTZkYjVjYTgzZGI2In0"
         }
       ]
     },
@@ -141,12 +121,8 @@
       "statement": "The C async API implements an Inline Fast-Path + Background Pool model: oifs_read_at_async probes try_read_at_inline_into for immediate cache/mmap completion (~50ns), otherwise spawns to persistent background pool with drop barrier (wait_on_drop=true) preventing Use-After-Free on caller buffers.",
       "evidence": [
         {
-          "resource": "repo://include/oifs.h#L299-L339",
-          "version": "repo-lines-v1:sha256:44a5d4a1a2fb5561e060408ae4ebe86fec654b97c2dc851e1f5928338b9e8e5d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEwYjQ0YzFlYzFjMmRiNTcyZGNkZGRhZWU3NGUwODkwOGY5YTk1YTMzOThlZjVmMzhmODBiOTQ3NmJlNThhZWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYwYTk4Y2FmYWRjYWRjOTcwYTkwYTYxZGZkMjRlZDBjMGVjNWZiMDdiZGQwZjU0ZDkyZjI2NjU5MjMyMmUzODIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI1N2IxMGRlZDExZWI3ZjI5ZmE1YWM2YWI4ZTc2ZjhjNjhiNGZhMzIzY2MzN2RhODQ0NGJmZjBkNWRiZjIxZDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYzOTZjMzgwZGE2ZDg2MTY0ZjYwOTRjMGM0YTk2ODgxMDcxNDZhMDBjZjM5ZTFhNGI1MWM3OWViOGMzMDg1N2UifQ"
-        },
-        {
-          "resource": "repo://src/ffi.rs#L1975-L2075",
-          "version": "repo-lines-v1:sha256:cd16e2cb2620fcd775a82bde7d187003e1bdc9ec9700d708d929e2a042713c00:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkMTJiYWU0OTU3ZmI0YjhkZjkxODVlNzExNGVlZmY0NzE4OTg2ZWIyODgzZTZhMjYwNjA5ZWJlZGEyMjlmNWVkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyZDMxZDQ2YzgyMTQxY2I0YmZhNDAzNGM1NzA3MDEyYzZkNWI3ODM2MzYyY2RmNDVhZGRjMDk4NWU4ZmE2YjAxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmYzhjZGI4ZDU2ODlkZDkyNGUzY2NjMDkzYmRlZGU1MDZjYTJjZTc0NDNhYjcwODk2ZDZjMmQwNTk4NDc3YjYwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwMDBlNmQ2ZWNhOGZkMzk3ZTEyMDhmMDRmZmVlYzc4ZTFjOTA5OGI2ODQzZDU4YjBkMTRkMTA1Y2VlNWNiNjFmIn0"
+          "resource": "repo://src/ffi.rs#L1568-L1630",
+          "version": "repo-lines-v1:sha256:f89ead5abeedf841ba540c541db88b8a736157a7b11a9b646088d95f07a23240:eyJzZWxlY3RlZExpbmVDb3VudCI6NjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxYjQ0MmUyMzdiM2U1OTAyOGE0NWIyNDlhM2VhYmMwNTI3MjBkMjA0Y2QwNDg0OTRjZDBjMjc1MGNkNDNjOTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYjU5OTk1YmFjOTcwOTBkMmQ2OTRlODNkOThjNWFlZDgyZGZhZmZjMTA2ZjczNTgwNWFmOTVjOWNhYjk2MWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI3ZmVkNjFmNjI5ZGU4YzhlZDFmZjhkZjMzYjJiMDVmZTMwZGFmYjEwNzZiOGY4MTczMTAyN2IzNGE2MWRlYmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAyYzFmZmIyZGExZjk3MTVhN2QyYTBkYjgzZDdkMmRkNGRhMTU1YzMzOWEwZDY2YjFhYjc4OWNkOWEwNWQ0NTIifQ"
         }
       ]
     },
@@ -155,8 +131,8 @@
       "statement": "OIFSReadSession and OIFSFileHandle both hold Arc<FfiSharedSession> (owning DiskManager + RwLockReadGuard), enabling out-of-order destruction safety: C callers can destroy the session before the file handle or vice versa without UAF.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L1585-L1615",
-          "version": "repo-lines-v1:sha256:48f29f5c914d8ec8678d10fea50cfb5e6c62adcf74f39e7dfdfb5eef4583d740:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBhM2JkMWJhYzg4NmI5MjZkM2FiZjA5Mjg0NjJkMDEwYWRlZTk1ZDA3MWY1NDVjYWVmYzk1MWIzZTU1YWQ4ZGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhiM2I5MTI1M2JhZjQ0YTEzMzIyMDFkNTQ0NmUxMmM0OGU0YjU0NmJhOGU5ZTk3N2UxMmQxMGUzNWY4ZDdiNDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY0MmI3NzM5MjQ1MDUwNzljZjg2NTE2MjBjODYzMGI3NTc1MGFmZWRiNDBlZjZhNTdiMjlkOWQ1MzJkZmM2NTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY3NWU5MWNlNmYxZDkzMTFkMTE3ZThmZmVhNWMyNTA0YTFhMzNlOTkzZGI2NDdhMzg4NTM5NGEzZDMyODgwYTUifQ"
+          "resource": "repo://src/ffi.rs#L1201-L1270",
+          "version": "repo-lines-v1:sha256:5de671e51fb60dce8080a7e358fcfe0f5ba54085ef483a320474740e43fcc06e:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIxMDlkNGE2MjQwODU5ZmQ3YTg2YzhhOTkyY2YwNzA2ZTYwNDFmNDRkNzEyYWYyNGM5NjdhNDdiYjQ3ZDg3MGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxOGIwNWFmMDUzMTEwNDE5NWIyNmE0NGY4NGI4MzY5MmVhYTFjNGYyOGZkNzM3N2Q5MzE5OGJhZjdlZTMxYmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJiMDgzYTJlMTA0OGFmN2ExZjYwOGQwZTQ0ZWZiN2U5NDAwN2I2OGUyM2VhM2U3NDViZGQzYzg2YjYxZmRkZDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgzZGE3YzY0MTgzMDFiY2U0ZDAwNWY4ZTUwYTRjMjBlMTg0YWFjYTVkMjlmODQyMGUyOWEzZGE1NjFjNTM1ZmMifQ"
         }
       ]
     },
@@ -165,26 +141,26 @@
       "statement": "The C++ RAII wrappers (FileSystem, ReadSession, FileReadHandle, AsyncFuture, WriteBatch) are move-only with deleted copy constructors, default move operations, and destructors that call corresponding C FFI close/free functions.",
       "evidence": [
         {
-          "resource": "repo://include/oifs.hpp#L1160-L1300",
-          "version": "repo-lines-v1:sha256:70f3d2a3ef980b4f1988fa5e750a6ee46bf4207682ce8b7ec96b438c9fe36d92:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlZTliODNkMGM3N2I1NGIzNDUwZmM3NDVhZmE3MDNiODdiZjEwMGZhNzRiNzYzMGY0ZDMwZmI3NzdlNjI4ZGNmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhMDdiMTc0M2I4ZDlmYjRmNDQ0YTI2NWMxY2ZkMzliZDZmNmQ1YjZkM2FlZDA1NWJjOWYyM2ZlZGNlOGYyYzkyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlNjUyYTZkMTAwMTM3MzI2NmZmYTE0ZmJiNTA5NDUzYTg0OGE0YjlkMTQ2MWY2YTg5MTE5MzU0ZDQ5ZDg2YjFlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlNzBjNDYyYmRmZGMxOTRiM2IxNGI3N2ZjNTc3NjczYzIzNjNlNTJmNzA1ODhlZDE1MTk0NjRjYmU3OGU5MDNjIn0"
+          "resource": "repo://include/oifs.hpp#L1079-L1230",
+          "version": "repo-lines-v1:sha256:9e2b4d73a0aab53ac6a8505700ec3dbb6d7764effc1a286a8a51736a6b9e150c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5NGJlZGYzMTE4YzZkMmExYzU0ODcwMzQxZGNhMmY1YzJmZWQyOWY1YTEwMDg0YWY4YjhmYWYzZWJjMTU2NGI2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1NTIyYzQyY2QxOWM2ZDAzZDgwOGM0NTI3MjA1NTI4MjViN2VhMWM1YjQ5MWIyMTg1MTFjYWM3NDE1Y2Y5ZDliIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5MTIyYTg3MzZlOTgyNTlhOWQ4YzE3ZTc2OWY3NTJjMDMwZWNmZTFhODI2M2NjYWQwMDZmZDVmMTFiNzFkNGNkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwMWFlZmEyY2NiNTU5ZTU3MWQzZGJmMDMwNTdkOTIyOWZlYmQyY2E1MzAyOTI1NjgzZjQ0OTZkYjVjYTgzZGI2In0"
+        },
+        {
+          "resource": "repo://include/oifs.hpp#L1300-L1450",
+          "version": "repo-lines-v1:sha256:849abf2aa4bc771d031dec3aba008e24cc30f723c337dc7091f5f8072d491a23:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4MGIzMjg5M2E1Y2U2MTc3N2ZiZWRlY2ZkMjRkOGVhNmRlODZhNDM5NTBkZGFiMzQyOTUxMTQ4ZjQwMTEwZmVlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyMTA2OGQxOTQzMjExZTYwMjIxMTM5NDFjMTgzYWE4OTNiYTU0MzIyN2I5YWZhMzQ4MzEwZDNmYmI4ZmQ0OGEyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5MGI3YTM5YTI5NDIxZmI4MDJlM2QyZjIzY2NhNDUxZmZiZDE3MTIyMTM1YTM3ODk3NDZiOWU2M2M5OGUwZTlhIn0"
         },
         {
           "resource": "repo://include/oifs.hpp#L550-L700",
-          "version": "repo-lines-v1:sha256:af70c2e6eab7c35f4e05e14f04d2ff36fd616c6f852f632d0242f1a46f668a07:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwOWViZmZkMjk1ZmQ1ZDAzMjc0ODVjOTg2YzdjZTkxNGI2MTQ0MmZlZWVjM2FmY2JhNGFhZjEwMTRkNTE3ZTlhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3NTMxOWIwYTAxNmU2NmM0M2JmNTYxZGY2YmI2NDY0NzI0YzQwNjFmZTRkNjNjMTU5YTM3OWNhMzI1Nzk5NTllIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlZjI4NTk5ZTkwNjZjNjZlZGYzMWUzZjE1N2RhODY1YmI2NjY2MTNlYzhkYTA0YzM4NjEyZTE4MGY2YTVlNzBjIn0"
+          "version": "repo-lines-v1:sha256:1b4fc8c2bb7b55c3d709cc1e904b0b3fc3e0995a8891b4736bc9f67e856c6492:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5YTM0OWJiZDFhMjExMDRmMDUxZTM0YjJjOGE5ZTcwY2M3ZmJiNTBiYzE5YTY3NzgxZjJhMTQwYzM4NmQ5NDM4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhYTFkMWE2MzM5MDIyOWM3OTgzNDdlODNhMDQwNTQ0MWM5NDAwMDM1Mjg0YWQxNjhjMWJmNmNkZjFkNzBhMzcwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmOGMzMDQ2ZjA3ODUxZWMwYTEwY2U5MDhkMmRlYWZhMGU1ZjYzZGEwZmFjNGJjNjY5YzQ2NjU5NTY4MTYwZmE5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlNDdmZGRhYjBhMTg5NjE4OThkYTVkMzI1OGQxMDJhZTUxNDAxMmExZDMxZGZlYjg2N2MwODZmYWI2NzZhOGI1In0"
         },
         {
           "resource": "repo://include/oifs.hpp#L700-L919",
-          "version": "repo-lines-v1:sha256:c6e0c016be659579987a419180b349d647e997503a40259c1d7e63b04ad242d5:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNmIwNDQ5MTQ2OTcyMmU4MzYzYTk0ZTQwNDQ1MzhlMDEzYTJhMjE3ZTM2YjFlNTY4YmE2MGFjYjdiNGM4ZjJlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiM2NhYTBhMTYyMTNmYjFkMTkzZDFlZWNkZDY4ZjIwOGEwODBlMDM5N2M0NzhkNGI0YWRlMWUyNTAwNjQwMTg5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5OTc3YzBlZTM1YmUxYWQzMmRhOGQ1YjMyMWRjMWI2ZDM5OTE3YTk3YmVmNjhlZDBkMGE5NWZjNTJhNTViYzQyIn0"
-        },
-        {
-          "resource": "repo://include/oifs.hpp#L968-L1160",
-          "version": "repo-lines-v1:sha256:3753a55b70dba69c31c6678f1ff8fc4fbec6cf7ee0b2613b59b730bcc4b64089:eyJzZWxlY3RlZExpbmVDb3VudCI6MTkzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5NGJlZGYzMTE4YzZkMmExYzU0ODcwMzQxZGNhMmY1YzJmZWQyOWY1YTEwMDg0YWY4YjhmYWYzZWJjMTU2NGI2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlZTliODNkMGM3N2I1NGIzNDUwZmM3NDVhZmE3MDNiODdiZjEwMGZhNzRiNzYzMGY0ZDMwZmI3NzdlNjI4ZGNmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5MTIyYTg3MzZlOTgyNTlhOWQ4YzE3ZTc2OWY3NTJjMDMwZWNmZTFhODI2M2NjYWQwMDZmZDVmMTFiNzFkNGNkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0MmIyYzkxYWZkOTBjMjEwZDI0YTdmYWVlMzk3OGZkZDM2NThhYmI3YmExZjUzNDVkZDczNWRhOWQ4NjViMTQxIn0"
+          "version": "repo-lines-v1:sha256:2ecff4952e96cec4ba1c9c89ab458062780ca3373d1794ce689a76bb8df395ae:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhYTFkMWE2MzM5MDIyOWM3OTgzNDdlODNhMDQwNTQ0MWM5NDAwMDM1Mjg0YWQxNjhjMWJmNmNkZjFkNzBhMzcwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4OWEzMjk4ZWQzYTIxZTZkOWE3Yzc0NzUyNzcyNjllY2YyNmY3ZjhlMjJhNTNkYTNjMGFhMjZjODA0OTYxMTYwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjMjc2NmIwMjE0NGYzY2E2YTIyZGViOTQ4ODQ5OTRkNDY4NmVkZGI3NWY3MTdjOGIxZGJkN2VjNmJkNWQ1NGNlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2N2QxMzE1MjE1Mzg5NmQ1NmI0ZDVlNjRjNmRhMGM5YTY5ZjIyZjAzMzdjYmMzYTQ3MGI3ZTJkYTNhMWNlYTM1In0"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-28T16:26:56.661Z"
+    "at": "2026-12-08T19:50:59.331Z"
   }
 }

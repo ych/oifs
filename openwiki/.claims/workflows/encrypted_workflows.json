@@ -1,40 +1,56 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:1f8e4d33e2bd391979e37f09a7936c55a72aceaed01fc19fd89f025852e8c352",
+  "pageVersion": "sha256:b06f6a0545d9b1fe1c24eed428036dabb657711e9ce63911a40be85a9796af1d",
   "claims": [
     {
       "id": "claim_14fd3e9407164f668f9461dd49a671a3",
-      "statement": "The `oifs create` command with `--encrypt` flag creates an encrypted OIFS image by generating a cryptographically secure 16-byte random salt, deriving a 256-bit master key from the password via Argon2id (m=64MiB, t=3, p=4), immediately deriving seven domain-separated 256-bit subkeys via BLAKE2b-512 (payload_key, filename_siv_key, filename_cipher_key, ipc_auth_key, aes_payload_key, aes_filename_key, superblock_mac_key), and initializing the filesystem with the selected encryption scheme. The default is hardware-accelerated AEAD (encryption_version=3, C2SP XAES-256-GCM + AES-256-GCM-SIV); use --cipher xchacha20-poly1305 for context-bound XChaCha20-Poly1305 (encryption_version=2). Password is obtained from --password, OIFS_PASSWORD, or interactive prompt with confirmation; JSON mode requires explicit password. The --journal flag enables metadata journaling.",
+      "statement": "The `oifs create` command with `--encrypt` flag creates an encrypted OIFS image by generating a cryptographically secure 16-byte random salt, deriving a 256-bit master key from the password via Argon2id (m=64MiB, t=3, p=4), immediately deriving nine domain-separated 256-bit subkeys via BLAKE2b-512 (payload_key, filename_siv_key, filename_cipher_key, ipc_auth_key, aes_payload_key, aes_filename_key, superblock_mac_key, keyslot_mac_key, and the master key itself for DEK wrapping), initializing a Block 0 KeyslotTable with an Argon2id password slot wrapping the DEK, and initializing the filesystem with the selected encryption scheme. The default is hardware-accelerated AEAD (encryption_version=3, C2SP XAES-256-GCM + AES-256-GCM-SIV); use --cipher xchacha20-poly1305 for context-bound XChaCha20-Poly1305 (encryption_version=2). Password is obtained from --password, --password-file, --password-fd (Unix), OIFS_PASSWORD, or interactive prompt with confirmation; JSON mode requires explicit password via flag/file/fd/env. The --journal flag enables metadata journaling. Custom Argon2id parameters (--argon2-mem-kib, --argon2-time, --argon2-lanes) are persisted per-keyslot.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L935-L998",
-          "version": "repo-lines-v1:sha256:eca12c9ce8712c695d78b508930ad40485f8b95c39f877f29499e5ed3fa17e6f:eyJzZWxlY3RlZExpbmVDb3VudCI6NjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyNzVlODExZmJkMzNmODIyOGQyYTAyMjM2YTgyMzM4ODJmY2ZmZWFmNDUxNzE3MzliOTBiYjI0NGRmNzUzMGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMyM2NjYmRhMGU2MTdmOWM4NWMyYWFlMjlmZWMwOGYwNDM1NzNiOGRiZjA0YWRkMThhN2NjNDlhMmFmMWYxMWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAyYTU3YjdhNzJjMzYyNzdiZWJhYzg4NDVkOGQ4MjhlMDAwOTgxZDQ0NDNkMjg1NGZlOGUzNTVlOWNiZmYwZjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY0OGI1NDY2NzFlNzE2ZTlkNDBjNGViOGUyM2YzMzlkNjQyNzFhN2ExYzMwNDQzYmIxNWVhMzA4Njk4NmE4OTAifQ"
+          "resource": "repo://src/bin/oifs.rs#L1300-L1340",
+          "version": "repo-lines-v1:sha256:7f22b3fd83b3445c82943939675adcf452a1dd4f0df7acf34453162da80ab68c:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZjYjkwYTA5ZjNmNjYzMTQzMGEzYzhhNGU1ZWE1OGQzMGRiYjQ2NjM4ZjhmNjVkY2NiNDg0YmU4OWJmOTIyN2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhiMzdmYjQwMWUwMzI5ZGUxMjdjZmQ1MDRkZWZlNzNlN2VkNDNmZjg2NzAxMTc5YzBkZDFkMWM2ZDg4NGY3OTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAzMDE2MDZlYjM2MWZlMTk4ZjU5MTk1YmJlNWY5M2Y5NzFiM2I4MGRlYzA0ODA4MjIxNTE3NTNkYWY2ODI2NmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk1YmM1MDBiMzljOTU3MWJkN2YyN2RmNTBlNDNhN2U2NGQxNGU2MGRlZmFhNzg3NzA5ZTIxMzdmMTRlODlhNWYifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L1595-L1640",
-          "version": "repo-lines-v1:sha256:a377598ae27f828b20bfca0b0b4911e4ebbf4d32fa4514d125eada262894490a:eyJzZWxlY3RlZExpbmVDb3VudCI6NDYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQyN2JjZjc2ZGQ5ZmE5OGQwNjA1NDAwYmZiYmQ5ZDA2N2I1OGNjMTBjZmQxY2MzZDY1ZmFmMzE3NGI1NTY0ODQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVlM2JkMTBlNDliNGY1NDg1MTA4MzJmOTg2MjY4OTYyOTVjNmVhM2Q0ZDQ0NzFlNGJhNzEyMjc0ZmM2ZTk1ODAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQwMDYzY2U1MTVjNWU1MjEzZDBiM2E4NzQyZGU0MWM0M2ZkZjk3N2Q1YmQ1YjNkMzNmMzI1ZTVkMWZhYTgxYTEifQ"
+          "resource": "repo://src/bin/oifs.rs#L935-L998",
+          "version": "repo-lines-v1:sha256:821dfb22e351d9ce676f5af168665c033e23d17c22a0497c1b6fd97cbf14dd5d:eyJzZWxlY3RlZExpbmVDb3VudCI6NjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk4NGJhYzg2YmJjM2JkZTVkMWYzNTdlZDYyNzIxMTk1NjAwOTdmYzc4MzAzOGQyZmQ5ZDAwNGFlYTMxZTQ3MjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRmNDk2Y2ZhYTZmNGZjOGE4MjVjZDY5MzM0MDYyNWYyYjUzYWI0MDdlNzg1MmUwMzFhYzBjNDMzNDYxMDZhYjgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgyNWIzYmI3Y2RiMjhjZTEzYjQ5NTc3OTVmOTE3YzBmMGIzNWQyMzJkYWM0ZTg2YjhiZTEwNWMxNzQ3ODIxOTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRjNDJhNDUzYWU3MTYwODRiNzc2NTMyYjRjZGRiOTM2MTM4YTFiZjU4MDg5OTBkMmJkMWUyZjc0MTU5MGE0MjYifQ"
         },
         {
           "resource": "repo://src/encryption.rs#L1-L60",
-          "version": "repo-lines-v1:sha256:207200f26e33c11ce1f7d8581fe58416992e5b07c624b90e27fd8b7c29975d5f:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE3MjQzZmMyOTYwY2M2ZDFmZmI1ZWFiOWZhOWQ5MTE5OGEyYTE1ZDc5ZWMwNjAxMWI3MGUxMDlhNDY2OWRiMDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY4MWJjZGRkYWZlODg0N2U2MTdiMjQ0OWIxYmJiMDU4NzUxNjc3M2Y1MGU1OGUwYWIyMTQxZjM1NzJjNTI2ZjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE2MjEzMzc2M2QyZTZmZTY4NTQyNjMxNDFiODI4MWI0Y2Q2OWM0M2MyZGRlNzY1ZTViZGQ1MmI3Y2ViYzQ3NWYifQ"
+          "version": "repo-lines-v1:sha256:c48ec42143f341812ef52e035f7cbc2818c64da61506e0e2ed6b7ef05268b89f:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE3MjQzZmMyOTYwY2M2ZDFmZmI1ZWFiOWZhOWQ5MTE5OGEyYTE1ZDc5ZWMwNjAxMWI3MGUxMDlhNDY2OWRiMDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFhMjk4OTExNmQzYTI2MmI2MTI3ZmYzMDhiODYzNGExYzA1MDA2ZjM5Y2ZiMmVkZWFkNDI0NTk4MWM4NmY1YTAifQ"
         },
         {
           "resource": "repo://src/encryption.rs#L143-L180",
-          "version": "repo-lines-v1:sha256:ad2ce345c6d841b66fb103e4aeba911464ec8db45e49da03b409cf50c8cb6481:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIwNDg2ODU3MjFhNDUyNDdlYTI4ZTM2OGQyNGU0YjZjMjZjM2VhYzNhY2YzNjRhZDU4MDBiYmRmYmRkMTdkMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZlNmUyMzk4NThhZTc4MzlhYTI4MTJjNTIzOWJmYmQ1ZDc1ZDFkNmMwYjVkYjQwMWJiNzE4OWY2NzJjYzU1MTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIyNzBlNjZjOWFkYjY1NWQ0NjhhMmY4NzNmMDRiNzhlNzcwOWFjOWU3NzQwNjIxZjdiMjkwMzAzNjI3OGQzMjUifQ"
+          "version": "repo-lines-v1:sha256:0095eeb34d5f3c9e05abd0cb88358b993f8600edf055c7bb7e3101e3079c3547:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk0NTgyNTcyNGI3ZGZkNjg4MjM4MTlmZjE1NTJjM2ExNjk1ZDIyNzE2NzdmMmZlNGMzNzJjNmM1ZWJjNGI2YTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJjZGI5MzU3YmU5MzFiNWIzZjlhMDE1NWNiNGRiYTY3ZmI4NWU4YTY5NGY5N2QyYzhmMzYzNGUyOGViM2JiYTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhhZDBkMTA3ODAzOTBhZjBiZTZhMjE2Y2FmODkwYTA3OTE0MzQ0M2YwMzUyNGY4Y2Q0ZjdlMjE1MmVlZjI0ZDMifQ"
         },
         {
           "resource": "repo://src/encryption.rs#L751-L770",
-          "version": "repo-lines-v1:sha256:494baab357ba57ae93d28716df60cc70f56974476c5f130fac9ad4a1698b1857:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZkZmNkOGIwNjMyMmU4MzA5MWVmNDUwOTBhYWJhMzc5NTdlZmJjZDM0MjU5YmIwZTUxZTkyOGQyZTYyZDAzMGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxOGVmNWVmOGZhZjI2ODUzMWI1ZGQ5NWMzOTM3ZDdhNjc4MWIxM2Q2NDAzYWFmZmNiOTFhNWM0ZGYxNTBhOGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxMjFmMDMyMmZjN2E5YjM1OWZjMDU3NzZlYmJjYWU5ZWUzNzFjMDcwOTZiZmNmMDQxZjAwNDBlMDQzZjY0YzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU4OGU2NDgyMzdmNjE5MGYxNTYzNjMzY2RhZTcyOWFjMjRiNGQ4Y2UxMzlkNTI4ODE4ZDY4YmNhNzlkZGIxODcifQ"
+          "version": "repo-lines-v1:sha256:a60039f8f0512689d1f4017cb6dd5187f8d56041e7ba34d4f6f8aaa12807b6e2:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ1NDliMWY3MTA0MzQwMjNjZjZhOTBlYjBmMDIyODhjZWE4ZmZmY2E2MWQ1M2U3ZjUxMjBiMTI0MWQ0MjdiMGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3Y2EyOGE0MWI1ZGI5OTI2YmIxMDJmYzcyMzM5YWViMDBjMGFhNzQyZDhmMWVkMzdmMDYwMWY5YTU3NDUyOWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ2M2M5YWIwOGIwNWFmMGI5NzBiOWUzNGNmN2ViY2Q2MmJkNTc3NWVmNmQyZTIwNDU4MjM5MDk4NzMwMDRmNjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk3Y2IzZTlhOTdmN2U3MjZiMzdlNTA0ZDQ0NTU3ZWU3NDA4N2IzMWYwOGU3ZTQ3YzkxMWM4YTk4MjUxODljYjIifQ"
+        },
+        {
+          "resource": "repo://src/keyslot.rs#L1-L100",
+          "version": "repo-lines-v1:sha256:3c3115a81d95367992a867854d05d8f7937087dbed8b6bd5e26fb929102b54af:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4MmQ1ZGZkNDhiOWRhY2U1ZWI3MzlkYmVkMDdjOTU2Y2Y1OWEyYjc1NWViNmUwNTZkNjUxNTg0ZmQ4ZjkzNDg1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNmIwNDQ5MTQ2OTcyMmU4MzYzYTk0ZTQwNDQ1MzhlMDEzYTJhMjE3ZTM2YjFlNTY4YmE2MGFjYjdiNGM4ZjJlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmMTQ2M2Q0MGZlNDQ5MTVhNzE1Nzk0N2EwODU5ZTc3NGVjN2NkMTZhMjQ4OTQxOTRiMjRkOWU3OGU4ZjRkODU3In0"
+        },
+        {
+          "resource": "repo://src/keyslot.rs#L200-L300",
+          "version": "repo-lines-v1:sha256:36b00d6b3c062c9d41f10c8ed637ad16ca68472fa4602c678113ca52d9c465d8:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjOGRiZGYxOTg5YTQzNGM0ZjIzZjdhNmFkMDAwNDdjNmQ0NGU0MjQ4YmQxODg4YWFmYjc2ODdjZjQ2YWUxMTcyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJkZjgzMGVmZjYyMTFiY2U3ZTBhNTgzMDEyYTRmOTE1MTQ0ZmIwNjgxYmQ4MTc4MmMyYWZjZmEzMWZlNDYzMjI3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhMjAyNDI2Y2Q2YTRiZDRiMDk1OWRhYjhjYWQyMDBlMzUyZWI3NTllY2ViNjEzY2QzNmIyMGU1OTMwNDlkOWNjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJhZTM3N2VhMTgxZjc0MDFkMzFjYThhOWM2NjM2Yjc0NjUwZGY2ZGU2OTU4ZjY5MzYwZDMwMWM3MzU1OTM3MDUwIn0"
         }
       ]
     },
     {
       "id": "claim_6aeaafc37c3a40aba2035e10fee50bc7",
-      "statement": "When opening an encrypted image, the system requires a password and obtains it in this order: `--password` flag, `OIFS_PASSWORD` environment variable, interactive prompt (except in `--json` mode where interactive is disabled).",
+      "statement": "When opening an encrypted image, the system requires a password and obtains it in this precedence order: `--password` flag, `--password-file` (reads file with trailing newline trimmed), `--password-fd` (reads from inherited Unix file descriptor), `OIFS_PASSWORD` environment variable, interactive prompt (hidden input, no confirmation). Interactive prompt is suppressed in `--json` mode, which requires an explicit password source. The CLI's `resolve_secret_input` enforces at most one password source.",
       "evidence": [
         {
           "resource": "repo://src/bin/oifs.rs#L479-L770",
-          "version": "repo-lines-v1:sha256:a3dfffbae7985142ffe38584810d2067f507e223e5d98030f672fc82e3151f49:eyJzZWxlY3RlZExpbmVDb3VudCI6MjkyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ZjQxZjYxMWMwMmFkMDVjMDBlMTA1ZDM3OTI5MmQwNTY5NGUxYTEyODczNzg0MmIxODE0MjA1YTc0ZjZkZjAzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhOGQxZjc4YWExZjNlNGQ2Y2NjMjJmN2U0YjAzZTM2MDc0MjAxY2UyNjczYjIyNWI1NjliNTI4OGFhOWNkYjMzIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1MmEzNDhiZWY1YzU4ZjI4OWMxMzNjYjRhYzcxYWYxMzk5ZDBkZDI0NWY3MTIxMmFlMmEwYWE2OGQwYWFhYzg5In0"
+          "version": "repo-lines-v1:sha256:332f83ea0ae9796c1e095e7aaa7c864967b1598f786800622155ed1b39790f79:eyJzZWxlY3RlZExpbmVDb3VudCI6MjkyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3MWMxYWYxODU3MTEzNjQzNmUxNTI4ZTQ1ZTY0NmY0YzE4MGQzZjYzNTUyOGUxOTUzMDU3ZmU0N2VmMmFhMjAyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlMzljZTdlMzU0NGFhMDI1Y2IwMWQ4MGYzMWZlYmQyNjA2ZGZjN2RmZmQ5Nzc3MDAwNjE0ODZhMjQwMzc3YzZkIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwMWMyMzA2Mjc1OTA0OTQ0N2NmNjE5N2YxMWY1MzIzMjg2N2IwZGFiMmM4NmU1ZTAzNzk2ODI0N2FkYWM3ZGNhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkYTQxOGMzNTYyMmM5OGU3YTlmMTRlY2U2MjA3Yzg2Y2ZlMmFjOWE5YWQzMjA3MDQyZWNhODljOGQwNGI4MTVjIn0"
+        },
+        {
+          "resource": "repo://src/bin/oifs.rs#L540-L620",
+          "version": "repo-lines-v1:sha256:097fe5a1a2c19541f010bc72c5f3a1d72da1f79d2427f241a500b8c303bfcbb6:eyJzZWxlY3RlZExpbmVDb3VudCI6ODEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ0NjA0ZjIzN2IzN2RiNGEzYTBhMDQ1ZjUyYmUxM2Q4ODI5ZDI2YjVhNTZkOWZmYzZkMDhjYWIxNjI2ODljOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY5MjcxMGZhOTc1Y2U0YWI1YTZhNTk0OTNmZTdmMzU1YmJlNzE0NmI3Mzc2MmM2ZjFiMjlmYmYzNTQwNGI5YmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI5NWQzZGRlYjU5NGIyN2NlM2RkOWJkNmZlYWUxMWY1YjJiZGNlNDQ2NzAxMDRhNTcxYjBjMzQwYmRiZDUxMTMifQ"
+        },
+        {
+          "resource": "repo://src/bin/oifs.rs#L930-L970",
+          "version": "repo-lines-v1:sha256:7b2214a6fb51e3352a9a739e3b19d49cbd5bb6fe81712698eeae6b8654106353:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUzODY4MjQzZTQxNGY1MDczY2NkYWE4MmUzOWY2NDYzZDhjNGY0ZjhhZDZmMGRmOGNmMWJjNmJmYTNmZThjNWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNlYWRmNGNlNDc4ZWM5YTA5OWNlYzY5N2M3ZDgxZGViNDMxMTJkMDQ0YTE5OTk1ZTNhMjdhYWUxNGQ4MWFhZGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0MjE0OGU2NmRmY2VkZTEzYzE2NDI4YTM2NjRlODEwNTM1ZDg1MjE1MTIwZDhlODVhM2E5N2FlNGIyZjkxYmQifQ"
         }
       ]
     },
@@ -43,23 +59,23 @@
       "statement": "File data in an encrypted OIFS is encrypted and decrypted on-the-fly using the selected AEAD cipher: XChaCha20-Poly1305 (encryption_version=2) with a unique 192-bit (24-byte) nonce per file or seekable chunk, or C2SP XAES-256-GCM (encryption_version=3, default) with a 24-byte nonce and per-batch key derivation reusing an AES-256-GCM key schedule. Both schemes bind ciphertext to context via structured AAD containing inode_id (file) or inode_id, chunk_idx, and flags (chunk), preventing reordering, rollback, or cross-file injection. Legacy scheme (encryption_version=1) uses empty AAD and remains readable.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L1171-L1185",
+          "resource": "repo://src/disk.rs#L1182-L1196",
           "version": "repo-lines-v1:sha256:5083074253c24ab5dbd4b758fb29f3c8ddf65abee42e80aec2a91f8d4c208903:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZmMzE2OWIxYzg0YWRkODM2MDVkNWNmMDMwZTUzZWMwMDk3ZTBlYmQxNmUyYjgwMzk2NjY1NmVkYWIzMmYzMjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyYjRhN2MzZWQyMmUzYjhkZTc0NzUyOGQ0OTJmYjE0MmQyZTNlN2FhMTMxYTNlNWE0ODczM2UwZTM1MTYwOTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdjYTBkYWUxZmQwZmI3ZDBkOGNhZjhkODc2NjRhYmYyY2RmMDgwOGM0ZTg4MmUyOTEwZjVhYWFjOTVkM2RkZDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYxYTdhMzI5OGVlYjc1OWFkY2U2Y2FiYmM4MGIzOTc4MGFlOTY3ZTg4ZTk5NmExZWQwMjNiZTQyYTI2NGRlOTYifQ"
         },
         {
-          "resource": "repo://src/encryption.rs#L141-L166",
+          "resource": "repo://src/encryption.rs#L161-L186",
           "version": "repo-lines-v1:sha256:49488ef04cb9bc042fea0f280df16381a0fcc8e91d2f95cdde980ea00bdf89ac:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJiZjUyNmMzZDdiODc1NTRjOWQwMTVhNzgzYTg0MGVjYmEwNjU3MTE2Yjk5OGQzM2YwYzA3Yjg2YjNiOGVhNGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFjYjVkYjgzNTFhNGMyNzM5YjlmY2MyODY2M2EzZTU2YzM2MjIzMjNlMjRmZjU1YzQxOWQ2MzhiMjc3YjJjMmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY5M2Y1OWIxMzYwNDhhNTkwYjlmMDdkZWY3MjQ1ZTM3NjRiMmRjYTU4MWIyZTQwNTVmYjdhZjY2ZDE4NmRiMGIifQ"
         },
         {
-          "resource": "repo://src/encryption.rs#L168-L194",
-          "version": "repo-lines-v1:sha256:c00abb4baee97ef38db720b578fc95ea41c9299564c88ead6ee3dc91a208833f:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjY2ViZGQwNDNkMjNjYTA3YTlmMzY0MmNhMTFlODc3NmE2OTU3YzU3MzhhNzc2MmM5OGViNDA1YzgzY2UxZDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjOTJmMmM4NmM1OGUzZjU1Yzc3NTkwZDExMzJiNWE2N2Y3M2VjNWI3MzlmZTk4NDQ0MzdmYjA2MWJjZmRmZmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk1YmZjMTFmNzZkODliYmFkNTc0NWI5MWI5NDFmZTg4NGRhZTExN2Y0YThlY2M5Yjk1N2NkMDQ3NmM1NTFiZGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIzMWNmNDJlYjY2NzRiZGUxNzcwNGMyMDA0ZTAzYzBhZjZjMzgxN2FlMGYwNDQ0N2NiMmM3N2M1ZGI5NGJlMDUifQ"
+          "resource": "repo://src/encryption.rs#L188-L278",
+          "version": "repo-lines-v1:sha256:66289e5ce6f35be0a479f926f588199e262f88025e73e136ff2c23fd565cda21:eyJzZWxlY3RlZExpbmVDb3VudCI6OTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjY2ViZGQwNDNkMjNjYTA3YTlmMzY0MmNhMTFlODc3NmE2OTU3YzU3MzhhNzc2MmM5OGViNDA1YzgzY2UxZDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjOTJmMmM4NmM1OGUzZjU1Yzc3NTkwZDExMzJiNWE2N2Y3M2VjNWI3MzlmZTk4NDQ0MzdmYjA2MWJjZmRmZmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk1YmZjMTFmNzZkODliYmFkNTc0NWI5MWI5NDFmZTg4NGRhZTExN2Y0YThlY2M5Yjk1N2NkMDQ3NmM1NTFiZGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIzMWNmNDJlYjY2NzRiZGUxNzcwNGMyMDA0ZTAzYzBhZjZjMzgxN2FlMGYwNDQ0N2NiMmM3N2M1ZGI5NGJlMDUifQ"
         },
         {
-          "resource": "repo://src/encryption.rs#L339-L378",
+          "resource": "repo://src/encryption.rs#L423-L462",
           "version": "repo-lines-v1:sha256:50af9b52f7e2f9de2f4eae79b84353f740145202db0e560356e63c3d070e4ff2:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlZTdjOGMxY2M0ZDA4MjIwYzAyNTU0Y2QyZmU4MGNjNjM1NDNkNWE3M2VmYjQ1MGU2ZDc4NGE2M2NhYzI3YjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNkOTBiZjhmZTgxODUyY2ExYTYxN2MxYjFiMTAyNmQxOWMzZGQ3YzQ1OWIyZTYwOWUwY2I0ZTdhNmQ1ZjI4MzgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZmOTc1MjEyM2IyZGIwMzI5MDhlZGYyZjhhZTRhMDgyMDAzYzg3ZDNhMjU2YTdjZTg0YTljN2I2MmVkYThlMjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk2Y2M1NDZlN2FmMWNiMDQwMDg3ZGJhZjU5ZGM1MTRlMDU3OTljZjFjMjEyYzNmMWQ3M2E4MmYwNWRmOWYxYTAifQ"
         },
         {
-          "resource": "repo://src/encryption.rs#L435-L510",
+          "resource": "repo://src/encryption.rs#L519-L594",
           "version": "repo-lines-v1:sha256:81324144043b49830307207a103b0f6dea882ee27c6fe56ae4f135c08c589e92:eyJzZWxlY3RlZExpbmVDb3VudCI6NzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA4ODhkZjY0MWIyNGY4NzZkYmZmMzJhNzQwY2E4M2ExY2EyNzQxMjY5NzM4MTNiODUzNzdjZjZjMzllNWI2ZjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI4Y2E3MzE0MTNmZGMzYzZhMWY1ODA1N2U2YTI1ZjNmNDVmMDJhZGQ0YjIyNjU2NGJlYmVhNTY2YWY3Njk3OTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBmNWY4Y2NhMWZjZTI5MWM3NzY2ZmYyYWE2NTM3YTEyN2E2OTMxNDBlMDliM2NhZWNkNjQ3MTAyODhlMTZjZGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI3NWI2NGZiMDYyNDJhYzZlNjhkOGU4NDdmZDZmNDE2ZDNmOThhYjEwZTI5ZTUzZDc2OGI3NzJhZDYwYWFhNGYifQ"
         }
       ]
@@ -69,26 +85,34 @@
       "statement": "Filenames in an encrypted OIFS are encrypted deterministically using two schemes: v2 (encryption_version=2) uses SIV construction with BLAKE2b-512 synthetic nonce derived from filename_siv_key, parent_inode, and plaintext_filename, then XChaCha20-Poly1305 AEAD with filename_cipher_key and parent_inode-bound AAD; v3 (encryption_version=3, default) uses RFC 8452 AES-256-GCM-SIV with nonce='OFN3'||parent_inode and parent_inode-bound AAD. Both output '_e_' + Base64URLUnpadded(ciphertext||tag). v2 decryption verifies the SIV nonce in constant time and falls back to legacy 12-byte ChaCha20Poly1305 format for compatibility. Same filename in different directories produces unrelated ciphertexts.",
       "evidence": [
         {
-          "resource": "repo://src/encryption.rs#L1173-L1260",
+          "resource": "repo://src/encryption.rs#L1296-L1383",
           "version": "repo-lines-v1:sha256:185650e1927682f10d508e4f79b344328818b2643d39bd9aa73fd7a44aaf4d50:eyJzZWxlY3RlZExpbmVDb3VudCI6ODgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY0NzZlZDg1YTBlZGFlZjI4NGIzN2UwOTcwY2Q1OWU3OWVkNDljYjU3NDI4Yzc5MTExZjdhNjBjMzM5NDcyOWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjViMzlmM2I5ZDA2MDIxZWM0M2Q0MDA0MjU5NDMzNTZkNzczYjkzZjAxYjNlMjk1ODA0ODFjNGRiODVmNGUyOTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkxMGU0MzI4MTlhOTNlMGViYmJlODJlNjdjMDQwZmJiNmU1ODdiMWM0MDNhMzVkM2JkNjJmYjA0OGE0YTVlZGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkzMmNhODZhMmU0ZTc0NGE5MmQyNDBkNmY5MGJjNGU3OWU5N2UxZTM0YjEwYmJmZTBmMjU1ODRhZTY2ODk4MjIifQ"
         },
         {
-          "resource": "repo://src/encryption.rs#L1262-L1365",
-          "version": "repo-lines-v1:sha256:1f8f707fbc4d303ad48eba0c78c6a270ef6099faccd5d3e922ac8770427efbff:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhZGUxMTE2ZTExZjdiODVkZDdhMjg3MTYwYzFkOTAxZGZjYjI4ZjhiNzc2ZjI3ZmU4NmFlYTkxZGM2M2QyNTc5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0NmUxNDA3MjVhYzAwM2UwNjlmNjQyZTQzNGE3ZDZlZTViYWIzNjBmYjRhN2Y3ZTcxYzEwZGY2MGFhYzc5NGE4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzZTJiNmIzZGJmMWY0ZDBjNzQ2YTVhNzM1MDI5ZWI0YzhjNTgxMWVjY2MzN2M1MGZiYWEwYzdkNjQ3NGY5YjFkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwZGMxM2VmZDgwOWY0YTJkNWQ1MTBjZmMyNDUxY2EzMGQ0ZmFkZGMyYjc3ODIwMmFiOWFhYWExNWM3OTYzNmU4In0"
+          "resource": "repo://src/encryption.rs#L1385-L1498",
+          "version": "repo-lines-v1:sha256:96849e6f5c20968384c9f57434593fbb2a925bd5f80616cbabeef4f47d77d1e5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhZGUxMTE2ZTExZjdiODVkZDdhMjg3MTYwYzFkOTAxZGZjYjI4ZjhiNzc2ZjI3ZmU4NmFlYTkxZGM2M2QyNTc5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0NmUxNDA3MjVhYzAwM2UwNjlmNjQyZTQzNGE3ZDZlZTViYWIzNjBmYjRhN2Y3ZTcxYzEwZGY2MGFhYzc5NGE4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzZTJiNmIzZGJmMWY0ZDBjNzQ2YTVhNzM1MDI5ZWI0YzhjNTgxMWVjY2MzN2M1MGZiYWEwYzdkNjQ3NGY5YjFkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwZGMxM2VmZDgwOWY0YTJkNWQ1MTBjZmMyNDUxY2EzMGQ0ZmFkZGMyYjc3ODIwMmFiOWFhYWExNWM3OTYzNmU4In0"
         },
         {
-          "resource": "repo://src/encryption.rs#L1368-L1510",
+          "resource": "repo://src/encryption.rs#L1501-L1643",
           "version": "repo-lines-v1:sha256:21c24982f944fc71930d3220fa9f8d06541e1c75e14971c1851b7671e03e7915:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJiOWU2MWEwN2M4ODUxNTg3YjE1MmIyODA3ZTU3MGE3OThiMjM1MmMwMWZlNzk2MTVmMjU4NGU1OTNlNmNjMGE4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyM2U3OTI5MjRhM2Q4NWNiY2ZiYTkyYzAzMTgxZjIyMzE2MzRhM2JkOWJhYTAxNjgzZmIxMjdmNmYzMjI4Y2RjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyMTE4ZmE1ZjcwZmFlMTI4Y2QzYThhZDBiMWQ4ZDMzNTFkOWQ5ODg4N2Y2MGQwNDY2ZTBhNDQ2MzgyMzYyNTY0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmOGQyZWQ0YmU2MzIzZTAzNWY4OTE1MjRmMWIzNGFmOTlkMWU4MjllMDE0OTlhZTBjOTc1ZmFkMmYwNTFiYjdhIn0"
         }
       ]
     },
     {
       "id": "claim_641b9de526e54a08a1537cd7fcafe8b5",
-      "statement": "The `open_session` function in src/bin/oifs.rs correctly handles the password precedence and interactive prompt suppression in JSON mode.",
+      "statement": "The `open_session` function in src/bin/oifs.rs handles password precedence (--password > --password-file > --password-fd > OIFS_PASSWORD > interactive prompt) and suppresses interactive prompt in JSON mode, returning an error if no explicit password source is provided. It then calls `OifsSession::open_with_mode` which auto-detects encryption, tries keyslot-based unlock (trying each Argon2id password slot with cumulative DoS budget of 4 GiB·iter), falls back to legacy direct KDF for images without keyslot table, and starts IPC authentication handshake for Local/Network modes.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L479-L770",
-          "version": "repo-lines-v1:sha256:a3dfffbae7985142ffe38584810d2067f507e223e5d98030f672fc82e3151f49:eyJzZWxlY3RlZExpbmVDb3VudCI6MjkyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ZjQxZjYxMWMwMmFkMDVjMDBlMTA1ZDM3OTI5MmQwNTY5NGUxYTEyODczNzg0MmIxODE0MjA1YTc0ZjZkZjAzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhOGQxZjc4YWExZjNlNGQ2Y2NjMjJmN2U0YjAzZTM2MDc0MjAxY2UyNjczYjIyNWI1NjliNTI4OGFhOWNkYjMzIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1MmEzNDhiZWY1YzU4ZjI4OWMxMzNjYjRhYzcxYWYxMzk5ZDBkZDI0NWY3MTIxMmFlMmEwYWE2OGQwYWFhYzg5In0"
+          "resource": "repo://src/bin/oifs.rs#L760-L850",
+          "version": "repo-lines-v1:sha256:5feaa69f122db3df90ec3293b2f72279e6a65f28ec69eeb360474b6de231a1e4:eyJzZWxlY3RlZExpbmVDb3VudCI6OTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdiNzkzYjNhZmU0NDZhZWI0MDZiODYwNjAyZmE4MzE3YTQ3OWVmMGMzMzc4NzhkMDc3MGE2NjRhM2U0MzA5ODYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU3MDM0MjhmZjRmMDQyNGE0OTA0ZjAxYWQyOTE2YjdkZDgyNzhiNzJjMGE2NzkwYWY2ZThmZmJiNzQ0NmFmZWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM5MWQyOWI3M2I2NzA5MjIyZmM3ODViOGYyYTIxMjc1ZTMwZTlmYTAyN2Y2NjMyYzFlZjNhYjEwOThkMTg1NDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRiMWIwZjhmZjVlNmZjNzMyNjM2MmUwNWQ3ZWJiZjk1ZDlmZTc3MjJiNjFkYTNkMmY4ZjFhMTk1YjIyNjRlNGEifQ"
+        },
+        {
+          "resource": "repo://src/keyslot.rs#L550-L620",
+          "version": "repo-lines-v1:sha256:bacdb6e03b847e9f78cfa131dd083ff1abcb7de1acbc11043c258ff5a8a94eef:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQwOTNkY2UwMmZhM2U1YzBiOGMxYzg2YWM2N2U4NzYzZTNhMjQ5YWFhZDAxZjlhOGVkZTJkNjcyNzE1MGJkNzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhjYTY3M2E1OGE1OTk3NTllZWFiYmI4NzUxMjJjNzEzMjk1NDE0MTIzZjQyYjUzNzZlZmYxOTMzMzVlMWZjNTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjExMTM1ZWFlZjdlOWU5OTI1NDBiMTlkYTdiNTFjZWNmMDVmYzM4YWUwNDQ5ZDJlNmM3ZmE1ZmUwMDMwZDJiYjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg5NTk5ZTFmMTJlNTkyY2I1Zjc2MGE4NWZjZWU3ODZjYjI5MmM2ZTk1YTM3OGE4NzRkY2U4MjA1Zjc4ZGQwMGUifQ"
+        },
+        {
+          "resource": "repo://src/session.rs#L540-L650",
+          "version": "repo-lines-v1:sha256:ee19a746849e9e6f5bf25e00acb7be3e6792e545311b2e6a49172fffa8f47e94:eyJzZWxlY3RlZExpbmVDb3VudCI6MTExLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyODJhNDcxZWU1M2RkNmE1ODYwZmIwMzJlOTg4MjQxYWJkOWU1ZDVmNjAwMTVjZmIyNjhjZjE5YjZiZjRmODFjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlYTBhZjYzNGU2ZGUyN2ViNGNiOGZiMGUwMjc2NjczN2Y4MzZjNDUwMzVjMjEzZTM5YTY1ZTEwZTNiZjg3N2ExIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjYmIyMmM2NDA1NGE5NzAxZjk0YjdmODQzZWY3YzA1MTY3MjZjNTRiNGY5NjU4NDI3NjM4NjkwNTUyMDU1YjQyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyYzE2MGVkOTBkZDAwYWM3MWFjN2JhNTcxZTQyZWRiMDQxYWY5OGQwODUyM2NlN2IxNjRhMmU1Mzk0ZjgwNjQ3In0"
         }
       ]
     },
@@ -97,15 +121,15 @@
       "statement": "IPC authentication between client and master uses a challenge-response handshake where the password never travels over the wire. The client proves knowledge of the password by computing a BLAKE2b MAC with the ipc_auth_key (derived from password+salt via Argon2id), and the master proves it holds the same key by responding with its own MAC over the transcript. The master signals whether it expects a password (encrypted image) or session secret (unencrypted image), rejecting mismatched credentials. Mutual authentication prevents credential leakage to impostor masters.",
       "evidence": [
         {
-          "resource": "repo://src/encryption.rs#L176-L177",
+          "resource": "repo://src/encryption.rs#L196-L197",
           "version": "repo-lines-v1:sha256:c0bb10056f225c4731226f2f3336d34483b9dde2c6d6595f3956ce29e1d67307:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiM2Q0N2M4OWE4MWU3Y2Q3MWI5ZDc0MjNjOWE1ZGIyNTMyYzE3NWU4YjhkNDI4OTJlMjYwMzMyMmM5ODJkNjg3MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMWI4YWM3NjQ5YzBlYTcyOGQ1ZWUzMjJlYjk2MzQ4NTRjZGM5NDRmNzAxMmVjN2Q3ZjFkY2UwNjlmMTRjYWM3ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMWQ2ZTg0ZTBkYmQ0Y2QwYjg4Yjc0MGNlMzZjNjQ0MGY5NGI5YjIzODMwYjkyYjQ5N2E2YTZmN2RmZDgwMjQ0NCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYzA1ZWU2NGFjMjM0MTZkNTU2YjJiNmJjOTNjYTY2MmYxZGM5ZWZlYmI2MzY0OTYxMDljYjhiMDFiNDZlZjAyYiJ9"
         },
         {
-          "resource": "repo://src/ipc.rs#L1754-L1833",
+          "resource": "repo://src/ipc.rs#L2035-L2114",
           "version": "repo-lines-v1:sha256:9bef4f02ba7ea21320ff78a352bdba558dea69b3dd2937768ac093aff016b5b1:eyJzZWxlY3RlZExpbmVDb3VudCI6ODAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVkMWZmODEzMTJkOTJmYmM0YWVkMDJhMGU4NDhmMjA4ZmYyMWM4ZmE4MDEwN2JkZGJjYzAyOGFkY2FkOTA0ODYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYzNzRjOTZiYmQ0NTFhYjY2ZWM4MTNhNWRmYzc2YmQ5NGQ4OTk0YjhmMGQ5NzNmMGE0MmUxY2Q2OGVjYmFhOTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ4NWU5ZTkxMmZlODI2ZDRiY2Y5YzhkOTM1YTMwNzlhNzc0ODBmNzQ4M2VjOTM0OTkwNjIyOWIwZDRhOTM3MTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFjZGNmNDk3NmZjMmFlMmYwNmQ3OGU0ZDljODZkY2YwMTkxNTFhOTM1ODFjZTQyN2QzMzkwNzIxZjMwZTg1ZjYifQ"
         },
         {
-          "resource": "repo://src/ipc.rs#L560-L585",
+          "resource": "repo://src/ipc.rs#L605-L630",
           "version": "repo-lines-v1:sha256:173e89788281e56c0a3bf583b61db9bf0f62a6bd7ce247d60cc9ca09eaa3d0ca:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxZjlhZmEyNjNlMmFhNDQ4MWIwNmU0NmViNzA4Yzg3MzI5YzFjMjZhNGIwN2E1MmFjNmQ1ZDJjMjkwN2FkZTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE2MTljYzE2Y2IxMzc3MGZhNTExOWMzMjY1Nzc0NzdkYmZkNGVkNzEyZjEwM2RlMWE2OTk0ZTViOTk0NDhmYTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU1NWIxZDMxYWI5NDhkOThkN2JmZDA3YjNhOGU3YzIyMjkyZmZkNDU3ODg0NmI2ZjE2YTA4MDUyZjg3YmIwY2IiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFkMTQyNGY5OGFhNDg1ZTcyNzZkNjVlNTRjZjU0ZjU4MmY2YmQ5YjA4ZGIyOTY2YTdjMjRhYTUxNzBlMjk0M2EifQ"
         },
         {
@@ -119,11 +143,11 @@
       "statement": "Encrypted OIFS images support inode format migration from legacy v1 to current v2 via `oifs migrate`. The migration is idempotent (safe on already-migrated images), resumable (tracks progress in SuperBlock::migration_cursor), and crash-safe (journal checkpointed first, inodes rewritten one at a time with flush before advancing cursor). The CLI warns once on open if migration would benefit the image. Migration does not re-encrypt data or change encryption keys/scheme.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L1786-L1830",
+          "resource": "repo://src/bin/oifs.rs#L2084-L2128",
           "version": "repo-lines-v1:sha256:0b4cee754cf0557f6c7373a61f7d345d6140dcbed904ba8af5f567d9fb61eb0c:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE5Yjc3YWZmNTVhMDljMzk0NDAzY2M3OWJjYWVmMzBmZjJhNDg1ZmIzNDQ1YzE5ZjMxZjg1MTQ4MzM2YTliNDgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEwYjhmNjRkYWEwYzI5ZTM4NjI3N2FjYjJmODY0OGMzMDQ3MjBhOGVhZjgwMDgyNWE0MTI3ZDQ2ZWRiYWVjODkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRmNzQyNzhmNzg0YWRiNWQwODI1ZDNkYzI4MWJkMmIwZGUyNTFhZjk0OGQ2Yzc1OGIyZjNhNGE3Yzc3ZjBiZDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI3YTg3MzQ5MjZjYjlmZmM1ZThjNDU3ZDBmN2UyNmFkN2IzMmI4MWJmNjU5YTc0ZjYyMWU1MTBiZGFjNTcwZmMifQ"
         },
         {
-          "resource": "repo://src/bin/oifs.rs#L560-L575",
+          "resource": "repo://src/bin/oifs.rs#L814-L829",
           "version": "repo-lines-v1:sha256:f0745e12c4eae07974d448654ba38547b8de0205ff314b93933c0bc5a35493c3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmZWVhYTVhOWQ4YjRjMDFhNzhmOGYwNDUzYWZlMTMzOThmMWM2YTgyMmZkNDQ1YjJlODY0NzMwNGUxNzNmMWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk4OTU3MGQ5MTk0M2FmMjM5MWE4ZTE2MThkMjE3MTc1ODQxZDM3M2VjZmNhODJlZTc1OTdjNDg5NjEwNjM0OTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI3YzJhMWRkOGY0ZDQ0NTljZTU3ZjdlNDUwMDEzMGNhZmYwNTY5ZjI1M2FhM2Q1NzZiM2E0NWZhYmRhYzg1NGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhhZTZkNDg5MmZkYTMzOGI4MDg2YzUyYzBjODM1YjFmYjgzOTQyYjhhNGU4ZjM2MzQwNWE5MGQzZGMwMGNhMjQifQ"
         },
         {
@@ -135,10 +159,68 @@
           "version": "repo-lines-v1:sha256:d91697459c6f09862e744e8060857e38f64715d5793e7616dad315c8ac75523a:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYzE3MDFhYThhNDM4ZWE0YjA2NDlkOTEwNDc5NjBkMjBiZDUxZWNmNWMyNmExYzM3NTk3MTdiZjJkNTAzNzZmOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTczN2Q0M2NkMjcwYWY0ZDhkNjMyM2EwN2Q2NDFlMmIyNGQzNjQ0NTQyNDg0YTg5MDBhMjkxODI1MTQ2MDRhZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOGI1ZjA4NDRkY2ZmNGVjNDE4NjYzMjFkMDJiMjFiNTM5ZmMwM2JkNTM3ZDg1YzFiYWJlZjVmZmU0YzcxNzUyNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMGNlYmUzODM5ZmFlMTUxNmMzZmNmMGYwZTc2ZmZiZjQzZGRhMDkzZGQ2OTQ1NjJiMjkwODJkYWIwNDY1OTRmNyJ9"
         }
       ]
+    },
+    {
+      "id": "claim_bc75cf6f983b47be87f12960fc0912d5",
+      "statement": "OIFS uses a keyslot architecture (KEK -> DEK separation) where a randomly generated 256-bit DEK is created at image creation and wrapped by multiple independent keyslots in a Block 0 KeyslotTable. Three keyslot kinds are supported: Argon2idPassword (per-slot salt + Argon2id params), RawKey256 (explicit 32-byte key with key_id), and XWingMlKem768X25519 (hybrid post-quantum KEM encapsulation). Each slot stores its wrapping nonce and wrapped DEK under C2SP XAES-256-GCM with domain-separated AAD. The table is authenticated by a BLAKE2b-256 MAC bound to the DEK and superblock header. On unlock, the CLI tries each Argon2id password slot until one successfully unwraps and verifies the table MAC; legacy images without a keyslot table fall back to direct KDF from superblock salt.",
+      "evidence": [
+        {
+          "resource": "repo://src/bin/oifs.rs#L2895-L2984",
+          "version": "repo-lines-v1:sha256:e394dac4364ca95bf055679255dc12bbb61cf24e58a4db11de9f974e96c0ac54:eyJzZWxlY3RlZExpbmVDb3VudCI6OTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYzNGE3MTQ4YzkxOWY1MTE2ZmRkMjRhOGZiMjVkNTRlOTk1YjZlMmQ4MzQ4MjlkNmM2YzIxNDQyYjhiMjc2M2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjViNDYzMjYxYTVhMDg0MmU3NzBiYjFlZjc4Njc4MmQwYTNkZWM0NTI3MjAzNWM0OWU2ZTE3OTUyY2EwMTBmYTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://src/encryption.rs#L75-L120",
+          "version": "repo-lines-v1:sha256:d547c42ebccf945df54936eea4f1fb461917df919731faba14633872356a64b9:eyJzZWxlY3RlZExpbmVDb3VudCI6NDYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhhOWQ3YWRjMjgzMWVjNmRiMjE4MmI4N2UwMGViMmM3NTI5M2ZkNWMyZGI3OGJjYjc3NzRhYzkxMDgxOTdmZmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAxNzIyYjdiNzkzYTM3MzlhZTBmYjFlNzNlM2ViZjhmNjE0Y2VjM2JmNGUxYTlkNzQ1YjZlZjgzZTI3MWU2YzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJkNTIxODkzNmUyZDY4ODZjOTUwYTIxYTI1MWEyMDg0Njk2MWM4ZDJlMjY1ODg5M2I3NGUxODU5YThmYzgyMGIifQ"
+        },
+        {
+          "resource": "repo://src/keyslot.rs#L1-L100",
+          "version": "repo-lines-v1:sha256:3c3115a81d95367992a867854d05d8f7937087dbed8b6bd5e26fb929102b54af:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4MmQ1ZGZkNDhiOWRhY2U1ZWI3MzlkYmVkMDdjOTU2Y2Y1OWEyYjc1NWViNmUwNTZkNjUxNTg0ZmQ4ZjkzNDg1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNmIwNDQ5MTQ2OTcyMmU4MzYzYTk0ZTQwNDQ1MzhlMDEzYTJhMjE3ZTM2YjFlNTY4YmE2MGFjYjdiNGM4ZjJlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmMTQ2M2Q0MGZlNDQ5MTVhNzE1Nzk0N2EwODU5ZTc3NGVjN2NkMTZhMjQ4OTQxOTRiMjRkOWU3OGU4ZjRkODU3In0"
+        },
+        {
+          "resource": "repo://src/keyslot.rs#L200-L400",
+          "version": "repo-lines-v1:sha256:8be414cab998d247ad8d169b2ba765f32b9b15bf175e04d12eb5b889ae796ab8:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjOGRiZGYxOTg5YTQzNGM0ZjIzZjdhNmFkMDAwNDdjNmQ0NGU0MjQ4YmQxODg4YWFmYjc2ODdjZjQ2YWUxMTcyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlZGY0ZTFjOTY4ZjUwNDgzZWNhNjNjZmEwNDA0MzhhMDE2NGJhYzcxNTMwMDA2MTNmMzc4ZjUwODU1OTE2ZDA4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhMjAyNDI2Y2Q2YTRiZDRiMDk1OWRhYjhjYWQyMDBlMzUyZWI3NTllY2ViNjEzY2QzNmIyMGU1OTMwNDlkOWNjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyZjhiMmEwMjBkOTk2NzEyYTQwOTA0YjAzNzE5NTg5MTVhNTU5OTcxMjI0YmM5NDNjMDM3ZDUzM2MyOGFlODNmIn0"
+        },
+        {
+          "resource": "repo://src/keyslot.rs#L500-L650",
+          "version": "repo-lines-v1:sha256:9c1f52c7f30bd0170fa64c6dcd2c4035513e25a3c19d479d5b4c6944228ebee4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI3MzNmZWYyY2ZjOTJjNDg5OTUyNmYxMzgwOWVhZjc0YWRiYjQ3NWYyMmYxNzAyMDcxZTlmZTI4YzUwMDE4ZjMwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2NTg2Y2EyMDBiOGQzOWZmMjQzZDFkYTM2NjhkMTRlMTdjZWVkZWZlYzkxMmFiMWQyMDk2ZjYxYjRhODc3MTQ4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmM2EzODcyMzY1OGZlOGYwNTBhMjNhZjljYjllNDYxNWYyNjRkYTE0MDU0OWMyMTgzYzg4NTI4M2ZiODU1M2JmIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_71e07e886acd4f228c1a48f37cd28a39",
+      "statement": "Keyslot management commands allow adding secondary password slots (`keyslot add-password` with optional custom Argon2id parameters), adding raw key slots programmatically (`DiskManager::add_raw_key_slot`), adding X-Wing KEM slots programmatically, and removing slots by ID (`keyslot remove`, refuses removing the last slot). Replacing a password slot's password/parameters is available programmatically via `replace_password_slot`. All mutations atomically recompute the table MAC under the DEK. The DEK itself is immutable; key rotation is achieved by adding/removing keyslots wrapping the same DEK, with no re-encryption of file data.",
+      "evidence": [
+        {
+          "resource": "repo://src/bin/oifs.rs#L2895-L2984",
+          "version": "repo-lines-v1:sha256:e394dac4364ca95bf055679255dc12bbb61cf24e58a4db11de9f974e96c0ac54:eyJzZWxlY3RlZExpbmVDb3VudCI6OTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYzNGE3MTQ4YzkxOWY1MTE2ZmRkMjRhOGZiMjVkNTRlOTk1YjZlMmQ4MzQ4MjlkNmM2YzIxNDQyYjhiMjc2M2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjViNDYzMjYxYTVhMDg0MmU3NzBiYjFlZjc4Njc4MmQwYTNkZWM0NTI3MjAzNWM0OWU2ZTE3OTUyY2EwMTBmYTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://src/disk.rs#L1595-L1640",
+          "version": "repo-lines-v1:sha256:dec054265b51b783f11a7eb8355f57377c65116f9a5e13d5a7e8c24125106673:eyJzZWxlY3RlZExpbmVDb3VudCI6NDYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM2ODNmOWI5NzczZWRkNjNlODBhMTljYjRmMGE0MjY4YmQ0MDM5YjdjMjJiZWU4Y2U1N2ZiMGJhNTM5ODBkZGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ1N2U4MTIwMThjOGVkNzdjODZkYTgyOTAzNjgzNzNhZDAxYjA0MWFmYTdlZDRmODI3MzhjOTU1ZjdjY2NkYjgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg4NDUwOTQyYzU1Mjg1ZmU3N2JjYWYyYzIxMDA2YjA2MTA2NTFkNzZmMzJkMWM0OWYxNDg0NzIzNWJiZmNjZDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAxOTA1YWFjNGMxNzEzNTlkMmU0YWNhNzRiYWZiNmFiZGUxYTJjYTk0Y2JhZmY0NzJlYzQwYTc3ZTg3Mjg2OGYifQ"
+        },
+        {
+          "resource": "repo://src/keyslot.rs#L300-L500",
+          "version": "repo-lines-v1:sha256:53cecb4806d6368d2655757d1baf82452a0f39fb7b068ccbbfaebb55002c4cc7:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkZjgzMGVmZjYyMTFiY2U3ZTBhNTgzMDEyYTRmOTE1MTQ0ZmIwNjgxYmQ4MTc4MmMyYWZjZmEzMWZlNDYzMjI3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2Y2U2NGFmNzAyY2Q1YmMyNzA1YjU3M2JiNDIzMzJhZTY5OTUxZWE5MzMyOTBhMmFiY2JhMzMzOTdlZDg2YmNmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4MmE3MGJkN2IxNDY0ZWRhZDU5MDQ1NzVjMmE1ZGJiYjhhOTk2ZjQ4NmU5MzE2OWE0NDhiZGIxYWM4NGMyZTczIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_a8cd1e25d12c4d418a986fc2c8fd754e",
+      "statement": "Read-only encrypted mounts open the image file with O_RDONLY (works on 0444 files), acquire a shared advisory lock (F_RDLCK) allowing multiple concurrent read-only processes while excluding read-write mounts, map PROT_READ under Mmap storage mode for zero-copy access, verify zero pending WAL transactions on journaled images without writes, and are accessible via --read-only CLI flag or DiskManager::open_read_only_with_password/storage_mode.",
+      "evidence": [
+        {
+          "resource": "repo://src/bin/oifs.rs#L770-L820",
+          "version": "repo-lines-v1:sha256:2c23033703b45f254616be9aa1816d997fdd9cde1cfb67a13ff22a1afb115485:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUzOWNlN2UzNTQ0YWEwMjVjYjAxZDgwZjMxZmViZDI2MDZkZmM3ZGZmZDk3NzcwMDA2MTQ4NmEyNDAzNzdjNmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM1NWQ3NGNiNWZmYWJhY2YxY2Y5YmQzM2ZjMTU3ZmU1YjY4NDQzOTliMjc1YmZjMmNiNGRkNjQ5Y2Q1MzIxYWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIwNTc1NzEyMTIyYTQ2ZTNjMmVlZmVlYWZjMzZhNjdlNmI4MGEyNWNiZDdlZWVkMzZlZGY4MzBhYTlhMWM5Y2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjllYWRmYmEwYjY3NGVkN2U3NjhkOGZmOGI2ZjZjOWFiY2I3YWUyNmU3NTk3YTUyOGJhMjA0YzdhMmFlZDE2YTcifQ"
+        },
+        {
+          "resource": "repo://src/disk.rs#L1500-L1560",
+          "version": "repo-lines-v1:sha256:2f1b18a87a54599d309a939aab0a5ce76171d321add7d5d2e554855c4f1788fe:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ1N2U4MTIwMThjOGVkNzdjODZkYTgyOTAzNjgzNzNhZDAxYjA0MWFmYTdlZDRmODI3MzhjOTU1ZjdjY2NkYjgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIyNWM1YTQzYzdmNWFlMWRiNjQ3NGUyMGE1MjEwN2Q3MDA0MDhmMjNlNjM1NDVmZjAxMWM5OTliMmIwZDliNmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM5YzIzMmE3YjFhZDkzNGJjNjVhMmRiMjkzYTI3MDY4MjE3NzEwY2I2MTk3MmE3NTkzZWVhYzZhMjVkMTIwNDAifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-05T16:39:56.325Z"
+    "at": "2026-12-08T19:50:59.331Z"
   }
 }

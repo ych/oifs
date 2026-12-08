@@ -1,11 +1,11 @@
 ---
 type: "Reference"
-title: "Configuration"
+title: "Configuration & Feature Flags"
 description: "Documents all configuration knobs: Cargo features, CLI flags, environment variables, session modes, compression modes, durability modes, auto-grow, Zstd dictionary registry, and their interactions."
 tags: ["configuration", "cli", "environment", "runtime", "storage", "compression", "durability", "defragmentation", "session", "ipc"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-05T16:39:56.325Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
@@ -15,7 +15,7 @@ sources:
     resource: repo://src/disk.rs
   - id: openwiki-source-ea9e30b0c99ad48bf309d4ab
     resource: repo://src/io_engine.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 OIFS provides multiple configuration mechanisms to tailor functionality for different use cases, from embedded systems to high-performance clusters. Configuration occurs at build time via Cargo features, at runtime via CLI flags and environment variables, and through persistent filesystem properties stored in the superblock.
@@ -32,9 +32,11 @@ Optional functionality is controlled through Cargo features in `Cargo.toml`:
 | `io_uring` | Enables Linux io_uring backend for accelerated I/O (Linux-only, requires kernel ≥ 5.15 or RHEL 9.3+ backport) | Yes (via default, Linux-only) |
 | `blosc2` | Enables native C-Blosc2 interop wrappers (`filters::blosc2_compress`/`blosc2_decompress`) | No |
 
-**Encryption dependencies** (`chacha20poly1305`, `argon2`, `rand`, `zeroize`, `blake2`, `base64ct`) and **compression dependencies** (`zstd`, `rayon`) are always linked; they are not behind feature flags.
+**Encryption dependencies** (`chacha20poly1305`, `argon2`, `zeroize`, `blake2`, `base64ct`, `poly1305`, `aes`, `aes-gcm`, `aes-gcm-siv`, `ghash`, `polyval`) and **compression dependency** (`zstd`) are always linked; they are not behind feature flags. `rayon` is not a direct dependency. `rand` is a dev-dependency only.
 
 The `io_uring` feature is conditional: it only links the `io-uring` dependency on Linux targets (`cfg(target_os = "linux")`). On other platforms or when disabled, the io_uring backend compiles to nothing and falls back to `pread`.
+
+**Subsystems always available (not feature-gated):** FUSE (`src/fuse.rs`), NFS (`src/nfs.rs`), metadata WAL/journal (`src/journal.rs`), encryption (`src/encryption.rs`), keyslot rotation (`src/keyslot.rs`), synchronization primitives (`src/sync.rs`), compression/filters (`src/filters.rs`, `src/zstd_pool.rs`), and the core storage engines (`src/storage.rs`). The `kani` formal verification harnesses are enabled via `cfg(kani)` and do not require a Cargo feature.
 
 ## Runtime Configuration
 
@@ -92,9 +94,10 @@ Global flags affecting all commands (defined in `src/bin/oifs.rs`):
 
 Command-specific configuration:
 
-- `create`: `--size <MB>` (default 10), `--encrypt`, `--cipher <aes256-gcm|xchacha20-poly1305>` (default `aes256-gcm`), `--journal` (enables metadata WAL)
+- `create`: `--size <MB>` (default 10), `--encrypt`, `--cipher <aes256-gcm|xchacha20-poly1305>` (default `aes256-gcm`), `--journal` (enables metadata WAL), `--argon2-mem-kib`, `--argon2-time`, `--argon2-lanes`
 - `put`: `--compress`, `--no-compress`, `--chunked` (seekable 64KB chunked compression), `--filter <type>` (`none`, `delta`, `shuffle`, `bitshuffle`, `both`, `auto`, `numeric`), `--typesize <bytes>` (1, 2, 4, 8)
 - `defrag`: `--mode <safe|inplace>` (default `safe`)
+- `mount`: `--backend <auto|nfs|fuse>`, `--port <N>`, `--foreground`, `--allow-other`, `--read-only`
 
 ### Session Mode Selection
 
@@ -215,7 +218,7 @@ pub enum EncryptionCipher {
 
 **CLI:** `--cipher <aes256-gcm|xchacha20-poly1305>` (aliases accepted: `aes`, `aes256`, `v3`, `chacha`, `xchacha20`, `v2`).
 
-Argon2id parameters (OWASP/RFC 9106): `m=65536 KiB`, `t=3`, `p=4`.
+Argon2id parameters (OWASP/RFC 9106): `m=65536 KiB`, `t=3`, `p=4`. Overridable via `--argon2-mem-kib`, `--argon2-time`, `--argon2-lanes`.
 
 ## AutoDefragConfig
 

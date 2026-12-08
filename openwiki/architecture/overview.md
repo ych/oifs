@@ -5,7 +5,7 @@ description: High-level system map showing owned subsystems, runtime domains, an
 tags: [architecture, overview, storage-engine, wal, encryption, compression, reflink, fuse, nfs, ffi, mcp, cli]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-04T06:48:39.641Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
@@ -19,11 +19,13 @@ sources:
     resource: repo://src/io_engine.rs
   - id: openwiki-source-ef0afc6eaf5c925c9975314d
     resource: repo://src/ipc.rs
+  - id: openwiki-source-32f1512ef9415ecb8e7277f7
+    resource: repo://src/keyslot.rs
   - id: openwiki-source-ed8bf05e307c6278442542c2
     resource: repo://src/lib.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 # Architecture Overview
@@ -90,7 +92,7 @@ flowchart TB
 
 | Principle | Description |
 |-----------|-------------|
-| **Single-Image Container** | All filesystem metadata (superblock, inodes, directories, bitmaps, WAL journal) and file data stored contiguously in one host file. |
+| **Single-Image Container** | All filesystem metadata (superblock, inodes, directories, bitmaps, WAL journal, keyslot table) and file data stored contiguously in one host file. |
 | **Block-Oriented Layout** | Fixed 4 KiB block size with extent-based indexing (direct, single/double/triple indirect) supports files up to 513 GB. |
 | **Pluggable I/O Engine** | Decouples payload block access from memory mapping via configurable backends: `Mmap` (default), `Pread`, Linux `io_uring`. |
 | **Out-of-Lock Pipeline** | Compression → encryption executes outside metadata locks for parallelism. |
@@ -110,13 +112,13 @@ OIFS uses Cargo features to keep the default dependency surface small:
 | `mcp` | MCP server (`oifs_mcp` binary) | JSON-RPC over stdio for AI agents (Claude Desktop, Cursor); requires `rmcp` 0.16, `tokio`, `schemars` |
 | `blosc2` | `filters::blosc2_compress` / `blosc2_decompress` | Native C-Blosc2 interop for arbitrary filters/codecs; OIFS ships its own pure-Rust pipeline so C library is opt-in |
 
-The `fuse`, `nfs`, `journal`, and `encryption` subsystems are **always available** (not feature-gated).
+The `fuse`, `nfs`, `journal`, `encryption`, `keyslot`, and `sync` subsystems are **always available** (not feature-gated).
 
 ---
 
 ## Crate Structure & Public API Surface
 
-`src/lib.rs` declares **19 core subsystems** and re-exports the public API:
+`src/lib.rs` declares **21 core subsystems** and re-exports the public API:
 
 ```rust
 pub mod allocator;        // Block allocation (bitmap + extent allocator)
@@ -133,16 +135,19 @@ pub mod inode_format;     // On-disk v2 fixed 256-byte inode record format
 pub mod io_engine;        // Pluggable read engine (Mmap / Pread / io_uring)
 pub mod ipc;              // Master-Proxy IPC (UDS Local / TCP Network)
 pub mod journal;          // Metadata WAL (CRC32C, 128 KiB ring, ordered mode)
+pub mod keyslot;          // KEK→DEK separation, persisted Argon2id params, PQ hooks
+pub mod kv;               // Embedded key-value table (append-only log + index)
 pub mod nfs;              // Pure-Rust NFSv3 loopback server (ONC RPC / XDR)
 pub mod session;          // OifsSession: Direct/Remote transparent coordination
 pub mod storage;          // StorageMode::Mmap / MmapReadOnly / FileIo backends
 pub mod superblock;       // On-disk layout (v1/v2/v3, multi-block bitmaps, journal)
+pub mod sync;             // Shutdown-aware I/O + writer-preferring SendRwLock
 pub mod zstd_pool;        // Thread-local Zstd compression context pool
 
 pub const BLOCK_SIZE: usize = 4096;
 ```
 
-**Key exported types**: `DiskManager`, `OifsSession`, `OifsAsyncTask`, `StorageMode`, `IoBackend`, `CompressionMode`, `EncryptionCipher`, `AutoDefragConfig`, `TransferOptions`, `SpliceOptions`, `FuseMountOptions`, `NfsMountOptions`, `JournalState`, `FragmentationStats`, `DefragStats`, `TransferStats`, `SpliceStats`, `FsckReport`, `MigrationStats`, `ResizeStats`, `VacuumStats`.
+**Key exported types**: `DiskManager`, `OifsSession`, `OifsAsyncTask`, `StorageMode`, `IoBackend`, `CompressionMode`, `EncryptionCipher`, `AutoDefragConfig`, `TransferOptions`, `SpliceOptions`, `FuseMountOptions`, `NfsMountOptions`, `JournalState`, `FragmentationStats`, `DefragStats`, `TransferStats`, `SpliceStats`, `FsckReport`, `MigrationStats`, `ResizeStats`, `VacuumStats`, `KeyslotTable`, `Argon2Params`, `KemWrapper`, `KemUnwrapper`, `KvTable`, `KvOptions`.
 
 ---
 
@@ -217,12 +222,34 @@ Also provides `splice_range_to` (sub-range copy/move with Sandwich Head/Body/Tai
 | `StorageMode::MmapReadOnly` | `memmap2::Mmap` (PROT_READ) | Read-only, safe on 0444 files, zero writes |
 | `StorageMode::FileIo` | `pread`/`pwrite` + 64-shard DataPageCache (32 MiB default, up to 4 GiB) + 16-shard MetadataCache | 100% mmap-free, eliminates SIGBUS/unsafe, all Safe Rust |
 
+### 5. Keyslot Architecture (`keyslot`)
+
+- **KEK → DEK separation**: Master key encrypts a per-image Data Encryption Key (DEK) using XAES-256-GCM wrap
+- **Persisted Argon2id parameters**: Per-keyslot `m_cost`, `t_cost`, `p_cost` stored in Block 0 for future-proof migration/re-tuning
+- **Up to 8 active keyslots**: Password (Argon2id), Raw 256-bit key, or future X-Wing (`ML-KEM-768 + X25519`) hybrid PQ
+- **IPC auth integration**: Challenge-response uses per-keyslot KDF parameters to prevent offline amplification attacks
+- **Table MAC**: BLAKE2b-256 keyed integrity MAC over entire keyslot table (domain `oifs.kdf.v4.keyslot.mac.blake2b`)
+
+### 6. Embedded Key-Value Table (`kv`)
+
+- **Append-only log + sparse hash index** stored in dedicated inode (hidden from POSIX namespace)
+- **Seekable 64 KiB chunked compression** with Zstd + pre-filters (Delta/Shuffle/BitShuffle)
+- **Atomic batch writes**: `KvWriteBatch` stages mutations, commits with single journal transaction
+- **Pinned range iteration**: `KvPinnedRangeIter` yields zero-copy `&[u8]` for read-heavy workloads
+- **Compaction**: `compact()` rewrites active keys, reclaims space
+
+### 7. Concurrency Primitives (`sync`)
+
+- **`SendRwLock<T>`**: Writer-preferring read-write lock with `Send` guards (avoids POSIX thread-affinity UB when guards move across threads/tasks)
+- **`ShutdownWriter` / `ShutdownReader`**: Wrapper that couples I/O handles to a global `AtomicBool` shutdown flag, enabling instant unblock of blocked `pread`/`pwrite`/`msync` without `SIGBUS` hazards
+
 ---
 
 ## On-Disk Layout (Superblock v3)
 
 ```
 Block 0:          SuperBlock (format_version=3, header_mac)
+Bytes 256–4095:   Keyslot Table (optional, magic OIFSKS01)
 Block 1:          Inode Bitmap (multi-block, spans inode_count / 32768)
 Block 1+N:        Data Bitmap (multi-block, spans data_blocks / 32768)
 Block 1+N+M:      Journal Region (128 KiB ring, CRC32C per record) — v3 only
@@ -230,12 +257,12 @@ Block 1+N+M+J:    Inode Table (256-byte fixed slots, v2 format, up to 32,768 ino
 Block 1+N+M+J+T:  Data Blocks (4 KiB each, extent-indexed)
 ```
 
-**Key constants**: `BLOCK_SIZE = 4096`, `BITMAP_BLOCK_BITS = 32768`, `INODE_SLOT_SIZE = 256`, `INODE_SLOTS_PER_BLOCK = 16`, `MAX_TRACKED_INODES = 32768`, `JOURNAL_RESERVED_BLOCKS = 32` (128 KiB).
+**Key constants**: `BLOCK_SIZE = 4096`, `BITMAP_BLOCK_BITS = 32768`, `INODE_SLOT_SIZE = 256`, `INODE_SLOTS_PER_BLOCK = 16`, `MAX_TRACKED_INODES = 32768`, `JOURNAL_RESERVED_BLOCKS = 32` (128 KiB), `KEYSLOT_BLOCK_OFFSET = 256`, `KEYSLOT_REGION_LEN = 3840`.
 
 **Format versions**:
 - `v1` (legacy): bincode-packed inodes, single bitmap block
 - `v2`: Fixed 256-byte inode slots, single bitmap block
-- `v3`: Multi-block bitmaps + journal region between data bitmap and inode table
+- `v3`: Multi-block bitmaps + journal region between data bitmap and inode table + keyslot table in Block 0
 
 **Encryption**: Argon2id KDF (m=64 MiB, t=3, p=4) → 256-bit master key → BLAKE2b-512 domain-separated subkeys for:
 - Payload: XChaCha20-Poly1305 (v1/v2) / XAES-256-GCM C2SP (v3)
@@ -243,6 +270,8 @@ Block 1+N+M+J+T:  Data Blocks (4 KiB each, extent-indexed)
 - Filename AEAD: XChaCha20-Poly1305 (v2) / AES-256-GCM-SIV (v3)
 - IPC auth: BLAKE2b-512 MAC
 - Superblock MAC: BLAKE2b-256 (v3)
+- Keyslot wrap: XAES-256-GCM (domain `oifs.kdf.v4.keyslot.wrap.xaes256gcm`)
+- Keyslot table MAC: BLAKE2b-256 (domain `oifs.kdf.v4.keyslot.mac.blake2b`)
 
 All keys implement `ZeroizeOnDrop`.
 
@@ -295,22 +324,6 @@ Source DiskManager
 
 ## Version & Compatibility
 
-- **Crate version**: 1.8.0 (Cargo.toml)
+- **Crate version**: 1.9.0 (Cargo.toml)
 - **Rust edition**: 2024
-- **On-disk format**: v3 (multi-block bitmaps + journal region)
-- **FUSE ABI**: v7.28 (Linux + macOS)
-- **NFS**: v3 (RFC 1813, ONC RPC v2, XDR)
-- **MCP**: rmcp 0.16, JSON-RPC over stdio
-
----
-
-## Related Architecture Pages
-
-- [Compression and Filters](compression_and_filters.md) — SIMD filters, Zstd seekable frames, pipeline ordering
-- [Concurrency and Session](concurrency_and_session.md) — Cache sharding, session modes, IPC protocol, failover
-- [Disk Manager and Persistence](disk_manager_and_persistence.md) — DiskManager internals, durability modes, flush semantics
-- [Encryption](encryption.md) — KDF, subkey hierarchy, AEAD constructions, zeroization
-- [FFI Interface](ffi_interface.md) — C/C++ bindings, opaque handles, coroutine support
-- [MCP Server](mcp_server.md) — JSON-RPC over stdio, tool router, read bounds, agent memory use cases
-- [NFS Server](nfs_server.md) — ONC RPC v2/XDR, stateless handles, loopback mount
-- [Storage Engines](storage_engines.md) — Mmap, MmapReadOnly, FileIo backends, cache architecture
+- **On-disk format**: v3 (multi-block bitmaps + journal region + keyslot table)

@@ -5,15 +5,13 @@ description: "Documents the public C FFI (oifs.h) and modern C++17/20 header-onl
 tags: ["ffi", "c-api", "cpp-api", "async", "zero-copy", "pinnable-slice", "write-batch", "auto-grow"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
-  - id: openwiki-source-f9a8a5ec259e5381eba4c51a
-    resource: repo://include/oifs.h
   - id: openwiki-source-b74bd574146fa2bcf5a3aea3
     resource: repo://include/oifs.hpp
   - id: openwiki-source-c9e5b32aad7cafdb095c81a4
     resource: repo://src/ffi.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 # C FFI & C++17/20 API Surface
@@ -55,6 +53,7 @@ Additional opaque handles:
 | `OIFSReadSession` | Amortized read lock + inode cache for batch reads (Arc-protected lifetime) |
 | `OIFSFileHandle` | Pinned file within a read session (zero `RwLock` overhead, Arc-kept session) |
 | `OIFSAsyncFuture` | In-flight async operation (inline fast-path or background pool) |
+| `OIFSPinnedBlock` | Block-pin token for `FileIo` cached page pins (release with `oifs_pinned_block_free`) |
 | `OIFSFilterConfig` | SIMD pre-compression filter pipeline config |
 | `OIFSWriteBatch` | Explicit multi-operation atomic write batch builder |
 
@@ -188,7 +187,7 @@ typedef struct {
 int32_t oifs_read_at_batch(OIFSHandle* handle, OIFSReadBatchItem* items, size_t count);
 ```
 
-### Shared Read Session & Zero-Copy `mmap` Slice
+### Shared Read Session & Zero-Copy `mmap` / `FileIo` Slice
 ```c
 OIFSReadSession* oifs_begin_read(OIFSHandle* handle);
 void oifs_end_read(OIFSReadSession* session);
@@ -202,12 +201,20 @@ uint64_t oifs_file_inode_id(const OIFSFileHandle* file);
 int64_t oifs_file_read_at(const OIFSFileHandle* file, uint64_t offset,
                           uint8_t* buf, uint64_t buf_size);
 
-/* True Zero-Copy mmap view */
+/* True Zero-Copy mmap view (StorageMode::Mmap only) */
 int32_t oifs_file_mmap_slice(const OIFSFileHandle* file, uint64_t offset, uint64_t max_len,
                              const uint8_t** out_ptr, uint64_t* out_len);
+
+/* True Zero-Copy supporting both StorageMode::Mmap (arbitrary extents) and
+   StorageMode::FileIo (single-block ≤ 4 KiB raw reads via DataPageCache Arc pin) */
+int32_t oifs_file_pin_slice(const OIFSFileHandle* file, uint64_t offset, uint64_t max_len,
+                            const uint8_t** out_ptr, uint64_t* out_len,
+                            OIFSPinnedBlock** out_pin);
+/** Releases a pin token returned by oifs_file_pin_slice (no-op if NULL). */
+void oifs_pinned_block_free(OIFSPinnedBlock* pin);
 ```
-**Return values for `oifs_file_mmap_slice`:**
-- `0`: Zero-copy succeeded; `*out_ptr` points directly to mapped file bytes (valid while the `OIFSFileHandle` or its parent `OIFSReadSession` remains open)
+**Return values for `oifs_file_mmap_slice` / `oifs_file_pin_slice`:**
+- `0`: Zero-copy succeeded; `*out_ptr` points directly to mapped file bytes (valid while the `OIFSFileHandle` or its parent `OIFSReadSession` remains open). For `oifs_file_pin_slice`, if `*out_pin` is non-NULL (`FileIo` cached page), caller MUST release it with `oifs_pinned_block_free()`.
 - `1`: Zero-copy unavailable (StorageMode::FileIo, compressed/encrypted file, sparse hole, or non-contiguous block boundary); fall back to `oifs_file_read_at`
 - `-1`: Error or null pointer argument
 
@@ -241,10 +248,10 @@ int32_t oifs_create_file_with_data_async_cb(OIFSHandle* handle, const char* path
 ```
 
 **Key async characteristics:**
-- **Inline Fast-Path**: Cache/mmap hits complete immediately on the calling thread (`oifs_async_poll == 1`, zero thread switch)
+- **Inline Fast-Path**: Cache/mmap hits complete immediately on the calling thread (`oifs_async_poll == 1`, zero thread switch) via `try_read_at_inline_into`
 - **Background Pool**: Cold reads and compressed/encrypted decodes execute on persistent background pool
-- **Use-After-Free Safe**: `oifs_async_free` waits for any in-flight write to `buf` to finish before returning
-- **Group Commit**: Concurrent async writes under `OIFS_DURABILITY_STRICT` share a single physical sync barrier per batch
+- **Use-After-Free Safe**: `oifs_async_free` waits for any in-flight write to `buf` to finish before returning (drop barrier with `wait_on_drop=true`)
+- **Group Commit**: Concurrent async writes under `OIFS_DURABILITY_STRICT` share a single physical sync barrier per batch via `submit_group_write_op`
 
 ### FUSE Kernel Protocol Dispatcher
 ```c
@@ -373,11 +380,8 @@ int64_t oifs_register_zstd_dict(OIFSHandle* handle,
 int32_t oifs_set_default_zstd_dict(OIFSHandle* handle, uint32_t dict_id);
 int64_t oifs_default_zstd_dict_id(OIFSHandle* handle);
 int32_t oifs_unregister_zstd_dict(OIFSHandle* handle, uint32_t dict_id);
-int64_t oifs_registered_zstd_dict_ids(OIFSHandle* handle, uint32_t* out_ids, size_t out_cap);
 int32_t oifs_clear_zstd_dicts(OIFSHandle* handle);
-
-/* Offline dictionary training (no open handle required) */
-typedef struct { const uint8_t* data; uint64_t len; } OIFSByteSlice;
+int64_t oifs_registered_zstd_dict_ids(OIFSHandle* handle, uint32_t* out_ids, size_t out_cap);
 int64_t oifs_train_zstd_dict(const OIFSByteSlice* samples, size_t sample_count,
                              uint64_t max_dict_bytes,
                              uint8_t* out_dict, uint64_t out_dict_cap);
@@ -391,6 +395,8 @@ int64_t oifs_train_zstd_dict_from_dir(OIFSHandle* handle, const char* dir_path,
 int32_t oifs_last_error(OIFSHandle* handle, char* buf, uint32_t buf_size);
 ```
 Returns 0 on success, -1 on failure. The error message is NUL-terminated. Each handle maintains thread-local error state.
+
+**Null pointer validation:** All FFI functions validate against null pointers. For non-UTF-8 strings, constructor functions (`oifs_open*`, `oifs_get_or_open*`) return NULL without setting `last_error`, while other functions set `last_error` and return `-1`. Functions that return an error code export detailed error messages via `oifs_last_error` with guaranteed null-termination ([`src/ffi.rs#L184-L215`](repo://src/ffi.rs#L184-L215), [`src/ffi.rs#L218-L274`](repo://src/ffi.rs#L218-L274)).
 
 ---
 
@@ -770,7 +776,7 @@ public:
     const uint8_t* data() const noexcept;
     std::size_t size() const noexcept;
     bool empty() const noexcept;
-    bool is_pinned() const noexcept;      // true = zero-copy mmap
+    bool is_pinned() const noexcept;      // true = zero-copy mmap or FileIo page pin
     bool is_zero_copy() const noexcept;   // alias for is_pinned()
     
     ByteView view() const noexcept;
@@ -785,7 +791,8 @@ public:
 
 **Behavior:**
 - **Zero-copy path** (`StorageMode::Mmap`, raw contiguous extents, `oifs_file_mmap_slice == 0`): `PinnableSlice` pins the memory-mapped address directly (`is_pinned() == true`, 0 memcpy, 0 heap allocation) while retaining a `shared_ptr` to the underlying `OIFSFileHandle` so the mapping remains valid.
-- **Fallback path** (`StorageMode::FileIo`, compressed, encrypted, sparse, or non-contiguous ranges, `oifs_file_mmap_slice == 1`): `PinnableSlice` automatically falls back to reading into its reusable internal `std::vector<uint8_t>` (`is_pinned() == false`).
+- **FileIo single-block zero-copy** (`StorageMode::FileIo`, ≤4 KiB non-cross-boundary, `oifs_file_pin_slice == 0`, `pin != nullptr`): `PinnableSlice` pins the 4 KiB user-space page `Arc` directly (`is_pinned() == true`, 0 memcpy, COW-isolated across later writes).
+- **Fallback path** (compressed, encrypted, sparse, non-contiguous, multi-block `FileIo`, disabled cache, cross-block boundary; `oifs_file_pin_slice == 1`): `PinnableSlice` automatically falls back to reading into its reusable internal `std::vector<uint8_t>` (`is_pinned() == false`).
 
 #### `AsyncFuture` — Move-only future with C++20 `co_await` support
 ```cpp
@@ -834,7 +841,7 @@ public:
 class WriteBatch {
 public:
     WriteBatch() noexcept = default;
-    explicit WriteBatch(OIFSWriteBatch* batch, std::weak_ptr<OIFSHandle*> owner_handle = {});
+    explicit WriteBatch(OIFSWriteBatch* batch);
     ~WriteBatch() noexcept;
     
     WriteBatch(const WriteBatch&) = delete;
@@ -872,6 +879,7 @@ flowchart TB
         H1[OIFSHandle] -->|oifs_begin_read| S1[OIFSReadSession]
         S1 -->|oifs_session_open_file| F1[OIFSFileHandle]
         F1 -->|oifs_file_mmap_slice| M1[Zero-Copy mmap slice]
+        F1 -->|oifs_file_pin_slice| P1[FileIo cached page pin]
         F1 -->|oifs_file_read_at| B1[Copy fallback]
         H1 -->|oifs_batch_begin| WB1[OIFSWriteBatch]
         H1 -->|oifs_read_at_async| AF1[OIFSAsyncFuture]
@@ -901,6 +909,11 @@ flowchart TB
 4. `PinnableSlice` (when pinned) holds a `shared_ptr` to the `FileReadHandle`'s `OIFSFileHandle` — zero-copy view remains valid for the slice's lifetime
 5. `AsyncFuture` owns `OIFSAsyncFuture`; destructor calls `oifs_async_free` which enforces a drop barrier for in-flight background writes
 6. `WriteBatch` owns `OIFSWriteBatch`; destructor calls `oifs_batch_free`
+
+**FFI Internal Lifetime (`FfiSharedSession`):**
+- `OIFSReadSession` holds `Arc<FfiSharedSession>` containing `ReadSession<'static>` + owning `Box<DiskManager>`
+- `OIFSFileHandle` holds its own `Arc<FfiSharedSession>` — out-of-order destruction safety: C callers can destroy the session before the file handle or vice versa without UAF
+- Drop order: `FfiSharedSession.session` (holding read guard) drops BEFORE `FfiSharedSession._dm` (owning `Arc<InnerLock>`)
 
 ---
 

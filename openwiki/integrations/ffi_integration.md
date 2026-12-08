@@ -1,11 +1,11 @@
 ---
 type: "Reference"
 title: "OIFS FFI Integration Guide"
-description: "Embedding OIFS via C/C++ FFI: build linkage, initialization, error handling, and async patterns."
+description: "Embedding OIFS via C/C++ FFI: build linkage, initialization, error handling, async patterns, and zero-copy I/O."
 tags: ["ffi", "c", "cpp", "integration", "embedding"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-28T16:26:56.661Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
@@ -15,12 +15,12 @@ sources:
     resource: repo://include/oifs.hpp
   - id: openwiki-source-c9e5b32aad7cafdb095c81a4
     resource: repo://src/ffi.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 # OIFS FFI Integration Guide
 
-This guide explains how to embed the OIFS shared library (`liboifs.so` / `liboifs.dylib` / `oifs.dll`) into applications via the stable C ABI ([`include/oifs.h`](repo://include/oifs.h), [`src/ffi.rs`](repo://src/ffi.rs)) and the header-only C++17/20 RAII wrapper ([`include/oifs.hpp`](repo://include/oifs.hpp)). It covers building the cdylib/rlib, opaque handle lifecycle, multi-process IPC (Master-Proxy), synchronous and asynchronous I/O, zero-copy `PinnableSlice` reads, encryption, and common pitfalls.
+This guide explains how to embed the OIFS shared library (`liboifs.so` / `liboifs.dylib` / `oifs.dll`) into applications via the stable C ABI ([`include/oifs.h`](repo://include/oifs.h), [`src/ffi.rs`](repo://src/ffi.rs)) and the header-only C++17/20 RAII wrapper ([`include/oifs.hpp`](repo://include/oifs.hpp)). It covers building the cdylib/rlib, opaque handle lifecycle, multi-process IPC (Master-Proxy), synchronous and asynchronous I/O, zero-copy `PinnableSlice` reads, encryption, cross-image operations, and common pitfalls.
 
 ## 1. Building and Linking
 
@@ -98,717 +98,836 @@ export DYLD_LIBRARY_PATH=/path/to/oifs/target/release:$DYLD_LIBRARY_PATH
 
 ## 3. Version Handshake (Required at Startup)
 
-OIFS uses a compile-time vs. runtime version compatibility check. The header embeds `OIFS_VERSION_MAJOR/MINOR/PATCH` (currently `1.7.0`). At startup, call `oifs_check_version()` to verify the loaded library matches or exceeds expectations.
-
-**Policy: "Only block older versions; do NOT block newer versions."**
-
-| Return Code | Constant | Meaning |
-|-------------|----------|---------|
-| 0 | `OIFS_VERSION_COMPAT_OK` | Exact version match — clean |
-| 1 | `OIFS_VERSION_COMPAT_WARN` | Newer library loaded — permitted, logs warning |
-| -1 | `OIFS_VERSION_COMPAT_ERR` | Older library loaded — **block**, incompatible |
+OIFS enforces a compatibility policy at runtime: **block older library versions, allow newer versions with a warning**. Every application must call the version handshake macro immediately after `dlopen` / process start, before any other OIFS function:
 
 ```c
-// C
-if (oifs_check_version(OIFS_VERSION_MAJOR, OIFS_VERSION_MINOR, OIFS_VERSION_PATCH) == OIFS_VERSION_COMPAT_ERR) {
-    fprintf(stderr, "Incompatible liboifs version\n");
-    exit(1);
+#include <oifs.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+int main() {
+    int status = OIFS_CHECK_VERSION();
+    if (status == OIFS_VERSION_COMPAT_ERR) {
+        char path[512] = {0};
+        oifs_loaded_path(path, sizeof(path));
+        fprintf(stderr,
+                "FATAL [liboifs]: Outdated library '%s' (v%s) loaded! Expected >= v%s.\n",
+                path, oifs_version_string(), OIFS_VERSION_STRING);
+        abort();
+    } else if (status == OIFS_VERSION_COMPAT_WARN) {
+        fprintf(stderr, "WARN [liboifs]: Newer library (v%s) loaded than compiled with (v%s).\n",
+                oifs_version_string(), OIFS_VERSION_STRING);
+    }
+
+    // ... proceed with oifs_open etc.
 }
+```
+
+- `OIFS_VERSION_COMPAT_OK` (0): Exact expected version match (clean).
+- `OIFS_VERSION_COMPAT_WARN` (1): Newer library loaded (permitted, warning only).
+- `OIFS_VERSION_COMPAT_ERR` (-1): Older library loaded (blocked, error out).
+
+The compile-time version is embedded in `OIFS_VERSION_STRING` (e.g., `"1.9.0"`). The runtime version is queried via `oifs_version_string()`. The `oifs_loaded_path()` function returns the absolute filesystem path from which the dynamic library was loaded (uses `dladdr` on POSIX).
+
+## 4. Opening Filesystem Images
+
+All open functions return an opaque `OIFSHandle*` on success, or `NULL` on failure. Call `oifs_last_error(handle, buf, buf_size)` for diagnostics.
+
+### 4.1 Basic Open (Unencrypted)
+
+```c
+// Creates new image if missing; opens existing.
+// size > 0 creates/truncates; size == 0 opens existing.
+OIFSHandle* fs = oifs_open("/path/to/data.img", 64 * 1024 * 1024);
+if (!fs) { /* handle error */ }
+```
+
+### 4.2 Encrypted Open (Password-Protected)
+
+```c
+OIFSHandle* fs = oifs_open_with_password("/path/to/secure.img", 64 * 1024 * 1024, "my-secret");
+if (!fs) { /* wrong password or corrupted image */ }
+```
+
+### 4.3 Full Options Open (Storage Mode, WAL Journaling, Cipher Suite)
+
+```c
+// storage_mode: 0 = MMAP (default), 1 = FileIo
+// journaled:    1 = enable metadata WAL journaling
+// cipher:       0 = default (AES-256-GCM v3), 2 = XChaCha20-Poly1305 (v2), 3 = AES-256-GCM v3
+OIFSHandle* fs = oifs_open_with_cipher(
+    "/path/to/data.img",
+    64 * 1024 * 1024,
+    "password",
+    OIFS_STORAGE_MODE_MMAP,
+    1, // journaled
+    OIFS_CIPHER_AES256_GCM
+);
+```
+
+**Cipher suite constants:**
+
+| Constant | Value | Description |
+|----------|-------|-------------|
+| `OIFS_CIPHER_DEFAULT` | 0 | Default (AES-256-GCM v3) |
+| `OIFS_CIPHER_XCHACHA20_POLY1305` | 2 | XChaCha20-Poly1305 (v2) |
+| `OIFS_CIPHER_AES256_GCM` | 3 | C2SP XAES-256-GCM + AES-256-GCM-SIV (v3) |
+
+Existing encrypted images auto-detect their cipher from the superblock; `cipher` only applies at creation.
+
+### 4.4 Read-Only Shared Access (Multi-Process)
+
+```c
+// Acquires F_RDLCK shared lock; never opens backing file for writing.
+// Supports multiple concurrent processes on 0444 images.
+OIFSHandle* ro = oifs_open_read_only("/path/to/data.img", "password", OIFS_STORAGE_MODE_MMAP);
+```
+
+Use `oifs_is_read_only(handle)` to query read-only status (returns `1` = read-only, `0` = read-write, `-1` = NULL handle).
+
+### 4.5 Master-Proxy Handle Reuse (IPC)
+
+When multiple processes need read-write access to the same image, the **Master-Proxy** protocol allows one Master to hold the exclusive write lock while Proxies share read-only access via a Unix domain socket.
+
+```c
+// First process becomes Master; subsequent callers become Proxies (returns NULL here, use IPC instead).
+OIFSHandle* fs = oifs_get_or_open("/path/to/data.img", 64 * 1024 * 1024);
+
+// With password
+OIFSHandle* fs = oifs_get_or_open_with_password("/path/to/data.img", 64 * 1024 * 1024, "pwd");
+```
+
+- Master opens with `oifs_get_or_open*` and holds `OIFSHandle*` for writes.
+- Proxies connect via the OIFS CLI (`oifs proxy <path>`) or the FUSE mount; direct FFI `oifs_get_or_open*` returns `NULL` for Proxies (use `oifs_open_read_only` instead).
+- The Master must call `oifs_flush()` before Proxies can see new data.
+
+### 4.6 Closing and Flushing
+
+```c
+// Explicit flush: forces dirty pages and WAL to stable storage.
+// Does NOT close the handle.
+int32_t rc = oifs_flush(fs);
+
+// Close: destroys handle, drops locks, does NOT implicitly flush.
+oifs_close(fs);
+```
+
+> **Important:** `oifs_close` does **not** call `oifs_flush`. Durability requires an explicit `oifs_flush` (or `oifs_flush_async`) before closing.
+
+## 5. Durability & I/O Backend Configuration
+
+### 5.1 Durability Modes
+
+```c
+// mode: 0 = LAZY (OS page cache, default)
+//       1 = RANGE_ASYNC (batched dirty-range async flush)
+//       2 = STRICT (sync msync/sync_data barriers per write batch)
+oifs_set_durability_mode(fs, OIFS_DURABILITY_STRICT);
+```
+
+### 5.2 I/O Engine Backend Selection
+
+```c
+// backend: 0 = MMAP (default)
+//          1 = PREAD
+//          2 = IO_URING (Linux only; falls back to PREAD if unsupported)
+oifs_set_io_backend(fs, OIFS_IO_BACKEND_IO_URING);
+
+// Query current backend (returns 0, 1, or 2)
+int backend = oifs_get_io_backend(fs);
+```
+
+### 5.3 FileIo Cache Size (StorageMode::FileIo only)
+
+```c
+// Sets DataPageCache capacity in bytes (default 8 MiB).
+oifs_set_file_io_cache_bytes(fs, 32 * 1024 * 1024);
+```
+
+## 6. Directory Operations
+
+```c
+// List root directory
+struct ListContext { int count; uint64_t total; };
+void cb(const char* name, uint64_t size, uint64_t mtime, void* u) {
+    ListContext* ctx = (ListContext*)u;
+    ctx->count++;
+    ctx->total += size;
+}
+
+ListContext ctx = {0};
+oifs_ls(fs, cb, &ctx);
+
+// List subdirectory
+oifs_ls_dir(fs, "subdir", cb, &ctx);
+
+// Create directory
+oifs_mkdir(fs, "subdir");
+```
+
+## 7. File Operations & Metadata
+
+### 7.1 Basic File I/O
+
+```c
+// Sequential read entire file (offset 0)
+uint8_t buf[4096];
+int64_t n = oifs_read_file(fs, "file.bin", buf, sizeof(buf));
+
+// Chunked positional read at arbitrary offset
+int64_t n = oifs_read_at(fs, "file.bin", 4096, buf, sizeof(buf));
+
+// Write entire file (creates if missing, truncates if exists)
+oifs_write_file(fs, "file.bin", data, data_len);
+
+// Write with policy, offset, and zstd level
+oifs_write_file_with_policy(fs, "file.bin", 0, data, data_len,
+                            OIFS_WRITE_POLICY_SEEKABLE_64K, 3); // zstd level 3
+
+// Truncate or extend file
+oifs_truncate_file(fs, "file.bin", new_size);
+```
+
+### 7.2 Write Policy Flags
+
+| Flag | Value | Description |
+|------|-------|-------------|
+| `OIFS_WRITE_POLICY_DEFAULT` | 0x00 | Auto / Full-file stream compression |
+| `OIFS_WRITE_POLICY_RAW` | 0x01 | Never compress |
+| `OIFS_WRITE_POLICY_STREAM` | 0x02 | Stream compression (custom zstd level) |
+| `OIFS_WRITE_POLICY_SEEKABLE_64K` | 0x08 | Seekable 64KB chunked compression |
+
+### 7.3 Metadata & Existence
+
+```c
+// Stat
+OIFSFileStat st;
+oifs_stat(fs, "file.bin", &st);
+// st.inode_id, st.size, st.compressed_size, st.created_at, st.modified_at,
+// st.is_dir, st.encrypted, st.seekable_64k, st.filter_typesize,
+// st.filter_delta, st.filter_shuffle, st.filter_bitshuffle
+
+// Exists check
+int32_t exists = oifs_exists(fs, "file.bin"); // 1 = yes, 0 = no, -1 = error
+
+// Resolve path to inode_id
+int64_t inode_id = oifs_resolve_path(fs, "file.bin");
+```
+
+### 7.4 Single-Transaction Create + Write (Atomic)
+
+```c
+// Atomically creates file and writes initial payload in one WAL transaction.
+// Returns inode_id (>= 0) or -1 on error.
+int64_t inode_id = oifs_create_file_with_data(fs, "new.bin", data, len,
+                                              OIFS_WRITE_POLICY_RAW, 0);
+
+// With SIMD pre-compression filters
+OIFSFilterConfig filter = { .typesize = 4, .delta = 1, .shuffle = 1, .bitshuffle = 0 };
+int64_t inode_id = oifs_create_file_with_data_filtered(fs, "new.bin", data, len,
+                                                       OIFS_WRITE_POLICY_STREAM, 3,
+                                                       &filter);
+```
+
+### 7.5 Direct Inode I/O & Batch Reads
+
+```c
+// Read by inode_id (avoids path resolution)
+int64_t n = oifs_read_at_inode(fs, inode_id, offset, buf, buf_size);
+
+// Scatter-gather batch read under single read lock
+OIFSReadBatchItem items[2] = {
+    { .inode_id = id1, .offset = 0, .buf = buf1, .buf_size = 4096 },
+    { .inode_id = id2, .offset = 1024, .buf = buf2, .buf_size = 2048 }
+};
+oifs_read_at_batch(fs, items, 2);
+// items[i].result = bytes read (>= 0) or -1 on per-item error
+```
+
+## 8. Shared Read Session & Zero-Copy Pinnable Slice
+
+For high-throughput read workloads, use `OIFSReadSession` to amortize the outer `RwLock` acquisition and inode lookup across multiple file opens and reads.
+
+```mermaid
+sequenceDiagram
+    participant App
+    participant OIFSReadSession
+    participant OIFSFileHandle
+    participant Mmap/FileIo
+
+    App->>OIFSReadSession: oifs_begin_read(handle)
+    OIFSReadSession-->>App: session
+    App->>OIFSFileHandle: oifs_session_open_file(session, "file.bin")
+    OIFSFileHandle-->>App: file_handle
+    loop Many reads
+        App->>OIFSFileHandle: oifs_file_read_at(file, offset, buf, len)
+        OIFSFileHandle-->>App: bytes read
+        alt Zero-copy available
+            App->>OIFSFileHandle: oifs_file_mmap_slice(file, offset, max_len, &ptr, &len)
+            OIFSFileHandle-->>App: 0 (success), ptr/len valid
+        else Zero-copy unavailable
+            App->>OIFSFileHandle: oifs_file_pin_slice(file, offset, max_len, &ptr, &len, &pin)
+            OIFSFileHandle-->>App: 0 (pinned), 1 (fallback), or -1 (error)
+        end
+    end
+    App->>OIFSFileHandle: oifs_file_close(file_handle)
+    App->>OIFSReadSession: oifs_end_read(session)
+```
+
+### 8.1 Session Lifecycle
+
+```c
+// Acquire shared read session
+OIFSReadSession* session = oifs_begin_read(fs);
+
+// Open pinned file handles (by path or inode_id)
+OIFSFileHandle* fh = oifs_session_open_file(session, "file.bin");
+OIFSFileHandle* fh = oifs_session_open_inode(session, inode_id);
+
+// Query file metadata
+uint64_t size = oifs_file_size(fh);
+uint64_t inode_id = oifs_file_inode_id(fh);
+
+// Positional read (zero RwLock, zero inode lookup)
+int64_t n = oifs_file_read_at(fh, offset, buf, buf_size);
+
+// Close file handle
+oifs_file_close(fh);
+
+// Release session
+oifs_end_read(session);
+```
+
+> **Safety:** `OIFSReadSession` and `OIFSFileHandle` use internal `Arc`-protected lifetimes. They may be closed **in any order from any thread** without use-after-free (the `OIFSFileHandle` holds its own reference to the shared session).
+
+### 8.2 True Zero-Copy Mmap Slice (`StorageMode::Mmap`)
+
+```c
+const uint8_t* ptr = NULL;
+uint64_t len = 0;
+int32_t rc = oifs_file_mmap_slice(fh, offset, max_len, &ptr, &len);
+
+if (rc == 0) {
+    // Zero-copy succeeded: ptr points directly into the memory-mapped image.
+    // Valid while fh or its parent session remains open.
+    process(ptr, len);
+} else if (rc == 1) {
+    // Zero-copy unavailable: compressed/encrypted file, sparse hole, non-contiguous block boundary.
+    // Fall back to oifs_file_read_at.
+} else {
+    // Error
+}
+```
+
+### 8.3 Unified Zero-Copy Pin Slice (Mmap + FileIo)
+
+```c
+const uint8_t* ptr = NULL;
+uint64_t len = 0;
+OIFSPinnedBlock* pin = NULL;
+int32_t rc = oifs_file_pin_slice(fh, offset, max_len, &ptr, &len, &pin);
+
+if (rc == 0) {
+    // Zero-copy succeeded.
+    // - If pin == NULL (Mmap): ptr valid while file/session open.
+    // - If pin != NULL (FileIo cached page): caller MUST call oifs_pinned_block_free(pin).
+    process(ptr, len);
+    if (pin) oifs_pinned_block_free(pin);
+} else if (rc == 1) {
+    // Zero-copy unavailable: fall back to oifs_file_read_at.
+} else {
+    // Error
+}
+```
+
+> **FileIo pinning:** Single-block (<= 4 KiB, non-cross-boundary) raw reads on `StorageMode::FileIo` pin the `Arc<[u8; 4096]>` cache page directly (COW-isolated across later writes). Multi-block, cross-boundary, compressed, encrypted, or sparse ranges return `1` (fallback).
+
+## 9. Asynchronous I/O (`OIFSAsyncFuture`)
+
+OIFS provides a future-based async API with an **Inline Fast-Path** (cache/mmap hits complete immediately on the calling thread) and **Group Commit** for concurrent writes under `DURABILITY_STRICT`.
+
+### 9.1 Core Async Operations
+
+```c
+// Async read: hot cache/mmap hits return ready future (oifs_async_poll == 1).
+// Cold reads dispatch to background pool.
+OIFSAsyncFuture* fut = oifs_read_at_async(fs, inode_id, offset, buf, buf_size);
+
+// Async single-transaction create + write
+OIFSAsyncFuture* fut = oifs_create_file_with_data_async(fs, "new.bin", data, len,
+                                                         OIFS_WRITE_POLICY_RAW, 0);
+
+// Async write at offset
+OIFSAsyncFuture* fut = oifs_write_file_async(fs, "file.bin", offset, data, len,
+                                              OIFS_WRITE_POLICY_STREAM, 3);
+
+// Async flush
+OIFSAsyncFuture* fut = oifs_flush_async(fs);
+```
+
+### 9.2 Future Polling, Waiting, and Freeing
+
+```c
+// Non-blocking poll: 1 = ready, 0 = pending, -1 = invalid
+int32_t ready = oifs_async_poll(fut);
+
+// Blocking wait: returns result (bytes_read / inode_id / 0) or -1 on error.
+// Does NOT free the future; caller must call oifs_async_free.
+int64_t result = oifs_async_wait(fut);
+
+// Retrieve error message from failed future
+char err[256];
+oifs_async_last_error(fut, err, sizeof(err));
+
+// Free future. If background task is still writing to caller's buffer,
+// oifs_async_free BLOCKS until the write finishes (use-after-free barrier).
+oifs_async_free(fut);
+```
+
+### 9.3 Inline Fast-Path Behavior
+
+| Storage Mode | File Type | First Read | Subsequent Reads |
+|--------------|-----------|------------|------------------|
+| `Mmap` | Raw contiguous | **Inline ready** (`poll=1`) | **Inline ready** |
+| `Mmap` | Seekable 64K | Background (decodes chunk) | **Inline ready** (ChunkReadCache) |
+| `Mmap` | Stream compressed | Background (decodes blob) | **Inline ready** (DecodedBlobCache) |
+| `FileIo` | Raw | Background (fills DataPageCache) | **Inline ready** (DataPageCache) |
+| Any | Encrypted | Background (decrypt) | Background |
+
+### 9.4 Group Commit (Strict Durability)
+
+Under `OIFS_DURABILITY_STRICT`, concurrent `oifs_create_file_with_data_async` / `oifs_write_file_async` calls share a **single physical sync barrier per batch**. The background pool coalesces in-flight writes and issues one `msync`/`fdatasync` for the group.
+
+### 9.5 Callback APIs (Alternative to Futures)
+
+```c
+// Read callback: status >= 0 = bytes read, data valid for callback duration
+void on_read(i64 status, const uint8_t* data, size_t len, void* user) { ... }
+oifs_read_at_async_cb(fs, inode_id, offset, len, on_read, user_data);
+
+// Create callback: status >= 0 = created inode_id
+void on_create(i64 status_or_inode, void* user) { ... }
+oifs_create_file_with_data_async_cb(fs, "new.bin", data, len,
+                                     OIFS_WRITE_POLICY_RAW, 0, on_create, user_data);
+```
+
+## 10. C++17/20 RAII Wrapper (`oifs.hpp`)
+
+The header-only `include/oifs.hpp` provides move-only RAII types with `std::span`/`ByteView`/`MutableByteSpan` integration, lambda callback trampolines, and C++20 coroutine awaiter for `AsyncFuture`.
+
+### 10.1 Core Types
+
+| C Type | C++ Wrapper | Description |
+|--------|-------------|-------------|
+| `OIFSHandle*` | `oifs::FileSystem` | Filesystem handle |
+| `OIFSReadSession*` | `oifs::ReadSession` | Shared read session |
+| `OIFSFileHandle*` | `oifs::FileReadHandle` | Pinned file in session |
+| `OIFSPinnedBlock*` | (internal) | Page pin token |
+| `OIFSAsyncFuture*` | `oifs::AsyncFuture` | Async operation future |
+| `OIFSWriteBatch*` | `oifs::WriteBatch` | Multi-op atomic batch |
+
+All wrappers are **move-only**, non-copyable, and destroy the underlying C handle in their destructor.
+
+### 10.2 Filesystem Lifecycle
+
+```cpp
+#include <oifs.hpp>
+
+// Open unencrypted
+auto fs = oifs::FileSystem::open("data.img", 64 * 1024 * 1024);
+
+// Open encrypted
+auto fs = oifs::FileSystem::open_with_password("secure.img", 64 * 1024 * 1024, "pwd");
+
+// Full options
+oifs::OpenOptions opts;
+opts.size = 64 * 1024 * 1024;
+opts.password = "pwd";
+opts.storage_mode = oifs::StorageMode::Mmap;
+opts.journaled = true;
+opts.cipher = oifs::EncryptionCipher::Aes256Gcm;
+auto fs = oifs::FileSystem::open_with_options("data.img", opts);
+
+// Read-only shared
+auto ro = oifs::FileSystem::open_read_only("data.img", "pwd", oifs::StorageMode::Mmap);
+
+// Master-Proxy
+auto fs = oifs::FileSystem::get_or_open("data.img", 64 * 1024 * 1024);
+auto fs = oifs::FileSystem::get_or_open_with_password("data.img", 64 * 1024 * 1024, "pwd");
+
+// Close (RAII)
+fs.close(); // or let destructor run
+```
+
+### 10.3 File I/O with `ByteView` / `MutableByteSpan`
+
+```cpp
+// Write from any contiguous byte range (vector, array, span, string_view)
+std::vector<uint8_t> data = ...;
+fs.write_file("file.bin", data); // ByteView overload
+
+// Write at offset with policy
+fs.write_file("file.bin", 4096, data, oifs::WritePolicy::Seekable64K, 3);
+
+// Read into mutable buffer
+std::vector<uint8_t> buf(4096);
+std::size_t n = fs.read_at("file.bin", 0, oifs::MutableByteSpan(buf));
+
+// Read entire file into vector
+auto vec = fs.read_file("file.bin"); // throws if > MAX_READ_FILE_BYTES (2 GiB)
+```
+
+### 10.4 Shared Read Session & `PinnableSlice`
+
+```cpp
+// Amortized read session
+auto session = fs.begin_read();
+
+// Open file handle
+auto fh = session.open_file("file.bin");
+auto fh = session.open_inode(inode_id);
+
+// Positional read (zero lock/lookup)
+std::size_t n = fh.read_at(offset, oifs::MutableByteSpan(buf));
+
+// True zero-copy mmap slice (Mmap only)
+std::optional<oifs::ByteView> view = fh.try_mmap_view(offset, max_len);
+if (view) process(view->data(), view->size());
+
+// Unified pinnable slice (Mmap direct + FileIo page pin + fallback)
+oifs::PinnableSlice slice;
+std::size_t n = fh.read_pinnable(offset, max_len, slice);
+if (slice.is_pinned()) {
+    // Zero-copy: slice.data() points to pinned memory
+    process(slice.data(), slice.size());
+} else {
+    // 1-copy fallback: slice.data() points to internal buffer
+    process(slice.data(), slice.size());
+}
+
+// PinnableSlice is move-only, auto-releases pin on destruction
+```
+
+### 10.5 Async Future with C++20 Coroutine Support
+
+```cpp
+// Future-based
+auto fut = fs.read_at_async(inode_id, offset, oifs::MutableByteSpan(buf));
+if (fut.is_ready()) { /* inline fast-path */ }
+int64_t result = fut.wait(); // blocks, throws on error
+
+// C++20 coroutine awaiter (inline fast-path resumes immediately)
+auto fut = fs.read_at_async(inode_id, offset, oifs::MutableByteSpan(buf));
+int64_t n = co_await fut; // suspends only if not ready
+```
+
+> **Awaiter safety:** If the coroutine is cancelled/destroyed early from outside the waiter thread, `~Awaiter()` joins the background worker, holding the drop barrier until the Rust task stops touching any caller buffer (prevents UAF).
+
+### 10.6 Lambda Callbacks
+
+```cpp
+// Async read with lambda
+fs.read_at_async_cb(inode_id, offset, len,
+    [](int64_t status, oifs::ByteView data) {
+        if (status >= 0) process(data.data(), data.size());
+    });
+
+// Async create with lambda
+fs.create_file_with_data_async_cb("new.bin", data,
+    [](int64_t status_or_inode) {
+        if (status_or_inode >= 0) std::cout << "Created inode " << status_or_inode << "\n";
+    });
+```
+
+### 10.7 Multi-Operation Write Batch
+
+```cpp
+auto batch = fs.begin_write_batch()
+    .create_file_with_data("a.bin", data1, oifs::WritePolicy::Raw)
+    .create_file_with_data("b.bin", data2, oifs::WritePolicy::Seekable64K, 3)
+    .mkdir("logs")
+    .rename("b.bin", "logs/b.bin")
+    .delete_file("temp.bin");
+
+auto result = batch.commit();
+// result.created_inodes: vector of created inode IDs
+// result.ops_executed, result.wal_transactions
+```
+
+## 11. Cross-Image Operations
+
+### 11.1 Whole-Image CoW Clone
+
+```c
+// Clones .img using fastest host OS CoW primitive:
+// APFS clonefile (macOS), Linux FICLONE ioctl, or standard copy fallback.
+uint8_t method;
+int32_t rc = oifs_clone_image("src.img", "dst.img", &method);
+// method: 0=APFS, 1=Linux FICLONE, 2=Standard Copy
 ```
 
 ```cpp
 // C++
-if (oifs::check_version() == OIFS_VERSION_COMPAT_ERR) {
-    throw std::runtime_error("Incompatible liboifs version");
-}
+auto method = oifs::FileSystem::clone_image("src.img", "dst.img");
 ```
 
-The runtime library version is also queryable:
+### 11.2 3-Tier File Transfer
 
 ```c
-const char* version = oifs_version_string(); // e.g., "1.7.0"
-char path[4096];
-oifs_loaded_path(path, sizeof(path)); // absolute filesystem path of loaded liboifs
-```
-
-## 4. Filesystem Handle Lifecycle
-
-All operations require an `OIFSHandle*` obtained by opening or creating a container image.
-
-### Open / Create (Read-Write)
-
-| Function | Purpose |
-|----------|---------|
-| `oifs_open(path, size)` | Open existing or create new image; `size` bytes pre-allocates for new images, ignored for existing |
-| `oifs_open_with_password(path, size, password)` | Same with AES-256-GCM encryption (XChaCha20-Poly1305 v2 also supported) |
-| `oifs_open_with_options(path, size, password, storage_mode, journaled)` | Explicit storage mode + WAL journaling flag (password optional) |
-| `oifs_open_with_cipher(path, size, password, storage_mode, journaled, cipher)` | Full control: `OIFS_CIPHER_AES256_GCM` (v3, default) or `OIFS_CIPHER_XCHACHA20_POLY1305` (v2) |
-
-```c
-OIFSHandle* h = oifs_open_with_cipher("data.img", 1024*1024*1024, "secret",
-                                      OIFS_STORAGE_MODE_MMAP, 1, OIFS_CIPHER_AES256_GCM);
-if (!h) { /* handle error */ }
-```
-
-### Open Read-Only (Multi-Process Shared)
-
-```c
-// Acquires shared F_RDLCK, never opens for writing, works on 0444 files
-OIFSHandle* ro = oifs_open_read_only("data.img", "secret", OIFS_STORAGE_MODE_MMAP);
-```
-
-### Master-Proxy Handle Reuse (IPC)
-
-Avoids re-opening the same image in the same process group; returns an existing master handle if already open.
-
-```c
-OIFSHandle* h = oifs_get_or_open("data.img", 1024*1024*1024);
-OIFSHandle* h2 = oifs_get_or_open_with_password("data.img", 1024*1024*1024, "secret");
-```
-
-### Close & Flush
-
-- `oifs_close(handle)` — destroys handle **without implicit flush** (caller must call `oifs_flush` first for durability)
-- `oifs_flush(handle)` — explicit durability barrier (msync / WAL sync)
-
-```c
-oifs_flush(h);  // ensure durability
-oifs_close(h);  // release handle
-```
-
-### Read-Only Query
-
-```c
-int is_ro = oifs_is_read_only(h);  // 1 = read-only, 0 = read-write, -1 = invalid
-```
-
-### Durability Mode
-
-```c
-oifs_set_durability_mode(h, OIFS_DURABILITY_LAZY);      // 0: OS page cache (default)
-oifs_set_durability_mode(h, OIFS_DURABILITY_RANGE_ASYNC); // 1: batched async flush
-oifs_set_durability_mode(h, OIFS_DURABILITY_STRICT);    // 2: sync msync/group commit
-```
-
-### Storage Engine Selection
-
-```c
-// At open time (see oifs_open_with_options)
-OIFS_STORAGE_MODE_MMAP;    // 0: memory-mapped (default, fastest for reads)
-OIFS_STORAGE_MODE_FILE_IO; // 1: pure pread/pwrite, zero mmap (containers, read-only media)
-```
-
-### I/O Backend (Advanced)
-
-```c
-oifs_set_io_backend(h, OIFS_IO_BACKEND_MMAP);    // 0: mmap (default)
-oifs_set_io_backend(h, OIFS_IO_BACKEND_PREAD);   // 1: pread/pwrite
-oifs_set_io_backend(h, OIFS_IO_BACKEND_IO_URING); // 2: io_uring (Linux, falls back to PREAD)
-```
-
-### Error Handling
-
-Most FFI functions return `0` on success, `-1` on error. Retrieve the last error message:
-
-```c
-char errbuf[512];
-oifs_last_error(handle, errbuf, sizeof(errbuf));
-fprintf(stderr, "Error: %s\n", errbuf);
-```
-
-**Thread Safety**: The `OIFSHandle` is **not thread-safe**. Each thread needing filesystem access should open its own handle or implement external synchronization.
-
----
-
-## 5. Directory Operations
-
-```c
-// List root directory
-oifs_ls(handle, callback, user_data);
-
-// List subdirectory
-oifs_ls_dir(handle, "subdir", callback, user_data);
-
-// Create directory
-oifs_mkdir(handle, "subdir");
-```
-
-Callback signature:
-```c
-void list_cb(const char* name, uint64_t size, uint64_t mtime, void* user_data);
-```
-
----
-
-## 6. File Operations & Metadata
-
-### Creation / Deletion / Rename
-
-```c
-oifs_create_file(handle, "file.txt");
-oifs_create_or_open_file(handle, "file.txt"); // idempotent
-oifs_delete_file(handle, "file.txt");
-oifs_rename(handle, "old.txt", "new.txt");
-```
-
-### Metadata (`OIFSFileStat`)
-
-```c
-OIFSFileStat st;
-if (oifs_stat(handle, "file.txt", &st) == 0) {
-    // st.inode_id, st.size, st.compressed_size, st.created_at, st.modified_at,
-    // st.is_dir, st.encrypted, st.seekable_64k, st.filter_typesize, ...
-}
-```
-
-### Existence Check
-
-```c
-if (oifs_exists(handle, "file.txt") == 1) { /* exists */ }
-```
-
----
-
-## 7. Synchronous I/O
-
-### Positional Read
-
-```c
-uint8_t buf[4096];
-int64_t n = oifs_read_at(handle, "file.txt", 0, buf, sizeof(buf));
-// Returns bytes read (>=0) or -1 on error
-```
-
-### Sequential Read / Write
-
-```c
-// Read entire file (offset 0)
-oifs_read_file(handle, "file.txt", buf, sizeof(buf));
-
-// Write entire file (auto compression)
-oifs_write_file(handle, "file.txt", data, data_len);
-```
-
-### Extended Write with Policy
-
-```c
-// Write at offset with explicit compression policy
-oifs_write_file_with_policy(handle, "file.txt", 0, data, data_len,
-                            OIFS_WRITE_POLICY_STREAM, 3); // zstd level 3
-
-// Policy flags (bitwise OR):
-// OIFS_WRITE_POLICY_DEFAULT       = 0x00 (auto/stream)
-// OIFS_WRITE_POLICY_RAW           = 0x01 (never compress)
-// OIFS_WRITE_POLICY_STREAM        = 0x02 (stream with custom zstd_level)
-// OIFS_WRITE_POLICY_SEEKABLE_64K  = 0x08 (seekable 64KB chunks)
-```
-
-### Single-Transaction Create + Write (Atomic)
-
-```c
-int64_t inode_id = oifs_create_file_with_data(handle, "file.txt", data, data_len,
-                                              OIFS_WRITE_POLICY_DEFAULT, 0);
-// Returns new inode_id (>=0) or -1 on error
-```
-
-### Truncate
-
-```c
-oifs_truncate_file(handle, "file.txt", new_size);
-```
-
-### Inode-Direct Operations (Skip Path Resolution)
-
-```c
-int64_t inode_id = oifs_resolve_path(handle, "file.txt");
-int64_t n = oifs_read_at_inode(handle, inode_id, offset, buf, buf_size);
-```
-
-### Scatter-Gather Batch Read
-
-```c
-OIFSReadBatchItem items[2] = {
-    { .inode_id = id1, .offset = 0, .buf = buf1, .buf_size = 4096 },
-    { .inode_id = id2, .offset = 100, .buf = buf2, .buf_size = 2048 },
-};
-oifs_read_at_batch(handle, items, 2);
-// Each items[i].result populated with bytes read or -1
-```
-
----
-
-## 8. Shared Read Session & Zero-Copy `PinnableSlice`
-
-For high-throughput reads across many files, use a shared read session to amortize `RwLock` acquisition and inode lookups.
-
-### C API
-
-```c
-// Begin session (acquires shared read lock)
-OIFSReadSession* sess = oifs_begin_read(handle);
-
-// Open file within session
-OIFSFileHandle* fh = oifs_session_open_file(sess, "file.txt");
-// or by inode
-OIFSFileHandle* fh2 = oifs_session_open_inode(sess, inode_id);
-
-// Positional read (no RwLock, no inode lookup)
-int64_t n = oifs_file_read_at(fh, offset, buf, buf_size);
-
-// True zero-copy mmap slice
-const uint8_t* ptr = NULL;
-uint64_t len = 0;
-int32_t rc = oifs_file_mmap_slice(fh, offset, max_len, &ptr, &len);
-// rc == 0: zero-copy success, ptr/len valid while fh/sess open
-// rc == 1: zero-copy unavailable (compressed, encrypted, sparse, FileIo mode) — fallback to oifs_file_read_at
-// rc == -1: error
-
-// Cleanup
-oifs_file_close(fh);
-oifs_end_read(sess);
-```
-
-### C++ RAII: `PinnableSlice` (RocksDB-style Zero-Copy / 1-Copy Fallback)
-
-```cpp
-oifs::ReadSession sess = fs.begin_read();
-oifs::FileReadHandle fh = sess.open_file("file.txt");
-
-oifs::PinnableSlice slice;
-fh.read_pinnable(offset, max_len, slice);
-
-if (slice.is_pinned()) {
-    // Zero-copy: slice.data() points directly into mmap
-    process(slice.view());
-} else {
-    // 1-copy fallback: slice.data() points to internal buffer
-    process(slice.view());
-}
-// slice destructor releases pinned handle reference automatically
-```
-
-**Zero-copy is available when:**
-- Storage mode is `Mmap`
-- File is uncompressed and unencrypted
-- Range is contiguous in a single block extent
-- No sparse holes
-
-**Otherwise falls back to 1-copy** (reads into `PinnableSlice`'s internal `std::vector<uint8_t>`).
-
----
-
-## 9. Asynchronous I/O
-
-OIFS async operations use `OIFSAsyncFuture` with three completion patterns:
-
-### Inline Fast-Path
-
-Cache/mmap hits complete **immediately on the calling thread** — `oifs_async_poll()` returns `1` before any background work is scheduled.
-
-### Group Commit
-
-Concurrent async writes under `OIFS_DURABILITY_STRICT` share a single physical sync barrier per batch.
-
-### Use-After-Free Safety
-
-`oifs_async_free()` waits for any in-flight write into the caller's buffer to finish before returning (drop barrier).
-
-### Future + Poll / Wait (C)
-
-```c
-// Async read
-OIFSAsyncFuture* fut = oifs_read_at_async(handle, inode_id, offset, buf, buf_size);
-
-// Non-blocking poll
-while (oifs_async_poll(fut) == 0) {
-    // do other work
-}
-
-// Blocking wait (returns bytes_read or -1)
-int64_t result = oifs_async_wait(fut);
-
-// Error details
-char errbuf[512];
-oifs_async_last_error(fut, errbuf, sizeof(errbuf));
-
-// Release (waits for in-flight buffer writes)
-oifs_async_free(fut);
-```
-
-### Async Write / Flush
-
-```c
-// Create file + write data async
-OIFSAsyncFuture* fut = oifs_create_file_with_data_async(handle, "file.txt",
-                                                        data, data_len,
-                                                        OIFS_WRITE_POLICY_DEFAULT, 0);
-
-// Write at offset async
-OIFSAsyncFuture* fut = oifs_write_file_async(handle, "file.txt", offset,
-                                             data, data_len,
-                                             OIFS_WRITE_POLICY_DEFAULT, 0);
-
-// Flush async
-OIFSAsyncFuture* fut = oifs_flush_async(handle);
-```
-
-### Callback APIs (C)
-
-```c
-// Read callback
-void read_cb(int64_t status_or_len, const uint8_t* data, size_t data_len, void* user_data) {
-    if (status_or_len >= 0) {
-        // data[0..data_len] valid for callback duration
-    }
-}
-oifs_read_at_async_cb(handle, inode_id, offset, len, read_cb, user_data);
-
-// Create file callback
-void create_cb(int64_t status_or_inode, void* user_data) { ... }
-oifs_create_file_with_data_async_cb(handle, "file.txt", data, data_len,
-                                    policy, zstd_level, create_cb, user_data);
-```
-
-### C++ RAII: `AsyncFuture` with Coroutines
-
-```cpp
-oifs::AsyncFuture fut = fs.read_at_async(inode_id, offset, buffer);
-
-// Poll
-if (fut.is_ready()) { /* ... */ }
-
-// Blocking wait
-int64_t bytes = fut.wait(); // throws oifs::Error on failure
-
-// C++20 coroutine (inline fast-path resumes immediately)
-co_await fs.read_at_async(inode_id, offset, buffer);
-// Resumes on caller thread for cache hits; suspends for cold reads
-
-// Lambda callbacks
-fs.read_at_async_cb(inode_id, offset, len,
-    [](int64_t status, oifs::ByteView data) { /* ... */ });
-
-fs.create_file_with_data_async_cb("file.txt", data, OIFS_WRITE_POLICY_DEFAULT, 0,
-    [](int64_t status_or_inode) { /* ... */ });
-```
-
----
-
-## 10. Advanced Features
-
-### SIMD Numeric Pre-Compression Filters
-
-```c
-OIFSFilterConfig filter = {
-    .typesize = 8,    // element size: 1, 2, 4, or 8 (0 = disabled)
-    .delta = 1,       // first-order delta encoding
-    .shuffle = 1,     // byte shuffle
-    .bitshuffle = 0   // bit shuffle
-};
-
-oifs_create_file_with_data_filtered(handle, "file.txt", data, len,
-                                    OIFS_WRITE_POLICY_DEFAULT, 3, &filter);
-
-oifs_write_file_with_filters(handle, "file.txt", offset, data, len,
-                             OIFS_WRITE_POLICY_DEFAULT, 3, &filter);
-```
-
-### Cross-Image Operations
-
-**Whole-Image CoW Clone:**
-```c
-uint8_t method;
-oifs_clone_image("src.img", "dst.img", &method);
-// method: OIFS_CLONE_METHOD_APFS_CLONEFILE (0), LINUX_FICLONE (1), STANDARD_COPY (2)
-```
-
-**3-Tier File Transfer (Reflink → copy_file_range → RawBlock → LogicalReencode):**
-```c
+// Transfers file from src to dst using pipeline:
+// Reflink -> copy_file_range -> Raw Block Copy -> Logical Re-encode (fallback across encryption)
 OIFSTransferStats stats;
-oifs_transfer_file_to(src_handle, "src.txt", dst_handle, "dst.txt",
-                      OIFS_TRANSFER_FLAG_OVERWRITE, &stats);
-// stats.method: REFLINK (0), COPY_FILE_RANGE (1), RAW_BLOCK_COPY (2), LOGICAL_REENCODE (3)
+int32_t rc = oifs_transfer_file_to(src_fs, "src/file.bin", dst_fs, "dst/file.bin",
+                                   OIFS_TRANSFER_FLAG_OVERWRITE, &stats);
+// stats.method: 0=Reflink, 1=CopyFileRange, 2=RawBlockCopy, 3=LogicalReencode
 ```
 
-**Sub-Range Splice:**
+```cpp
+// C++
+oifs::TransferOptions opts{.overwrite = true};
+auto stats = fs.transfer_file_to("src/file.bin", dst_fs, "dst/file.bin", opts);
+```
+
+### 11.3 Sub-Range Splice
+
 ```c
+// Splices byte range [src_off, src_off+len) from src_inode into [dst_off, dst_off+len) of dst_inode.
+// trim_mode: 0=KEEP, 1=PUNCH_HOLE, 2=COLLAPSE
 OIFSSpliceStats stats;
-oifs_splice_range_to(src_handle, src_inode, src_off,
-                     dst_handle, dst_inode, dst_off,
-                     len, OIFS_SPLICE_TRIM_KEEP, &stats);
-// trim_mode: KEEP (0), PUNCH_HOLE (1), COLLAPSE (2)
+int32_t rc = oifs_splice_range_to(src_fs, src_inode, src_off,
+                                  dst_fs, dst_inode, dst_off, len,
+                                  OIFS_SPLICE_TRIM_PUNCH_HOLE, &stats);
 ```
 
-### Explicit Multi-Op Write Batch (Atomic)
+```cpp
+// C++
+oifs::SpliceOptions opts{oifs::SpliceTrimMode::PunchHole};
+auto stats = fs.splice_range_to(src_inode, src_off, dst_fs, dst_inode, dst_off, len, opts);
+```
+
+## 12. Online Maintenance & Diagnostics
 
 ```c
-OIFSWriteBatch* batch = oifs_batch_begin(handle);
-oifs_batch_create_file_with_data(batch, "a.txt", data1, len1, policy, level, NULL);
-oifs_batch_mkdir(batch, "subdir");
-oifs_batch_delete(batch, "old.txt");
-oifs_batch_rename(batch, "old.txt", "new.txt");
+// Structural integrity check (fsck)
+OIFSFsckReport report;
+oifs_verify_integrity(fs, &report);
+// report.is_clean, .orphan_inodes, .leaked_blocks, .missing_blocks, .cross_linked_blocks
 
-OIFSBatchCommitResult result;
-uint64_t created_inodes[10];
-oifs_batch_commit(batch, &result, created_inodes, 10);
-// result.ops_executed, result.wal_transactions, result.created_count
-oifs_batch_free(batch);
+// Fragmentation analysis
+OIFSFragmentationStats stats;
+oifs_analyze_fragmentation(fs, &stats);
+// stats.total_blocks, .used_blocks, .free_blocks, .free_runs, .largest_free_run,
+// .avg_gap_size, .fragmentation_ratio
+
+// Online defragmentation
+OIFSDefragStats dstats;
+oifs_defragment(fs, &dstats);
+// dstats.files_processed, .bytes_moved, .blocks_freed, .frag_before, .frag_after
 ```
 
-### Zstd Dictionary Management
+## 13. Dynamic Auto-Grow, Resize & Vacuum
 
 ```c
-// Register dictionary
-int64_t dict_id = oifs_register_zstd_dict(handle, dict_buf, dict_len, 0);
-// Set as default
-oifs_set_default_zstd_dict(handle, dict_id);
-// Train from samples
-oifs_train_zstd_dict(samples, sample_count, max_dict_bytes, out_buf, out_cap);
-// Train from directory
-oifs_train_zstd_dict_from_dir(handle, "dir/", max_dict_bytes, max_samples, out_buf, out_cap);
+// Auto-Grow config
+OIFSAutoGrowConfig ag = {
+    .enabled = 1,
+    .allow_relayout = 1,
+    .growth_factor = 1.5,
+    .min_increment_bytes = 4 * 1024 * 1024,
+    .max_size_bytes = 16 * 1024 * 1024
+};
+oifs_set_auto_grow(fs, &ag);
+
+// Explicit grow
+OIFSResizeStats rstats;
+oifs_grow(fs, 128 * 1024 * 1024, &rstats);
+
+// Resize (grow or shrink)
+oifs_resize(fs, new_size, &rstats);
+
+// Vacuum (compact trailing free space)
+OIFSVacuumOptions vopts = {
+    .min_headroom_bytes = 1024 * 1024,
+    .headroom_percent = 15,
+    .allow_relayout = 1
+};
+OIFSVacuumStats vstats;
+oifs_vacuum(fs, &vopts, &vstats);
 ```
 
-### Online Maintenance
+## 14. Custom Zstd Dictionary Management
 
 ```c
-OIFSFsckReport fsck;
-oifs_verify_integrity(handle, &fsck);
+// Train dictionary from samples
+OIFSByteSlice samples[] = { {data1, len1}, {data2, len2}, ... };
+uint8_t dict_buf[4096];
+int64_t dict_len = oifs_train_zstd_dict(samples, count, 4096, dict_buf, sizeof(dict_buf));
 
-OIFSFragmentationStats frag;
-oifs_analyze_fragmentation(handle, &frag);
+// Register (optionally set as default)
+uint32_t dict_id = oifs_register_zstd_dict(fs, dict_buf, dict_len, 1);
 
-OIFSDefragStats defrag;
-oifs_defragment(handle, &defrag);
+// Set/clear default
+oifs_set_default_zstd_dict(fs, dict_id);
+oifs_set_default_zstd_dict(fs, 0); // clear
 
-// Auto-grow
-OIFSAutoGrowConfig cfg = { .enabled = 1, .growth_factor = 1.5, ... };
-oifs_set_auto_grow(handle, &cfg);
-oifs_grow(handle, new_size, &resize_stats);
-oifs_resize(handle, new_size, &resize_stats);
-
-// Vacuum (reclaim space)
-OIFSVacuumOptions vac = { .min_headroom_bytes = 1<<20, .headroom_percent = 15, ... };
-oifs_vacuum(handle, &vac, &vacuum_stats);
+// Train directly from directory in image
+oifs_train_zstd_dict_from_dir(fs, "corpus", 4096, 1024, dict_buf, sizeof(dict_buf));
 ```
 
----
+## 15. Error Handling
 
-## 11. FUSE Kernel Protocol Integration
+All FFI functions follow a consistent convention:
 
-Dispatch raw FUSE Kernel ABI v7.28 frames:
+- **Return value:** `0` on success, `-1` on error (functions returning pointers return `NULL` on error).
+- **Error retrieval:** Call `oifs_last_error(handle, buf, buf_size)` on the **same thread** immediately after a failure. The `handle` may be `NULL` (queries thread-local error for handleless failures like `oifs_open`).
+- **Thread-local storage:** Error messages are stored per-thread; no cross-thread contamination.
 
 ```c
-uint8_t resp[64*1024];
-int64_t resp_len = oifs_fuse_dispatch_frame(handle, req_buf, req_len, resp, sizeof(resp));
-// Returns response byte length, 0 for FUSE_FORGET, -1 on error
-```
-
-- File handles (`fh`) persist across calls on the same `OIFSHandle`
-- Read-only handles reject mutating opcodes with `-EROFS`
-
----
-
-## 12. Language-Specific Binding Examples
-
-### Python (ctypes)
-
-```python
-import ctypes
-import os
-
-lib = ctypes.CDLL(os.path.join(os.path.dirname(__file__), "target/release/liboifs.so"))
-
-# Version check
-lib.oifs_check_version.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]
-lib.oifs_check_version.restype = ctypes.c_int32
-if lib.oifs_check_version(1, 7, 0) == -1:
-    raise RuntimeError("Incompatible liboifs version")
-
-# Open
-lib.oifs_open.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
-lib.oifs_open.restype = ctypes.c_void_p
-handle = lib.oifs_open(b"data.img", 1024*1024*1024)
-
-# Read
-lib.oifs_read_at.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint64,
-                             ctypes.POINTER(ctypes.c_uint8), ctypes.c_uint64]
-lib.oifs_read_at.restype = ctypes.c_int64
-
-buf = (ctypes.c_uint8 * 4096)()
-n = lib.oifs_read_at(handle, b"file.txt", 0, buf, 4096)
-data = bytes(buf[:n])
-
-# Close
-lib.oifs_close(handle)
-```
-
-### Node.js (node-ffi-napi)
-
-```javascript
-const ffi = require('ffi-napi');
-const ref = require('ref-napi');
-
-const lib = ffi.Library('./target/release/liboifs.dylib', {
-  oifs_check_version: ['int32', ['uint32', 'uint32', 'uint32']],
-  oifs_open: ['pointer', ['string', 'uint64']],
-  oifs_read_at: ['int64', ['pointer', 'string', 'uint64', 'pointer', 'uint64']],
-  oifs_close: ['void', ['pointer']],
-  oifs_last_error: ['int32', ['pointer', 'pointer', 'uint32']],
-});
-
-if (lib.oifs_check_version(1, 7, 0) === -1) {
-  throw new Error('Incompatible liboifs version');
+if (oifs_write_file(fs, "file.bin", data, len) != 0) {
+    char err[512];
+    oifs_last_error(fs, err, sizeof(err));
+    fprintf(stderr, "Write failed: %s\n", err);
 }
 
-const handle = lib.oifs_open('data.img', 1024*1024*1024);
-const buf = Buffer.alloc(4096);
-const n = lib.oifs_read_at(handle, 'file.txt', 0, buf, 4096);
-const data = buf.subarray(0, n);
-
-lib.oifs_close(handle);
+// For async futures
+if (oifs_async_wait(fut) < 0) {
+    char err[512];
+    oifs_async_last_error(fut, err, sizeof(err));
+    fprintf(stderr, "Async failed: %s\n", err);
+}
 ```
 
-### Go (CGO)
+## 16. Thread Safety & Concurrency
 
-```go
-package main
+| Object | Thread Safety |
+|--------|---------------|
+| `OIFSHandle*` (`FileSystem`) | **NOT thread-safe**. Each thread requiring filesystem access should open its own handle or implement external synchronization. |
+| `OIFSReadSession*` (`ReadSession`) | Thread-safe for concurrent `oifs_session_open_file/inode` and `oifs_file_read_at`/`mmap_slice`/`pin_slice`. |
+| `OIFSFileHandle*` (`FileReadHandle`) | Thread-safe for concurrent reads; holds its own `Arc` to the session. |
+| `OIFSAsyncFuture*` (`AsyncFuture`) | Thread-safe for `oifs_async_poll`/`wait`/`free` from any thread. |
+| `OIFSWriteBatch*` (`WriteBatch`) | NOT thread-safe; single-threaded builder. |
 
-/*
-#cgo LDFLAGS: -L${SRCDIR}/target/release -loifs -ldl
+> **Note:** The C++ RAII wrappers (`FileSystem`, `ReadSession`, `FileReadHandle`, `AsyncFuture`, `WriteBatch`) are move-only and may be safely moved between threads. Destruction on any thread is safe.
+
+## 17. FUSE Kernel Protocol Integration
+
+OIFS implements a FUSE Kernel ABI v7.28 frame dispatcher for userspace filesystem mounts:
+
+```c
+// Dispatch raw FUSE request frame, write response frame to resp_buf.
+// Returns response length (>=16 for request/reply, 0 for one-way like FUSE_FORGET),
+// or -1 on error/insufficient resp_cap.
+int64_t n = oifs_fuse_dispatch_frame(fs, req_buf, req_len, resp_buf, resp_cap);
+```
+
+- Open FUSE file/directory handles (`fh`) persist across calls on the same `OIFSHandle`.
+- Read-only handles automatically reject mutating opcodes with `-EROFS`.
+
+## 18. Common Pitfalls
+
+| Pitfall | Symptom | Fix |
+|---------|---------|-----|
+| Forgetting `OIFS_CHECK_VERSION()` | Crash or silent corruption with older `liboifs` | Call at startup before any OIFS function |
+| Not calling `oifs_flush` before `oifs_close` | Data loss on power failure | Explicit `oifs_flush` or `oifs_flush_async` |
+| Using single `OIFSHandle*` from multiple threads | Data races, corruption | Open per-thread handle or use external mutex |
+| Ignoring `oifs_file_mmap_slice` return `1` | Use-after-free on compressed/encrypted files | Always check return; fallback to `oifs_file_read_at` |
+| Not calling `oifs_pinned_block_free` on FileIo pins | Memory leak (Arc never released) | Always free pin token when done |
+| Freeing buffer before `oifs_async_free` on slow future | Use-after-free | `oifs_async_free` blocks until background write finishes |
+| Passing non-NULL empty string `""` as password | Silent unencrypted open | Pass `NULL` for unencrypted; never `""` |
+
+## 19. Formal Verification
+
+OIFS includes Kani formal verification proofs for critical FFI functions:
+
+- **`oifs_check_version`**: Proves version policy soundness — never blocks newer, always blocks older, never overflows/panics for any symbolic input.
+- **`policy_to_compression_mode`**: Proves totality and precedence (`SEEKABLE_64K > RAW > STREAM > DEFAULT`) for all symbolic `(policy_flags, zstd_level)`.
+- **Resize/Vacuum/Auto-Grow conversions**: Proves total, panic-free, bounds-preserving for all symbolic FFI inputs (including non-finite `growth_factor` and `headroom_percent > 100`).
+
+Run with: `cargo kani --test ffi_version_test` (requires Kani toolchain).
+
+## 20. Example: Complete C Workflow
+
+```c
 #include <oifs.h>
-*/
-import "C"
-import (
-    "fmt"
-    "unsafe"
-)
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-func main() {
-    if C.oifs_check_version(C.OIFS_VERSION_MAJOR, C.OIFS_VERSION_MINOR, C.OIFS_VERSION_PATCH) == C.OIFS_VERSION_COMPAT_ERR {
-        panic("Incompatible liboifs version")
+int main() {
+    // 1. Version handshake
+    int status = OIFS_CHECK_VERSION();
+    if (status == OIFS_VERSION_COMPAT_ERR) {
+        char path[512]; oifs_loaded_path(path, sizeof(path));
+        fprintf(stderr, "Outdated liboifs: %s\n", path); return 1;
     }
 
-    handle := C.oifs_open(C.CString("data.img"), C.uint64_t(1024*1024*1024))
-    if handle == nil {
-        panic("Failed to open")
-    }
-    defer C.oifs_close(handle)
+    // 2. Open encrypted filesystem
+    OIFSHandle* fs = oifs_open_with_password("app.img", 64*1024*1024, "secret");
+    if (!fs) { fprintf(stderr, "Open failed: "); char e[256]; oifs_last_error(NULL,e,sizeof(e)); fprintf(stderr, "%s\n", e); return 1; }
 
-    buf := make([]byte, 4096)
-    n := C.oifs_read_at(handle, C.CString("file.txt"), 0, (*C.uint8_t)(unsafe.Pointer(&buf[0])), C.uint64_t(len(buf)))
-    fmt.Printf("Read %d bytes\n", n)
+    // 3. Set strict durability
+    oifs_set_durability_mode(fs, OIFS_DURABILITY_STRICT);
+
+    // 4. Create directory & file
+    oifs_mkdir(fs, "data");
+    const char* payload = "Hello, OIFS FFI!";
+    oifs_write_file(fs, "data/msg.txt", (uint8_t*)payload, strlen(payload));
+
+    // 5. Chunked read
+    uint8_t buf[64];
+    int64_t n = oifs_read_at(fs, "data/msg.txt", 7, buf, 5);
+    fwrite(buf, 1, n, stdout); // prints "OIFS "
+
+    // 6. Cleanup
+    oifs_flush(fs);
+    oifs_close(fs);
+    return 0;
 }
 ```
 
-### Rust (bindgen / direct)
+## 21. Example: Complete C++ Workflow
 
-```rust
-// Since OIFS is a Rust crate, prefer direct dependency:
-use oifs::{DiskManager, CompressionMode};
+```cpp
+#include <oifs.hpp>
+#include <iostream>
+#include <vector>
+#include <string>
 
-let dm = DiskManager::open("data.img", 1024*1024*1024)?;
-dm.create_file_with_data(parent, "file.txt", b"hello", CompressionMode::Auto)?;
+int main() {
+    // 1. Version handshake
+    if (oifs::check_version() == -1) {
+        std::cerr << "Outdated liboifs: " << oifs::loaded_path() << "\n";
+        return 1;
+    }
 
-// For true FFI from Rust:
-extern "C" {
-    fn oifs_open(path: *const c_char, size: u64) -> *mut OIFSHandle;
-    // ...
+    // 2. Open with RAII
+    auto fs = oifs::FileSystem::open_with_password("app.img", 64*1024*1024, "secret");
+    fs.set_durability_mode(oifs::DurabilityMode::Strict);
+
+    // 3. Write using ByteView
+    std::string msg = "Hello, OIFS C++!";
+    fs.write_file("data/msg.txt", oifs::ByteView(msg));
+
+    // 4. Read into vector with zero-copy attempt
+    auto session = fs.begin_read();
+    auto fh = session.open_file("data/msg.txt");
+    oifs::PinnableSlice slice;
+    fh.read_pinnable(0, fh.size(), slice);
+
+    if (slice.is_pinned()) {
+        std::cout << "Zero-copy: " << slice.as_string_view() << "\n";
+    } else {
+        std::cout << "1-copy: " << slice.as_string_view() << "\n";
+    }
+
+    // 5. Async with C++20 coroutine (if available)
+    #if defined(OIFS_HAS_CPP20_COROUTINE)
+    auto fut = fs.read_at_async(fh.inode_id(), 0, oifs::MutableByteSpan(buf));
+    std::size_t n = co_await fut;
+    #endif
+
+    // 6. RAII cleanup (flush + close)
+    fs.flush();
+    return 0;
 }
-```
-
----
-
-## 13. Common Pitfalls & Checklist
-
-| Pitfall | Solution |
-|---------|----------|
-| **Forgot version check** | Always call `oifs_check_version()` at startup |
-| **No flush before close** | Call `oifs_flush(handle)` before `oifs_close(handle)` for durability |
-| **Thread-unsafe handle sharing** | Open separate handles per thread or use external mutex |
-| **Zero-copy lifetime** | `PinnableSlice` / `oifs_file_mmap_slice` pointers valid only while `FileReadHandle` / `ReadSession` / `OIFSHandle` alive |
-| **Async buffer reuse** | Never reuse buffer passed to `oifs_read_at_async` until `oifs_async_free` returns (drop barrier) |
-| **Read-only handle mutations** | `oifs_open_read_only` handles reject writes with `ReadOnly` error |
-| **Null pointer deref** | Check all `*const c_char` and buffer pointers before calling FFI |
-| **Embedded NUL in paths** | C++ wrapper validates; C callers must ensure no embedded NUL |
-
----
-
-## 14. Quick Reference: Core Function Signatures
-
-```c
-// Version
-int32_t oifs_check_version(uint32_t req_major, uint32_t req_minor, uint32_t req_patch);
-const char* oifs_version_string(void);
-int32_t oifs_loaded_path(char* buf, size_t buf_size);
-
-// Lifecycle
-OIFSHandle* oifs_open(const char* path, uint64_t size);
-OIFSHandle* oifs_open_with_password(const char* path, uint64_t size, const char* password);
-OIFSHandle* oifs_open_with_options(const char* path, uint64_t size, const char* password, uint8_t storage_mode, uint8_t journaled);
-OIFSHandle* oifs_open_with_cipher(const char* path, uint64_t size, const char* password, uint8_t storage_mode, uint8_t journaled, uint8_t cipher);
-OIFSHandle* oifs_open_read_only(const char* path, const char* password, uint8_t storage_mode);
-OIFSHandle* oifs_get_or_open(const char* path, uint64_t size);
-OIFSHandle* oifs_get_or_open_with_password(const char* path, uint64_t size, const char* password);
-void oifs_close(OIFSHandle* handle);
-int32_t oifs_flush(OIFSHandle* handle);
-int32_t oifs_is_read_only(const OIFSHandle* handle);
-int32_t oifs_encryption_cipher(const OIFSHandle* handle);
-
-// Durability / Storage / I/O
-int32_t oifs_set_durability_mode(OIFSHandle* handle, uint8_t mode);
-int32_t oifs_set_file_io_cache_bytes(OIFSHandle* handle, size_t bytes);
-int32_t oifs_set_io_backend(OIFSHandle* handle, uint8_t backend);
-int32_t oifs_get_io_backend(const OIFSHandle* handle);
-
-// Error
-int32_t oifs_last_error(OIFSHandle* handle, char* buf, uint32_t buf_size);
-int32_t oifs_async_last_error(const OIFSAsyncFuture* fut, char* buf, uint32_t buf_size);
-
-// Directory
-int32_t oifs_ls(OIFSHandle* handle, ListCallback cb, void* user_data);
-int32_t oifs_ls_dir(OIFSHandle* handle, const char* path, ListCallback cb, void* user_data);
-int32_t oifs_mkdir(OIFSHandle* handle, const char* path);
-
-// File metadata
-int32_t oifs_stat(OIFSHandle* handle, const char* path, OIFSFileStat* out_stat);
-int32_t oifs_exists(OIFSHandle* handle, const char* path);
-int64_t oifs_resolve_path(OIFSHandle* handle, const char* path);
-
-// File ops
-int32_t oifs_create_file(OIFSHandle* handle, const char* path);
-int32_t oifs_create_or_open_file(OIFSHandle* handle, const char* path);
-int32_t oifs_delete_file(OIFSHandle* handle, const char* path);
-int32_t oifs_rename(OIFSHandle* handle, const char* old_path, const char* new_path);
-int32_t oifs_truncate_file(OIFSHandle* handle, const char* filename, uint64_t new_size);
-
-// Sync I/O
-int64_t oifs_read_at(OIFSHandle* handle, const char* filename, uint64_t offset, uint8_t* buf, uint64_t buf_size);
-int64_t oifs_read_file(OIFSHandle* handle, const char* filename, uint8_t* buf, uint64_t buf_size);
-int32_t oifs_write_file(OIFSHandle* handle, const char* filename, const uint8_t* buf, uint64_t buf_size);
-int32_t oifs_write_file_with_policy(OIFSHandle* handle, const char* filename, uint64_t offset, const uint8_t* buf, uint64_t buf_size, uint32_t policy_flags, int32_t zstd_level);
-int64_t oifs_create_file_with_data(OIFSHandle* handle, const char* path, const uint8_t* buf, uint64_t buf_size, uint32_t policy_flags, int32_t zstd_level);
-int64_t oifs_read_at_inode(OIFSHandle* handle, uint64_t inode_id, uint64_t offset, uint8_t* buf, uint64_t buf_size);
-int32_t oifs_read_at_batch(OIFSHandle* handle, OIFSReadBatchItem* items, size_t count);
-
-// Read session
-OIFSReadSession* oifs_begin_read(OIFSHandle* handle);
-void oifs_end_read(OIFSReadSession* session);
-OIFSFileHandle* oifs_session_open_file(const OIFSReadSession* session, const char* path);
-OIFSFileHandle* oifs_session_open_inode(const OIFSReadSession* session, uint64_t inode_id);
-void oifs_file_close(OIFSFileHandle* file);
-uint64_t oifs_file_size(const OIFSFileHandle* file);
-uint64_t oifs_file_inode_id(const OIFSFileHandle* file);
-int64_t oifs_file_read_at(const OIFSFileHandle* file, uint64_t offset, uint8_t* buf, uint64_t buf_size);
-int32_t oifs_file_mmap_slice(const OIFSFileHandle* file, uint64_t offset, uint64_t max_len, const uint8_t** out_ptr, uint64_t* out_len);
-
-// Async
-OIFSAsyncFuture* oifs_read_at_async(OIFSHandle* handle, uint64_t inode_id, uint64_t offset, uint8_t* buf, uint64_t buf_size);
-OIFSAsyncFuture* oifs_create_file_with_data_async(OIFSHandle* handle, const char* path, const uint8_t* buf, uint64_t buf_size, uint32_t policy_flags, int32_t zstd_level);
-OIFSAsyncFuture* oifs_write_file_async(OIFSHandle* handle, const char* path, uint64_t offset, const uint8_t* buf, uint64_t buf_size, uint32_t policy_flags, int32_t zstd_level);
-OIFSAsyncFuture* oifs_flush_async(OIFSHandle* handle);
-int32_t oifs_async_poll(const OIFSAsyncFuture* fut);
-int64_t oifs_async_wait(OIFSAsyncFuture* fut);
-void oifs_async_free(OIFSAsyncFuture* fut);
-int32_t oifs_read_at_async_cb(OIFSHandle* handle, uint64_t inode_id, uint64_t offset, uint64_t len, OifsAsyncReadCallback cb, void* user_data);
-int32_t oifs_create_file_with_data_async_cb(OIFSHandle* handle, const char* path, const uint8_t* buf, uint64_t buf_size, uint32_t policy_flags, int32_t zstd_level, OifsAsyncStatusCallback cb, void* user_data);
 ```

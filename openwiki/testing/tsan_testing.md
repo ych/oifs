@@ -1,11 +1,11 @@
 ---
 type: "Reference"
-title: "Thread Sanitizer (TSAN) Testing"
-description: "Document ThreadSanitizer-based concurrency testing: data race detection in sharded caches, IPC, session management, and async task pipeline. No tsan Cargo feature exists; run locally with nightly toolchain."
-tags: ["testing", "concurrency", "tsan", "data-races", "ipc", "session"]
+title: "ThreadSanitizer & Concurrency Testing"
+description: "Documents ThreadSanitizer-based data race detection in sharded caches, IPC, session management, and async task execution. Shuttle model checking for logic races. No tsan Cargo feature; CI has no TSAN integration; run locally with nightly toolchain and -Zsanitizer=thread."
+tags: ["testing", "concurrency", "tsan", "data-races", "ipc", "session", "shuttle"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-05T16:39:56.325Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-886fbb2336c3635ef8adb3c3
     resource: repo://.github/workflows/rust.yml
@@ -33,12 +33,12 @@ sources:
     resource: repo://tests/session_ipc_test.rs
   - id: openwiki-source-5b30823597738f668b07d33c
     resource: repo://tests/shuttle_concurrency_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
-ThreadSanitizer (TSan) is a dynamic data race detector that can be used with OIFS to identify memory safety issues arising from concurrent access. The project includes specialized stress tests designed to expose data races, atomicity violations, and other concurrency-related bugs when executed under TSan's instrumentation. **There is no `tsan` Cargo feature and no CI integration for ThreadSanitizer**; tests are run locally using the nightly toolchain with `-Zsanitizer=thread`.
+ThreadSanitizer (TSan) is a dynamic data race detector used with OIFS to identify memory safety issues arising from concurrent access. The project includes specialized stress tests designed to expose data races, atomicity violations, and other concurrency-related bugs when executed under TSan's instrumentation. **There is no `tsan` Cargo feature and no CI integration for ThreadSanitizer**; tests are run locally using the nightly toolchain with `-Zsanitizer=thread`.
 
-Unlike Shuttle's DPOR (Dynamic Partial Order Reduction) model checking which systematically explores thread interleavings, TSAN catches actual data races in the compiled binary by instrumenting memory accesses at runtime.
+Unlike Shuttle's DPOR (Dynamic Partial Order Reduction) model checking which systematically explores thread interleavings of pure-Rust logic, TSAN catches actual data races in the compiled binary by instrumenting memory accesses at runtime — including FFI boundaries, I/O syscalls, and OS interactions.
 
 ## Running ThreadSanitizer Locally
 
@@ -101,100 +101,111 @@ These tests deliberately intermix synchronous (`flush()`) and asynchronous (`flu
 
 ### session_ipc_test.rs
 
-The `session_ipc_test.rs` suite (`tests/session_ipc_test.rs`) stresses multi-process IPC concurrency and failover synchronization:
+The `session_ipc_test.rs` suite (`tests/session_ipc_test.rs`) stresses multi-process IPC concurrency and transparent failover with tests for:
+- Concurrent client writes
+- Event notification delivery under load
+- Stale socket recovery
+- Encrypted authentication handshake races
+- Network mode proxy behavior
+- Stale rendezvous recovery
 
-- **Multi-process transparent proxy**: Master process with background IPC server + multiple client processes
-- **Concurrent client writes**: Simultaneous writes from multiple client processes through IPC
-- **Master failover**: Client reconnection and failover when master exits
-- **Network mode stress**: TCP transport with active ping probe for cluster deployments
+### Shuttle Model Checking (shuttle_concurrency_test.rs)
 
-### shuttle_concurrency_test.rs
+Shuttle provides **controlled concurrency testing** via DPOR (Dynamic Partial Order Reduction), systematically exploring thread interleavings of pure-Rust logic. This is complementary to TSAN: Shuttle explores logic races in deterministic scheduler space; TSAN detects memory races in actual native execution.
 
-While not TSAN-specific, `shuttle_concurrency_test.rs` uses Shuttle's randomized scheduler to explore thread interleavings, detecting race conditions, data corruption, and deadlocks in OIFS DiskManager. It complements TSAN by providing systematic interleaving exploration.
+The suite (`tests/shuttle_concurrency_test.rs`) contains 8 scenarios, each run under `shuttle::Runner` with `RandomScheduler` and a 1 MiB stack (to accommodate DiskManager + Zstd frames exceeding Shuttle's 60 KiB default):
 
-## Key Concurrency Surfaces Tested
+1. **Concurrent file creation** (`test_shuttle_concurrent_file_creation`) — 3 threads create files in same directory; verifies directory block allocation, inode allocation, and lookup consistency
+2. **Concurrent reader/writer on same file** (`test_shuttle_concurrent_reader_writer`) — Writer performs two sequential writes; reader must observe only valid intermediate states (0, 512, or 1024 bytes), never torn data
+3. **Concurrent create/delete race** (`test_shuttle_concurrent_create_delete`) — Create and delete of same filename race; verifies post-race filesystem health
+4. **Overlapping offset writes** (`test_shuttle_overlapping_offset_writes`) — 3 threads write overlapping regions (0–1024, 512–1536, 1024–2048); checks non-overlapping portions are pure, overlapping portions are one writer's value, no uninitialized/torn bytes
+5. **Concurrent compression & decompression** (`test_shuttle_concurrent_compression_and_decompression_race`) — Writer compresses 16KB payload; concurrent reader must see either 0 bytes or full valid decompressed output, never corrupted zstd frames
+6. **Nested directory creation & traversal** (`test_shuttle_nested_directory_and_path_resolution_race`) — 2 threads create nested dirs + files, 3rd thread resolves paths concurrently; final state must resolve correctly
+7. **Concurrent same-filename creation** (`test_shuttle_concurrent_same_filename_creation`) — 3 threads race to create identical filename; exactly one succeeds (others get `AlreadyExists`); double-checked locking prevents duplicate directory entries; fsck clean
+8. **Sharded dir cache + indirect read_at** (`test_shuttle_sharded_dir_cache_multi_dir_and_read_at`) — Multiple directories with >8 entries (triggers out-of-lock `build_dir_index` promotion), concurrent negative/positive lookups, delete across parent/target shards, and indirect-tier `read_at` with holes; validates no deadlocks or stale data
 
-### 1. IPC Challenge-Response Handshake (`src/ipc.rs:1529-1734`)
+## Concurrency Hotspots Instrumented for TSAN
 
-The authentication handshake in `IpcServer::run_worker` uses per-connection state (client_nonce, server_nonce, challenge) protected by thread-local variables within the worker thread. The master key and salt are captured at connection start. TSAN validates:
-- No data races on connection-local authentication state
-- Correct memory ordering for authenticated flag transitions
-- Atomic operations on `active_peers_worker` and `peer_counter`
+### Sharded Payload Caches (disk/caches.rs)
 
-### 2. 32-Shard Cache Operations (`src/disk/caches.rs`)
+Two lock-free, 16-shard caches with atomic `entry_count` fast bypass:
 
-- **ShardedDirCache**: 32 independent `RwLock<FxHashMap<u64, DirIndex>>` shards using Fibonacci hashing
-- **BoundedInodeCache**: 32 shards with Second-Chance (Clock) eviction, each protected by `RwLock`
-- **ChunkReadCache** / **DecodedBlobCache**: 16-shard lock-free empty-bypass caches with atomic `entry_count` fast path (using `RwLock` without poison recovery)
+- **ChunkReadCache** (`ChunkReadCache`) — Seekable 64K file sub-chunk decompression cache. Key: `(inode_id, chunk_idx, raw_entry, valid_len)`. Shard index via Fibonacci hashing `(inode_id * 0x9E3779B97F4A7C15 + chunk_idx * 0x517CC1B727220A95) >> 60`. Per-shard `RwLock<VecDeque<...>>` with `CachePadded` to avoid false sharing. `entry_count` (`AtomicUsize`) allows zero-lock fast path when empty.
+- **DecodedBlobCache** (`DecodedBlobCache`) — Positional `read_at` on non-seekable compressed/encrypted files. Key: `(inode_id, size, compressed_size, first_block, nonce)`. 2 entries/shard max, 16 MiB/entry, 32 MiB global cap. Global cap enforced without ever holding two shard locks simultaneously.
 
-TSAN validates that concurrent access to different shards produces no false sharing or data races.
+Both use `lock_unpoisoned` / `read_unpoisoned` / `write_unpoisoned` helpers to recover from mutex/RwLock poisoning.
 
-### 3. Async Task Group-Commit Pipeline (`src/disk.rs`)
+### Sharded Directory Index (disk/caches.rs)
 
-- `pending_async_ranges`: `Mutex<PendingAsyncRanges>` for tracking async write ranges
-- `sync_mutex`: `Arc<Mutex<()>>` for flush serialization hierarchy
-- Group-commit workers process batched writes with proper lock ordering
+- **ShardedDirCache** — 32 shards, Fibonacci hash `0x517CC1B727220A95` on `dir_inode_id`. Each shard: `RwLock<Option<DirIndex>>` with `CachePadded`. Cold indexing (on first lookup >8 entries) builds index **outside** the shard lock, then installs atomically. `invalidate_inode` and `clear` use `lock_unpoisoned` for poison recovery.
 
-TSAN validates the locking hierarchy between `sync_mutex` and the main `RwLock<DiskManagerInner>`.
+### Bounded Inode Cache (disk/caches.rs)
 
-### 4. Session Registry (`src/session.rs:77-390`)
+- **BoundedInodeCache** — Lock-free `SeqLock` front-end over 32-shard Second-Chance Clock eviction. Readers optimistic via sequence counter; writers exclusive. Not poison-recovery protected (uses plain `.lock().unwrap()`).
 
-- `SESSION_REGISTRY`: `OnceLock<Mutex<HashMap<PathBuf, OifsSession>>>` for process-wide session deduplication
-- `FallbackMasterSlot`: `Arc<Mutex<Option<(Arc<DiskManager>, Option<Arc<IpcServer>>)>>>` for master failover
-- `client`: `Arc<RwLock<Arc<IpcClient>>>` for atomic client replacement during reconnection
-- `has_fallback`: `AtomicBool` for lock-free fast-path flag
+### IPC Client Failover & Connection Pool (ipc.rs, session.rs)
 
-TSAN validates the registry's mutex protection and the lock-free flag transitions.
+- **`has_fallback: AtomicBool`** (Acquire/Release) — Lock-free steady-state check in `OifsSession::Remote::send_request`. Only acquires `dm_fallback` mutex if fallback was previously activated.
+- **`dm_fallback: Mutex<Option<(DiskManager, IpcServer)>>`** — Pins promoted local `DiskManager` + `IpcServer` on master handover so other secondary clients can connect to the new master.
+- **`CheckedOutStream` RAII guard** (`ipc.rs:2180-2210`) — Protocol-synchronization invariant: while an RPC is in flight, the stream lives exclusively inside this guard (outside `ClientPoolState::idle`). If `write_framed`, `read_framed`, or an unwinding panic aborts mid-exchange, `return_to_pool` is never called and `Drop` closes the desynchronized socket and decrements `total_streams`. Only a clean request+response frame pair returns the socket to `idle`.
+- **`PendingStreamSlot` RAII guard** — Ensures stream slot accounting stays consistent if handshake fails before `CheckedOutStream` takes ownership.
 
-### 5. Auto-Defragmentation Coordinator (`src/auto_defrag.rs`)
+### Auto-Defragmentation Daemon (auto_defrag.rs, disk/maintenance.rs)
 
-- Background worker holds only a `Weak<InnerLock>` reference to `DiskManagerInner`
-- Every defrag pass takes the inner **write lock** (`write_unpoisoned`), serializing against all metadata mutations
-- Configuration read via `lock_unpoisoned` at the start of each cycle
-- Worker exits when the last `DiskManager` clone is dropped (Weak upgrade fails)
+- Takes `DiskManagerInner` write lock for every pass, serializing against all metadata mutations.
+- Uses `Weak<DiskManager>` so it cannot keep the manager alive.
+- Reads config under `lock_unpoisoned` at the start of each cycle.
 
-TSAN validates the lock acquisition order and the `Weak` reference lifecycle.
+### Sync Mutex Hierarchy (disk.rs)
 
-## Poison Recovery Helpers
+- Main state protected by `RwLock<DiskManagerInner>`.
+- Dedicated `sync_mutex: Mutex<()>` for `flush()` / `flush_async()` coordination.
+- Lock ordering: **always acquire `sync_mutex` before `RwLock` write guard** (or only `sync_mutex` for pure metadata sync). Readers take only `RwLock` read guard.
 
-The `lock_unpoisoned` / `read_unpoisoned` / `write_unpoisoned` helpers in `src/lib.rs:94-138` recover from mutex/RwLock poisoning for selected subsystems where a panic cannot leave data inconsistent:
+## CI Configuration
 
-- **ShardedDirCache**: Uses `read_unpoisoned`/`write_unpoisoned` — a panic mid-directory-index operation cannot corrupt on-disk state
-- **Session registry** (`SESSION_REGISTRY`): Uses `lock_unpoisoned` — a panic during registry lookup cannot leave the HashMap inconsistent
-- **Auto-defrag state** (config, stats, shutdown mutex): Uses `lock_unpoisoned` — in-memory coordination state
-- **IPC client pool** (`IpcClient::pool`): Uses `lock_unpoisoned` — in-memory connection pool
+The GitHub Actions workflow (`.github/workflows/rust.yml`) runs:
+- `cargo build --features mcp --verbose`
+- `cargo test --features mcp --verbose`
+- Security audit via `cargo-audit`
 
-The following do **NOT** use poison recovery (they propagate poison):
-- **DiskManagerInner** (main `RwLock<CachePadded<DiskManagerInner>>`): A panic while holding the main lock may leave on-disk metadata inconsistent
-- **ChunkReadCache** / **DecodedBlobCache**: Use plain `.read().unwrap()`/`.write().unwrap()` — these caches are in-memory and reconstructible
-- **BoundedInodeCache**: Uses plain `.read().unwrap()`/`.write().unwrap()` — in-memory and reconstructible
-- **sync_mutex** (`DiskManager::sync_mutex`): Uses plain `.lock().unwrap()` — pure coordination mutex guarding in-memory pending ranges
+**No ThreadSanitizer job exists in CI.** The `Cargo.toml` defines features `default = ["cli", "io_uring"]`, `cli`, `mcp`, `io_uring`, `blosc2` — no `tsan` feature.
 
-## CI Status
+## TSAN Suppressions
 
-The GitHub Actions workflow (`.github/workflows/rust.yml`) does **not** run TSAN tests. TSAN execution is local-only due to:
-- Nightly toolchain requirement
-- Clang/TSAN runtime dependency
-- Longer execution times under instrumentation
+No project-specific TSAN suppression file exists. False positives (if any) should be addressed by:
+1. Fixing the underlying data race
+2. Using stronger atomic orderings or lock hierarchy
+3. Adding `#[cfg(not(sanitizer = "thread"))]` guards only for known-benign platform-specific races (e.g., glibc allocator internals)
 
-## Known Suppressions
+## Recommended Local TSAN Workflow
 
-No formal TSAN suppression file exists. The codebase avoids known false-positive patterns by:
-- Using `CachePadded` (128-byte alignment) to prevent false sharing across CPU cores
-- Using `Ordering::Relaxed` atomics for reference-counting flags where precise ordering isn't required
-- Sharding locks to minimize contention windows
+```bash
+# 1. Install nightly with sanitizer support
+rustup toolchain install nightly --component rust-src
 
-## Concurrency Stress Scenarios Summary
+# 2. Ensure clang with TSAN is available (Ubuntu/Debian)
+sudo apt-get install clang llvm
 
-| Scenario | File | Key Components |
-|----------|------|----------------|
-| Multi-threaded R/W | `concurrency_stress_test.rs` | DiskManager, RwLock, indirect blocks |
-| Live FSCK | `concurrency_stress_test.rs` | verify_integrity, concurrent mutations |
-| Disjoint writes | `concurrency_stress_test.rs` | Block allocation, same inode |
-| Reader scaling | `rwlock_concurrency_test.rs` | RwLock read guards, sharded caches |
-| Mixed R/W | `rwlock_concurrency_test.rs` | RwLock write exclusion, sync_mutex |
-| Flush + readers | `rwlock_concurrency_test.rs` | sync_mutex hierarchy, async flush |
-| Compression + crypto | `rwlock_concurrency_test.rs` | Zstd, ChaCha20, filters pipeline |
-| IPC proxy | `session_ipc_test.rs` | IpcServer, IpcClient, failover |
-| Shuttle interleavings | `shuttle_concurrency_test.rs` | DiskManager, systematic scheduling |
-| Auto-defrag + writers | `auto_defrag.rs` | Weak ref, write lock, lock_unpoisoned |
+# 3. Run specific test suites under TSAN
+RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linux-gnu -Z build-std --features io_uring --test concurrency_stress 2>&1 | tee tsan-concurrency.log
+RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linux-gnu -Z build-std --features io_uring --test rwlock_concurrency_test 2>&1 | tee tsan-rwlock.log
+RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linux-gnu -Z build-std --features io_uring --test session_ipc_test 2>&1 | tee tsan-ipc.log
+RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linux-gnu -Z build-std --features io_uring --test shuttle_concurrency_test 2>&1 | tee tsan-shuttle.log
+
+# 4. Analyze reports for:
+#    - DATA RACE warnings (actual races)
+#    - Thread creation/destruction order issues
+#    - Lock hierarchy violations (TSan may report lock order inversions)
+```
+
+## Relationship to Other Verification Layers
+
+| Layer | Scope | Guarantees | Execution |
+|-------|-------|------------|-----------|
+| **Kani** | Pure-Rust functions with `#[kani::proof]` | Exhaustive proof over all inputs | Compile-time model checking |
+| **Shuttle** | Pure-Rust `DiskManager` logic | Systematic interleaving exploration (DPOR) | Deterministic scheduler in userspace |
+| **TSAN** | Full binary (Rust + FFI + I/O + OS) | Dynamic data race detection at runtime | Instrumented native execution |
+| **Stress Tests** | High-contention scenarios | Probabilistic race exposure | Native threads, no instrumentation |
+
+Run Shuttle first for logic races (fast, deterministic), then TSAN for memory races in production-like execution (slower, catches FFI/I/O races).

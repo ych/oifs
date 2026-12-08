@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:8a888693ef4db67dcde1a37e0311934e4173365a575593797ffe7f3f38e2dba3",
+  "pageVersion": "sha256:17ed7ea3b88e96a3d1aaf9b4e4affaf34346a10da9c1dbc7508a37e3f3a9064f",
   "claims": [
     {
       "id": "claim_8172d378ff184e879ba97688a545f379",
       "statement": "The OIFS FFI interface provides lifecycle management functions including oifs_open, oifs_open_with_password, oifs_get_or_open, oifs_get_or_open_with_password, and oifs_close for managing filesystem handles.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L319-L388",
-          "version": "repo-lines-v1:sha256:b91feb0011597abb82403563443f0febafe580ad994a966b777eb2c5cd6cd1b6:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczOTg5Y2I5YTc0YzRhZmEyZmY0NDczOWY2OTMyYjRkMDJhYjQzNjE0OTQ2YjFjNWRiMjMzMzU5ODQwYjJjZmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkYTE1MDU2ODdjMjIwN2U1YmM1ZjZkOTRlYmQwYmQ3ZDNjZTFmYmVkZGI5Y2NmMTFjODY5YzZlMTJkYzg1MzEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0N2JlNGI2YzlkMWNmYzZjNmRiMTFiOWNmZTZjN2IxNjQxZTgyMGMxZDc1ZWZlNWY3MWY1MjBhYzQwN2JjYzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgzOTBiZjk1OWI5NjRlZGU4ZGY5MTFkYWY1OGQ3YjFmNzZhZWU3NDg3ZmJlYzBiNDcyMzdkZmJhOTEwYTBhMTYifQ"
+          "resource": "repo://src/ffi.rs#L341-L398",
+          "version": "repo-lines-v1:sha256:703d9cdab3a016361fb5c951ec582ee332a5079509d3682b9f7f1069584f3a6c:eyJzZWxlY3RlZExpbmVDb3VudCI6NTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczOTg5Y2I5YTc0YzRhZmEyZmY0NDczOWY2OTMyYjRkMDJhYjQzNjE0OTQ2YjFjNWRiMjMzMzU5ODQwYjJjZmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyOWMyMTQ5ZDMwNTI4MzRhYmIyYWY4OThiN2ZmM2ZjMDM4Nzk0ZjUyYWY0YzE5NDZlMmNkYTVmZTkxMGRkZWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0N2JlNGI2YzlkMWNmYzZjNmRiMTFiOWNmZTZjN2IxNjQxZTgyMGMxZDc1ZWZlNWY3MWY1MjBhYzQwN2JjYzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg1OTVmZDNhZTgzYmNmZDU0NDFhYWIyOWI3YzgxZGM3ZjE2MDcxYjZjZGMxZjg5ZDg0ZGI5MmUwMDU2MWViYWYifQ"
         }
       ]
     },
@@ -17,11 +17,11 @@
       "statement": "The OIFS FFI interface provides directory operations through oifs_ls for listing directory contents and oifs_mkdir for creating directories.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L409-L432",
+          "resource": "repo://src/ffi.rs#L427-L450",
           "version": "repo-lines-v1:sha256:f15def21c382b2e256b8a2bb432a2471b5a20b4f4ce43a49575f3cec78f26032:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNlOGFlYzUxNzU3MTdlZTNjMTEyNGJmZTdkMTQ1NGE0MDY0NmE5MTMyYjAzNjU0OTIyNzlkNzIxNjg0MzhlMjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY1NDMyOTgyZWI4YzU0NzYwZmNhYWU2OGMwYWEwN2IzZjc2MmU0ODI4ZDdjZDI5MzcxYTk4ZGI5YTNhOTFiMmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYwOGQzZDBmZGFjYTY1M2ZhYjQyNTEyMzNmMTg2NDUzYmVmY2JkNWEyYTBhYjQwODE4NTIwOGFlZDc4ZmVhZDAifQ"
         },
         {
-          "resource": "repo://src/ffi.rs#L582-L585",
+          "resource": "repo://src/ffi.rs#L600-L603",
           "version": "repo-lines-v1:sha256:f65cf5d9fff8ab645af0fc73a7fa370028e5d2831ba52be7b0c8bb3f0a2c3916:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMmM1YzdlODVkZjYxNThiODM2OWJhMDNlNzM4ODhiNGNiM2U1ZWViMjYxMzA3MjA0N2JhNjQ1MTc1YjUyOTJkNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzg4NDc3YWRkZTgyMThjZmM2MTM3ZTdmNWUxMmNmYjU4OTU1YTA1MjczY2ZhMDE0ZTUyZWFhYjgzY2QxZTUyMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDQ3YmU0YjZjOWQxY2ZjNmM2ZGIxMWI5Y2ZlNmM3YjE2NDFlODIwYzFkNzVlZmU1ZjcxZjUyMGFjNDA3YmNjMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNGZlYmRjNDkzODA1NzE0NjFiMjZhNTAzYzk1NTBhOTQ0NTQzMTJiMDQ2N2YyMWQ5MWY3YjMyZjYyYzNiNmQyMSJ9"
         }
       ]
@@ -31,23 +31,23 @@
       "statement": "The OIFS FFI interface provides file operations including oifs_create_file for creating files, oifs_delete_file for deleting files, oifs_write_file for writing data, and oifs_read_file/oifs_read_at for reading data.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L434-L457",
+          "resource": "repo://src/ffi.rs#L452-L475",
           "version": "repo-lines-v1:sha256:9416f04ef139af805f4df1884770523a9cdfa5469f79b8404fd8635817eb42c0:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUyZDRlZWQ4NDAwZTA3MGEyNTZkNmQ1ZDNhZGVkYmQ1MzI3OTZiMzUzMjBmMWQxZTRmNzk0NTY5NDM0ZThkMmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ5ODEzZGJlMDJkNGJiMzcyNDI5YzdiNmU1Zjk1YWFjNTU2ODg5ZDg5Zjk2ZjVkZTZiMTdmZDE1NTgzNmY0ZjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0N2JlNGI2YzlkMWNmYzZjNmRiMTFiOWNmZTZjN2IxNjQxZTgyMGMxZDc1ZWZlNWY3MWY1MjBhYzQwN2JjYzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBiZmVkODlhNmI3NTdhM2U1ZjBmYjU1OWIwMGQzYTMwZjE3MjNmMTg3MWMzZTVhODg3OGEyYzEzMGFiYzlhMWYifQ"
         },
         {
-          "resource": "repo://src/ffi.rs#L458-L469",
+          "resource": "repo://src/ffi.rs#L476-L487",
           "version": "repo-lines-v1:sha256:a7e1f9bb885a91a60f4873b78ac44228df139b37bedf95cbcd11458183e2c3fc:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNkMzQ4NDQ0ZmIzZjc0NzE4YjAxMjhiOTE0ZGQ0OWNlYjc3ZDk1MjI4YWQyMzVkMDU2ZmU2Y2U5MjQ3OWUxYTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ5ODEzZGJlMDJkNGJiMzcyNDI5YzdiNmU1Zjk1YWFjNTU2ODg5ZDg5Zjk2ZjVkZTZiMTdmZDE1NTgzNmY0ZjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0N2JlNGI2YzlkMWNmYzZjNmRiMTFiOWNmZTZjN2IxNjQxZTgyMGMxZDc1ZWZlNWY3MWY1MjBhYzQwN2JjYzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI2MjZkZTBlMWU3NmU4YmE3MzBkYjFmN2U2ODQ5YWQ1MGJiNDEzMjY1MjM2ZjkyNTc2MDEwZGU1MTg5ZGE2NTIifQ"
         },
         {
-          "resource": "repo://src/ffi.rs#L470-L533",
+          "resource": "repo://src/ffi.rs#L488-L551",
           "version": "repo-lines-v1:sha256:fbe40f1e6faa866dde3357ef65c5ad1957c5fc9cc6330ed668b011bbbbb41053:eyJzZWxlY3RlZExpbmVDb3VudCI6NjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRiOTNjYWEyZTVhZjg0OGE3MTNiZTlhNTM3ZjYyZmFlYjgxZTM3MGY4ZTljMmI4ZjcxMzE2NGNhYjU4ZWNmYzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0N2JlNGI2YzlkMWNmYzZjNmRiMTFiOWNmZTZjN2IxNjQxZTgyMGMxZDc1ZWZlNWY3MWY1MjBhYzQwN2JjYzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNiMmE4MDZjNGYzYzVmMmI0NTY0ZTI0ZjBhMjc2NDAzZTNlZTdmNWQyYzE0MjkzNDIwZDk4ZjMxZDVkNjA1MjQifQ"
         },
         {
-          "resource": "repo://src/ffi.rs#L535-L543",
+          "resource": "repo://src/ffi.rs#L553-L561",
           "version": "repo-lines-v1:sha256:8cd61879355b8366666cf64484d8bad46e4971e3cf9797b3662707860465c614:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzQ5NWUwNDgzNmVlMDQ5Mzg2NTg2ZDUwNmQwMjg1NmI3ZGFlN2I1MzUyMTljNDhkYzkyYzdkYjhlNzU1MTM2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDQ3YmU0YjZjOWQxY2ZjNmM2ZGIxMWI5Y2ZlNmM3YjE2NDFlODIwYzFkNzVlZmU1ZjcxZjUyMGFjNDA3YmNjMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiODBmNGQ5NmZiZjBiMjlhNWNjYmQwZGJiMTVhN2E1OWJiNmNkOTM3YWFjYzE4ZTdiMDYyMjNhMzI5NGZhNDA5YyJ9"
         },
         {
-          "resource": "repo://src/ffi.rs#L545-L559",
+          "resource": "repo://src/ffi.rs#L563-L577",
           "version": "repo-lines-v1:sha256:f4b8a4536a1af9c9f0c77d8e6b43b7a08b81ecebb38df54ec74184599a100c16:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZkNjcyM2NjNTU3NGU1NWFjNzI3MDYyZmEzOTc4Y2VlYWQxNTE1MWVmOWVmNGU3YzgwYTFkOTYyMTE1ZTlhM2YiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ5ODEzZGJlMDJkNGJiMzcyNDI5YzdiNmU1Zjk1YWFjNTU2ODg5ZDg5Zjk2ZjVkZTZiMTdmZDE1NTgzNmY0ZjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0N2JlNGI2YzlkMWNmYzZjNmRiMTFiOWNmZTZjN2IxNjQxZTgyMGMxZDc1ZWZlNWY3MWY1MjBhYzQwN2JjYzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJlN2UwMGVmNDE0Y2Y5Yjg1ZDNhYTc1OTM3OWJiZGZmMjAzNGYxODE4Y2UzYTEyZGQ5ZjBiOThhM2ZmNThkNjcifQ"
         }
       ]
@@ -57,7 +57,7 @@
       "statement": "The OIFS FFI interface provides error handling through oifs_last_error to retrieve human-readable error messages after function calls return -1.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L591-L615",
+          "resource": "repo://src/ffi.rs#L609-L633",
           "version": "repo-lines-v1:sha256:310ba79bac1b204fcc4f2240cbe3080c35f8a682e4666b0e2a5a5f9f817818bf:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwMDMzMjI4ZDkyZThkZjAzMzk4YjYwZTIwNzE4NzgxOTY4MGU3ODZhMzg1MTM1NmFjMWU1ODMyM2E1MzY3M2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU4ODhkMTBmNTQ5M2Y3ZjMxM2RkM2FkZjZiYzAxNDMwYmEwMzZlYWU5MjBmYjdhYjU4YzRjM2M0YjgzNmNkY2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0N2JlNGI2YzlkMWNmYzZjNmRiMTFiOWNmZTZjN2IxNjQxZTgyMGMxZDc1ZWZlNWY3MWY1MjBhYzQwN2JjYzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE2YThkNzBjNzM4MmJiNmVmNTIyNzgxY2JiYmJhZWZkYjU2MTMwYmEzNzdmMjIyYzQ2MzNmZWY5YWUzNDczYjAifQ"
         }
       ]
@@ -67,11 +67,11 @@
       "statement": "The OIFS FFI interface provides version compatibility checking through oifs_check_version and related functions to ensure compatibility between application and library versions.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L677-L720",
+          "resource": "repo://src/ffi.rs#L695-L738",
           "version": "repo-lines-v1:sha256:0ba79784ca5efce2db3e12ccf540bc4e886da0572efbbe24e931967dc2192ed2:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlYmI3MzVlM2RjNzcxYWNiZWRlMmNlZTU1MzYyZTc1YjZjZmQ2OTQzYjZjOTZjNWQ3MDNhMjRlYzI2MDBlZmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZhYTY0NTUyMTVhMGJmYzcxMTg2YWI3OTdhMjFlYjRjZWRhNjBiMWYxY2MwZTE1ZTAyYmZiMDRkZjY3ZGNhM2MiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNiNjg2ZmVmYzNhMTgzNjYxMGJlZGZiM2M5ZjllOWRhY2VlNTM0MDA2ODI5MGVjM2JhZmMwNWZmN2ZjZmM4MTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcyNDEwMDE3ZmE0M2NiMGFiOTk2YTc3ZWZiMDc3M2JhYTBiMjIyNmM2NDBlOGNlNTA1YjI0MDdlZmZhZTllZWMifQ"
         },
         {
-          "resource": "repo://src/ffi.rs#L716-L738",
+          "resource": "repo://src/ffi.rs#L734-L756",
           "version": "repo-lines-v1:sha256:c6c862e7fed50e4bb5b61c3ef706032875e5fa53fc74c6d23211fcd41215e6eb:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxZDZkN2Q1ZDZkMzEzZjRiY2FlYjVlNmRmNzFiZDI0YmVkNzdjMGQ0M2IwNGRlYWIwYWE1ZTFhZmRmMmE4M2YiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRhZjQ1NTZkZDljNzk3MzI2N2IwNjVjZWNlODZkODJhODMwYWYxMzM5YjdhZTA4MmFmZmM5ZWM3MjBkNjgzYWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZmNzkwMGY5OGE5MmZhZGZiZTkxMTkzMzA2ZjA0ODc0ODQ4MDY4YmI1M2I2ZGI1NjliNmVkMmJkZGQ2NDllODIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk1YmNiYjA3Mzc5ZTZmODRkOTZmZTU2NDlmMmJlODU2YjAxZTMxODAyNzhlMzJkN2I5M2UzNDY2NWIxYzY4N2MifQ"
         }
       ]
@@ -79,6 +79,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-05T16:39:56.325Z"
+    "at": "2026-12-08T19:50:59.331Z"
   }
 }

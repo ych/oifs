@@ -1,42 +1,49 @@
 ---
 type: "Reference"
-title: "Basic File/Directory Operations"
-description: "End-to-end workflow for file/directory CRUD in OIFS: create, lookup, read, write, truncate, delete, list — with session modes, error handling, and atomicity guarantees."
-tags: ["workflow", "cli", "api", "session", "error-handling", "atomicity", "crud"]
+title: "Basic Filesystem Operations"
+description: "End-to-end workflows: create/mount image, file/directory CRUD, read/write, metadata ops, unmount. Covers CLI, FUSE, NFS, and FFI paths."
+tags: ["workflow", "cli", "api", "session", "error-handling", "atomicity", "crud", "fuse", "nfs", "ffi"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-05T16:39:56.325Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
-# Basic File/Directory Operations
+# Basic Filesystem Operations
 
-This guide documents the end-to-end flows for core filesystem operations in OIFS, covering both **Direct** mode (single-process `DiskManager` with `mmap`) and **Remote** mode (transparent IPC proxy to a Master process). The same high-level API is provided by `OifsSession`; the implementation path is selected at session creation time.
+This guide documents the end-to-end flows for core filesystem operations in OIFS, covering **four access methods**:
 
-> **Related pages:** [Concurrency & Session](../architecture/concurrency_and_session.md), [Disk Manager & Persistence](../architecture/disk_manager_and_persistence.md), [Inode & Directory](../architecture/inode_and_directory.md), [CLI Reference](../operations/cli_reference.md)
+| Method | Entry Point | Transport | Use Case |
+|--------|-------------|-----------|----------|
+| **CLI** | `oifs` binary | Direct, UDS, or TCP | Scripts, CI/CD, one-off commands |
+| **FUSE** | `oifs mount` / `OifsFuseFs` | `/dev/fuse` (Linux) / `macFUSE` (macOS) | Native OS mount, POSIX apps |
+| **NFS v3** | `oifs mount --backend nfs` / `OifsNfsFs` | Loopback TCP (`127.0.0.1:<port>`) | macOS native mount, containers, no-FUSE envs |
+| **FFI (C ABI)** | `oifs_open` / `oifs_*` | In-process `mmap` or `FileIo` | Language bindings, embedded, hot paths |
+
+All methods share the same on-disk format and `DiskManager` operation semantics. The difference is the **session mode** (Standalone / Local IPC / Network) and the **protocol layer** above `DiskManager`.
 
 ---
 
-## Session Modes
+## Session Modes (Underlying Transport)
 
-| Mode | Entry Point | Transport | Use Case |
-|------|-------------|-----------|----------|
-| **Standalone** | `OifsSession::open` / `oifs` CLI without `--ipc`/`--network` | None (direct `mmap`) | Single process, zero overhead |
-| **Local (Master)** | `OifsSession::open_local` / `oifs --ipc` | Unix Domain Socket (`/tmp/oifs-<hash>.sock`) | Multi-process on same host |
-| **Network (Master)** | `OifsSession::open_network` / `oifs --network` | TCP via rendezvous file (`.<image>.master`) | Multi-node / NFS / Lustre clusters |
-| **Remote (Client)** | Same entry points; auto-detects existing Master | UDS or TCP | Additional processes attaching to an already-open image |
+> The session mode is orthogonal to the access method. FUSE, NFS, and FFI can run in any mode; the CLI `--ipc` / `--network` flags control this.
 
-`OifsSession` is an enum (`Direct { dm, server?, … }` | `Remote { client, … }`) that implements the full operation set by delegating either to the local `Arc<DiskManager>` or by sending framed `IpcRequest` messages to the Master.
+| Mode | Entry Point | Transport | Typical Use |
+|------|-------------|-----------|-------------|
+| **Standalone** | `OifsSession::open` / `oifs` (no flags) | Direct `mmap` (or `FileIo`) | Single process, zero overhead |
+| **Local (Master)** | `OifsSession::open_local` / `oifs --ipc` | Unix Domain Socket in `/tmp/oifs-<hash>.sock` | Multi-process on same host |
+| **Network (Master)** | `OifsSession::open_network` / `oifs --network` | TCP via rendezvous file `.image.master` | Multi-node / NFS / Lustre clusters |
+| **Remote (Client)** | Auto-detected when Master exists | UDS or TCP to Master | Additional processes attaching to open image |
 
-### Mode Selection in Code
+### Mode Selection Examples
 
 ```rust
 use oifs::{OifsSession, SessionMode};
 
-// Standalone (default, no IPC)
+// Standalone (default)
 let session = OifsSession::open("disk.img", 10 * 1024 * 1024)?;
 
 // Local IPC (UDS in /tmp)
@@ -46,32 +53,21 @@ let session = OifsSession::open_local("disk.img", 10 * 1024 * 1024)?;
 let session = OifsSession::open_network("disk.img", 10 * 1024 * 1024, None)?;
 
 // Encrypted variants
-let session = OifsSession::open_with_password("disk.img", 10 * 1024 * 1024, Some("pwd"))?;        // standalone
-let session = OifsSession::open_local_with_password("disk.img", 10 * 1024 * 1024, Some("pwd"))?;   // local
-let session = OifsSession::open_network_with_password("disk.img", 10 * 1024 * 1024, None, Some("pwd"))?; // network
+let session = OifsSession::open_with_password("disk.img", 10 * 1024 * 1024, Some("pwd"))?;
+let session = OifsSession::open_local_with_password("disk.img", 10 * 1024 * 1024, Some("pwd"))?;
+let session = OifsSession::open_network_with_password("disk.img", 10 * 1024 * 1024, None, Some("pwd"))?;
 
 // Journaled variants (WAL enabled)
-let session = OifsSession::open_journaled("disk.img", 10 * 1024 * 1024)?;            // standalone
-let session = OifsSession::open_journaled_local("disk.img", 10 * 1024 * 1024)?;      // local
-let session = OifsSession::open_journaled_with_mode("disk.img", 10 * 1024 * 1024, SessionMode::Network { bind_addr: None }, None, false)?; // network
+let session = OifsSession::open_journaled("disk.img", 10 * 1024 * 1024)?;
+let session = OifsSession::open_journaled_local("disk.img", 10 * 1024 * 1024)?;
 ```
 
-### CLI Flags for Session Mode
-
 ```bash
-# Standalone (default)
-oifs -i disk.img create --size 10
-
-# Local IPC (UDS)
-oifs -i disk.img --ipc create --size 10
-oifs -i disk.img --ipc put file.txt
-
-# Network (TCP + rendezvous)
-oifs -i disk.img --network create --size 10
-oifs -i disk.img --network put file.txt
-
-# Explicit bind address (Network mode)
-oifs -i disk.img --network --bind 0.0.0.0:9050 create --size 10
+# CLI flags
+oifs -i disk.img create --size 10                    # Standalone
+oifs -i disk.img --ipc create --size 10              # Local IPC
+oifs -i disk.img --network create --size 10          # Network
+oifs -i disk.img --network --bind 0.0.0.0:9050 create --size 10  # Network with bind addr
 ```
 
 ---
@@ -100,582 +96,735 @@ OIFS_PASSWORD=secret oifs -i disk.img create --size 10 --encrypt --json
 oifs -i disk.img create --size 10 --encrypt --cipher xchacha20-poly1305-v3
 ```
 
-### Programmatic (Session API)
+**Exit codes**: `0` success, `1` error (image exists, invalid size, password mismatch, I/O error).
+**JSON output**: `--json` emits `{"ok":true,"message":"Filesystem created","journal":true}`.
+
+### FFI (C ABI)
+
+```c
+#include <oifs.h>
+
+// Standalone create + open
+OIFSHandle* h = oifs_open("disk.img", 10 * 1024 * 1024);
+if (!h) { fprintf(stderr, "Error: %s\n", oifs_last_error(NULL, buf, sizeof(buf))); }
+
+// Encrypted create
+OIFSHandle* h = oifs_open_with_password("disk.img", 10 * 1024 * 1024, "mypassword");
+if (!h) { /* handle error */ }
+
+// Advanced options (cipher, Argon2 params, journaling, storage mode)
+OIFSHandle* h = oifs_open_with_cipher("disk.img", 10 * 1024 * 1024,
+    "mypassword", OIFS_CIPHER_XCHACHA20_POLY1305_V3,
+    1 /*journal*/, 0 /*Mmap*/, 65536 /*argon2 m_cost_kib*/, 3 /*t_cost*/, 1 /*p_cost*/);
+```
+
+**Error handling**: Functions return `NULL` / `-1` on failure; call `oifs_last_error(handle, buf, buf_size)` for details.
+
+### Rust API (Session)
 
 ```rust
 use oifs::{OifsSession, SessionMode};
 
-// Unencrypted, no journal
-let session = OifsSession::open_with_mode("disk.img", 10 * 1024 * 1024, SessionMode::Standalone, None, false)?;
+// Standalone
+let session = OifsSession::open("disk.img", 10_000_000)?;
 
-// Unencrypted, with journal
-let session = OifsSession::open_journaled_with_mode("disk.img", 10 * 1024 * 1024, SessionMode::Standalone, None, false)?;
+// Encrypted
+let session = OifsSession::create_encrypted("disk.img", 10_000_000, "password")?;
 
-// Encrypted, no journal (password required)
-let session = OifsSession::open_with_mode("disk.img", 10 * 1024 * 1024, SessionMode::Standalone, Some("password"), true)?;
-
-// Encrypted, with journal
-let session = OifsSession::open_journaled_with_mode("disk.img", 10 * 1024 * 1024, SessionMode::Standalone, Some("password"), true)?;
-
-// Encrypted with explicit cipher
-use oifs::EncryptionCipher;
+// Journaled + encrypted with explicit cipher
+use oifs::encryption::EncryptionCipher;
 let session = OifsSession::create_encrypted_with_cipher(
-    "disk.img",
-    10 * 1024 * 1024,
-    SessionMode::Standalone,
-    "password",
-    true,  // journal
-    EncryptionCipher::XChaCha20Poly1305V3,
+    "disk.img", 10_000_000, SessionMode::Standalone, "password", true, EncryptionCipher::default()
 )?;
 ```
 
-### Key Details
+---
 
-| Option | Description |
-|--------|-------------|
-| `--size <MB>` | Total image capacity in megabytes (default: 10). Must be ≥ 4 MB for viable layout. |
-| `--journal` | Enables metadata WAL. Reserves 33 blocks (1 header + 128 KB ring) between the data bitmap and inode table. Uncommitted transactions replay automatically on next mount — `fsck` not required after power loss. |
-| `--encrypt` | Enables XChaCha20-Poly1305 encryption. Password derived via Argon2id. If `--journal` is also set, the WAL region is encrypted too. |
-| `--cipher` | Encryption cipher: `xchacha20-poly1305-v3` (default), `aes256-gcm-siv-v1`. |
-| **Password precedence** | `--password` flag > `OIFS_PASSWORD` env > interactive masked prompt (disabled in `--json` mode). |
+## Opening / Attaching to an Existing Image
+
+### CLI (Implicit Open)
+
+Most CLI commands open the image automatically:
+
+```bash
+oifs -i disk.img put file.txt              # Opens in Standalone
+oifs -i disk.img --ipc put file.txt        # Opens/attaches via Local IPC
+oifs -i disk.img --network put file.txt    # Opens/attaches via Network
+```
+
+### FFI
+
+```c
+// Opens existing or creates new (Standalone)
+OIFSHandle* h = oifs_get_or_open("disk.img", 10 * 1024 * 1024);
+
+// Opens existing encrypted
+OIFSHandle* h = oifs_get_or_open_with_password("disk.img", 10 * 1024 * 1024, "password");
+
+// Read-only open (no password for encrypted)
+OIFSHandle* h = oifs_open_read_only("disk.img");
+```
+
+### Rust Session
+
+```rust
+use oifs::{OifsSession, SessionMode};
+
+// Standalone
+let session = OifsSession::open("disk.img", 0)?;  // 0 = use existing size
+
+// Local IPC (attaches to existing Master or becomes Master)
+let session = OifsSession::open_local("disk.img", 0)?;
+
+// Network
+let session = OifsSession::open_network("disk.img", 0, None)?;
+
+// Encrypted
+let session = OifsSession::open_with_password("disk.img", 0, Some("password"))?;
+```
 
 ---
 
-## Read-Only Mount Workflow
+## File & Directory CRUD
 
-Open an image read-only (shared `F_RDLCK`, zero writes, works on `0444` files):
+### Create File
 
+| Method | Call |
+|--------|------|
+| **CLI** | `oifs -i disk.img put host_file.txt [remote_name]` |
+| **CLI (atomic create+write)** | `oifs -i disk.img append remote_name --content "data" --no-newline` |
+| **FUSE** | `open(path, O_CREAT|O_EXCL|O_WRONLY, 0644)` |
+| **NFS** | `CREATE` RPC (exclusive) |
+| **FFI** | `oifs_create_file_with_data(handle, "path/to/file", data, len, OIFS_COMPRESSION_AUTO)` |
+| **Rust Session** | `session.create_file(parent_inode, "name")?` then `session.write_data(inode_id, 0, data, CompressionMode::Auto)?` |
+| **Rust (atomic)** | `session.create_file_with_data(parent_inode, "name", data, CompressionMode::Auto, FilterConfig::none())?` |
+
+**CLI Example**:
 ```bash
-# CLI
-oifs -i disk.img --read-only info
-oifs -i disk.img --read-only cat /file.txt
-oifs -i disk.img --read-only get /file.txt ./output.txt
-
-# JSON mode requires env or flag (no interactive prompt)
-OIFS_PASSWORD=secret oifs -i encrypted.img --read-only --json cat /file.txt
+oifs -i disk.img put ./local.txt docs/remote.txt
+# Creates directories as needed; defaults to CompressionMode::Auto
 ```
 
-```rust
-use oifs::{OifsSession, DiskManager};
+**FFI Example**:
+```c
+// Create empty file
+int rc = oifs_create_file(handle, "docs/new.txt");  // returns 0 on success, -1 on error (EEXIST, ENOTDIR, EROFS)
 
-// Via DiskManager
-let dm = DiskManager::open_read_only("disk.img")?;
-let data = dm.read_data(inode_id)?;
+// Atomic create + write with compression policy
+int rc = oifs_create_file_with_data(handle, "docs/new.txt", payload, payload_len, OIFS_COMPRESSION_AUTO);
+// Compression policies: OIFS_COMPRESSION_AUTO, OIFS_COMPRESSION_ALWAYS, OIFS_COMPRESSION_NEVER, OIFS_COMPRESSION_SEEKABLE_64K
+```
 
-// Via OifsSession (read-only via global --read-only flag at CLI layer)
-let session = OifsSession::open_with_mode("disk.img", 0, SessionMode::Standalone, None, false)?;
+**Error codes**: `EEXIST` (file exists), `ENOTDIR` (parent not directory), `EROFS` (read-only mount), `ENOSPC` (out of space), `EINVAL` (invalid filename).
+
+### Create Directory
+
+| Method | Call |
+|--------|------|
+| **CLI** | `oifs -i disk.img mkdir dir_name` |
+| **FUSE** | `mkdir(path, 0755)` |
+| **NFS** | `MKDIR` RPC |
+| **FFI** | `oifs_mkdir(handle, "path/to/dir")` |
+| **Rust Session** | `session.create_directory(parent_inode, "name")?` |
+
+```bash
+oifs -i disk.img mkdir docs/subdir
+```
+
+```c
+int rc = oifs_mkdir(handle, "docs/subdir");  // 0 success, -1 error (EEXIST, ENOTDIR, EROFS)
+```
+
+### Lookup / Open
+
+| Method | Call |
+|--------|------|
+| **CLI** | `oifs -i disk.img stat path` |
+| **FUSE** | `open(path, O_RDONLY)` → `getattr` |
+| **NFS** | `LOOKUP` RPC |
+| **FFI** | `oifs_resolve_path(handle, "path")` → returns `inode_id` (i64) or `-1` |
+| **Rust Session** | `session.lookup(parent_inode, "name")?` or `session.resolve_path("path/to/file")?` |
+
+```c
+int64_t inode_id = oifs_resolve_path(handle, "docs/file.txt");
+if (inode_id < 0) { /* ENOENT, ENOTDIR, EACCES */ }
+```
+
+### Read File
+
+| Method | Call |
+|--------|------|
+| **CLI** | `oifs -i disk.img get remote_name [host_path]` → writes to file |
+| **CLI (stdout)** | `oifs -i disk.img cat remote_name` → prints to stdout |
+| **FUSE** | `read(fh, buf, size, offset)` |
+| **NFS** | `READ` RPC |
+| **FFI** | `oifs_read_at(handle, "path", offset, buf, buf_size)` → returns bytes read or `-1` |
+| **FFI (whole file)** | `oifs_read_file(handle, "path", buf, buf_size)` |
+| **Rust Session** | `session.read_data(inode_id)?` or `session.read_at(inode_id, offset, &mut buf)?` |
+
+```bash
+# CLI: write to file
+oifs -i disk.img get docs/file.txt ./out.txt
+
+# CLI: cat to stdout
+oifs -i disk.img cat docs/file.txt
+```
+
+```c
+// Positional read
+char buf[4096];
+int64_t n = oifs_read_at(handle, "docs/file.txt", 0, buf, sizeof(buf));
+if (n < 0) { /* ENOENT, EISDIR, EIO */ }
+
+// Whole file (convenience)
+int64_t n = oifs_read_file(handle, "docs/file.txt", buf, sizeof(buf));
+```
+
+**FFI Batch Read** (single lock, multiple reads):
+```c
+OIFSReadBatchItem items[3] = {
+    {.inode_id = 123, .offset = 0, .buf = buf1, .buf_size = 4096},
+    {.inode_id = 123, .offset = 4096, .buf = buf2, .buf_size = 4096},
+    {.inode_id = 456, .offset = 0, .buf = buf3, .buf_size = 4096},
+};
+int64_t results[3];
+int64_t count = oifs_read_at_batch(handle, items, 3, results);
+// results[i] = bytes read or negative errno
+```
+
+### Write File
+
+| Method | Call |
+|--------|------|
+| **CLI** | `oifs -i disk.img put host_file.txt [remote_name]` (overwrites) |
+| **CLI (append)** | `oifs -i disk.img append remote_name --content "data" [--no-newline]` |
+| **FUSE** | `write(fh, buf, size, offset)` |
+| **NFS** | `WRITE` RPC |
+| **FFI** | `oifs_write_file(handle, "path", offset, data, len, policy)` |
+| **FFI (policy)** | `oifs_write_file_with_policy(handle, "path", offset, data, len, policy, flags)` |
+| **Rust Session** | `session.write_data(inode_id, offset, data, CompressionMode::Auto)?` |
+
+```bash
+# Overwrite (or create)
+oifs -i disk.img put ./new_content.txt docs/file.txt
+
+# Append
+oifs -i disk.img append docs/log.txt --content "new line"
+oifs -i disk.img append docs/log.txt --content "no newline" --no-newline
+```
+
+```c
+// Simple write (offset 0 = overwrite from start)
+int rc = oifs_write_file(handle, "docs/file.txt", 0, payload, payload_len, OIFS_COMPRESSION_AUTO);
+
+// With explicit policy and flags (O_APPEND, etc.)
+int rc = oifs_write_file_with_policy(handle, "docs/file.txt", 0, payload, payload_len,
+    OIFS_COMPRESSION_AUTO, 0);  // flags: bit 0 = O_APPEND
+```
+
+**Write policies**: `OIFS_COMPRESSION_AUTO` (default), `OIFS_COMPRESSION_ALWAYS`, `OIFS_COMPRESSION_NEVER`, `OIFS_COMPRESSION_SEEKABLE_64K`.
+
+**Error codes**: `ENOSPC`, `EROFS`, `EISDIR` (target is directory), `EFBIG` (offset+len overflow), `EINVAL` (invalid path).
+
+### Delete / Remove
+
+| Method | Call |
+|--------|------|
+| **CLI (file)** | `oifs -i disk.img rm path` |
+| **CLI (dir, recursive)** | `oifs -i disk.img rm path --recursive` |
+| **FUSE** | `unlink(path)` / `rmdir(path)` |
+| **NFS** | `REMOVE` / `RMDIR` RPC |
+| **FFI** | `oifs_delete_file(handle, "path")` (file or empty dir) |
+| **Rust Session** | `session.delete_file(parent_inode, "name")?` |
+
+```bash
+oifs -i disk.img rm docs/old.txt
+oifs -i disk.img rm docs/empty_dir --recursive
+```
+
+```c
+int rc = oifs_delete_file(handle, "docs/old.txt");  // 0 success, -1 error (ENOENT, ENOTEMPTY, EISDIR, EROFS)
+```
+
+**Note**: Non-empty directory requires `--recursive` (CLI) or recursive traversal + delete (API). Root directory is protected.
+
+### Rename / Move
+
+| Method | Call |
+|--------|------|
+| **CLI** | Not directly exposed (use FUSE/NFS/FFI) |
+| **FUSE** | `rename(oldpath, newpath)` (flags: `RENAME_NOREPLACE`) |
+| **NFS** | `RENAME` RPC |
+| **FFI** | `oifs_rename(handle, "old/path", "new/path", flags)` |
+| **Rust Session** | `session.rename(old_parent, "old", new_parent, "new", flags)?` |
+
+```c
+// flags: 0 = replace if exists, 1 = RENAME_NOREPLACE (fail if dest exists)
+int rc = oifs_rename(handle, "docs/old.txt", "docs/new.txt", 0);
 ```
 
 ---
 
-## Core Operations Walkthrough
+## Metadata Operations
 
-This section walks through the complete lifecycle: **create → put → list → stat → get → rename → remove → truncate**.
+### Stat / Info
 
-### 1. Create Image
-
-```bash
-oifs -i demo.img create --size 20 --journal
-```
-
-```rust
-let session = OifsSession::open_journaled_with_mode("demo.img", 20 * 1024 * 1024, SessionMode::Standalone, None, false)?;
-```
-
-### 2. Import Files (`put`)
+| Method | Call |
+|--------|------|
+| **CLI** | `oifs -i disk.img stat path` |
+| **CLI (image info)** | `oifs -i disk.img info` |
+| **FUSE** | `getattr` |
+| **NFS** | `GETATTR` RPC |
+| **FFI** | `oifs_stat(handle, "path", &out_stat)` |
+| **Rust Session** | `session.read_inode(inode_id)?` |
 
 ```bash
-# Basic import (auto-compresses files ≥ 8 KB)
-oifs -i demo.img put ./local.txt
+oifs -i disk.img stat docs/file.txt
+# Output: Path, Inode, Type, Size, Compressed Size, Encrypted, Seekable 64K, Created, Modified
 
-# Force compression regardless of size
-oifs -i demo.img put ./small.txt --compress
-
-# Never compress
-oifs -i demo.img put ./data.bin --no-compress
-
-# Seekable 64 KB chunked compression (random reads, partial updates)
-oifs -i demo.img put ./large.log --chunked
-
-# With pre-compression filter (delta for time-series, shuffle for struct arrays)
-oifs -i demo.img put ./metrics.bin --filter delta --typesize 8
-
-# Multiple files (batch loop)
-for f in *.log; do oifs -i demo.img put "$f"; done
+oifs -i disk.img info
+# Output: Block Size, Total Blocks, Inode Capacity, Encryption, Cipher, Keyslots, Journaled, Read-Only
 ```
 
-```rust
-// Single file
-let inode = session.put("local.txt", None, CompressionMode::Auto, FilterConfig::none())?;
+```c
+OIFSStat st;
+int rc = oifs_stat(handle, "docs/file.txt", &st);
+// st.inode_id, st.kind (OIFS_STAT_FILE/OIFS_STAT_DIR), st.size, st.compressed_size,
+// st.encrypted, st.seekable_64k, st.created_at, st.modified_at (Unix timestamps)
+```
 
-// Batch import (loop over entries)
-for entry in std::fs::read_dir(".")? {
-    let path = entry?.path();
-    if path.is_file() {
-        session.put(&path, None, CompressionMode::Auto, FilterConfig::none())?;
-    }
+### Truncate
+
+| Method | Call |
+|--------|------|
+| **CLI** | `oifs -i disk.img truncate path size` |
+| **FUSE** | `ftruncate(fd, size)` / `setattr` with size |
+| **NFS** | `SETATTR` with size |
+| **FFI** | `oifs_truncate_file(handle, "path", new_size)` |
+| **Rust Session** | `session.truncate(inode_id, new_size)?` or `session.truncate_path("path", new_size)?` |
+
+```bash
+oifs -i disk.img truncate docs/file.txt 1024
+```
+
+```c
+int rc = oifs_truncate_file(handle, "docs/file.txt", 1024);  // 0 success, -1 error
+```
+
+### Flush / Sync
+
+| Method | Call |
+|--------|------|
+| **CLI** | Automatic on command completion; `--json` commands flush |
+| **FUSE** | `fsync(fd, 0)` / `flush` |
+| **NFS** | `COMMIT` RPC |
+| **FFI** | `oifs_flush(handle)` (async) / `oifs_flush_async` + `oifs_async_wait` |
+| **Rust Session** | `session.flush()?` |
+
+```c
+int rc = oifs_flush(handle);  // synchronous
+// Or async:
+OIFSAsyncFuture* fut = oifs_flush_async(handle);
+int64_t rc = oifs_async_wait(fut);
+oifs_async_free(fut);
+```
+
+---
+
+## Directory Listing
+
+| Method | Call |
+|--------|------|
+| **CLI** | `oifs -i disk.img ls [path] [--recursive]` |
+| **FUSE** | `readdir` / `readdirplus` |
+| **NFS** | `READDIR` / `READDIRPLUS` RPC |
+| **FFI** | `oifs_ls(handle, callback, user_data)` (callback per entry) |
+| **FFI (dir by inode)** | `oifs_ls_dir(handle, dir_inode_id, callback, user_data)` |
+| **Rust Session** | `session.list_dir(dir_inode_id)?` |
+
+```bash
+# Non-recursive
+oifs -i disk.img ls
+oifs -i disk.img ls docs/
+
+# Recursive
+oifs -i disk.img ls --recursive
+```
+
+```c
+// Callback signature: void cb(const char* name, uint64_t size, uint64_t mtime, void* user_data)
+void my_cb(const char* name, uint64_t size, uint64_t mtime, void* user_data) {
+    printf("%s  %lu  %lu\n", name, size, mtime);
 }
-```
-
-### 3. List Directory (`ls`)
-
-```bash
-# Root directory
-oifs -i demo.img ls
-
-# Subdirectory (recursive)
-oifs -i demo.img ls /logs --recursive
-
-# JSON output for parsing
-oifs -i demo.img ls --json
-```
-
-```rust
-let entries = session.list_dir(0)?; // root inode = 0
-for e in entries {
-    println!("{}  {}  {}", e.kind, e.name, e.size);
-}
-```
-
-### 4. Inspect Metadata (`stat`)
-
-```bash
-oifs -i demo.img stat /local.txt
-```
-
-```rust
-let stat = session.stat("/local.txt")?;
-println!("inode={} size={} compressed={} encrypted={} created={} modified={}",
-    stat.inode, stat.size, stat.compressed_size, stat.encrypted,
-    stat.created_at, stat.modified_at);
-```
-
-### 5. Export Files (`get`)
-
-```bash
-# Export to current directory with same name
-oifs -i demo.img get local.txt
-
-# Export to specific destination
-oifs -i demo.img get local.txt ./backup/local.txt
-
-# Export to directory (name preserved)
-oifs -i demo.img get local.txt ./backup/
-```
-
-```rust
-let bytes_written = session.get("/local.txt", "./output.txt")?;
-```
-
-### 6. View File Contents (`cat`)
-
-```bash
-oifs -i demo.img cat /local.txt
-```
-
-```rust
-let content = session.cat("/local.txt")?;
-// or
-let data = session.read_data(inode_id)?;
-```
-
-### 7. Rename / Move (`rename`)
-
-```bash
-# Rename within same directory
-oifs -i demo.img rename /old.txt /new.txt
-
-# Move to subdirectory (directory must exist)
-oifs -i demo.img rename /file.txt /subdir/file.txt
-```
-
-```rust
-session.rename("/old.txt", "/new.txt")?;
-```
-
-### 8. Remove Files/Directories (`rm`)
-
-```bash
-# Remove file
-oifs -i demo.img rm /local.txt
-
-# Remove non-empty directory (recursive)
-oifs -i demo.img rm /logs --recursive
-
-# JSON mode for scripting
-oifs -i demo.img rm /old.txt --json
-```
-
-```rust
-session.remove("/local.txt")?;
-session.remove_dir("/logs", true)?; // recursive = true
-```
-
-### 9. Create Directory (`mkdir`)
-
-```bash
-oifs -i demo.img mkdir /logs
-oifs -i demo.img mkdir /logs/2024
-```
-
-```rust
-session.create_directory(0, "logs")?; // parent=root (0)
-```
-
-### 10. Truncate File (`truncate`)
-
-```bash
-# Truncate to zero (empty file)
-oifs -i demo.img truncate /file.txt --size 0
-
-# Truncate to specific size
-oifs -i demo.img truncate /file.txt --size 1024
-```
-
-```rust
-session.truncate(inode_id, 0)?;           // empty
-session.truncate_path("/file.txt", 1024)?; // specific size
+int rc = oifs_ls(handle, my_cb, NULL);  // lists root
+int rc = oifs_ls_dir(handle, 123, my_cb, NULL);  // lists directory inode 123
 ```
 
 ---
 
-## Complete Round-Trip Example
+## Mounting (FUSE & NFS)
 
-The following demonstrates a full CRUD lifecycle in one script:
+### FUSE Mount
+
+```bash
+# Foreground (blocks until unmount)
+oifs -i disk.img mount /mnt/point
+
+# Background (daemonizes)
+oifs -i disk.img mount /mnt/point --background
+
+# Read-only
+oifs -i disk.img --read-only mount /mnt/point
+
+# Allow other users (requires user_allow_other in /etc/fuse.conf)
+oifs -i disk.img mount /mnt/point --allow-other
+```
+
+**Unmount**:
+```bash
+# Linux
+fusermount3 -u /mnt/point
+# or
+umount /mnt/point
+
+# macOS
+umount /mnt/point
+```
+
+### NFS v3 Mount (Loopback)
+
+```bash
+# macOS (default backend) / Linux
+oifs -i disk.img mount /mnt/point --backend nfs
+
+# Read-only
+oifs -i disk.img --read-only mount /mnt/point --backend nfs
+
+# Custom port
+oifs -i disk.img mount /mnt/point --backend nfs --port 2049
+
+# Allow other users
+oifs -i disk.img mount /mnt/point --backend nfs --allow-other
+```
+
+**NFS Notes**:
+- Runs on `127.0.0.1:<port>` (default 2049, auto-assign if busy).
+- `MOUNT v3` + `NFS v3` multiplexed on one TCP port, no `rpcbind` needed.
+- Stateless 16-byte file handles: `[fs_generation: u64 LE, inode_id: u64 LE]`.
+- Auto-seals after first successful `MNTPROC3_MNT` (prevents handle minting by other local processes).
+- macOS: built-in `mount_nfs` used; enforces AUTH_SYS UID checks.
+
+**Unmount**:
+```bash
+umount /mnt/point
+# Server shuts down automatically on client unmount (if foreground) or via SIGTERM
+```
+
+### Programmatic FUSE/NFS (Rust)
+
+```rust
+use oifs::fuse::{OifsFuseFs, FuseMountOptions};
+use oifs::nfs::{OifsNfsFs, NfsMountOptions, mount_and_serve_nfs};
+use std::sync::Arc;
+
+// FUSE
+let session = OifsSession::open("disk.img", 0)?;
+let dm = match session {
+    OifsSession::Direct { dm, .. } => dm,
+    _ => panic!("FUSE requires Direct session"),
+};
+let opts = FuseMountOptions::for_host_kernel();
+opts.read_only = false;
+opts.allow_other = true;
+let fuse_fs = OifsFuseFs::from_arc(dm.clone(), opts);
+fuse_fs.mount("/mnt/point")?;
+
+// NFS
+let nfs_opts = NfsMountOptions {
+    read_only: false,
+    port: 0,  // auto
+    allow_other: true,
+    ..Default::default()
+};
+let nfs_fs = OifsNfsFs::from_arc(dm.clone(), nfs_opts);
+let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+mount_and_serve_nfs(dm, "/mnt/point", nfs_opts, Some(shutdown))?;
+```
+
+---
+
+## FFI Advanced: Async & Batch Operations
+
+### Async Read / Write
+
+```c
+// Async read
+OIFSAsyncFuture* fut = oifs_read_at_async(handle, inode_id, offset, buf, buf_size);
+int64_t rc = oifs_async_wait(fut);  // blocks until complete
+oifs_async_free(fut);
+
+// Async write
+OIFSAsyncFuture* fut = oifs_write_file_async(handle, "path", offset, data, len, OIFS_COMPRESSION_AUTO);
+int64_t rc = oifs_async_wait(fut);
+oifs_async_free(fut);
+
+// Poll without blocking
+int ready = oifs_async_poll(fut);  // 1 = ready, 0 = not ready, -1 = error
+```
+
+### Async Create File with Data
+
+```c
+OIFSAsyncFuture* fut = oifs_create_file_with_data_async(handle, "path", data, len, OIFS_COMPRESSION_AUTO);
+int64_t inode_id = oifs_async_wait(fut);  // returns inode_id on success
+oifs_async_free(fut);
+```
+
+### Callback-Based Async (Completion Callbacks)
+
+```c
+void on_read_done(int64_t status, void* user_data) {
+    if (status >= 0) printf("Read %ld bytes\n", status);
+    else fprintf(stderr, "Read error: %ld\n", status);
+    // user_data points to your context
+}
+
+OIFSAsyncFuture* fut = oifs_read_at_async_cb(handle, inode_id, offset, buf, buf_size, on_read_done, my_context);
+// Returns immediately; callback invoked on completion
+// Must still call oifs_async_free(fut) when done
+```
+
+### Write Batch (Atomic Multi-Operation)
+
+```c
+OIFSWriteBatch* batch = oifs_batch_begin(handle);
+
+// Add operations
+oifs_batch_create_file_with_data(batch, "file1.txt", data1, len1, OIFS_COMPRESSION_AUTO);
+oifs_batch_mkdir(batch, "subdir");
+oifs_batch_create_file_with_data(batch, "subdir/file2.txt", data2, len2, OIFS_COMPRESSION_AUTO);
+oifs_batch_delete(batch, "old_file.txt");
+oifs_batch_rename(batch, "old_name.txt", "new_name.txt", 0);
+
+// Commit atomically (single WAL transaction on journaled images)
+OIFSBatchCommitResult result;
+int rc = oifs_batch_commit(batch, &result);
+// result.files_created, result.dirs_created, result.files_deleted, result.bytes_written
+oifs_batch_free(batch);  // safe even after commit
+```
+
+---
+
+## Error Handling Summary
+
+### Common Error Codes (POSIX errno)
+
+| Code | Meaning | Typical Cause |
+|------|---------|---------------|
+| `ENOENT` | No such file/directory | Path component missing |
+| `EEXIST` | File exists | Create with `O_EXCL`, mkdir existing |
+| `ENOTDIR` | Not a directory | Parent component is file |
+| `EISDIR` | Is a directory | Read/write on directory inode |
+| `EROFS` | Read-only filesystem | `--read-only` mount, encrypted image opened without password |
+| `ENOSPC` | No space left | Image full, `auto_grow` disabled |
+| `EINVAL` | Invalid argument | Bad filename, offset overflow, unknown flag |
+| `EACCES` / `EPERM` | Permission denied | NFS AUTH_SYS UID mismatch, FUSE `allow_other` missing |
+| `EBADF` | Bad file descriptor | Invalid FUSE/NFS handle |
+| `ESTALE` | Stale file handle | NFS handle from previous mount generation |
+| `ENOTEMPTY` | Directory not empty | `rmdir` / `RMDIR` on non-empty dir |
+| `EFBIG` | File too large | Write beyond max file size |
+| `EIO` | I/O error | Disk corruption, encryption failure |
+
+### CLI Error Handling
+
+- Exit code `0` = success, `1` = failure.
+- `--json` mode: `{"ok":false,"error":"message"}` on failure.
+- Human-readable errors to stderr otherwise.
+
+### FFI Error Handling
+
+```c
+// All functions return error indicator (NULL, -1, etc.)
+// Retrieve last error:
+char errbuf[256];
+oifs_last_error(handle, errbuf, sizeof(errbuf));
+// Or for NULL handle:
+oifs_last_error(NULL, errbuf, sizeof(errbuf));
+
+// Thread-local error state; each thread sees its own last error.
+```
+
+### FUSE/NFS Error Mapping
+
+| OIFS Error | FUSE errno | NFSv3 Status |
+|------------|------------|--------------|
+| `DiskManagerError::Io(e)` | `e.raw_os_error()` | `NFS3ERR_IO` |
+| `NotFound` / `NoEntry` | `ENOENT` | `NFS3ERR_NOENT` |
+| `AlreadyExists` | `EEXIST` | `NFS3ERR_EXIST` |
+| `NotDirectory` | `ENOTDIR` | `NFS3ERR_NOTDIR` |
+| `IsDirectory` | `EISDIR` | `NFS3ERR_ISDIR` |
+| `ReadOnly` | `EROFS` | `NFS3ERR_ROFS` |
+| `NoSpace` | `ENOSPC` | `NFS3ERR_NOSPC` |
+| `InvalidInput` | `EINVAL` | `NFS3ERR_INVAL` |
+| `PermissionDenied` | `EACCES` | `NFS3ERR_ACCES` |
+| `StaleHandle` | `ESTALE` | `NFS3ERR_STALE` |
+| `DirectoryNotEmpty` | `ENOTEMPTY` | `NFS3ERR_NOTEMPTY` |
+| `DecryptionFailed` | `EIO` | `NFS3ERR_IO` |
+
+---
+
+## Minimal Runnable Examples
+
+### 1. CLI Round-Trip
 
 ```bash
 #!/bin/bash
 set -e
 
-IMG="workflow.img"
-
-# 1. Create journaled image
-oifs -i "$IMG" create --size 50 --journal
-
-# 2. Import files (create + put)
-oifs -i "$IMG" put ./README.md
-oifs -i "$IMG" put ./src/main.rs --compress
-oifs -i "$IMG" put ./data/metrics.bin --filter delta --typesize 8
-
-# 3. Create subdirectory
-oifs -i "$IMG" mkdir /docs
-
-# 4. Move file into subdirectory
-oifs -i "$IMG" rename /README.md /docs/README.md
-
-# 5. List and inspect
+IMG="demo.img"
+oifs -i "$IMG" create --size 10 --journal
+echo "hello world" > /tmp/hello.txt
+oifs -i "$IMG" put /tmp/hello.txt greetings/hello.txt
+oifs -i "$IMG" mkdir greetings/subdir
+oifs -i "$IMG" append greetings/hello.txt --content " appended line"
+oifs -i "$IMG" cat greetings/hello.txt
 oifs -i "$IMG" ls --recursive
-oifs -i "$IMG" stat /docs/README.md
-
-# 6. Export for verification
-mkdir -p ./verify
-oifs -i "$IMG" get /docs/README.md ./verify/README.md
-oifs -i "$IMG" get /main.rs ./verify/main.rs
-
-# 7. Truncate
-oifs -i "$IMG" truncate /main.rs --size 512
-
-# 8. Verify fsck clean
-oifs -i "$IMG" fsck
-
-# 9. Cleanup (remove image)
-rm "$IMG"
+oifs -i "$IMG" stat greetings/hello.txt
+oifs -i "$IMG" truncate greetings/hello.txt 5
+oifs -i "$IMG" cat greetings/hello.txt
+oifs -i "$IMG" rm greetings/hello.txt
+oifs -i "$IMG" rm greetings --recursive
 ```
 
-```rust
-use oifs::{OifsSession, SessionMode, CompressionMode, Filters::FilterConfig};
-use std::path::Path;
+### 2. FFI Basic Usage
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let session = OifsSession::open_journaled_with_mode(
-        "workflow.img", 50 * 1024 * 1024, SessionMode::Standalone, None, false)?;
+```c
+#include <stdio.h>
+#include <oifs.h>
 
-    // Put
-    session.put(Path::new("README.md"), None, CompressionMode::Auto, FilterConfig::none())?;
-    session.put(Path::new("src/main.rs"), None, CompressionMode::Always, FilterConfig::none())?;
-    session.put(
-        Path::new("data/metrics.bin"),
-        None,
-        CompressionMode::Auto,
-        FilterConfig { delta: true, typesize: 8, ..Default::default() }
-    )?;
+int main() {
+    OIFSHandle* h = oifs_open("demo.img", 10 * 1024 * 1024);
+    if (!h) { fprintf(stderr, "open failed\n"); return 1; }
 
-    // Mkdir
-    session.create_directory(0, "docs")?;
-
-    // Rename
-    session.rename("/README.md", "/docs/README.md")?;
-
-    // List
-    for e in session.list_dir(0)? {
-        println!("{} {}", e.kind, e.name);
+    const char* msg = "Hello from FFI";
+    if (oifs_create_file_with_data(h, "greeting.txt", msg, strlen(msg), OIFS_COMPRESSION_AUTO) != 0) {
+        char err[256]; oifs_last_error(h, err, sizeof(err));
+        fprintf(stderr, "write failed: %s\n", err);
+        oifs_close(h); return 1;
     }
 
-    // Stat
-    let stat = session.stat("/docs/README.md")?;
-    println!("size={} compressed={}", stat.size, stat.compressed_size);
+    char buf[128];
+    int64_t n = oifs_read_file(h, "greeting.txt", buf, sizeof(buf) - 1);
+    if (n < 0) { char err[256]; oifs_last_error(h, err, sizeof(err)); fprintf(stderr, "read failed: %s\n", err); }
+    else { buf[n] = '\0'; printf("Read: %s\n", buf); }
 
-    // Get
-    session.get("/docs/README.md", "./verify/README.md")?;
-    session.get("/main.rs", "./verify/main.rs")?;
+    oifs_close(h);
+    return 0;
+}
+```
 
-    // Truncate
-    session.truncate_path("/main.rs", 512)?;
+### 3. Rust Session Round-Trip
 
-    // Verify
-    let report = session.fsck()?;
-    assert!(report.is_clean, "fsck found corruption: {:?}", report);
+```rust
+use oifs::{OifsSession, CompressionMode, filters::FilterConfig};
 
-    // Cleanup
-    drop(session);
-    std::fs::remove_file("workflow.img")?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let session = OifsSession::create_encrypted("demo.img", 10_000_000, "password")?;
+
+    let root = session.superblock()?.root_inode;
+    let dir_id = session.create_directory(root, "docs")?;
+    let file_id = session.create_file_with_data(dir_id, "note.txt", b"Rust API works!", CompressionMode::Auto, FilterConfig::none())?;
+
+    let data = session.read_data(file_id)?;
+    println!("Read: {}", String::from_utf8_lossy(&data));
+
+    session.write_data(file_id, 0, b"Updated!", CompressionMode::Auto)?;
+    session.truncate(file_id, 4)?;
+
+    let entries = session.list_dir(dir_id)?;
+    for e in entries { println!("  {} (inode {})", e.name, e.inode); }
+
+    session.delete_file(dir_id, "note.txt")?;
+    session.flush()?;
     Ok(())
 }
 ```
 
----
-
-## Atomicity Guarantees
-
-### Single-Transaction `create_file_with_data`
-
-The `DiskManager::create_file_with_data` method (and its filtered variant) atomically creates a file and writes its initial contents in a **single write-lock acquisition**:
-
-```rust
-// Single syscall-equivalent operation: allocate inode + write payload + update directory
-let inode_id = dm.create_file_with_data(parent_inode_id, name, data, compression_mode)?;
-```
-
-**Internally this performs:**
-1. **Stage 1 (lock-free)**: Filename encryption, collision check, inode ID prediction, compression/filtering, AEAD encryption
-2. **Stage 2 (exclusive lock)**: Allocate inode, write inode + data blocks + directory entry + parent inode update
-3. **Single durability sync**: One `msync` covering inode bitmap, data bitmap, both inodes, and directory block
-
-On journaled images (`--journal`), the entire operation is wrapped in a **single WAL transaction** — either all metadata persists or none does.
-
-### WAL-Protected Metadata Mutations
-
-When journaling is enabled (`--journal` at create time), these operations are atomic at the metadata level:
-- `create_file`, `create_file_with_data`, `create_directory`
-- `delete_file`, `delete_directory` (recursive)
-- `rename`, `truncate`
-- `write_data`, `write_data_with_filters`
-
-The WAL uses a 128 KB ring buffer with CRC32C checksums per frame. On mount, uncommitted transactions replay automatically — no `fsck` required after power loss.
-
-### Rollback on Failure
-
-If any stage fails after inode allocation, the method rolls back:
-- Frees allocated data blocks (updates data bitmap)
-- Frees the inode (updates inode bitmap)
-- Removes the directory entry if already inserted
-
-This ensures **no orphan inodes or leaked blocks** on partial failure.
-
----
-
-## Multi-File Batch Operations
-
-### Batch Import with Pattern Matching
+### 4. FUSE Mount + Shell
 
 ```bash
-# Import all .txt files
-for f in *.txt; do oifs -i demo.img put "$f"; done
+# Terminal 1: mount
+oifs -i demo.img mount /mnt/oifs
 
-# Import with custom names
-oifs -i demo.img put ./data.csv --compress
-oifs -i demo.img put ./config.json --no-compress
+# Terminal 2: use normally
+cp /etc/passwd /mnt/oifs/passwd_copy
+cat /mnt/oifs/passwd_copy | head -3
+ls -la /mnt/oifs/
+mkdir /mnt/oifs/newdir
+echo "test" > /mnt/oifs/newdir/file.txt
+
+# Terminal 1: Ctrl+C to unmount (foreground) or:
+# fusermount3 -u /mnt/oifs
 ```
 
-### Batch Export
+### 5. NFS Mount (macOS)
 
 ```bash
-# Export all files (requires listing first)
-oifs -i demo.img ls --json | jq -r '.[] | select(.kind=="f") | .name' | while read name; do
-    oifs -i demo.img get "$name" "./export/$name"
-done
-```
+# Terminal 1: start NFS server (foreground)
+oifs -i demo.img mount /mnt/nfs --backend nfs
 
-### Programmatic Batch Operations
+# Terminal 2: mount via OS
+sudo mount -t nfs -o rw,vers=3,port=2049 127.0.0.1:/ /mnt/nfs
 
-```rust
-use oifs::{OifsSession, CompressionMode, Filters::FilterConfig};
-use std::path::Path;
+# Use normally
+ls /mnt/nfs/
+cp /etc/hosts /mnt/nfs/hosts_copy
 
-let session = OifsSession::open("demo.img", 0)?;
-
-// Batch put with per-file compression decisions
-let files = vec![
-    ("small.txt", CompressionMode::Never, FilterConfig::none()),
-    ("large.log", CompressionMode::Auto, FilterConfig::none()),
-    ("metrics.bin", CompressionMode::Auto, FilterConfig { delta: true, typesize: 8, ..Default::default() }),
-];
-
-for (name, comp_mode, filter) in files {
-    let path = Path::new(name);
-    session.put(path, None, comp_mode, filter)?;
-}
-
-// Batch get
-let entries = session.list_dir(0)?;
-for entry in entries {
-    if entry.kind == FileType::File {
-        let dest = format!("./export/{}", entry.name);
-        session.get(&format!("/{}", entry.name), &dest)?;
-    }
-}
-```
-
-### WriteBatch for Transactional Batching
-
-For multiple mutations that should commit together, use `WriteBatch`:
-
-```rust
-use oifs::WriteBatch;
-
-let mut batch = dm.begin_write_batch();
-batch
-    .create_file_with_data(0, "a.txt", b"content a", CompressionMode::Auto)
-    .create_file_with_data(0, "b.txt", b"content b", CompressionMode::Auto)
-    .mkdir(0, "subdir")
-    .rename(0, "a.txt", "subdir/a.txt");
-batch.commit()?; // single transaction on journaled images
+# Unmount
+sudo umount /mnt/nfs
+# Ctrl+C in Terminal 1 stops server
 ```
 
 ---
 
-## Verification: fsck & Integrity
+## Atomicity & Durability Guarantees
 
-### CLI
+| Operation | Standalone | Journaled (Strict) | Journaled (Async) |
+|-----------|------------|--------------------|-------------------|
+| `create_file` | Crash-safe (alloc + dir entry atomic) | 1 sync barrier (metadata WAL) | Metadata buffered |
+| `create_file_with_data` | 2-3 syncs (create + write + flush) | **1 sync** (data journaled inline ≤8 KiB) | Metadata + data buffered |
+| `write_data` | 1-2 syncs | 1 sync (data in WAL) | Buffered |
+| `truncate` | 1 sync | 1 sync | Buffered |
+| `delete_file` / `rename` | 1-2 syncs | 1 sync | Buffered |
+| `flush` / `fsync` | Forces pending syncs | Forces WAL checkpoint | Forces WAL checkpoint |
 
-```bash
-# Full structural consistency check
-oifs -i demo.img fsck
-
-# JSON output for monitoring
-oifs -i demo.img fsck --json
-```
-
-### Programmatic
-
-```rust
-// Via DiskManager
-let report = dm.fsck()?;
-if !report.is_clean {
-    eprintln!("Orphan inodes: {:?}", report.orphan_inodes);
-    eprintln!("Leaked blocks: {:?}", report.leaked_blocks);
-    eprintln!("Missing blocks: {:?}", report.missing_blocks);
-    eprintln!("Cross-linked blocks: {:?}", report.cross_linked_blocks);
-    eprintln!("Corrupted inodes: {:?}", report.corrupted_inodes);
-}
-
-// Via OifsSession
-let report = session.fsck()?;
-```
-
-### What fsck Checks
-
-| Check | Description |
-|-------|-------------|
-| **Orphan inodes** | Allocated inodes not referenced by any directory entry |
-| **Leaked blocks** | Data bitmap marks block allocated but no inode maps it |
-| **Missing blocks** | Inode maps a block that data bitmap marks free |
-| **Cross-linked blocks** | Same block referenced by multiple inodes |
-| **Corrupted inodes** | Inode fails format decoding or CRC32C verification |
+**Durability modes** (set via `session.set_durability_mode()` or `oifs_set_durability_mode`):
+- `Strict` (default for journaled): Every metadata mutation fsyncs WAL.
+- `Async`: Mutations buffered; periodic checkpoint or explicit `flush`.
 
 ---
 
-## JSON Output Mode
+## Cross-Interface Consistency
 
-All subcommands support `--json` for machine-readable output (CI/CD, automation, AI agents):
+All access methods observe the same on-disk state:
 
-```bash
-# Success format
-{"ok": true, "inode": 42, "bytes": 1024}
+1. **CLI** opens a `Direct` session (or attaches to Master).
+2. **FUSE** runs `OifsFuseFs` over a `Direct` session's `DiskManager`.
+3. **NFS** runs `OifsNfsFs` over a `Direct` session's `DiskManager`.
+4. **FFI** operates directly on `DiskManager` (Standalone) or via `OifsSession::Remote` proxy.
+5. **Remote CLI/FFI** (`--ipc`/`--network`) forward operations to Master; Master serializes via single write lock.
 
-# Error format (exit code 1)
-{"ok": false, "error": "File not found: /missing.txt"}
-```
-
-Key behaviors:
-- **No interactive prompts** — encrypted images require `--password` or `OIFS_PASSWORD`
-- **Structured errors** — consistent `{"ok": false, "error": "..."}` schema
-- **All commands emit to stdout** — stderr reserved for warnings
+**Visibility**: A file created via CLI is immediately visible to FUSE/NFS/FFI. A file written via FUSE is readable by NFS without remount. The `flush()` / `fsync()` / `COMMIT` boundaries are the synchronization points.
 
 ---
 
-## Durability Modes
+## Related Pages
 
-Control write persistence vs. throughput trade-off:
-
-```rust
-use oifs::DurabilityMode;
-
-dm.set_durability_mode(DurabilityMode::Lazy);         // Default: process-safe, ~45x faster bulk writes
-dm.set_durability_mode(DurabilityMode::RangeAsync);   // Async range msync (balanced)
-dm.set_durability_mode(DurabilityMode::Strict);       // Sync msync per mutation (power-loss safe)
-```
-
-| Mode | Sync Behavior | Throughput | Power-Loss Safety |
-|------|---------------|------------|-------------------|
-| `Lazy` (default) | No per-op sync; OS writeback | Highest | On explicit `flush()` / `Drop` |
-| `RangeAsync` | Async `msync(MS_ASYNC)` per mutation | High | Pages scheduled for early writeback |
-| `Strict` | Sync `msync(MS_SYNC)` per mutation | Lowest | Guaranteed on physical storage before return |
-
----
-
-## Error Handling Quick Reference
-
-### DiskManagerError Variants
-
-| Error Variant | Cause | Resolution |
-|---------------|-------|------------|
-| `ReadOnly` | Mutation attempted on `--read-only` mount | Remove `--read-only` flag |
-| `PasswordRequired` | Encrypted image opened without password | Provide `--password` or `OIFS_PASSWORD` |
-| `DecryptionFailed` | Wrong password or corrupted data | Verify password; check image integrity |
-| `NotEncrypted` | Password given for unencrypted image | Remove `--password` / `OIFS_PASSWORD` |
-| `AlreadyExists` | Create file/dir with existing name | Use different name or remove first |
-| `NotFound` | Lookup of missing path | Verify path exists with `ls`/`stat` |
-| `NoSpace` | Image full (blocks or inodes) | Enable `--auto-grow` or run `vacuum` |
-| `Locking` | Another process holds exclusive lock | Wait for other process; check `lsof` |
-| `Allocator(NoSpace)` | Out of blocks or inodes | Auto-grow, vacuum, or resize image |
-| `Io` | Underlying I/O error (disk full, permission) | Check disk space, permissions, hardware |
-| `Encryption` | AEAD authentication failed | Data corruption or wrong key |
-| `Journal` | WAL corruption or replay failure | Run `fsck`; may need manual recovery |
-| `InodeFormat` | On-disk inode decode failure | Run `fsck`; metadata corruption |
-| `MissingDictionary { dict_id }` | Zstd frame references unregistered dictionary | Register dictionary before reading |
-
-### IPC Transport Errors
-
-| Scenario | Error Manifestation | Resolution |
-|----------|---------------------|------------|
-| Master not running (Local) | `Connection refused` on UDS | Start master with `--ipc` first |
-| Master not running (Network) | `Connection refused` on TCP + missing `.master` file | Start master with `--network` first |
-| Stale rendezvous file | Connect to dead master PID | Remove `.master` file; restart master |
-| Authentication mismatch | `Authentication failed` / `Decryption failed` | Verify password; ensure same image |
-| Frame too large | `Message frame exceeds size limit` | Reduce payload size or chunk data |
-| Master crashed mid-request | `Broken pipe` / `Connection reset` | Client auto-reconnects on next request |
-
-### Read-Only Rejections
-
-Any mutation on a read-only mount (CLI `--read-only` or `DiskManager::open_read_only`) returns `DiskManagerError::ReadOnly`:
-
-```bash
-$ oifs -i disk.img --read-only put file.txt
-Error: Filesystem is mounted read-only
-```
-
-```rust
-let dm = DiskManager::open_read_only("disk.img")?;
-dm.create_file(0, "new.txt")?; // Err(DiskManagerError::ReadOnly)
-```
-
----
-
-## See Also
-
-- [CLI Reference](../operations/cli_reference.md) — Complete command reference
-- [Compression Workflows](../workflows/compression_workflows.md) — Filter pipelines, chunked compression
-- [Encrypted Workflows](../workflows/encrypted_workflows.md) — Key management, re-encryption
-- [Architecture: Disk Manager](../architecture/disk_manager_and_persistence.md) — Internals of `DiskManager`
-- [Architecture: Concurrency & Session](../architecture/concurrency_and_session.md) — IPC, Master/Proxy model
+- [CLI Reference](../operations/cli_reference.md)
+- [FUSE Engine](../architecture/fuse_engine.md)
+- [NFS Server](../architecture/nfs_server.md)
+- [FFI Integration](../integrations/ffi_integration.md)
+- [Concurrency & Session](../architecture/concurrency_and_session.md)
+- [Disk Manager & Persistence](../architecture/disk_manager_and_persistence.md)
+- [Encrypted Workflows](../workflows/encrypted_workflows.md)
+- [Quickstart](../quickstart.md)

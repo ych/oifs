@@ -120,8 +120,8 @@ impl DiskManager {
         })
     }
 
-    /// Write the in-memory superblock (plus active Block 0 Keyslot table, zero-padded to 4 KiB)
-    /// into block 0, committing in-memory MAC updates only after the disk write succeeds.
+    /// Write the in-memory superblock (and `KeyslotTable` header MAC when present) within Block 0
+    /// Sector 0 (`<= 512` bytes), committing in-memory MAC updates only after the write succeeds.
     pub(super) fn persist_superblock(guard: &mut DiskManagerInner) -> Result<(), DiskManagerError> {
         let mut next_sb = guard.superblock;
         let mut next_keyslots = guard.keyslots.clone();
@@ -140,7 +140,19 @@ impl DiskManager {
             }
         }
         let blk0 = Self::build_block0_bytes(&next_sb, next_keyslots.as_ref())?;
-        guard.backing.write_all_at(0, &blk0)?;
+        // Keep `persist_superblock` strictly within Sector 0 (`<= 512` bytes) so `grow`,
+        // `shrink`, and `migrate` remain atomic against 512-byte torn-sector power loss:
+        // - SuperBlock lives in `[0..256)` (`KEYSLOT_BLOCK_OFFSET`).
+        // - KeyslotTable header + `table_mac` lives in `[256..304)` (`KEYSLOT_BLOCK_OFFSET + KEYSLOT_HEADER_LEN`).
+        // - Unchanged TLV keyslot payloads & zero padding in `[304..4096)` are never rewritten here
+        //   (full zero-padded 4 KiB Block 0 rewrites happen in `commit_keyslot_update` on slot mutation).
+        let write_len = if next_keyslots.is_some() {
+            crate::keyslot::KEYSLOT_BLOCK_OFFSET + crate::keyslot::KEYSLOT_HEADER_LEN
+        } else {
+            crate::keyslot::KEYSLOT_BLOCK_OFFSET
+        };
+        debug_assert!(write_len <= 512);
+        guard.backing.write_all_at(0, &blk0[..write_len])?;
         guard.superblock = next_sb;
         guard.keyslots = next_keyslots;
         Ok(())

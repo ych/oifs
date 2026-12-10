@@ -5,7 +5,7 @@ description: "Documents crash safety validation including power-loss simulation,
 tags: [crash-safety, testing, journal, wal, durability, fsck, power-loss, recovery]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-05T16:39:56.325Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
@@ -19,7 +19,7 @@ sources:
     resource: repo://tests/data_integrity_regressions_test.rs
   - id: openwiki-source-2ec9751b57600f8825a045e7
     resource: repo://tests/wal_and_concurrency_regressions_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-28T16:26:56.661Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 OIFS ensures crash safety through a combination of memory-mapped I/O, explicit flushing mechanisms, automatic flushing on object drop, journal-based write-ahead logging (WAL) for metadata, and structural consistency checking (fsck). This page documents the test scenarios and mechanisms that verify data persistence across system crashes and power loss events.
@@ -52,7 +52,7 @@ The [`DiskManager::flush`] method forces synchronization of all pending changes 
 
 ### Implicit Flush on Drop
 
-The [`DiskManagerInner::Drop`] implementation flushes the journal region first (if journaled), then calls `MmapMut::flush` on the backing storage ([repo://src/disk.rs#L774-L794](repo://src/disk.rs#L774-L794)). This ensures data persistence even without an explicit flush, and the journal region is flushed first so the log describing pending metadata does not lag behind the metadata itself. This is validated by the `test_drop_flush` test ([repo://tests/crash_safety_test.rs#L53-L85](repo://tests/crash_safety_test.rs#L53-L85)).
+The [`DiskManagerInner::Drop`] implementation flushes the journal region first (if journaled), then calls `MmapMut::flush` on the backing storage ([repo://src/disk.rs#L836-L870](repo://src/disk.rs#L836-L870)). This ensures data persistence even without an explicit flush, and the journal region is flushed first so the log describing pending metadata does not lag behind the metadata itself. This is validated by the `test_drop_flush` test ([repo://tests/crash_safety_test.rs#L53-L85](repo://tests/crash_safety_test.rs#L53-L85)).
 
 ```rust
 impl Drop for DiskManagerInner {
@@ -99,286 +99,140 @@ pub fn sync_mutation_ranges(&self, ranges: &[(usize, usize)]) -> Result<(), Disk
 
 ### Journal-Based Write-Ahead Logging (WAL)
 
-For metadata mutations, OIFS uses a circular ring-buffer WAL (journal) that records transactions before they are applied in-place ([repo://src/journal.rs](repo://src/journal.rs)). On mount, `JournalRing::recover` replays all valid frames from `tail` to `head`, stopping at the first invalid frame (torn write or corruption). The recovery flow is strictly ordered:
+When a filesystem is created with journaling enabled, metadata mutations (`create_file`, `delete_file`, `mkdir`, ...) are first recorded as checksummed transactions in a fixed-size circular ring buffer, flushed to stable storage, and only then applied in place. On crash recovery, durable-but-unapplied transactions are replayed (Redo) automatically, without a full-image `fsck` scan ([repo://src/journal.rs#L1-L120](repo://src/journal.rs#L1-L120)).
 
-1. **Snapshot** — copy the journal region to a local buffer
-2. **Validate & Decode** — walk frames from `tail` to `head`, verifying CRC32C and commit marker
-3. **Redo Replay** — apply every `MetadataOp` (absolute post-image writes: bitmap bit sets, full inode overwrites, block slice overwrites)
-4. **Flush** — `backing.flush()` forces all replayed metadata to stable storage **before** the WAL header is reset
-5. **Clean Marker** — write a fresh `JournalState` with `head = 0`, `tail = 0`, `cleanly_unmounted = true` into the header block and flush it
+Key properties:
+- **Backward compatible**: The `SuperBlock` struct is unchanged; journaled images are identified by geometry and a magic word in the journal header block.
+- **Idempotent redo**: Every `MetadataOp` encodes an absolute post-image write, never a relative delta. Replaying any number of times yields the same state.
+- **Torn-write detection**: Each frame carries a CRC32C (Castagnoli) checksum over header+payload plus a trailing commit marker (`0xDEAD_BEEF`). Partially written frames fail validation and are discarded during recovery.
 
-This guarantees that a crash immediately after recovery never drops replayed transactions ([repo://src/disk.rs#L2394-L2440](repo://src/disk.rs#L2394-L2440)).
+## Crash VFS Power-Loss Simulation Test Harness
 
-```mermaid
-sequenceDiagram
-    participant M as Mount
-    participant R as JournalRing::recover
-    participant I as ImageBacking
-    participant H as Header
+The primary crash safety validation lives in `tests/crash_vfs_power_loss_test.rs` ([repo://tests/crash_vfs_power_loss_test.rs](repo://tests/crash_vfs_power_loss_test.rs)). It uses the internal `crash_sim` module ([repo://src/storage.rs#L176-L290](repo://src/storage.rs#L176-L290)) to record every exact `pwrite(2)`, `set_len(2)`, and `sync_data(2)` barrier issued by `StorageMode::FileIo + DurabilityMode::Strict`.
 
-    M->>R: snapshot journal region
-    R->>R: decode frames from tail to head
-    alt frame valid (CRC + marker)
-        R->>I: apply_op_in_place(op)
-    else frame invalid (torn/corrupt)
-        R->>R: stop replay
-    end
-    R->>I: flush() all replayed metadata
-    R->>H: write clean state (head=0, tail=0, cleanly_unmounted=1)
-    R-->>M: return tx_count
-```
+### Trace Collection (`crash_sim`)
 
-### FSCK Structural Consistency Check
-
-The integrity checker (`DiskManager::verify_integrity`) performs a single-pass set-theoretic verification between bitmap allocation states and directory reachability ([repo://src/disk/maintenance.rs#L1687-L1840](repo://src/disk/maintenance.rs#L1687-L1840)). It detects five corruption categories:
-
-| Category | Definition | Severity |
-|----------|------------|----------|
-| Orphan Inodes | Allocated in inode bitmap but unreferenced by directories | Medium |
-| Leaked Blocks | Allocated in data bitmap but not mapped by any inode | Low |
-| Missing Blocks | Referenced by inodes but marked free in bitmap | **Critical** |
-| Cross-Linked Blocks | Single block mapped by multiple inodes | **Critical** |
-| Corrupted Inodes | Format decoding or CRC32C verification failure | **Critical** |
-
-The `is_clean` flag is true only when all five vectors are empty.
-
-## Crash Safety Test Suite
-
-### 1. `crash_vfs_power_loss_test.rs` — Exhaustive Power-Loss Simulation
-
-This test file (`tests/crash_vfs_power_loss_test.rs`) implements SQLite/littlefs-inspired crash simulation using `oifs::storage::crash_sim` to record every exact `pwrite(2)`, `set_len(2)`, and `sync_data(2)` barrier issued by `StorageMode::FileIo + DurabilityMode::Strict`. It replays exhaustive fault-injection scenarios across all major Strict WAL operations:
-
-#### Test Workflow
+The `crash_sim` module provides thread-local tracing of file I/O operations when activated via `start_file_io_trace(path)`. It records three event types ([repo://src/storage.rs#L176-L290](repo://src/storage.rs#L176-L290)):
 
 ```rust
-fn run_strict_workload_with_trace(...) -> (Vec<u8>, SuperBlock, Vec<FsSnapshot>, Vec<FileIoTraceEvent>)
+pub enum FileIoTraceEvent {
+    Write { offset: u64, data: Vec<u8> },
+    Sync,
+    SetLen { new_len: u64 },
+}
 ```
 
-The workload exercises seven distinct Strict commit points, capturing valid filesystem snapshots after each:
+Tracing is enabled only for the specific target file (matched by device+inode identity), ensuring other I/O doesn't pollute the trace. The `FileIoTraceGuard` returned by `start_file_io_trace` automatically stops tracing on drop.
 
-1. **Small WAL-inline create** (< 8 KiB) — inline create_file_with_data
-2. **Ordered-mode large write** (> 8 KiB) + crash-atomic `write_data_truncated`
-3. **Seekable 64K write** (create + payload write are two distinct Strict commit points)
-4. **Explicit WriteBatch** (mkdir + create + rename + delete in one transaction)
-5. **Truncate shrink & expand**
+### Strict Workload Generation
+
+The test harness runs a comprehensive workload covering all major `Strict` WAL code paths via `run_strict_workload_with_trace` ([repo://tests/crash_vfs_power_loss_test.rs#L180-L270](repo://tests/crash_vfs_power_loss_test.rs#L180-L270)):
+
+1. **Small WAL-inline create** (< 8 KiB) — single transaction
+2. **Ordered-mode large write** (> 8 KiB) + `write_data_truncated` atomic replacement
+3. **Seekable 64K write** — create + payload write as two distinct commit points
+4. **Explicit WriteBatch** — mkdir + create + rename + delete in one transaction
+5. **Truncate** shrink & expand
 6. **Online defragmentation**
 7. **In-place grow** + post-grow write
 
-Each operation produces a `FileIoTraceEvent` (Write, SetLen, Sync) recorded by the crash simulator.
+After each step, a canonical filesystem snapshot is recorded as a valid atomic commit point.
 
-#### Exhaustive Prefix Cuts
+### Verification Strategy
+
+The test replays the recorded trace against a copy of the base image and verifies at each point:
+
+1. **fsck cleanliness** — `DiskManager::verify_integrity()` reports no orphans, leaked blocks, missing blocks, cross-linked blocks, or corrupted inodes
+2. **State validity** — The recovered filesystem state (directory tree + file contents) matches one of the recorded valid snapshots
 
 ```rust
-#[test]
-fn test_crash_vfs_exhaustive_prefix_cuts_all_strict_operations() {
-    // Apply events 0..=N sequentially, verifying after each mutating event
-    // that the recovered filesystem matches one of the valid atomic commit points
+fn assert_crash_image_valid_with_dm(dm: DiskManager, valid_states: &[FsSnapshot], label: &str) {
+    let report = dm.verify_integrity().unwrap_or_else(|e| panic!(...));
+    assert!(report.is_clean, ...);
+    let recovered = snapshot_fs(&dm);
+    assert!(valid_states.iter().any(|st| st == &recovered), ...);
 }
 ```
 
-Verifies that after any prefix of trace events (simulating power loss at any write point), WAL recovery restores the filesystem to a valid state matching one of the captured atomic commit snapshots.
+### Test Scenarios
 
-#### Adversarial Intra-Barrier Reordering & Subset Drops
+#### 1. Exhaustive Prefix Cuts (`test_crash_vfs_exhaustive_prefix_cuts_all_strict_operations`)
 
+Applies the trace events sequentially (0..N) to the base image, mounting and verifying after every state-mutating event ([repo://tests/crash_vfs_power_loss_test.rs#L272-L295](repo://tests/crash_vfs_power_loss_test.rs#L272-L295)). This simulates a crash/power loss occurring at any point in the I/O sequence.
+
+#### 2. Adversarial Intra-Barrier Fault Injection (`test_crash_vfs_intra_barrier_reordering_drops_and_512b_torn_sectors`)
+
+Within each **sync epoch** (the writes between two `Sync` barriers), the test injects three classes of faults ([repo://tests/crash_vfs_power_loss_test.rs#L297-L380](repo://tests/crash_vfs_power_loss_test.rs#L297-L380)):
+
+- **Case A — Last-write-only**: Only the final write in the epoch reaches disk; all prior writes in that barrier are dropped.
+- **Case B — Random subset drops with reordering**: 6 variants per epoch. A random subset of writes is kept and applied in a shuffled order (simulating out-of-order flush due to disk controller or OS reordering).
+- **Case C — Torn writes**: 
+  - 512-byte atomic disk sector truncations for all writes
+  - Additional 32-byte sub-sector truncations for writes targeting the WAL ring frames
+  - Each torn write is tested with both `0x00` and `0xFF` fill patterns for the truncated suffix
+
+The WAL ring region is identified dynamically from the superblock:
 ```rust
-#[test]
-fn test_crash_vfs_intra_barrier_reordering_drops_and_512b_torn_sectors() {
-    // Split events into sync epochs (barriers)
-    // Within each epoch:
-    //   - Case A: Only LAST write persists (all prior writes dropped)
-    //   - Case B: Random subsets with reordering (6 variants per epoch)
-    //   - Case C: 512-byte torn-sector writes + 32-byte torn WAL ring frames
-}
+let wal_ring_start = (sb.journal_header_block() + 1) * BLOCK_SIZE as u64;
+let wal_ring_end = wal_ring_start + JOURNAL_RING_BLOCKS * BLOCK_SIZE as u64;
 ```
 
-Simulates disk controller behavior where only a subset of writes within a barrier window reach the platter, and exercises torn-write detection at both 512-byte sector granularity and 32-byte WAL frame header granularity.
+#### 3. Encrypted Image Power-Loss (`test_crash_vfs_encrypted_wal_strict_power_loss`)
 
-#### Torn-Write Injection Points
+Repeats the prefix-cut and intra-barrier fault injection against an encrypted image ([repo://tests/crash_vfs_power_loss_test.rs#L382-L500](repo://tests/crash_vfs_power_loss_test.rs#L382-L500)). Verification uses the derived encryption key directly (bypassing Argon2id for speed) and also validates the first/last states through full password derivation.
 
-- **Data blocks**: 512-byte prefix truncations with `0x00` or `0xFF` fill
-- **WAL ring frames**: 32-byte (header-only) and 512-byte truncations
-- Both plain and encrypted images are tested (`test_crash_vfs_encrypted_wal_strict_power_loss`)
+#### 4. Real SIGKILL Subprocess Test (`test_real_subprocess_sigkill_strict_wal_recovery`)
 
-#### Live SIGKILL Recovery Tests
+Spawns a live child worker that continuously writes self-checksumming payloads in `Strict` mode (both `Mmap` and `FileIo`), then abruptly sends `SIGKILL` ([repo://tests/crash_vfs_power_loss_test.rs#L540-L641](repo://tests/crash_vfs_power_loss_test.rs#L540-L641)). After each kill:
+- Reopens the image
+- Runs `verify_integrity()` — must be clean
+- Validates every file's embedded CRC32C self-checksum
 
-```rust
-#[test]
-fn test_crash_vfs_real_sigkill_strict_mmap_and_fileio() {
-    // Spawn child worker writing self-checksumming payloads in Strict mode
-    // Abruptly send SIGKILL
-    // Verify WAL recovery and fsck cleanliness on reopen
-}
-```
+This exercises the full end-to-end path: live WAL commits → kernel page cache → abrupt process termination → journal recovery on next mount.
 
-Validates real process-kill scenarios with both `Mmap` and `FileIo` storage modes.
+## Additional Crash Safety Regression Tests
 
-### 2. `data_integrity_regressions_test.rs` — Bit-Flip Detection, Cache Coherency, and FSCK Repair
+### `crash_safety_test.rs` ([repo://tests/crash_safety_test.rs](repo://tests/crash_safety_test.rs))
 
-This test file (`tests/data_integrity_regressions_test.rs`) covers end-to-end regression tests for core data integrity:
+- **`test_flush_persistence`**: Explicit `flush()` + reopen verifies data durability
+- **`test_drop_flush`**: Write + drop (no explicit flush) verifies `Drop` impl persistence
+- **`test_block_overflow_safety_does_not_return_superblock`**: Boundary checks on block access
 
-#### Bit-Flip Corruption Detection & FSCK Repair
+### `wal_and_concurrency_regressions_test.rs` ([repo://tests/wal_and_concurrency_regressions_test.rs](repo://tests/wal_and_concurrency_regressions_test.rs))
 
-Tests verify that `verify_integrity` detects and reports:
-- Single-bit flips in inode records (caught by CRC32C)
-- Bitmap corruption (orphan inodes, leaked/missing/cross-linked blocks)
-- Chunk reference validation (deduplication detection)
+- **`test_write_data_journaled_cow_preserves_old_data_on_enospc`**: COW overwrite fails with ENOSPC must not corrupt live data
+- **`test_strict_journal_ring_wrap_checkpoints_instead_of_dropping`**: 450 small files in Strict mode — snapshots raw bytes mid-operation, recovers and validates all files + fsck clean
+- **`test_async_task_poll_panics_cleanly_on_worker_panic`**: Background task panic handling
 
-```rust
-#[test]
-fn test_journaled_double_indirect_shrink_preserves_data_and_fsck() {
-    // Writes incompressible data > 522 blocks (enters Double Indirect)
-    // Shrinks across DIB->SIB->Direct boundaries
-    // Verifies fsck clean after each transition
-}
-```
+### `data_integrity_regressions_test.rs` ([repo://tests/data_integrity_regressions_test.rs](repo://tests/data_integrity_regressions_test.rs))
 
-#### Cache Coherency Validation
+- Truncate expand/shrink block alignment preservation across all storage/journal modes
+- Double-indirect shrink preserves data and fsck
+- Filtered reads and splice operations
+- Chunk read cache invalidation on seekable overwrite
 
-```rust
-#[test]
-fn test_non_journaled_seekable_overwrite_invalidates_chunk_read_cache() {
-    // Warm ChunkReadCache with sub-chunk read_at
-    // Overwrite chunk in-place (non-journaled)
-    // Verify cache invalidation returns fresh data, not stale
-}
-```
+## Extending Failure Scenarios
 
-```rust
-#[test]
-fn test_concurrent_same_second_writers_and_async_blob_cache_consistency() {
-    // 3 concurrent threads overwriting same files within same second
-    // modified_at timestamps stay identical
-    // Verify decoded_blob_cache returns consistent data, not mixed/stale bytes
-}
-```
+To add new crash simulation scenarios:
 
-#### Filtered Reads & Splice Re-encoding
+1. **Add a new trace event type** in `crash_sim` ([repo://src/storage.rs#L176-L290](repo://src/storage.rs#L176-L290)) if a new I/O primitive needs recording (e.g., `fallocate`, `ioctl`)
 
-```rust
-#[test]
-fn test_uncompressed_filtered_read_at_and_splice() {
-    // Write with delta/shuffle/bitshuffle filters (no compression)
-    // read_data, read_at, FileReadHandle::read_at, read_at_async all unapply filters
-    // splice_range_to into unfiltered destination uses LogicalReencode (not raw block copy)
-}
-```
+2. **Extend `apply_trace_event`** in the test file to handle the new event during replay
 
-#### Bounded Allocator Wraparound
+3. **Add a new test function** following the pattern of the existing three intra-barrier cases:
+   - Clone the durable base image
+   - Apply the adversarial transformation
+   - Call `assert_crash_image_valid`
 
-Tests that the block allocator correctly handles wraparound without corruption when the hint wraps past the end of the bitmap.
+4. **Add new workload operations** to `run_strict_workload_with_trace` to exercise new code paths
 
-### 3. `wal_and_concurrency_regressions_test.rs` — Concurrent Metadata Ops + Crash Injection + Replay
+5. **For SIGKILL scenarios**, add a new worker variant in `sigkill_worker_helper` that exercises the target operation, and add a corresponding round in `test_real_subprocess_sigkill_strict_wal_recovery`
 
-This test file (`tests/wal_and_concurrency_regressions_test.rs`) validates WAL crash-safety under concurrency and session failover:
+The test harness is designed so that **any sequence of `FileIoTraceEvent` can be adversarially mutated** (prefix cut, reorder, subset, torn write) and the verification logic (`fsck` + state equivalence to valid snapshots) remains the same.
 
-#### COW ENOSPC Preserves Old Data
+## Related Documentation
 
-```rust
-#[test]
-fn test_write_data_journaled_cow_preserves_old_data_on_enospc() {
-    // Create file with 80 KiB data
-    // Attempt 180 KiB COW overwrite (fails ENOSPC)
-    // Verify original 80 KiB data intact and fsck clean on reopen
-}
-```
-
-#### Strict Journal Ring Wrap with Auto-Checkpoint
-
-```rust
-#[test]
-fn test_strict_journal_ring_wrap_checkpoints_instead_of_dropping() {
-    // Create 450 small files in Strict mode (triggers ring wrap)
-    // Snapshot raw bytes while open (simulating power loss before Drop)
-    // Recover and verify all 450 files present with correct data
-}
-```
-
-Verifies that Strict mode auto-checkpoints before wrapping over uncheckpointed frames, even without explicit `flush()` calls.
-
-#### Async Task Poll Panic Safety
-
-```rust
-#[test]
-fn test_async_task_poll_panics_cleanly_on_worker_panic() {
-    // Spawn background task that panics
-    // Poll must panic cleanly rather than hanging indefinitely
-}
-```
-
-#### Concurrent Writers + Async Blob Cache Consistency
-
-```rust
-#[test]
-fn test_concurrent_same_second_writers_and_async_blob_cache_consistency() {
-    // 3 threads overwriting standard compressed and seekable files
-    // Verify read_data_async returns uniform fill (no mixed/stale bytes)
-    // Verify fsck clean after concurrent storm
-}
-```
-
-#### Session Failover with Canonicalization
-
-```rust
-#[test]
-fn test_session_failover_keeps_promoted_ipc_server_alive() {
-    // Master session creates file, writes data
-    // Two client sessions connect
-    // Drop master (triggers failover)
-    // Client1 writes, Client2 and new Client3 see updated data
-    // Verify IPC server survives master exit
-}
-```
-
-#### Basic Crash Safety Tests
-
-The original `crash_safety_test.rs` provides foundational tests:
-
-```rust
-#[test]
-fn test_flush_persistence() { ... }     // Explicit flush survives reopen
-#[test]
-fn test_drop_flush() { ... }            // Implicit drop flush survives reopen
-#[test]
-fn test_block_overflow_safety_does_not_return_superblock() { ... }
-```
-
-## Durability Mode Guarantees Summary
-
-| Operation | Lazy | RangeAsync | Strict | LegacyWholeMmapAsync |
-|-----------|------|------------|--------|----------------------|
-| Process crash (SIGKILL) | ✅ Page cache | ✅ Page cache | ✅ Page cache | ✅ Page cache |
-| Power loss (no flush) | ❌ Lost | ⚠️ May lose recent | ✅ Durable | ⚠️ May lose recent |
-| Explicit `flush()` | ✅ | ✅ | ✅ | ✅ |
-| Implicit `Drop` flush | ✅ | ✅ | ✅ | ✅ |
-| WAL frame durability | Async | Async | Sync per-tx | Async |
-| In-place metadata durability | Async | Async | Sync per-tx | Async |
-| Checkpoint behavior | Never | Never | Auto at 50% ring | Never |
-| Per-mutation `msync` syscalls | 0 | 1 (ASYNC) | 1 (SYNC) | 1 (ASYNC full map) |
-
-### Strict Mode Commit Protocol
-
-Under `DurabilityMode::Strict`, each metadata transaction follows:
-
-1. **WAL Append**: Frame written to ring buffer
-2. **WAL Flush**: `flush_range` on frame + header (sync)
-3. **In-Place Apply**: Metadata mutations applied to image
-4. **In-Place Flush**: `sync_mutation_ranges` on mutated ranges (sync)
-5. **Checkpoint**: `checkpoint_to(head_before_apply)` advances tail
-
-If ring usage reaches 50% capacity, `maybe_checkpoint` triggers an automatic flush+checkpoint cycle.
-
-### RangeAsync Batching
-
-Under `DurabilityMode::RangeAsync`, dirty ranges are accumulated in `pending_async_ranges` and drained in coalesced batches outside the write lock, eliminating per-op `msync(MS_ASYNC)` syscall overhead ([repo://src/disk.rs#L654-L730](repo://src/disk.rs#L654-L730)). Batches drain when:
-- `RANGE_ASYNC_BATCH_OPS` (default 32) operations accumulated
-- `RANGE_ASYNC_BATCH_BYTES` (default 256 KiB) accumulated
-- 256 ranges accumulated
-- Explicit `flush()` or `Drop`
-
-## Related Pages
-
-- [Metadata WAL / Journaling](../architecture/journal.md) — WAL design, recovery flow, checkpointing
-- [Filesystem Integrity Checking (fsck)](../architecture/integrity_checking_fsck.md) — Structural verification phases, corruption categories, remediation
-- [Disk Manager and Persistence](../architecture/disk_manager_and_persistence.md) — Durability modes, flush paths, `commit_journal_ops`
-- [Integration Testing](../testing/integration_testing.md) — End-to-end test scenarios
-- [Operations: Testing and Verification](../operations/testing_and_verification.md) — Test execution, CI integration
+- [DiskManager & Persistence](../architecture/disk_manager_and_persistence.md) — Durability modes, flush mechanisms, atomic rename
+- [Metadata WAL & Journaling](../architecture/journal.md) — WAL protocol, frame layout, recovery, CRC32C
+- [Integrity Checking & fsck](../architecture/integrity_checking_fsck.md) — Structural verification after recovery
+- [Testing & Verification](../operations/testing_and_verification.md) — General testing strategy and CI integration

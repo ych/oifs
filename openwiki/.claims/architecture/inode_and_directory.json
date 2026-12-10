@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:bff740efa9f8f885ab5f984310b3a02fe93a8bc311bedb6b822c8f026e2f66ff",
+  "pageVersion": "sha256:95b4833eebbbe527a6f4c0cb283ebf2da6aeec4698f564f4e6f0bb7981b8bb46",
   "claims": [
     {
       "id": "claim_eee6149ed80a41e688eb92aa53776a94",
@@ -57,7 +57,7 @@
       "statement": "DirIndex promotion logic promotes directories to complete in-memory indexes after 8 cold scans or on negative lookup, using a 32-shard ShardedDirCache with Fibonacci hashing for O(1) lookups and O(1) inserts via tail_offset tracking.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L2863-L3030",
+          "resource": "repo://src/disk.rs#L3343-L3510",
           "version": "repo-lines-v1:sha256:8a483a08474e9618d3528e23f83778010de4cc4308f3c05c46ed4534badd5bd1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTY4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ZTdmYTBmMzFhZWNhYjZlZjdkNmNkMzc3NmY3Y2YxMzAzMTg0OWRjMGZiYjJlNzVhYzlmMjVhYTM5ZGI3NDYzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1ZDFiNGUwZmRkMDEyMTkzNGMxMTVjMjFjOGExYmVmZmJjODA0MGIxNmFkMDkxMzViN2Y5ZGViODkzY2U5NDk4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5OTliZGVmZWVhY2E2MzQwZTAyOTBkYzg2ZTg4OWM4OWQ1ZTE4OWFhNWJhNDRiNTg1YjNiNzA3MzRmNGE2MmQ4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlY2JjZGZlOTU3NGZkNGY5NmFiMzhmNjZjZjU0NGMwMjc0NjNmOTBhODZmMGI4ZDk2YWY1OTc2NzE4MWNmZDRjIn0"
         },
         {
@@ -72,15 +72,19 @@
     },
     {
       "id": "claim_944674665d3a429294c3ae885c614063",
-      "statement": "Filename encryption uses deterministic SIV construction with BLAKE2b-512 deriving a 192-bit XNonce from parent_inode and plaintext, XChaCha20-Poly1305 AEAD with parent_inode in AAD, and Base64URL encoding with '_e_' prefix; decryption verifies SIV nonce constant-time and falls back to legacy v1 format.",
+      "statement": "Filename encryption v2 uses deterministic SIV construction: BLAKE2b-512 derives a 192-bit XNonce from a domain-separated key, parent_inode, and plaintext name; XChaCha20-Poly1305 AEAD encrypts with parent_inode bound in 20-byte AAD (kind + domain + parent_inode); output is unpadded Base64URL prefixed with '_e_'. Decryption re-derives the SIV nonce from candidate plaintext and verifies it constant-time against the payload nonce. Legacy v1 (12-byte ChaCha20Poly1305 with BLAKE2b SIV) fallback is attempted only when encryption_version < ENCRYPTION_SCHEME_CONTEXT_BOUND (pre-v2 images). Encryption v3 (ENCRYPTION_SCHEME_AES256_GCM_V3) uses RFC 8452 AES-256-GCM-SIV with deterministic 12-byte nonce (\"OFN3\" + parent_inode) and the same AAD, with no fallback to legacy schemes.",
       "evidence": [
         {
           "resource": "repo://src/encryption.rs#L1112-L1182",
-          "version": "repo-lines-v1:sha256:87ac57dc7e940a9777c8114c895fa685c48f0d13c0205852e426e27d6aa9772a:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRiNzhhMWRjMjAzZmI5NmFmNGIwODc0Y2JmNWVhOGY0NDJhMGY5OTg5OWUwZmJlM2MyNGIwNmEzMzY0M2M3YzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdiOTNmYjU5YWIyYzJlZDQ5NTUzNmZmMTA1ZWY4YzU3YTI3NmZmY2E0NTRjMjI2MzYyYTJlNjM1ODMzZWNjNmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFhYTNiNDMyNmU0NDRmMzIxNjg4OTM2OTM0ZTBhYzhmMmYyZTUwODNkN2E0ZmNmMDM3NGI4OTZlN2M5MGE5YzYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM5YTcwN2ExYjgzNWRlZmYwYzJkZGU2NDJlNjYyOGFmNzVlNGM3ZTVmODExYWU3MTg2YTk0MjAyMTJhZTE3YmYifQ"
+          "version": "repo-lines-v1:sha256:18283639eb72e65bef0fbbcc3bfafb8ff11fe9d3288293082d761b1eec0c4738:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg5Zjk2NGJkNDVmMGViYmJjYTNhYTcwZjI3NGYxMmJkZWY1ZTUzZDAxODNiMThmODdlZjY3ZmZiMmVlMTllN2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBjYWVmYzA0YzlkNjMzNzdlMzhiN2QyZmU5NjNlOWYzMGQwMGVjZGNiMzY5MDI0OTIxZTJkNzM5NmMwMGIwODIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY4ODllOGM3YjJkYjIxYzJjOTViNzQ5NjVjYjU0YmY4ZTY1NmQ4YWQ0YmViYmIxOWJiNzM2NmMwNzhhZDA4YzIifQ"
         },
         {
           "resource": "repo://src/encryption.rs#L1230-L1479",
-          "version": "repo-lines-v1:sha256:d149f6d2566f1726a656559e6eaea23891a6e3511c1aaba8c99c59530d92353e:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkOGZmZTkwMmRiOGM4MTNmYTcyYTJlOTRjMTY0NGY5YTFhMjBiMzhkNzA1Mzg4Mzk2ZjFhMjI0NzVkOWEyNzQ2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1MGNhOWMxZTNlZWIyMGY0NTc0ZjBjY2M4OGU5MjRmYWRiOGFmNzEzNTM4YjYxYjQwZTU1OTc2NjljOTkxNTNhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4MDVjZGY4ZTlmMzJiNzBiMTZkZmMwYzA1ODE5OGU5NmYxM2Y4ODhkMzgzYzdkZDc5NTllY2JkNjY5YmM3NDA2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3MTAzYmRhODg3Yzk1MGJkZjI5ZWYyNTU5ZTVhMDQxZTYzOWU3ZTk2Yjc5OWZjNGMwMTk5M2Y1NmRhNmU5NjIzIn0"
+          "version": "repo-lines-v1:sha256:568f38a458ae6f4b9b3ff9e98098da98a6f3ce9954d2613a1ddf60aa46151d65:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjY2EwODczNTY5OWEzYzU0MTczZjAwODM4NGQ1N2Y4NmU2N2E1Y2MzMDQwZjk3MmQyYWYxN2VjNDhlYzYwYThmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNWI3YmVmMzQ1NDEzYWRhY2EwOGJjMmY2NzhlYzJiMzgwOWM5MjcyMzJhMDgzYTI5MmU0NTY5ZDQ1YzkyMmQxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5Y2VhNDYyMmRhZDIxYWM3ZTIzYjMyMDk4N2MxOTg1ZGE4MGQ3ZDI2YTRkYTJiZDJkODlmYzRhMzc2NTFiNTZiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxYjYzYmNkNmIxZjBlNTAxYTMxZGI0MGE0NDk3Y2VkOGQzYTA2OGMwM2FmMmEyMmYyNzc2Njg3OWY5YjJmOTQyIn0"
+        },
+        {
+          "resource": "repo://src/encryption.rs#L941-L960",
+          "version": "repo-lines-v1:sha256:24bbcbb0dfab65f64177e2af4d1e1ad99feaca5488a08b9736d927130ff7f418:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyZGE4ZGY3YWUxMjYyYzkzN2YyOTI5NjE2OTY4NDU4OTQyYmQ1ZTU0YzcyNzA1NmQxOWI3M2ZhMmIzNDlkMzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhZTdjYzYxNjJhNDIxZTc1NzBmNzc5NWUxNjdlYTBjY2QwNzY5YjA2MjJiNjc0NTQ0MDI4NDY5ZjY5OWJlOWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ5M2NjYmZhMGZlYTFhOTE5NWQ5OWRhNGE0NWY2ZWQ0MGY1NWQ2NzgyOWYxMjRjMGFhMmMzODE3ZTFjOTc0OTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVhNDdmYjM3ZTI2NjgxOWJjYTYxYzZhNzc2MzczNWI4YzBmMjQ1YWNhYTA0ZDM5NmUwNmJlMDJiOTc5MjgyOWEifQ"
         }
       ]
     },
@@ -89,11 +93,11 @@
       "statement": "FUSE layer performs pure-Rust NFD→NFC filename normalization for macOS compatibility, covering Hangul Jamo algorithmic composition, Japanese Kana dakuten/handakuten, and Latin/Cyrillic combining diacritics, with zero-allocation fast path for ASCII and already-composed strings.",
       "evidence": [
         {
-          "resource": "repo://src/fuse.rs#L402-L576",
+          "resource": "repo://src/fuse.rs#L408-L582",
           "version": "repo-lines-v1:sha256:a4f45f26befb84cd71a127a3fd962f6b4b705534a3db17845c220b631fc450c1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkZWZjNjFhMWU2M2ZmNzk3YTgxYTUwM2M5MWYxNjdhMTc5ZDNlM2MwYWU5MWJlNzE5Njc4ZTEwMTYyNzMwYjcwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5MGNhNzFiMzU0ZmJhMjNjZWEwZDMzOTg4MzhhYjhhMWJhMTc0ZjYwYzc1YzYzNzY1MTM1ZTZmMTRkYjhhMjMzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4ZDk0NzY2Mzg1YzRkNzMyZWZkZWVjNTUzNzMzMWI4OGY1ZjBkZmE4ZWVhYWVjYTkwMDg1ZjlmZjMyODU4NTRlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlOTQxOTE5ZTk3YzQ1YjA3NjVkN2NjYzg5NGYwZGRiNDE3ZmQ1NDc5ZjMyMzE2ZWRjYjI5MjM3Y2JhNzNmNjJlIn0"
         },
         {
-          "resource": "repo://src/fuse.rs#L687-L710",
+          "resource": "repo://src/fuse.rs#L693-L716",
           "version": "repo-lines-v1:sha256:880255a674cc78f544706a139a2a7c38c17e430d310cdacffb23ff76e2c864fd:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlOGQxOWYyODc0YjE3YmExYTIzZWFlNTViNjFiY2ZiMTNhOTlkODc5MTIyYWM1MzBmOWJhYTEwYWY4NTNiYmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5M2ZjOTc4OTQxNDA2MjMwOTZjYTlkYjcxNTQ0MjJkNDA0NGNkZGJmYzk1YWQ0MGRhYTc4NWY5YjkzNDJjZmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcwYTZlYzVhMzc2MzI3MGFjYTczZWI1MzFmYjVhYzYxZjVhNGZlMGFkYWJlYTQ0MGJmNmVlM2FjOTBjNjIwMDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQzZDA4NjRkY2RkYzIyZDNkZWFiOGVmYjNlNjNhODQ3NzExYmYyMGVlNzE3MjM5N2ZkOWU0YTUyNTAzZWJiMjYifQ"
         }
       ]
@@ -115,6 +119,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-04T06:48:39.641Z"
+    "at": "2026-12-08T19:50:59.331Z"
   }
 }

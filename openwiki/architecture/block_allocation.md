@@ -5,7 +5,7 @@ description: Documents the bitmap-based block allocator (SimpleBlockAllocator), 
 tags: [allocation, bitmap, indirect-blocks, hint, alloc-sim, contiguous, journaling, v3-layout]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-04T06:48:39.641Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-57692e9ab78d05d0aeba3e7c
     resource: repo://src/allocator.rs
@@ -25,7 +25,7 @@ sources:
     resource: repo://src/storage.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 ## Responsibility and ownership
@@ -56,7 +56,7 @@ The bitmap deliberately processes 64 bits (8 bytes) per CPU word instead of bit 
 
 - `find_first_free_from` (`src/bitmap.rs#L29`) masks out bits before the search start with `(1u64 << bit_in_chunk) - 1`, then locates the first zero bit using `(!masked_word).trailing_zeros()` — a single hardware `tzcnt` instruction on x86/ARM.
 - `for_each_set_bit` (`src/bitmap.rs#L206`) iterates set bits with `word &= word - 1` to clear the lowest set bit each cycle, yielding only as many iterations as there are allocated blocks.
-- `analyze_fragmentation` (`src/disk/maintenance.rs#L313`) special-cases whole words equal to `0` (all free) or `u64::MAX` (all used) so densely packed regions are scanned in constant time via `FragmentationScanState::feed_slice`.
+- `analyze_fragmentation` (`src/disk/maintenance.rs#L156`) special-cases whole words equal to `0` (all free) or `u64::MAX` (all used) so densely packed regions are scanned in constant time via `FragmentationScanState::feed_slice`.
 
 These optimizations deliver 11×–13.4× faster free-block scans and ~7.4× fsck speedup over bit-by-bit scanning.
 
@@ -98,34 +98,110 @@ pub(crate) struct BitmapSliceMut<'a> {
 ```
 
 - `inode_bitmap_slice_mut()` and `data_bitmap_slice_mut()` on `ImageBacking` return a `BitmapSliceMut` borrowing the in-memory mirror.
-- Mutations through `DerefMut` modify the in-memory copy; `flush_writeback()` explicitly persists the dirty byte range to disk via `pwrite`, rolls back on failure, and synchronizes the `MetadataBlockCache`.
-- `Drop` calls `flush_writeback()` automatically (with a debug assertion that no explicit dirty range remains unflushed), making it safe to use in RAII patterns.
-- Under `StorageMode::Mmap`, `BitmapSliceMut` is a zero-cost wrapper: `file_writeback` is `None` and `flush_writeback()` is a no-op.
+- Mutations through `DerefMut` modify the mirror; callers set a narrowed `dirty_range` via `set_dirty_bits(start_bit, bit_count)` to flush only the changed bytes.
+- `flush_writeback()` performs the `pwrite`, rolls back the mirror on failure, and syncs the `MetadataBlockCache`.
+- `Drop` flushes automatically if `flush_writeback()` was not called explicitly (with a debug assertion to catch missing flushes).
 
-## Allocation simulation for WAL transactions (`AllocSim`)
+This makes `FileIo` bitmap mutations durable and crash-safe without requiring a full mmap.
 
-`AllocSim` (`src/journal.rs#L3840`) mirrors the on-disk allocator state entirely in memory for the duration of a single journaled transaction:
+## AllocSim: allocation simulation for WAL transactions
 
-- **Bitmaps**: Copies of the inode and data bitmaps (lazy for data-only transactions).
-- **Hints**: `free_inode_hint`, `free_block_hint` captured from `DiskManagerInner` at transaction start.
-- **Fresh-block tracking**: `fresh_blocks`, `fresh_set`, `unzeroed_fresh` record blocks newly allocated inside this transaction so they can be recycled if freed before commit without touching the on-disk bitmap.
-- **Pointer cache**: `pointers` maps `(parent_blk, entry_idx) -> child_blk` for indirect blocks allocated in this transaction, avoiding re-reads.
+`AllocSim` (`src/journal.rs#L3720`) simulates allocation against in-memory bitmap copies so that WAL transactions can reserve blocks and emit deterministic `SetDataBitmapRange` ops before any on-disk bitmap is touched.
 
-Key operations:
-- `alloc_inode()` / `free_inode()` — bounded by `usable_inodes` (inode table capacity).
-- `alloc_block()` / `alloc_contiguous()` — bounded by `block_count`; advance hints.
-- `free_contiguous()` — only recycles blocks that were freshly allocated in this transaction; updates `free_block_hint` downward.
-- `is_data_block()` — verifies `block_id ∈ [data_block_start, block_count)` for both parent indirect blocks and child payload blocks.
-- `sim_get_or_alloc_block()` / `sim_set_logical_chunk_entry()` — stage pointer modifications into WAL ops (`WriteBlockSlice`).
+```rust
+pub struct AllocSim {
+    inode_bitmap: Vec<u8>,
+    data_bitmap: Option<Vec<u8>>,
+    sb: Option<&SuperBlock>,
+    data_start: u64,
+    block_count: u64,
+    usable_inodes: u64,
+    free_inode_hint: u64,
+    free_block_hint: u64,
+    fresh_blocks: Vec<u64>,
+    fresh_set: FxHashSet<u64>,
+    unzeroed_fresh: FxHashSet<u64>,
+    pointers: FxHashMap<(u64, usize), u64>,
+}
+```
 
-On commit, `AllocSim` hints are copied back to `DiskManagerInner` (`src/disk.rs#L4094`), and the staged `MetadataOp`s are written to the journal ring then applied in place.
+- `new_data_only` creates a simulator that only materializes the data bitmap on demand; the inode bitmap is borrowed from the live image until the first inode allocation.
+- `alloc_block` / `alloc_contiguous` call `SimpleBlockAllocator` on the simulator's bitmap copy and track `fresh_blocks` for potential rollback within the same transaction.
+- `free_contiguous` only recycles blocks that were freshly allocated inside the still-uncommitted transaction; pre-existing committed blocks stay pinned (`1`) until after WAL commit so subsequent allocations in the same transaction never overwrite live pre-commit data.
+- After `commit_journal_tx` applies the transaction, `DiskManagerInner` adopts `sim.free_inode_hint` and `sim.free_block_hint` so the live hints stay in sync with the simulated state.
 
-## Defragmentation and maintenance interactions
+## Inode allocation
 
-`analyze_fragmentation` (`src/disk/maintenance.rs#L156`) streams the data bitmap via `for_each_data_bitmap_chunk` (which yields one contiguous slice on Mmap/eager FileIo, or 4 KiB pages on lazy FileIo) into `FragmentationScanState`, which computes:
+Inode allocation is a thin wrapper around the same bitmap machinery, but with `start_block_offset = 0` (bit index == inode ID):
 
-- `used_blocks`, `free_blocks`, `free_runs`, `largest_free_run`, `total_gap_size`
+- `allocate_inode_internal` (`src/disk.rs#L3655`) takes a `BitmapSliceMut` for the inode bitmap, runs `SimpleBlockAllocator::allocate_bounded` with `usable_inodes` as the upper bound, sets `dirty_bits` for the single bit, flushes, and advances `free_inode_hint`.
+- `free_inode_internal` clears the bit, updates `free_inode_hint` downward if the freed ID is smaller, and flushes.
+- Usable inode count is `superblock.usable_inode_count()` = `min(inode_count, inode_table_capacity(), MAX_TRACKED_INODES)` (`src/superblock.rs#L560`).
+
+## Data block allocation
+
+Data block allocation uses `start_block_offset = data_block_start`:
+
+- `alloc_block` (`src/journal.rs#L3840`) calls `SimpleBlockAllocator::allocate_bounded` with `block_count` as the limit, tracks the fresh block, and advances `free_block_hint` (wrapping to `data_start` at the end).
+- `free_data_blocks_internal` (`src/disk.rs#L3688`) iterates the blocks to free, records `min_freed`/`max_freed`, sets a narrowed dirty range covering the span, flushes, and updates `free_block_hint = min(free_block_hint, min_freed)`.
+- `alloc_contiguous` / `free_contiguous` operate similarly but on runs of blocks.
+
+## Bounded vs. unbounded allocation
+
+All public allocator methods come in bounded and unbounded variants:
+
+| Method | Bounded? | Use case |
+|--------|----------|----------|
+| `allocate_with_hint` | No (wraps full bitmap) | General allocation where any free bit is valid |
+| `allocate_bounded` | Yes (limit = `max_block_exclusive`) | Inode allocation (cap at `usable_inodes`), data allocation (cap at `block_count`) |
+| `allocate_contiguous` | No (wraps full bitmap) | Contiguous runs when the whole data area is available |
+| `allocate_contiguous_bounded` | Yes (limit = `max_block_exclusive`) | Chunked file allocation where runs must stay inside the data area |
+
+The bounded variants clamp the hint into `[0, limit)` and wrap only inside that range.
+
+## Fragmentation analysis (used by defragmentation)
+
+`analyze_fragmentation` (`src/disk/maintenance.rs#L156`) inspects the data bitmap via `for_each_data_bitmap_chunk`, which works for both contiguous mmap slices and paged `FileIo` bitmaps. It uses `FragmentationScanState` to stream 64-bit words and compute:
+
+- `used_blocks` — total allocated blocks
+- `free_runs` — number of separate contiguous free sequences
+- `largest_free_run` — size of the largest contiguous free chunk
+- `total_gap_size` — sum of all free run lengths
 - `avg_gap_size = total_gap_size / free_runs`
-- `fragmentation_ratio = (free_runs - 1) / (free_blocks - 1)`
+- `fragmentation_ratio = (free_runs - 1) / max(free_blocks - 1, 1)`
 
-The in-place defragmenter (`defragment_inplace_journaled_cow`) relocates file extents to larger free runs, updates indirect pointers, and adjusts bitmaps — all staged through `AllocSim` for journaled images so each relocation is a single WAL transaction. `BitmapSliceMut` ensures bitmap mutations are durable on `FileIo` without an mmap.
+When `fragmentation_ratio` exceeds a threshold (default 0.25), the auto-defrag coordinator triggers an in-place defragmentation pass. See [Defragmentation](../architecture/defragmentation.md) for details.
+
+## Interaction with journaling (WAL)
+
+On journaled images (`has_journal_layout()`):
+
+- The journal reserves a metadata WAL ring between the data bitmap and the inode table (`src/superblock.rs#L660`).
+- Allocation operations (block, inode, contiguous) are staged through `AllocSim` which emits `SetDataBitmapRange` / `SetInodeBitmap` ops.
+- `commit_journal_tx` writes the ops to the journal ring, then `apply_journal_ops` replays them against the live bitmaps.
+- Durability modes (`Strict`, `RangeAsync`, `LegacyWholeMmapAsync`) control when payload and bitmap ranges are `fsync`/`fdatasync`ed relative to the WAL commit.
+
+## Defragmentation allocation patterns
+
+Both defragmentation modes use the allocator:
+
+- **Safe (out-of-place)**: Copies the image, wipes the data bitmap (`fill(0)`), re-marks only preserved directory blocks, then sequentially rewrites files using `write_data_with_filters` which allocates contiguously via `alloc_contiguous`.
+- **In-place (journaled COW)**: Builds `RelocUnit` plans, uses an in-memory `alloc_bm_bytes` mirror to pick free target ranges, copies payload blocks, stages `SetDataBitmapRange` alloc/free ops for destination/source, and commits through the journal. After each round, the mirror is updated (clear source, set dest).
+
+See [Defragmentation](../architecture/defragmentation.md) for the full pipeline.
+
+## Invariants and failure semantics
+
+- **Bitmap consistency**: A block is allocated iff its bit is `1`. `Bitmap` operations are the single source of truth; all other code must go through `SimpleBlockAllocator` or `AllocSim`.
+- **Hint monotonicity**: `free_block_hint` and `free_inode_hint` only advance forward on allocation; they move backward on free to keep sequential allocation compact. They never skip over allocated bits without scanning.
+- **No double-allocation**: `AllocSim.fresh_set` tracks blocks allocated in the current transaction; `free_contiguous` only recycles from `fresh_set`, so committed blocks stay `1` until the WAL commits.
+- **Crash safety**: Under `FileIo`, `BitmapSliceMut.flush_writeback` rolls back the in-memory mirror on `pwrite` failure. Under mmap, the kernel guarantees page-level atomicity for 4 KB blocks; `fsync` ordering is controlled by the durability mode.
+- **Bounds**: All allocators validate `block_id >= start_block_offset` and `block_id < limit` before touching the bitmap. Out-of-range free is a no-op (best-effort) or error (strict).
+
+## Extension points and configuration
+
+- **StorageMode**: `Mmap` (zero-copy bitmap access) vs `FileIo` (mirrored bitmaps + `BitmapSliceMut` write-through).
+- **DurabilityMode**: `Strict` (two-barrier WAL commit with payload flush), `RangeAsync` (async range sync after commit), `LegacyWholeMmapAsync` (full mmap flush).
+- **AutoDefragConfig**: `fragmentation_threshold`, `check_interval`, `min_free_blocks`, `allow_journaled` control when background defrag runs.
+- **Compression/filters**: Seekable 64K chunks preserve compression level, filter config, and encryption nonce across allocation; non-seekable files recompute on rewrite.
+- **Kani proofs**: `src/allocator.rs` and `src/superblock.rs` contain formal verification harnesses for allocation invariants (exhaustion, uniqueness, layout ordering, usable inode count bounds).

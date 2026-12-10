@@ -5,7 +5,7 @@ description: "Guide for compression usage: filter analysis, mode selection (auto
 tags: ["compression", "zstd", "filters", "blosc2", "entropy", "seekable-64k", "cli", "performance", "numerical-data", "workflow"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-05T16:39:56.325Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -21,7 +21,7 @@ sources:
     resource: repo://tests/compression_modes_test.rs
   - id: openwiki-source-403ff6f20e4743988c888cbe
     resource: repo://tests/seekable_chunked_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 # Compression Workflows
@@ -35,6 +35,7 @@ This guide covers:
 - Decision flowchart: file size + access pattern → compression mode + filters
 - Numerical data patterns: delta, shuffle, bitshuffle for telemetry/ML
 - Zstd level tuning and context pool sizing
+- Compression + encryption interaction
 
 ---
 
@@ -44,7 +45,7 @@ Compression mode determines **when** and **how** zstd compression is applied dur
 
 | Mode | CLI Flag | Internal Variant | Behavior | Typical Use Case |
 |------|----------|------------------|----------|------------------|
-| **Auto** (default) | *(none)* | `Auto` | Compress only when filtered data ≥ 8 KiB **and** compressed result is strictly smaller. | General-purpose cold/warm storage |
+| **Auto** (default) | *(none)* | `Auto` | Compress only when filtered data ≥ 8 KiB **and** compressed result is strictly smaller. With a registered Zstd dictionary, threshold drops to 1 byte. | General-purpose cold/warm storage |
 | **Always** | `--compress` | `Always` | Force zstd compression regardless of size or ratio (stream mode, level 0). | Archival / cold storage where CPU is available |
 | **Never** | `--no-compress` | `Never` | Store raw bytes; filters still run but output is kept uncompressed. | High-entropy data (already compressed, encrypted) or latency-critical writes |
 | **Stream** | *(API only)* | `Stream { level }` | Full-file stream compression with explicit Zstd level (1–22). | Tuned compression for known data profiles |
@@ -77,7 +78,7 @@ The 8 KiB threshold is evaluated **after** filters run. If the filtered payload 
 
 When a Zstd dictionary is registered, the threshold is lowered to 1 byte (since dictionary compression can benefit even tiny payloads).
 
-**Source**: [`src/disk.rs` lines 6397–6405](repo://src/disk.rs#L6397-L6405) — `should_compress_payload` evaluates `CompressionMode::Auto` with the 8 KiB post-filter check (or 1 byte with dictionary).
+**Source**: [`src/disk.rs` lines 7360–7375](repo://src/disk.rs#L7360-L7375) — `should_compress_payload` evaluates `CompressionMode::Auto` with the 8 KiB post-filter check (or 1 byte with dictionary).
 
 ---
 
@@ -91,340 +92,240 @@ Before zstd compression, data can be processed through a **filter pipeline** to 
 |--------|----------------------|----------|-------|
 | **Delta Encoding** | `Delta` | Sequential data, timestamps, sensor readings, monotonic sequences | Computes first-order differences per typed element (`typesize` ∈ {1,2,4,8}) |
 | **Byte Shuffle** | `ByteShuffle` | Structured records / Array-of-Structures (AoS), integer/float data with limited range | Transposes bytes across adjacent elements (MSBs together, then next bytes, …) |
-| **Bit Shuffle** | `BitShuffle` | Sparse bitmasks, boolean arrays, bitfields, binary data | 8×8 bit-matrix transposition per 64-bit word (symmetric Delta-Swap) |
+| **Bit Shuffle** | `BitShuffle` | Sparse bitmasks, boolean arrays, bitfields, binary data | 8×8 bit-matrix transposition per 64-bit word (symmetric Delta-Swap involution) |
 | **Truncation Precision** | `TruncPrecision { prec_bits }` | Floating-point sensor data where controlled precision loss is acceptable | **Lossy**: zeros least-significant mantissa bits of f32/f64; inverse is identity |
 
 ### Filter Configuration
 
 `FilterConfig` (stored compactly on the inode) specifies:
 - `typesize`: element size in bytes (1, 2, 4, or 8) — required for shuffle/delta/bitshuffle
-- Boolean flags: `delta`, `shuffle`, `bitshuffle`
-- `TruncPrecision` is expressed via `FilterPipeline::then(FilterType::TruncPrecision { prec_bits })` directly
+- `delta`: enable first-order delta encoding
+- `shuffle`: enable byte shuffle
+- `bitshuffle`: enable bit shuffle
 
-**Preset helpers** (`src/filters.rs`):
-```rust
-FilterConfig::none()                    // No filters
-FilterConfig::numeric(typesize)         // Delta + ByteShuffle (standard for numeric data)
-FilterConfig::delta_only(typesize)
-FilterConfig::shuffle_only(typesize)
-FilterConfig::bitshuffle_only(typesize)
-FilterConfig::custom(typesize, delta, shuffle) // custom combination
-```
+Factory methods on `FilterConfig`:
+- `FilterConfig::none()` — no filters
+- `FilterConfig::numeric(typesize)` — Delta + ByteShuffle (standard numeric pipeline)
+- `FilterConfig::delta_only(typesize)` — Delta only
+- `FilterConfig::shuffle_only(typesize)` — ByteShuffle only
+- `FilterConfig::bitshuffle_only(typesize)` — BitShuffle only
+- `FilterConfig::custom(typesize, delta, shuffle)` — arbitrary combination
 
-### Filter Pipeline Execution Order
+`FilterConfig::to_pipeline()` expands to a `FilterPipeline` (ordered `Vec<FilterType>`), which is the runtime representation used by `apply()` / `unapply()`.
 
-Filters are applied **in sequence** during write and reversed **in reverse order** during read:
+### Filter Pipeline Order
 
-```
-Write:  [Data] → Delta → ByteShuffle → BitShuffle → TruncPrecision → zstd → [Compressed]
-Read:   [Compressed] → zstd → TruncPrecision(identity) → BitShuffle⁻¹ → Shuffle⁻¹ → Delta⁻¹ → [Data]
-```
+Filters apply in this fixed sequence on the **forward** (compression) path:
+1. **Delta** (if enabled)
+2. **ByteShuffle** (if enabled)
+3. **BitShuffle** (if enabled)
+4. **TruncPrecision** (if configured)
 
-The `typesize` parameter must match the logical element width of your data (e.g., 4 for `f32`/`u32`, 8 for `f64`/`u64`). Mismatched `typesize` corrupts filter output.
+On the **reverse** (decompression) path, they run in reverse order, with `TruncPrecision` as a no-op (lossy).
 
-**Source**: [`src/filters.rs` lines 1–80](repo://src/filters.rs#L1-L80) — `FilterType`, `FilterPipeline` definitions; [`src/filters.rs` lines 300–400](repo://src/filters.rs#L300-L400) — in-place Delta/ByteShuffle/BitShuffle implementations; [`src/filters.rs` lines 1400–1500](repo://src/filters.rs#L1400-L1500) — `TruncPrecision` implementation.
+### SIMD Acceleration
 
----
+All hot filter paths use architecture-specific SIMD when available, with a portable fallback:
 
-## Filter Analysis & Auto-selection
+| Filter | x86_64 (SSE2) | AArch64 (NEON) | Portable |
+|--------|---------------|----------------|----------|
+| `delta_encode_inplace` / `delta_decode_inplace` | ✅ 128-bit vectorized, backwards-scan for encode; tree-scan prefix-sum for decode | ✅ 128-bit NEON, same algorithms | ✅ scalar LE fallback |
+| `shuffle_encode` / `shuffle_decode` | ✅ `_mm_loadu_si128` + deinterleave via `sse2_deinterleave_u16_bytes` (2/4/8-byte types) | ✅ `vld2q/vld4q_u8` (2/4-byte) and `vld4q`+`vuzp1q/2q` (8-byte) | ✅ scalar byte transpose |
+| `transpose_bit_blocks_inplace` (BitShuffle core) | ✅ branchless Delta-Swap on `u64` | ✅ same branchless Delta-Swap | ✅ same (pure integer ops) |
 
-### `filter-analyze` Command
+**Key implementations**:
+- **Delta decode** uses a **tree-scan prefix sum** (SSE2 `_mm_add_epi*` + shuffle; NEON `vaddq` + `vextq`) achieving O(1) carry propagation per 128B block.
+- **ByteShuffle** uses deinterleave (encode) / interleave (decode) with architecture-native shuffle instructions.
+- **BitShuffle** uses the symmetric 8×8 Delta-Swap involution (`transpose_8x8_u64`) — applying it twice restores original data, so encode/decode share the same primitive.
 
-The `filter-analyze` subcommand examines a host file (no image required) and recommends the optimal filter configuration by simulating all candidate pipelines against a sampled representation of the data.
+**Source**: [`src/filters.rs` lines 316–600](repo://src/filters.rs#L316-L600) for SIMD macros and algorithms.
 
-```bash
-# Human-readable report
-oifs filter-analyze /path/to/data.bin
+### TruncPrecision (Lossy)
 
-# JSON output for automation
-oifs filter-analyze /path/to/data.bin --json
-```
-
-**Example output:**
-```
-=== OIFS Filter Recommendation Report for /path/to/data.bin ===
-Original Size:        1048576 bytes
-Baseline Zstd Size:   445123 bytes (Entropy: 3.39 bits/byte)
---------------------------------------------------------------------------------
-Filter Pipeline              Entropy   Zstd Size   Ratio   Savings
---------------------------------------------------------------------------------
-None (Raw Zstd)               3.390     445123     2.35x   57.6%
-Delta (typesize=4, u32/f32)   2.120     210445     4.98x   79.9%
-Shuffle (typesize=4, u32/f32) 2.890     320112     3.27x   69.5%
-Delta+Shuffle (typesize=4)    1.580     145234     7.22x   86.1%  [*RECOMMENDED*]
-BitShuffle (typesize=4)       3.110     389021     2.69x   62.9%
---------------------------------------------------------------------------------
-Recommendation Rationale: Data displays strong linear/temporal correlation; first-order delta collapses dynamic range, shrinking entropy.
-Recommended Blosc2 Filter(s): ["blosc2::Filter::Delta", "blosc2::Filter::ByteShuffle"]
-Command to import with recommended filter:
-  oifs -i <image.img> put /path/to/data.bin --filter both --typesize 4
-```
-
-### Recommendation Algorithm
-
-1. **Multi-window sampling** (for files > 256 KB): Head 64 KB + middle 64 KB + tail 64 KB (each 8-byte aligned for filter integrity)
-2. **Candidate evaluation**: 13 filter combinations across 4 typesizes (Delta 1/2/4/8, Shuffle 2/4/8, BitShuffle 2/4/8, Delta+Shuffle 2/4/8) plus the baseline "None" for 14 total evaluations
-3. **Parallel simulation**: Each candidate runs on the persistent worker pool with pooled Zstd contexts (zero allocation churn)
-4. **Selection criterion**: Minimum estimated compressed size (scaled from sample if sampled)
-
-**Source**: [`src/filters.rs` lines 1254–1280](repo://src/filters.rs#L1254-L1280) — 13 filtered candidates defined; [`src/filters.rs` lines 1086–1120](repo://src/filters.rs#L1086-L1120) — sampling logic; [`src/filters.rs` lines 1130–1170](repo://src/filters.rs#L1130-L1170) — parallel evaluation via `par_for_index`; [`src/bin/oifs.rs` lines 678–780](repo://src/bin/oifs.rs#L678-L780) — CLI handler printing the report.
-
-### Using Recommended Filters with `put`
-
-The report prints the exact `oifs put` command. Filter argument mapping:
-
-| Report `filter_arg` | CLI `--filter` value | Meaning |
-|---------------------|----------------------|---------|
-| `none` | `none` | No pre-compression filter |
-| `delta` | `delta` | Delta encoding only |
-| `shuffle` | `shuffle` | Byte shuffle only |
-| `both` | `both` | Delta + Byte Shuffle (numeric) |
-| `bitshuffle` | `bitshuffle` | Bit shuffle only |
-
-```bash
-# Apply recommended filters
-oifs -i disk.img put data.bin --filter both --typesize 4
-
-# Explicit delta only for u16 time series
-oifs -i disk.img put sensors.bin --filter delta --typesize 2
-
-# Bit shuffle for boolean bitmasks
-oifs -i disk.img put bitmask.bin --filter bitshuffle --typesize 1
-```
+`TruncPrecision { prec_bits }` zeros the least-significant mantissa bits of f32 (23-bit mantissa) or f64 (52-bit mantissa). The forward filter is `trunc_precision_encode_inplace`; the reverse filter is **identity** (information is permanently lost). Use `prec_bits` ≤ 23 for f32, ≤ 52 for f64.
 
 ---
 
-## Seekable 64 KiB Chunked Mode (`--chunked`)
+## Filter Analysis & Recommendation (`filter-analyze`)
 
-### Overview
+The CLI subcommand `oifs filter-analyze <file>` runs an automated recommendation engine that evaluates filter configurations against the input data.
 
-Seekable mode writes files as **independent 64 KiB chunks**, each compressed and encrypted separately. This enables:
-- **O(1) random read/write**: No need to decompress preceding data
-- **Copy-on-Write (COW) extent swap**: Partial overwrites rewrite only affected chunks
-- **Parallel (de)compression**: Worker pool processes chunks concurrently
-- **Atomic chunk commits**: WAL-atomic or legacy chunked write paths
+### Algorithm
 
-### CLI Usage
+1. **Sampling**: For files ≤ 256 KiB, the entire file is evaluated. For larger files, three 64 KiB windows are sampled (head, middle, tail), each 8-byte aligned for filter integrity.
+2. **Candidates**: 13 configurations are tested in parallel via the persistent worker pool:
+   - Delta only: typesize 1, 2, 4, 8
+   - Shuffle only: typesize 2, 4, 8
+   - BitShuffle only: typesize 2, 4, 8
+   - Delta+Shuffle (numeric): typesize 2, 4, 8
+   - Baseline: no filters (raw zstd level 0)
+3. **Metrics**: For each candidate, compute Shannon entropy (bits/byte) and zstd level 0 compressed size. Scale sampled results back to full file size.
+4. **Selection**: Pick the configuration with the **smallest projected compressed size**.
+5. **Output**: Human-readable table + rationale + Blosc2 filter equivalents + exact `oifs put` command.
 
-```bash
-# Import as seekable chunked (level defaults to 1)
-oifs -i disk.img put large.db --chunked
+### Rationale Heuristics
 
-# Explicit zstd level (1-22, higher = more compression, slower)
-oifs -i disk.img put large.db --chunked --compress-level 3
+| Best Config | Rationale |
+|-------------|-----------|
+| Delta enabled | "Data displays strong linear/temporal correlation; first-order delta collapses dynamic range, shrinking entropy." |
+| BitShuffle enabled | "Data displays sparse bits, boolean masks, or low entropy per bit; bit-level shuffle aggregates identical bits." |
+| Shuffle only | "Data displays structured record alignment (AoS); byte shuffle groups identical significance bytes into contiguous runs." |
+| None | "Data appears high-entropy or unstructured; raw compression without pre-filtering is optimal." |
 
-# With filters (e.g., numeric data)
-oifs -i disk.img put telemetry.bin --chunked --filter both --typesize 8
-```
+### Blosc2 Equivalents
 
-### Architecture
+The tool emits equivalent `blosc2::Filter` values for cross-tool compatibility:
+- `Delta` → `blosc2::Filter::Delta`
+- `ByteShuffle` → `blosc2::Filter::ByteShuffle`
+- `BitShuffle` → `blosc2::Filter::BitShuffle`
 
-- **Chunk size**: Fixed 65,536 bytes (logical); physical size varies by compression ratio
-- **Chunk metadata**: Stored as packed `ChunkEntry` in inode's block pointer array
-- **Partial overwrite handling**: `write_chunked_64k_pipeline` reads affected chunks (via `ChunkReadCache` when available), merges new data in memory, recompresses/encrypts, allocates new blocks, and atomically swaps extent pointers in a WAL transaction
-- **Anti-inflation fallback**: If a compressed chunk is ≥ original 64 KB, it is stored uncompressed (`FLAG_RAW`)
-- **Truncation**: `truncate_chunked_64k` handles both expansion (sparse zero-fill) and contraction (freeing tail chunks), updating chunk metadata and invalidating read caches
-
-**Source**: [`src/disk/chunked.rs` lines 1027–1320](repo://src/disk/chunked.rs#L1027-L1320) — `prepare_chunked_64k_stage1`, `write_chunked_64k_pipeline`, `prepare_chunk_payload_with_batch`, `commit_prepared_chunked_write`; [`src/disk/chunked.rs` lines 1–50](repo://src/disk/chunked.rs#L1-L50) — module overview.
-
-### When to Use Seekable Mode
-
-| Scenario | Recommendation |
-|----------|----------------|
-| Database files (SQLite, LMDB, RocksDB) | ✅ `--chunked` — random page access |
-| VM disk images (qcow2, raw) | ✅ `--chunked` — block-level reads |
-| Scientific arrays (HDF5, Zarr, NumPy .npy) | ✅ `--chunked` — slicing along dimensions |
-| Log files (append-only, sequential read) | ❌ Use `Auto` or `Always` |
-| Small config files (< 128 KB) | ❌ Use `Auto` (overhead not justified) |
+**Source**: [`src/filters.rs` lines 1197–1350](repo://src/filters.rs#L1197-L1350) — `recommend_filters` implementation; [`src/bin/oifs.rs` lines 1072–1150](repo://src/bin/oifs.rs#L1072-L1150) — CLI handler.
 
 ---
 
-## Benchmarking & Tuning
+## Seekable 64K Chunked Mode
 
-### Zstd Compression Levels
+`--chunked` / `--seekable` / `--chunked-64k` enables **fixed 64 KiB logical chunks**, each independently compressed, encrypted, and addressed via a packed `ChunkEntry` in the inode's block pointer array.
 
-| Level | Speed | Ratio | Use Case |
-|-------|-------|-------|----------|
-| 0 (default for Auto/Always) | Fastest | Baseline | Real-time / high-throughput writes |
-| 1–3 | Fast | Good | General purpose, seekable chunks |
-| 4–9 | Moderate | Better | Archival, cold storage |
-| 10–15 | Slow | High | Maximum ratio, offline processing |
-| 16–22 | Very slow | Highest | Extreme compression, one-time writes |
+### Write Pipeline (3-Stage, Out-of-Lock Parallelism)
 
-**Seekable mode default**: Level 1 (balance of speed/ratio for random access)
-**Stream mode default**: Level 3 (when explicitly set via API)
-
-### Context Pool Sizing
-
-The persistent scoped worker pool (`zstd_pool::par_for_index`) uses:
-- **Thread-local Zstd contexts**: One compressor per level + one decompressor per thread (avoids `ZSTD_createCCtx`/`DCtx` churn)
-- **Global context pools** (in `ZstdDictRegistry`): Up to 32 pooled `CDict`s per (dict_id, level), 64 pooled `DDict`s per dict_id, 128 raw dictionaries
-- **Worker count**: `workers_to_wake(total_chunks, num_pool_threads)` — calling thread always participates inline
-
-**Tuning knobs** (compile-time constants in `src/zstd_pool.rs`):
-```rust
-const MAX_CACHED_CDICTS: usize = 32;      // per (dict_id, level)
-const MAX_CACHED_DDICTS: usize = 64;      // per dict_id
-const MAX_CACHED_DICTS: usize = 128;      // raw dictionaries
+```mermaid
+flowchart TD
+    A["write_chunked_64k()"] --> B["Stage 1: Read Lock<br/>(prepare_chunked_64k_stage1)"]
+    B --> C1["Inspect inode, resolve chunk range"]
+    C1 --> C2["For each affected chunk:<br/>- Borrow full-chunk slices (Cow::Borrowed)<br/>- For RMW chunks: read old data, apply patch<br/>- Build `uncompressed_chunks: Vec<(idx, Cow<[u8]>, valid_len)>`"]
+    C2 --> D["Stage 2: Zero Locks<br/>(prepare_chunk_payload_with_batch)"]
+    D --> E1["Parallel over chunks via `zstd_pool::par_for_index`<br/>- Zstd compress (pooled CCtx/CDict)<br/>- XChaCha20Poly1305 encrypt (batched nonces if available)<br/>- Anti-inflation check: keep compressed+encrypted only if smaller than plaintext + 40B overhead AND ≤ 65535"]
+    E1 --> F["Stage 3: Write Lock<br/>(commit_prepared_chunked_write)"]
+    F --> G1["Validate inode generation unchanged"]
+    G1 --> G2["Allocate blocks via AllocSim, emit WAL ops"]
+    G2 --> G3["Write chunk payloads (single contiguous write per chunk)"]
+    G3 --> G4["Install ChunkEntry pointers, update inode size/flags"]
 ```
 
-Increase if:
-- Many concurrent multi-chunk operations
-- High core count machines (> 32 cores)
+### Chunk Entry Format
 
-**Source**: [`src/zstd_pool.rs` lines 281–380](repo://src/zstd_pool.rs#L281-L380) — `ZstdDictRegistry` pool sizes; [`src/zstd_pool.rs` lines 580–900](repo://src/zstd_pool.rs#L580-L900) — `par_for_index`, `workers_to_wake`, worker pool implementation.
+Each 64 KiB chunk maps to one logical block pointer (`ChunkEntry`), a `u64` packing:
+- `start_block`: 48 bits (block index in data area)
+- `block_count`: 8 bits (1–255 blocks per chunk)
+- `compressed_len`: 16 bits (0 = raw/full, 1–65535 = compressed+encrypted payload length)
+- Flags: `FLAG_COMPRESSED` (bit 48), `FLAG_RAW` (bit 49)
 
-### Performance Measurement
+### Read Path (`read_at_chunked_64k`)
 
-#### Seekable Chunked Throughput Test
+- Resolves chunk indices for the requested byte range.
+- For each chunk: checks `ChunkReadCache` (16-shard lock-free, keyed by `(inode_id, chunk_idx, raw_entry, valid_len)`).
+- On miss: reads compressed/encrypted blocks → decrypts (thread-local scratch with wipe-on-drop) → decompresses (pooled DCtx/DDict) → caches result → copies requested slice.
+- Cross-chunk reads iterate sequentially; cache hits on adjacent chunks are common.
 
-```bash
-# Create test data (1 GB)
-dd if=/dev/urandom of=/tmp/testdata bs=1M count=1024
+### COW Extent Swap on Partial Overwrites
 
-# Write benchmark (seekable, level 1)
-time oifs -i bench.img put /tmp/testdata --chunked --filter none
+When a write touches only part of a chunk:
+1. Stage 1 reads the existing chunk (via cache or direct read) into a new owned buffer.
+2. Applies the write patch into that buffer.
+3. Stage 2 recompresses/re-encrypts the **entire chunk**.
+4. Stage 3 allocates new blocks for the new payload, frees old blocks atomically in the same WAL transaction.
 
-# Read benchmark (random access pattern)
-time oifs -i bench.img cat testdata > /dev/null
+This preserves O(1) random write semantics while maintaining per-chunk compression/encryption independence.
 
-# Compare with stream mode
-time oifs -i bench_stream.img put /tmp/testdata --compress
-```
+### Concurrency
 
-#### Filter Impact Test
+- `zstd_pool::par_for_index` dispatches to a **persistent scoped worker pool** (thread count = `num_cpus::get()`), reusing thread-local Zstd contexts and scratch buffers across calls.
+- Batch AEAD (`PrecomputedBatchAead`) derives per-chunk nonces from a single seed, avoiding per-chunk RNG overhead.
+- `ChunkReadCache` uses an `entry_count` atomic fast-bypass: non-chunked workloads pay a single atomic load on invalidation.
 
-```bash
-# Numeric data (telemetry: timestamps + sensor readings)
-generate_telemetry > /tmp/telemetry.bin
-
-oifs filter-analyze /tmp/telemetry.bin --json | jq '.best_config'
-# → {"delta": true, "shuffle": true, "typesize": 8, ...}
-
-# Import with and without filters
-oifs -i nofilter.img put /tmp/telemetry.bin --chunked
-oifs -i withfilter.img put /tmp/telemetry.bin --chunked --filter both --typesize 8
-
-# Compare sizes
-ls -lh nofilter.img withfilter.img
-```
-
-### Dictionary Compression
-
-For repeated data patterns across files, train and register a Zstd dictionary:
-
-```bash
-# Train from files inside an OIFS directory
-oifs -i disk.img dict train --dir /logs --max-size 112640 --output logs.dict
-
-# Register as default for new writes (first dict becomes default)
-oifs -i disk.img dict register logs.dict
-
-# Subsequent writes use dictionary automatically
-oifs -i disk.img put data.bin --chunked
-```
-
-**API**: `ZstdDictRegistry::register()`, `ZstdDictRegistry::set_default()`, `compress_frame_with_cdict()`.
-
-**Source**: [`src/zstd_pool.rs` lines 210–280](repo://src/zstd_pool.rs#L210-L280) — `train_dictionary`; [`src/disk.rs` lines 1821–1860](repo://src/disk.rs#L1821-L1860) — `train_zstd_dict_from_dir`.
+**Source**: [`src/disk/chunked.rs` lines 1000–1250](repo://src/disk/chunked.rs#L1000-L1250) (3-stage pipeline); [`src/disk/chunked.rs` lines 531–750](repo://src/disk/chunked.rs#L531-L750) (read path, decryption, decompression); [`src/zstd_pool.rs` lines 1–100](repo://src/zstd_pool.rs#L1-L100) (persistent worker pool).
 
 ---
 
-## Numerical Data Patterns
+## Compression + Encryption Interaction
 
-### Delta + ByteShuffle (Standard Numeric)
+The interaction differs between stream (whole-file) and chunked modes:
 
-**Best for**: Time series, sensor arrays, financial ticks, simulation output (f32/f64/u32/u64)
+### Stream Files (Auto/Always/Stream/Never modes)
+
+Order of operations on **write**:
+1. Apply filter pipeline (`FilterConfig::apply`)
+2. **If** `should_compress_payload(mode, len, has_dict)`:
+   - Compress with zstd (level 0 for Auto/Always; explicit level for Stream/Seekable)
+   - For Auto: keep compressed only if strictly smaller
+3. **If** encryption enabled:
+   - Encrypt with XChaCha20Poly1305 (or AES-256-GCM-SIV) using per-file nonce
+   - AAD = inode metadata (inode_id, size, flags, etc.)
+
+Order on **read** is the exact reverse: decrypt → decompress (if compressed flag set) → unapply filters.
+
+### Seekable 64K Chunked Files
+
+Each chunk is independent:
+1. Apply filter pipeline (per-chunk, same `FilterConfig` from inode)
+2. Compress with zstd (level from mode, default 1)
+3. **Anti-inflation gate**: Only proceed to encryption if `compressed_len + 40 (nonce+tag) < chunk_valid_len` **and** `compressed_len + 40 ≤ 65535`.
+4. Encrypt with XChaCha20Poly1305, AAD includes `inode_id`, `chunk_idx`, chunk flag (`FLAG_COMPRESSED` or `FLAG_RAW`), and encryption scheme version.
+5. Store `[nonce(24) | ciphertext | tag(16)]` in data blocks.
+
+On read: decrypt (verify AAD) → if `FLAG_COMPRESSED`, decompress → unapply filters.
+
+### Critical Invariants
+
+- **Filters run before encryption** (plaintext → filters → zstd → encrypt). This maximizes compression ratio since encryption produces high-entropy output.
+- **Per-chunk AAD binds ciphertext to position**: Tampering with chunk order or replaying a chunk at a different index fails authentication.
+- **COW extent swap is atomic**: Partial overwrite of a chunk allocates new blocks, writes new payload, then swaps the `ChunkEntry` pointer in a single WAL transaction. Old blocks are freed in the same transaction.
+- **Decryption uses wipe-on-drop thread-local scratch** (`WipeRefMutOnDrop`) to scrub plaintext from worker thread memory without freeing buffer capacity.
+
+**Source**: [`src/disk.rs` lines 7380–7440](repo://src/disk.rs#L7380-L7440) (stream path); [`src/disk/chunked.rs` lines 338–450](repo://src/disk/chunked.rs#L338-L450) (chunked `prepare_chunk_payload_with_batch`).
+
+---
+
+## Zstd Dictionary Support
+
+Custom Zstd dictionaries can be trained from sample data and registered at mount time (`--dict file.zst`) or via the `Dict` CLI subcommand.
+
+- **Training**: `oifs dict train --dir /samples --output dict.zst --max-size 112640`
+- **Registration**: First `--dict` file becomes the default compressor; additional dictionaries are available for decompression.
+- **Pooling**: `CDict` (compression) and `DDict` (decompression) are cached per `(dict_id, level)` and per `dict_id` respectively, with LRU eviction (max 256 CDicts, 64 DDicts).
+- **Auto mode threshold**: With a default dictionary registered, `should_compress_payload` returns `true` for any non-empty payload (threshold = 1 byte).
+
+**Source**: [`src/zstd_pool.rs` lines 200–350](repo://src/zstd_pool.rs#L200-L350) (`ZstdDictRegistry`).
+
+---
+
+## CLI Quick Reference
 
 ```bash
-# 64-bit float time series
-oifs -i data.img put sensors.f64 --filter both --typesize 8
+# Import with explicit mode
+oifs -i img.img put data.bin --compress              # Always
+oifs -i img.img put data.bin --no-compress           # Never
+oifs -i img.img put data.bin --chunked               # Seekable 64K
+oifs -i img.img put data.bin --filter both --typesize 8  # Delta+Shuffle, 8-byte elements
 
-# 32-bit integer counters
-oifs -i data.img put counters.u32 --filter both --typesize 4
-```
+# Let the tool decide
+oifs -i img.img filter-analyze data.bin              # Prints recommendation + command
+oifs -i img.img put data.bin                         # Auto mode (default)
 
-**Why it works**: Delta collapses monotonic/trending sequences to small residuals; ByteShuffle groups same-significance bytes into runs (exponents together, mantissas together).
-
-### BitShuffle
-
-**Best for**: Boolean arrays, bitmasks, sparse bitsets, bitmap indexes
-
-```bash
-# Bitmap index (1 bit per record)
-oifs -i data.img put bitmap.bin --filter bitshuffle --typesize 1
-```
-
-**Why it works**: 8×8 bit-matrix transpose collects identical bit positions across 8 consecutive 64-bit words, creating long runs of 0s or 1s.
-
-### Truncation Precision (Lossy)
-
-**Best for**: Sensor data where low-order mantissa bits are noise
-
-```bash
-# Keep 16 bits of precision in f32 (zero lower 7 mantissa bits)
-# Note: Requires API; CLI uses FilterPipeline::then(TruncPrecision)
-```
-
-```rust
-use oifs::filters::{FilterPipeline, FilterType};
-
-let pipeline = FilterPipeline::new(4)
-    .then(FilterType::Delta)
-    .then(FilterType::ByteShuffle)
-    .then(FilterType::TruncPrecision { prec_bits: 16 });
-
-let compressed = pipeline.apply(&data);
-// zstd compress...
+# Zstd dictionary
+oifs -i img.img dict train --dir /logs --output logs.zst
+oifs -i img.img --dict logs.zst put data.bin
 ```
 
 ---
 
-## Read-Path Cache Interaction
+## Performance Tuning Checklist
 
-### DecodedBlobCache (Stream Files)
-
-- Caches fully decompressed frames for **stream-compressed files** (non-seekable)
-- Keyed by `(inode_id, size, compressed_size, first_block, nonce)`
-- Used by `read_at` for sequential or repeated access patterns
-- Configurable via `DiskManager::set_decoded_cache_capacity(bytes)`
-- **Limits**: 2 entries per shard, 16 MiB per entry, 32 MiB total across 16 shards
-
-### ChunkReadCache (Seekable Chunked Files)
-
-- Caches decompressed 64 KiB chunks for **seekable chunked files**
-- Keyed by `(inode_id, chunk_idx, raw_entry, valid_len)`
-- Enables fast `read_at` for random access within chunked files
-- Configurable via `DiskManager::set_chunk_cache_capacity(bytes)`
-- **Limits**: 4 entries per shard across 16 shards
-
-### Cache Invalidation
-
-Both caches are **per-`DiskManager` instance** and participate in the Master's memory budget. They are invalidated on:
-- **Writes** (`write_data_with_filters`, `write_chunked_64k`)
-- **Truncation** (`truncate`, `truncate_chunked_64k`)
-- **Defragmentation** (extent moves)
-- **Metadata mutations** affecting encryption/compression state
-
-**Source**: [`src/disk/caches.rs` lines 1–350](repo://src/disk/caches.rs#L1-L350) — `ChunkReadCache`, `DecodedBlobCache` implementations; [`src/disk.rs` line 751](repo://src/disk.rs#L751) — `invalidate_payload_caches` invalidates both.
-
----
-
-## Summary: Decision Checklist
-
-| Question | Answer → Action |
-|----------|-----------------|
-| Need random access to large file (> 128 KB)? | `--chunked` (Seekable 64K) |
-| Data already compressed/encrypted? | `--no-compress` (Never) |
-| Small file (< 8 KB) or latency-critical write? | `--no-compress` or default Auto |
-| Numerical time series / sensor data? | `--filter both --typesize {4,8}` |
-| Boolean bitmasks / sparse bits? | `--filter bitshuffle --typesize 1` |
-| Repeated patterns across many files? | `oifs dict train` + `--dict` |
+| Knob | Guidance |
+|------|----------|
+| **Compression level** | Auto/Always use level 0 (fastest). Stream/Seekable accept 1–22. Level 1–3 recommended for Seekable; higher levels increase CPU with diminishing returns. |
+| **Worker pool** | Persistent pool size = `num_cpus::get()`. For Seekable writes, each chunk is a parallel task. For large batch imports, consider `OIFS_ZSTD_THREADS` env override (if exposed). |
+| **Dictionary** | Train on representative samples (≥ 100 files, 100 MB total). Register at mount. Lowers Auto threshold to 1 byte; improves ratio on small chunks. |
+| **Filter selection** | Run `filter-analyze` once per data type. Use `--filter auto` to apply recommendation automatically (not yet implemented; manual `--filter both --typesize N` for now). |
+| **Chunked vs Stream** | Random access → Seekable 64K. Sequential/archival → Auto/Always. |
+| **Cache sizing** | `ChunkReadCache` max 4 entries/shard (64 total). `DecodedBlobCache` similar. Tune via source constants if working set exceeds. |
 
 ---
 
 ## Related Pages
 
-- [Compression and Filters Architecture](../architecture/compression_and_filters.md) — Deep dive into filter pipeline and zstd integration
-- [CLI Reference](../operations/cli_reference.md) — Full command reference
-- [Basic Operations](../workflows/basic_operations.md) — Getting started with put/get/cat
+- [Compression and Filters Architecture](../architecture/compression_and_filters.md) — internal design, data structures, invariants
+- [Storage Engines](../architecture/storage_engines.md) — stream vs chunked layout, block allocation
+- [CLI Reference](../operations/cli_reference.md) — full command syntax
+- [Encrypted Workflows](./encrypted_workflows.md) — encryption details, key management, AAD construction

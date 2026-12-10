@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:04212e632d24b4644e872d3e019b089e187a489f0e38f826e0d0fdfbbecc3c40",
+  "pageVersion": "sha256:34158728038950a28fc6621fd1a9f4e202e611d28b5adf79462ebafa83ae4374",
   "claims": [
     {
       "id": "claim_a6c85595ff0142c2b651088cccc715a1",
       "statement": "The OIFS fsck subcommand verifies structural consistency by comparing allocation bitmaps with directory reachability to detect orphan inodes, leaked blocks, missing blocks, and cross-linked blocks.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L1828-L1900",
+          "resource": "repo://src/bin/oifs.rs#L2126-L2198",
           "version": "repo-lines-v1:sha256:5f828688c54eb23c6e9f7b0dddd7c49152fdb93e5d06fff5427c90d08438f25e:eyJzZWxlY3RlZExpbmVDb3VudCI6NzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxZjkzNTUwY2UwNzgzNGUwODliYzM1NDBlZjhjN2YxZTdiMTFkYmI5MTQzODY3Yzk5Mjg0ZGI1OTJmNWM1ZjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyZDdkOGNmODdhOTJiNDkzZWQ0OTgyMTc4YWZkNTc1N2IzMDlkNjkxYWRjMzg4NDMxN2Y0MjAwZDZhMzk5NGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZmMTAwZTM4NjQyN2NjZWVmYWJjM2M2YzdlYjkyM2Y1ZGU2NTQ3YWNkZDg1N2I3YmNiMjljYWY3MGNmZjQyMzciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0ZDk5MjVlYThjMWNhNDk3MjY2NzllOWM0MWVhOGM5ODk2YjNmMTM4M2I1OGU0Yjg3NzFjOTBhMzM3NjUwZTcifQ"
         },
         {
-          "resource": "repo://src/disk/maintenance.rs#L1796-L1987",
+          "resource": "repo://src/disk/maintenance.rs#L1931-L2122",
           "version": "repo-lines-v1:sha256:af0d773de9b7a60bf61d46028618326f83bf5c2f46a1f682a3be70b6fa749fd7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTkyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlOTQxYTU4N2UwMTlmNmYzNjk2NmUxODFkNGE1MmNkOTU3YmE5N2RhMjVlNWZjZTM4Y2JiZDI5YTM5ZDNmYmQ2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxNzk3NmY3ZGE2MWY2Y2EzZWIxNGVjNjZjZTRjZWRlMjIwNzM3M2Q4Nzg5OTM3ODQ4M2I0ZTIyMjk4MDE4MDdmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhZDAyZTI3MTUxMTY3Y2ZiOWUxYzBmNmExOTFiODNhMjg5NGI0YTE4ZTEwM2I2OWYyOWUwY2Q5YjI1Y2MzZjc4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1MTZjN2U0ZjA0NzQ5MzkwMWY1YTc5YTI5ZjExZjBmNTU0Yjc3MTRmZjU1NWY0N2MxNDRmMDFkYzVjYjkyOGVjIn0"
         }
       ]
@@ -21,19 +21,19 @@
       "statement": "The fsck command is invoked via CLI as `oifs fsck --image /path/to/image.img` or through IPC layer using `IpcRequest::VerifyIntegrity` which returns `IpcResponseData::Fsck` with serialized FsckReport.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L1828-L1900",
+          "resource": "repo://src/bin/oifs.rs#L2126-L2198",
           "version": "repo-lines-v1:sha256:5f828688c54eb23c6e9f7b0dddd7c49152fdb93e5d06fff5427c90d08438f25e:eyJzZWxlY3RlZExpbmVDb3VudCI6NzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxZjkzNTUwY2UwNzgzNGUwODliYzM1NDBlZjhjN2YxZTdiMTFkYmI5MTQzODY3Yzk5Mjg0ZGI1OTJmNWM1ZjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyZDdkOGNmODdhOTJiNDkzZWQ0OTgyMTc4YWZkNTc1N2IzMDlkNjkxYWRjMzg4NDMxN2Y0MjAwZDZhMzk5NGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZmMTAwZTM4NjQyN2NjZWVmYWJjM2M2YzdlYjkyM2Y1ZGU2NTQ3YWNkZDg1N2I3YmNiMjljYWY3MGNmZjQyMzciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0ZDk5MjVlYThjMWNhNDk3MjY2NzllOWM0MWVhOGM5ODk2YjNmMTM4M2I1OGU0Yjg3NzFjOTBhMzM3NjUwZTcifQ"
         },
         {
-          "resource": "repo://src/ipc.rs#L1836-L1836",
+          "resource": "repo://src/ipc.rs#L2117-L2117",
           "version": "repo-lines-v1:sha256:c5ffac7dc150af71c6fe5493cc4d94f118df17c3b5e39ad6664af377c7f44b72:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYzVmZmFjN2RjMTUwYWY3MWM2ZmU1NDkzY2M0ZDk0ZjExOGRmMTdjM2I1ZTM5YWQ2NjY0YWYzNzdjN2Y0NGI3MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYzVmZmFjN2RjMTUwYWY3MWM2ZmU1NDkzY2M0ZDk0ZjExOGRmMTdjM2I1ZTM5YWQ2NjY0YWYzNzdjN2Y0NGI3MiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMzQzMzdmYzc1OTRmZjNlMDE4ODAzMjVjNWUxYTE2ZWY2MDIwOTJkNjViMjM1ZGJlMmYxYjU0YjBiYjVkYjJkOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjJhZjE2NmYyMmVmZDUwZTYzYWRkYmMyZWNmNWQ4YzhmYmM3NDk2MTc3NDBlNTIwNjJkZTcxNTVjZTIwYTJiOCJ9"
         },
         {
-          "resource": "repo://src/ipc.rs#L705-L705",
+          "resource": "repo://src/ipc.rs#L837-L837",
           "version": "repo-lines-v1:sha256:5a63c0909105ae7d54b24ed71e335d2b38467d2eed21b5a13f13ebf6eafca3db:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNWE2M2MwOTA5MTA1YWU3ZDU0YjI0ZWQ3MWUzMzVkMmIzODQ2N2QyZWVkMjFiNWExM2YxM2ViZjZlYWZjYTNkYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNWE2M2MwOTA5MTA1YWU3ZDU0YjI0ZWQ3MWUzMzVkMmIzODQ2N2QyZWVkMjFiNWExM2YxM2ViZjZlYWZjYTNkYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNWU1MWJiOTc1MTU4Y2I5NzIwNTQ5ZTJiYzdiZjk3OTQzZTg2MWM2MzgzMTJhNzk3NjVhYjgyZTI5ZGU5ZWJmOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjliMTM4ODgzY2E0YzY5OWNjMWI0ZDZlMWI2ZDE0YTY5MGNiZTMyMDgyMTg3YWMwNzczNTc3ZmY3MTk0NGJlOCJ9"
         },
         {
-          "resource": "repo://src/session.rs#L1284-L1295",
+          "resource": "repo://src/session.rs#L1285-L1296",
           "version": "repo-lines-v1:sha256:10b1e968c654e2540e9d7237ca1a4ff334f087650b718877a34091dc6659cc98:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQzMjcyMzk5ODE2MGY5YmRiMmJmMmM1OGIyYjc3OTI1YWNhMTQ0YjFkYTIzY2M0ZmQ5NzI1MTQ4MjM0ZmJiYWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc4ZjQyOGZjNTUzMmJiMmE1MWQzMjU4NTZiMDZmYTNjYjdlZDkwMTNmZGE5NWJhYTk1YzM3YTVjNjAxNWM1MzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY5MmZlYWNlZWRmMmU1ODMyMjM4MzM4ZTQwMWYxZWRiMDU1ZjAzZTRkZTliNDY0MDAxOTYxMTdiNzliYTQ4OTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc5OGEwMzg0OGJiMmU3NzE3MWM0MmNkNjllYTNkYTY2ZTZmZmEwODhhNTQxZGEwYjZhZDk4MjJlNjI2YjUxMzUifQ"
         }
       ]
@@ -53,11 +53,11 @@
       "statement": "OIFS fsck is a diagnostic tool that reports inconsistencies without performing automatic repairs; users must stop using the filesystem, backup the image, determine corruption cause, and consider recreating the filesystem for safe recovery.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L1838-L1866",
+          "resource": "repo://src/bin/oifs.rs#L2136-L2164",
           "version": "repo-lines-v1:sha256:3c8a3608c284fb13585b8fb512c291680eead0cb81e06091850d54619f380c39:eyJzZWxlY3RlZExpbmVDb3VudCI6MjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNiODgzMjZkZjZkYWQwZTViNWZkZDY0NTdiM2UxM2JiYjA0ZDkzNWZlNzM4YzU5YmU2Mzg3YmZlMWY2ZTczYTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU3YTVmZmEzZTA5NWRmMDViNmIzMzMzODcxYWJhMWMxYjNlMjVhYjNkYmYxZDQ5MmYxNTRjMmNjMmIxMjJmNTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFhY2FiMTM2OGRlMGI3MDQ5MjY3ZjE1MzU1NTE5NjFjZDZmZWUzM2M3N2Q2NTJiMmQ2ZTZiZmM4OTMwMDljZjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRmNzQyNzhmNzg0YWRiNWQwODI1ZDNkYzI4MWJkMmIwZGUyNTFhZjk0OGQ2Yzc1OGIyZjNhNGE3Yzc3ZjBiZDEifQ"
         },
         {
-          "resource": "repo://src/bin/oifs.rs#L1864-L1866",
+          "resource": "repo://src/bin/oifs.rs#L2162-L2164",
           "version": "repo-lines-v1:sha256:f324169d26fd4fd2f51db5347b76faf0100a837bcd4d51c36a44cf8fc14cdf6f:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjJiNDc1OTJhMjcwYTdhMmY2NmRlODVhNjQ0ZjM5ZjJjNDA2ZTY3MTNkMGRjOGNmNjdkN2IzZTI2ZGU3YmRjZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTdhNWZmYTNlMDk1ZGYwNWI2YjMzMzM4NzFhYmExYzFiM2UyNWFiM2RiZjFkNDkyZjE1NGMyY2MyYjEyMmY1NyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMzdlZGE1OTZiY2VlYzQ2NjFlM2YzODZmMWRjZWI3MTFjMTNmMTkyMTY2NTU5YjA4OTNkZmNjYjNlMDhkNjNmYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNGY3NDI3OGY3ODRhZGI1ZDA4MjVkM2RjMjgxYmQyYjBkZTI1MWFmOTQ4ZDZjNzU4YjJmM2E0YTdjNzdmMGJkMSJ9"
         }
       ]
@@ -65,6 +65,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-05T16:39:56.325Z"
+    "at": "2026-12-08T19:50:59.331Z"
   }
 }

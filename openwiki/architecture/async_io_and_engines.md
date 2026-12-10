@@ -5,7 +5,7 @@ description: "Documents the pluggable I/O engine abstraction (Mmap, Pread, IoUri
 tags: ["architecture", "io", "async", "io-uring", "group-commit", "read-session", "file-read-handle"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-04T06:48:39.641Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
@@ -13,7 +13,7 @@ sources:
     resource: repo://src/ffi.rs
   - id: openwiki-source-ea9e30b0c99ad48bf309d4ab
     resource: repo://src/io_engine.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 # Async I/O & Pluggable Engines
@@ -351,17 +351,18 @@ sequenceDiagram
 
 ## 10. FFI Async API Surface
 
-The C FFI exposes both **polling** and **callback-based** async interfaces ([src/ffi.rs#L1781-L1955](repo://src/ffi.rs#L1781-L1955)):
+The C FFI exposes **polling** and **callback-based** async interfaces ([src/ffi.rs#L1781-L1955](repo://src/ffi.rs#L1781-L1955)):
 
 | Function | Mode | Purpose |
 | :--- | :--- | :--- |
 | `oifs_read_at_async_cb` | Callback | Async positional read with completion callback |
 | `oifs_create_file_with_data_async_cb` | Callback | Async file creation + initial write (group-commit) |
-| `oifs_write_file_async_cb` | Callback | Async file write (group-commit) |
+| `oifs_write_file_async` | Polling | Async file write via `OIFSAsyncFuture` (group-commit) |
+| `oifs_flush_async` | Polling | Async flush via `OIFSAsyncFuture` |
 | `oifs_async_poll` / `oifs_async_wait` | Polling | Manual future polling / blocking wait |
 | `oifs_async_free` | Cleanup | Blocks on `wait_on_drop` barrier for read tasks |
 
-The `OIFSAsyncFuture` wrapper around `OifsAsyncTask` sets `wait_on_drop = true` for read tasks, ensuring `oifs_async_free` does not return until the background read finishes writing into the caller's buffer—preventing use-after-free.
+The `OIFSAsyncFuture` wrapper around `OifsAsyncTask` sets `wait_on_drop = true` for read tasks, ensuring `oifs_async_free` does not return until the background read finishes writing into the caller's buffer—preventing use-after-free. Note: there is no `oifs_write_file_async_cb` callback variant; async writes use the polling future interface.
 
 ---
 

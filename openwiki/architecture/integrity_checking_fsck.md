@@ -1,11 +1,11 @@
 ---
 type: architecture
 title: Filesystem Integrity Checking (fsck)
-description: How the OIFS fsck structural consistency scanner performs set-theoretic verification between bitmap allocation states and directory reachability to detect orphan inodes, leaked blocks, missing blocks, cross-linked blocks, and corrupted inodes, plus read-only journal cleanliness verification. Covers chunk reference validation, deduplication detection, repair strategies, and verification flow.
-tags: [fsck, integrity, consistency, bitmaps, verification, orphan-inodes, leaked-blocks, cross-linked-blocks, journal, read-only, chunk-validation, deduplication, repair, corrupted-inodes]
+description: How the OIFS fsck structural consistency scanner performs set-theoretic verification between bitmap allocation states and directory reachability to detect orphan inodes, leaked blocks, missing blocks, cross-linked blocks, and corrupted inodes, plus read-only journal cleanliness verification. Covers deduplication detection, repair strategies, and verification flow.
+tags: [fsck, integrity, consistency, bitmaps, verification, orphan-inodes, leaked-blocks, cross-linked-blocks, journal, read-only, deduplication, repair, corrupted-inodes]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-04T06:48:39.641Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -15,16 +15,16 @@ sources:
     resource: repo://src/disk/maintenance.rs
   - id: openwiki-source-62eef0b8799186dd9e2faae9
     resource: repo://src/storage.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-04T06:48:39.641Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 ## Responsibility and ownership
 
-Filesystem structural consistency verification is owned by [`DiskManager::verify_integrity`](repo://src/disk/maintenance.rs#L1590-L1595) (implemented in `verify_integrity_on`).
+Filesystem structural consistency verification is owned by [`DiskManager::verify_integrity`](repo://src/disk/maintenance.rs#L1931-L1935) (implemented in `verify_integrity_on`).
 
 It serves as the OIFS equivalent of `fsck` (filesystem consistency check). Unlike continuous runtime operations that trust filesystem invariants, `verify_integrity` treats the raw on-disk state as untrusted, scanning block bitmaps, the inode table, and directory pointer trees to diagnose storage corruption, crash remnants, or software bugs.
 
-Results are encapsulated within [`FsckReport`](repo://src/disk.rs#L254-L265), which is exposed directly to the CLI command `oifs fsck` ([`src/bin/oifs.rs`](repo://src/bin/oifs.rs#L1741-L1800)) and over the IPC layer via `IpcRequest::VerifyIntegrity` → `IpcResponseData::Fsck` ([`src/session.rs#L1335-L1352`](repo://src/session.rs#L1335-L1352)).
+Results are encapsulated within [`FsckReport`](repo://src/disk.rs#L291-L301), which is exposed directly to the CLI command `oifs fsck` ([`src/bin/oifs.rs`](repo://src/bin/oifs.rs#L2128-L2140)) and over the IPC layer via `IpcRequest::VerifyIntegrity` → `IpcResponseData::Fsck` ([`src/ipc.rs#L2117`](repo://src/ipc.rs#L2117)).
 
 ## The consistency model: allocation vs reachability
 
@@ -64,7 +64,7 @@ The integrity scanner partitions discrepancies into five formal failure modes:
 | **Leaked Blocks** | `leaked_blocks` | $\text{AllocatedBlocks} \setminus \text{ReferencedBlocks}$ | Low: Physical storage capacity is wasted because free blocks are marked in-use. |
 | **Missing Blocks** | `missing_blocks` | $\text{ReferencedBlocks} \setminus \text{AllocatedBlocks}$ | **Critical**: Active files reference blocks that the block allocator considers free; future writes will overwrite and corrupt active file data. |
 | **Cross-Linked Blocks**| `cross_linked_blocks` | $\{b \mid \text{Count}(\text{References}(b)) > 1\}$ | **Critical**: Multiple distinct inodes point to the exact same physical block; modifying one file silently corrupts another. |
-| **Corrupted Inodes** | `corrupted_inodes` | Allocated inodes that fail format decoding or CRC32C integrity verification | **Critical**: Inode metadata is unreadable; any data reachable through them is inaccessible. |
+| **Corrupted Inodes** | `corrupted_inodes` | Allocated inodes that fail format decoding (bincode for v1, fixed layout for v2) | **Critical**: Inode metadata is unreadable; any data reachable through them is inaccessible. |
 
 ## FsckReport structure and remediation guidance
 
@@ -82,7 +82,7 @@ pub struct FsckReport {
     pub missing_blocks: Vec<u64>,
     /// List of data blocks referenced by multiple inodes
     pub cross_linked_blocks: Vec<u64>,
-    /// List of inodes that failed format decoding or CRC32C integrity verification
+    /// List of inodes that failed format decoding integrity verification
     pub corrupted_inodes: Vec<u64>,
 }
 ```
@@ -95,146 +95,175 @@ pub struct FsckReport {
 | `leaked_blocks` | Safe to clear the corresponding data bitmap bits. These blocks contain no live file data. |
 | `missing_blocks` | **Requires manual investigation**. The listed blocks hold file data but are marked free. Marking them allocated in the bitmap (`Bitmap::set(idx)`) restores accounting but does not guarantee file contents are intact if the blocks were subsequently reused. |
 | `cross_linked_blocks` | **Requires manual investigation**. Multiple inodes share the same physical block. The only safe fix is to copy the block data to a fresh block for all but one inode and update that inode's pointer, then clear the cross-link from the report. |
-| `corrupted_inodes` | **Requires manual investigation**. Inode metadata is damaged (format decode failure or CRC32C mismatch). Data reachable through these inodes is inaccessible. Consider clearing the inode bitmap bit and treating any referenced blocks as leaked. |
+| `corrupted_inodes` | **Requires manual investigation**. Inode metadata is damaged (format decode failure). Data reachable through these inodes is inaccessible. Consider clearing the inode bitmap bit and treating any referenced blocks as leaked. |
 
 The `is_clean` flag is true only when all five vectors are empty. The CLI prints a human-readable summary and exits with a non-zero code if `!is_clean`.
 
-## fsck verification phases
+## Verification algorithm
 
-The integrity check executes in a single logical pass with these conceptual phases:
+### Overview
 
-### Phase 1: Bitmap cross-check
-Harvests allocated inodes and data blocks from the on-disk bitmaps via `inode_bitmap_slice()` and `data_bitmap_slice()`. These bitmaps represent the allocator's view of what is in use.
+`verify_integrity_on` performs a **single-pass directory tree walk** starting from the root inode (`sb.root_inode`), using compact bitsets (one `u64` per 64 inodes/blocks) to track reachability. It reads inodes **uncached** via `read_inode_uncached` to avoid polluting the runtime inode cache, and uses zero-allocation visitors for directory entry iteration (`for_each_valid_inode_in_block`) and block-pointer traversal (`for_each_inode_block`).
 
-### Phase 2: Inode table scan & reachable tree walk
-Starting from `superblock.root_inode` (always inode 0), performs a breadth-first directory tree walk using `read_inode_uncached` (bypasses `inode_cache` to avoid polluting it with fsck reads). For each reachable inode:
-- Marks the inode ID as referenced in a compact `u64` bitset (`ref_inodes`)
-- Expands all block pointers via `for_each_inode_block`, which handles:
-  - Direct block array (indices 0–9)
-  - Single indirect block (index 10)
-  - Double indirect block (index 11)
-  - Triple indirect block
-  - **Seekable 64K chunks**: `ChunkEntry` (start_block + block_count) expanded into contiguous physical block runs
+### Phase 0 — Prepare bitsets
 
-Every visited data block is recorded in a `seen_data` bitset. If a block is encountered a second time, it is recorded in a `cross_linked_data` bitset for cross-linked detection.
+- `ref_inodes`: bitset of inodes reachable from the directory tree
+- `seen_data`: bitset of data blocks referenced by at least one inode
+- `cross_linked_data`: bitset of data blocks referenced by more than one inode
+- Out-of-range trackers for inode/block IDs that exceed the declared superblock limits
 
-### Phase 3: Directory structure walk
-During the tree walk, directory blocks are read and `for_each_valid_inode_in_block` iterates over directory entries to enqueue child inodes for traversal. Corrupted inodes (decode failure or CRC32C mismatch) are recorded immediately.
-
-### Phase 4: Data block reachability & set-theoretic difference
-After the walk completes, bitmap allocations are compared against reachability sets word-by-word:
-
-| Category | Computation |
-| :--- | :--- |
-| **Orphan Inodes** | `alloc_inode_bitmap & !ref_inodes` |
-| **Leaked Blocks** | `alloc_data_bitmap & !seen_data` |
-| **Missing Blocks** | `seen_data & !alloc_data_bitmap` |
-| **Cross-Linked Blocks** | `cross_linked_data` bitset |
-
-Out-of-range block references (blocks outside the valid data bitmap range) are tracked separately and folded into `missing_blocks` and `cross_linked_blocks` since the allocator cannot account for them.
-
-Orphan inodes are additionally verified by attempting `read_inode_uncached`; any that fail are also added to `corrupted_inodes`.
-
-## Chunk reference validation & deduplication detection
-
-For seekable 64K files (`FileType::File` with `CHUNK_SIZE_64K` chunking), each `ChunkEntry` encodes `(start_block, block_count, flags, compressed_len)`. The visitor `for_each_inode_block` expands every chunk into its contiguous physical block run:
+### Phase 1 — Directory tree walk (BFS)
 
 ```rust
-// In for_each_inode_block (repo://src/disk.rs#L3833-L3855)
-if is_seekable {
-    let entry = crate::inode::ChunkEntry(val);
-    let start = entry.start_block() as u64;
-    let count = entry.block_count() as u64;
-    if !entry.is_empty() && count > 0 && accept_leaf_data(start) {
-        for b in 0..count {
-            visit(start + b);
-        }
+let mut dir_queue: Vec<Inode> = Vec::new();
+mark_inode_referenced(sb.root_inode);
+let root_inode = read_inode_uncached(&guard, sb.root_inode)?;
+record_inode_blocks(&root_inode);
+if root_inode.mode == FileType::Directory {
+    dir_queue.push(root_inode);
+}
+
+while let Some(dir_inode) = dir_queue.pop() {
+    for blk_idx in 0..dir_num_blocks(&dir_inode) {
+        let phys_blk = resolve_logical_block_id(&guard.backing, &dir_inode, blk_idx);
+        if phys_blk == 0 { continue; }
+        guard.backing.with_block(phys_blk, |block_data| {
+            for_each_valid_inode_in_block(block_data, |child_id| {
+                if mark_inode_referenced(child_id) {
+                    match read_inode_uncached(&guard, child_id) {
+                        Ok(child_inode) => {
+                            record_inode_blocks(&child_inode);
+                            if child_inode.mode == FileType::Directory {
+                                dir_queue.push(child_inode);
+                            }
+                        }
+                        Err(_) => corrupted_inodes.push(child_id),
+                    }
+                }
+            });
+        });
     }
 }
 ```
 
-**Deduplication detection**: Any physical block ID visited more than once across *all* inodes (including across different chunks of the same file, or chunks of different files) is flagged in `cross_linked_data`. This catches:
-- Accidental cross-linking from corruption or bugs
-- Intentional deduplication (which OIFS does not natively support; cross-linked blocks always indicate an error)
+**Key properties:**
+- Uses BFS (queue) rather than recursion to avoid stack overflow on deep directory trees
+- `mark_inode_referenced` returns `true` only for the **first** encounter, so each inode's block pointers are processed exactly once
+- `read_inode_uncached` bypasses the inode cache entirely — fsck must not rely on potentially-stale cached metadata
+- Directory block iteration uses `for_each_valid_inode_in_block`, which validates UTF-8 filenames and `validate_filename` rules before yielding inode IDs
 
-## JSON output mode for programmatic consumption
+### Phase 2 — Block-pointer traversal (`for_each_inode_block`)
 
-The `oifs fsck` CLI supports `--json` flag for machine-readable output:
+For every reachable inode, `record_inode_blocks` invokes `for_each_inode_block` which walks the full pointer hierarchy:
 
-```bash
-oifs fsck /path/to/image.img --json
+1. **Direct blocks** (`inode.blocks[0..10]`)
+2. **Single indirect** (`inode.blocks[10]`) — visits the indirect block itself, then reads its 512 `u64` entries
+3. **Double indirect** (`inode.blocks[11]`) — visits the DIB, then each SIB it points to, then leaf blocks
+4. **Triple indirect** (`inode.triple_indirect`) — visits the TIB, then each DIB, then each SIB, then leaf blocks
+
+For **seekable 64 KiB chunked files** (`INODE_FLAG_SEEKABLE_64K`), each logical entry in an indirect block is a `ChunkEntry` encoding `(start_block, block_count, flags, compressed_len)`. The visitor expands each chunk entry into its contiguous block run (`start .. start + count`).
+
+**Cycle / fan-out protection:** A `visited_indirects: FxHashSet<u64>` tracks every indirect block (SIB, DIB, TIB) that has already been expanded. Each unique indirect block is expanded at most once, bounding worst-case work even on maliciously crafted images with cyclic or DAG pointer structures. The indirect block itself is always `visit`ed first so cross-linked detection still catches multiple inodes pointing to the same indirect block.
+
+### Phase 3 — Bitmap comparison (set differences)
+
+After the tree walk completes, the scanner iterates the inode and data bitmaps word-by-word (64 bits at a time) and computes set differences:
+
+```rust
+// A. Orphan Inodes: allocated (1) & unreferenced (0)
+orphan = alloc_inode_bitmap & !ref_inodes
+
+// B. Leaked Blocks: allocated (1) & unseen (0)
+leaked = alloc_data_bitmap & !seen_data
+
+// C. Missing Blocks: seen (1) & free in bitmap (0)
+missing = seen_data & !alloc_data_bitmap
+
+// D. Cross-Linked Blocks: tracked during traversal
+cross_linked = cross_linked_data
 ```
 
-Outputs a pretty-printed `FsckReport` JSON structure:
+Out-of-range references (inode IDs ≥ `inode_count` or block IDs outside the data area) are accumulated into `missing_blocks` and `cross_linked_blocks` respectively.
 
-```json
-{
-  "is_clean": false,
-  "orphan_inodes": [5, 12],
-  "leaked_blocks": [1024, 1025],
-  "missing_blocks": [2048],
-  "cross_linked_blocks": [3072],
-  "corrupted_inodes": [8]
-}
-```
+### Phase 4 — Corrupted inode re-verification
 
-This enables integration with monitoring systems, CI pipelines, and automated remediation tooling.
+All **orphan inodes** are re-read via `read_inode_uncached`. Any that fail to decode are added to `corrupted_inodes` (which already includes inodes that failed during the initial tree walk). The vector is sorted and deduplicated.
 
-## Journaling reduces fsck to metadata-only diagnostic
+## Block pointer resolution detail
 
-**Journaling makes fsck a diagnostic tool rather than a recovery tool**: on mount, `recover_journal` automatically replays (Redo) all committed WAL transactions before the `DiskManager` is published ([repo://src/disk.rs#L2307](repo://src/disk.rs#L2307), [repo://src/disk.rs#L2552-L2610](repo://src/disk.rs#L2552-L2610)). The three-phase recovery:
-
-1. **Validate & Snapshot**: Copy journal region to memory, decode/validate all frames via CRC32C, collect operations from valid frames. Torn frames are discarded.
-2. **Redo**: Apply every `MetadataOp` (absolute post-image writes) directly to the backing storage. Idempotent — replaying twice yields identical state.
-3. **Reset & Flush**: Flush replayed metadata to disk, then reset ring header (`head=0, tail=0, cleanly_unmounted=true`) and flush header.
-
-Consequences:
-- After clean shutdown or successful recovery, the on-disk bitmaps and inode table are guaranteed consistent with the directory tree.
-- `verify_integrity` only needs to detect *hardware* corruption, *software bugs*, or *manual tampering* — not crash remnants.
-- Non-journaled images still require fsck after unclean shutdown; journaled images need fsck only as a health check.
+The fsck scanner resolves physical block pointers for every reachable inode across **direct, single-indirect, double-indirect, and triple-indirect** tiers, tracking blocks referenced by more than one inode. The `for_each_inode_block` function handles both traditional block-pointer inodes and **seekable 64 KiB chunked inodes** (flag `INODE_FLAG_SEEKABLE_64K`), where each indirect entry is a `ChunkEntry` encoding a contiguous run `(start_block, block_count, flags, compressed_len)`. During traversal, each indirect block (SIB, DIB, TIB) is visited exactly once per inode tree — cycles or shared indirect subtrees across different inodes are detected as cross-linked blocks.
 
 ## Read-only journal cleanliness verification
 
-Strict read-only mounts (`DiskManager::open_read_only*`) must verify the journal is clean **without any disk writes** ([repo://src/disk.rs#L1811-L1825](repo://src/disk.rs#L1811-L1825), [repo://src/storage.rs#L2870-L2930](repo://src/storage.rs#L2870-L2930)):
+Read-only mounts of journaled images reject images with unrecovered journal transactions. The verification is performed by [`ImageBacking::is_journal_clean_read_only`](repo://src/storage.rs#L2870-L2930), which copies the journal region to memory (or uses an already-mapped buffer for `MmapReadOnly`) and checks `pending_transactions() == 0` **without any disk writes**.
+
+At mount time, [`DiskManager::open_read_only_with_credential`](repo://src/disk.rs#L1987-L2018) calls this check:
 
 ```rust
-// In ImageBacking::is_journal_clean_read_only (repo://src/storage.rs#L2870-L2930)
-pub(crate) fn is_journal_clean_read_only(
-    &self,
-    sb: &SuperBlock,
-) -> Result<bool, DiskManagerError> {
-    if !sb.has_journal_layout() {
-        return Ok(true);
+if superblock.has_journal_layout() {
+    let clean = backing.is_journal_clean_read_only(&superblock)?;
+    let pending = usize::from(!clean);
+    if !Self::validate_read_only_journal_state(true, pending) {
+        return Err(DiskManagerError::Io(std::io::Error::other(
+            "Journal has unrecovered transactions; open read-write first to recover",
+        )));
     }
-    // Mmap/MmapReadOnly: snapshot journal region to memory
-    // FileIo: copy journal region to temporary buffer
-    let snapshot = ...;                          // Copy to memory (zero disk writes)
-    let ring = JournalRing::open(&mut snapshot, bs)?;
-    Ok(ring.pending_transactions() == 0)         // Check only
 }
 ```
 
-If `pending_transactions() > 0`, the read-only mount fails with:
-> "Journal has unrecovered transactions; open read-write first to recover"
+The predicate [`validate_read_only_journal_state`](repo://src/disk.rs#L2038-L2041) is a `const fn` returning `!has_journal || pending_txs == 0`, making the policy trivially auditable.
 
-This allows multiple concurrent read-only processes on the same image (`F_RDLCK` shared lock) while guaranteeing they never observe a mid-replay filesystem state.
+## Journaled mount recovery vs. fsck
 
-## When manual fsck is needed vs journal replay
+Journaling makes fsck a **diagnostic tool rather than a recovery tool**: mount-time automatic replay via [`recover_journal`](repo://src/disk.rs#L3019-L3082) redoes committed WAL transactions before publishing the `DiskManager`. `recover_journal` operates in three phases:
 
-| Scenario | Action Required |
+1. **Snapshot & decode** — copy the journal region, open a `JournalRing`, decode every frame, collecting `MetadataOp` into a vector
+2. **Redo** — apply all ops against the live image via `backing.apply_journal_ops(sb, &ops)`, then `flush()`
+3. **Checkpoint** — zero the first transaction slot (tombstone), reset `head = tail = 0`, record `cleanly_unmounted = true`, persist the header
+
+After recovery, the on-disk state reflects all committed transactions. `verify_integrity` will then report `is_clean: true` for a properly recovered image. If recovery was skipped (read-only mount) or interrupted, fsck detects the resulting structural inconsistencies.
+
+## Deduplication detection
+
+Cross-linked block detection (`cross_linked_blocks`) naturally surfaces **unintentional deduplication** — multiple inodes pointing to the same physical block due to bugs, corruption, or incomplete COW operations. The scanner does not distinguish intentional deduplication (e.g., reflinks) from corruption; any block with `reference_count > 1` is reported. Intentional reflinks are tracked at a higher layer (not in the block bitmap) and would not appear as cross-linked in a correctly functioning filesystem.
+
+## Repair strategies
+
+`verify_integrity` is **read-only** and performs **no automatic repairs**. The `FsckReport` provides the data needed for manual or scripted remediation:
+
+| Corruption | Automatable? | Typical fix |
+| :--- | :--- | :--- |
+| Orphan Inodes | **Yes** | `inode_bitmap.clear(oid)` for each `oid` |
+| Leaked Blocks | **Yes** | `data_bitmap.clear(blk - data_block_start)` for each `blk` |
+| Missing Blocks | No (data loss risk) | Investigate; if confident blocks were not reused, `data_bitmap.set(...)` |
+| Cross-Linked Blocks | No (data sharing) | Copy block to fresh location for all but one inode; update pointers |
+| Corrupted Inodes | No (metadata loss) | Clear inode bitmap; treat referenced blocks as leaked |
+
+A future `repair_integrity` API could implement the safe subset (orphan inodes + leaked blocks) automatically while flagging the rest for operator review.
+
+## Integration points
+
+| Entry point | Context |
 | :--- | :--- |
-| **Journaled image, clean shutdown** | No fsck needed; mount replays 0 transactions |
-| **Journaled image, unclean shutdown** | Mount automatically runs `recover_journal`; fsck optional as health check |
-| **Non-journaled image, unclean shutdown** | **Manual fsck required** before any write mount; bitmaps may be inconsistent |
-| **Suspected hardware corruption** | Run `oifs fsck` on any image (journaled or not) to diagnose |
-| **Pre-backup verification** | Run `oifs fsck --json` and verify `"is_clean": true` |
-| **Post-crash diagnosis** | Run `oifs fsck` to classify corruption categories |
+| `DiskManager::verify_integrity()` | Direct library API |
+| `OifsSession::verify_integrity()` | Session wrapper (used by IPC/NFS/FUSE) |
+| `oifs fsck` CLI | [`src/bin/oifs.rs#L2128`](repo://src/bin/oifs.rs#L2128) |
+| `IpcRequest::VerifyIntegrity` | IPC server [`src/ipc.rs#L2117`](repo://src/ipc.rs#L2117) |
+| `oifs_verify_integrity` FFI | [`src/ffi.rs#L2760`](repo://src/ffi.rs#L2760) |
+| Test assertions | Various `*_tests.rs` modules call `dm.verify_integrity().unwrap().is_clean` |
 
-## fsck workflow integration
+## Tests
 
-See [fsck_workflow.md](../workflows/fsck_workflow.md) for operational procedures:
-- Scheduled integrity checks
-- Pre-backup verification
-- Post-crash diagnosis on non-journaled images
-- JSON output parsing for automation
-- Repair decision trees per corruption category
+| Test | Location | Focus |
+| :--- | :--- | :--- |
+| `verify_integrity_clean_after_ops` | [`src/disk/maintenance.rs#L2173`](repo://src/disk/maintenance.rs#L2173) | End-to-end clean report after file creation/writes |
+| `verify_integrity_detects_orphans` | [`src/disk/maintenance.rs#L2218`](repo://src/disk/maintenance.rs#L2218) | Orphan inode detection |
+| `verify_integrity_detects_cross_links` | [`src/disk/maintenance.rs#L2249`](repo://src/disk/maintenance.rs#L2249) | Cross-linked block detection |
+| `repro_journaled_defrag_*_is_clean` | [`src/disk/maintenance.rs#L2158`](repo://src/disk/maintenance.rs#L2158) | Defragmentation preserves consistency |
+
+## Related documentation
+
+- [FSCK Workflow](../workflows/fsck_workflow.md) — step-by-step CLI/API usage and report interpretation
+- [Journal Architecture](../architecture/journal.md) — WAL design, recovery, and read-only interaction
+- [Superblock & Layout](../architecture/superblock_and_layout.md) — on-disk structures the scanner validates against
+- [Defragmentation](../architecture/defragmentation.md) — online rebalancing that preserves fsck invariants

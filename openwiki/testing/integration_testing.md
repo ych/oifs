@@ -5,7 +5,7 @@ description: "Documents end-to-end integration tests for OIFS: FUSE live mount, 
 tags: ["integration-testing", "fuse", "nfs", "ffi", "ipc", "async", "testing"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-05T16:39:56.325Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-e0c73e47d42a2fa215e6ce2a
     resource: repo://tests/backward_compatibility_test.rs
@@ -45,7 +45,7 @@ sources:
     resource: repo://tests/signal_storm_test.rs
   - id: openwiki-source-7e83af15c06c419dab8a9232
     resource: repo://tests/transfer_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 # Integration Testing
@@ -77,7 +77,6 @@ This guide describes the end-to-end integration tests that validate the OIFS fil
 | `tests/transfer_test.rs` | Transfer/Splice | Whole-image CoW clone, 3-tier cross-image transfer, sub-range splice/move |
 | `tests/seekable_chunked_test.rs` | Seekable Chunked | 64 KiB chunked compression, `read_at` across chunk boundaries, flag propagation |
 | `tests/session_and_cache_test.rs` | Session & Cache | `create_file_with_data` matrix, filter configs, durability modes, storage modes |
-| `tests/session_edge_cases_test.rs` | Session Edge Cases | IPC boundary conditions, corrupted rendezvous self-healing, high concurrency, remote fsck/defrag, mode interleaving |
 | `tests/signal_storm_test.rs` | Signal Storm | High-frequency POSIX signals without `SA_RESTART`, `EINTR` resilience on syscalls |
 | `tests/read_only_mode_test.rs` | Read-Only Mode | `F_RDLCK`, `PROT_READ`, 0444 images, encrypted read-only, mutation gate rejection |
 | `tests/protocol_ffi_stability_regressions_test.rs` | Protocol/FFI Stability | IPC pre-auth frame limits, NFS record parsing, FUSE error mapping, superblock checks |
@@ -103,7 +102,7 @@ Platform-specific library load paths are set at execution time:
 
 **C Workflow Verified**:
 
-1. **Version handshake**: `OIFS_CHECK_VERSION()` macro and `oifs_version_*` functions (major=1, minor=8, patch=0, string="1.8.0").
+1. **Version handshake**: `OIFS_CHECK_VERSION()` macro and `oifs_version_*` functions (major=1, minor=9, patch=0, string="1.9.0").
 2. **Loaded library path**: `oifs_loaded_path()` returns non-empty absolute path to the dynamic library.
 3. **I/O backend API**: `oifs_get_io_backend`, `oifs_set_io_backend` roundtrip (Mmap ↔ Pread).
 4. **Directory & file CRUD**: `oifs_mkdir`, `oifs_create_file`, `oifs_write_file`, `oifs_read_file`.
@@ -242,7 +241,7 @@ cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test
 
 1. **CLI Help & Arguments**: `--help` output lists all flags (`--size`, `--journal`, `--no-mmap`, `--read-only`, `--auto-grow`, `--dict`). Invalid `--size` values rejected.
 
-2. **MCP Initialize & Tools List**:
+2. **MCP Initialize & Tools List** (`test_mcp_stdio_initialize_and_tools_list`):
    - JSON-RPC 2.0 `initialize` with `protocolVersion: "2024-11-05"`.
    - Server responds with capabilities including `tools` list.
    - `notifications/initialized` notification acknowledged.
@@ -277,7 +276,7 @@ cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test
 **File**: `tests/encryption_test.rs`
 
 **Coverage**:
-- AES-256-GCM v3 (default) and XChaCha20-Poly1305 cipher selection.
+- AES-256-GCM v3 (default) and XChaCha20-Poly1305 cipher selection (`--cipher` CLI flag or `create_encrypted_with_cipher`).
 - Password-based key derivation with per-image salt and per-inode nonce.
 - `create_encrypted` → superblock `encrypted=true`, non-zero salt, correct version.
 - Write/read roundtrip with compression modes.
@@ -285,7 +284,9 @@ cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test
 - Reopen with correct password succeeds, data decrypts correctly.
 - Inode `encrypted` flag and non-zero `encryption_nonce` set.
 - Partial writes to encrypted files maintain integrity.
-- Context binding: ciphertext authentication includes inode number, offset, generation.
+- Context binding: ciphertext authentication includes inode number, offset, generation (tested in `tests/encrypted_context_binding_test.rs` — swapping two encrypted files' ciphertext blocks is detected because AEAD binds ciphertext to its inode).
+- Superblock header MAC blocks version downgrade and tampering: flipping `encryption_version` with intact header MAC causes immediate `DecryptionFailed` on both RW and RO mount.
+- CLI `--cipher xchacha20-poly1305` creates v2 image; default `--encrypt` chooses aes256-gcm (v3).
 
 ---
 
@@ -394,6 +395,7 @@ cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test
 - **Exhaustive mutation gate**: `create_file`, `mkdir`, `write_file`, `delete_file`, `rename`, `truncate_file`, `set_auto_grow`, `resize`, `vacuum`, `train_zstd_dict`, `load_zstd_dict`, `set_default_zstd_dict`, `clear_zstd_dicts` all return `DiskManagerError::ReadOnly` / `oifs::Error`.
 - **CLI `--read-only`**: `oifs` CLI and `oifs_mcp` enforce read-only at process level.
 - **Durability mode**: Read-only forces `DurabilityMode::Lazy` (no WAL writes).
+- **Image byte-for-byte immutability**: After dropping read-only `DiskManager`, image on disk is 100% identical to before.
 
 ---
 
@@ -407,3 +409,34 @@ cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test
 - **FUSE error mapping**: `disk_error_to_errno` maps `DiskManagerError` variants to correct `errno` (`EISDIR`, `ENOENT`, `EINVAL`, `EPERM`, `EROFS`, `ENOSPC`, `EIO`).
 - **macOS RENAME2 flags**: `FUSE_RENAME_NOREPLACE`, `FUSE_RENAME2`, `MACOS_RENAME_EXCL` constants.
 - **SuperBlock validation**: CRC check, format version bounds, root inode validity.
+
+---
+
+## Test Fixtures & Helpers
+
+### Image Builders
+
+- `tempfile::TempDir` / `tempfile::tempdir()`: Creates temporary directories for test images.
+- `DiskManager::open_with_options(path, size, password, journaled, storage_mode)`: Opens or creates images with specific configuration.
+- `DiskManager::create_encrypted(path, size, password)`: Creates encrypted image with AES-256-GCM v3.
+- `DiskManager::create_encrypted_with_cipher(path, size, password, journaled, storage_mode, cipher)`: Creates image with specific cipher (AES-256-GCM v3 or XChaCha20-Poly1305 v2).
+- `DiskManager::open_read_only(path)` / `open_read_only_with_password(path, password)`: Opens read-only with `F_RDLCK`.
+
+### Mount Helpers
+
+- **FUSE**: `LiveMountGuard` RAII wrapper in `tests/fuse_live_mount_test.rs` — spawns `oifs mount` subprocess, waits for `st_dev` change to confirm kernel mount, guarantees unmount on `Drop`.
+- **NFS**: `mount_os_nfs(port, mountpoint, read_only)` in `tests/nfs_live_mount_test.rs` — invokes platform `mount_nfs` (macOS: `mount -t nfs localhost:/ /mnt`, Linux: `mount -t nfs -o vers=3 localhost:/ /mnt`).
+- **MCP**: `send_mcp_requests(args, requests)` in `tests/mcp_server_test.rs` — spawns `oifs_mcp` subprocess, sends JSON-RPC lines over stdin, reads stdout line-by-line, parses each as JSON.
+
+### Concurrency Patterns
+
+- **Cross-process**: `std::process::Command` spawning `oifs` CLI or `oifs_mcp` with temp image paths.
+- **In-process threads**: `std::thread` / `std::jthread` sharing `DiskManager` or `OIFSHandle*` (FFI) or `oifs::FileSystem` (C++).
+- **Signal storm**: `nix::sys::signal` handlers without `SA_RESTART` + `setitimer` interval timers.
+
+### Verification Utilities
+
+- `verify_integrity()`: Returns `IntegrityReport { is_clean, corrupted_inodes, ... }`.
+- `analyze_fragmentation()`: Returns `FragmentationReport { used_blocks, free_blocks, fragmentation_ratio, ... }`.
+- `fsck(path)`: Full filesystem consistency check.
+- `oifs::disk::DiskManager::train_zstd_dict(samples, max_dict_bytes)`: Trains dictionary from sample slices.

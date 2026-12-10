@@ -1,11 +1,11 @@
 ---
 type: concept
 title: Kani Formal Verification
-description: AWS Kani Rust Verifier is used to mathematically prove safety and correctness properties across the entire input space for core OIFS components, with 142 formal proofs of bijectivity, arithmetic safety, layout validity, and filter roundtrip fidelity across 23 modules.
+description: AWS Kani Rust Verifier is used to mathematically prove safety and correctness properties across the entire input space for core OIFS components, with 154 formal proofs of bijectivity, arithmetic safety, layout validity, and filter roundtrip fidelity across 27 modules.
 tags: [formal-verification, kani, safety-properties, bijectivity, smt-solving, model-checking]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-05T16:39:56.325Z
+    at: 2026-12-08T19:50:59.331Z
 sources:
   - id: openwiki-source-478599bafaa2666d34684cda
     resource: repo://docs/formal_verification/README.md
@@ -47,6 +47,14 @@ sources:
     resource: repo://src/ipc.rs
   - id: openwiki-source-813113339610c0170804687f
     resource: repo://src/journal.rs
+  - id: openwiki-source-32f1512ef9415ecb8e7277f7
+    resource: repo://src/keyslot.rs
+  - id: openwiki-source-ede3252abcfd488b7c655b72
+    resource: repo://src/kv/bloom.rs
+  - id: openwiki-source-70826c5a0ad7cadb0e98d2b1
+    resource: repo://src/kv/sst.rs
+  - id: openwiki-source-439cd724b8176877ef980376
+    resource: repo://src/kv/wal.rs
   - id: openwiki-source-3631336be3d6ebf7c8d4dd97
     resource: repo://src/nfs.rs
   - id: openwiki-source-62eef0b8799186dd9e2faae9
@@ -55,7 +63,7 @@ sources:
     resource: repo://src/superblock.rs
   - id: openwiki-source-cf4646d1b98d2e5c392cf784
     resource: repo://src/zstd_pool.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
 ---
 
 # Kani Formal Verification
@@ -78,7 +86,7 @@ The verification strategy focuses on five property categories:
 
 ## Proof Catalog by Module
 
-The project maintains **142 Kani proof harnesses** across 23 core modules. The counts below reflect the actual `#[kani::proof]` functions found in each source file.
+The project maintains **154 Kani proof harnesses** across 27 core modules. The counts below reflect the actual `#[kani::proof]` functions found in each source file.
 
 ### Filter Pipeline Correctness (`src/filters.rs` — 16 proofs)
 The filter subsystem proves SIMD-friendly pre-compression transformations are correct:
@@ -152,75 +160,115 @@ Write-ahead log proofs:
 - `ParentIndex` fast-slot packing/matching, owner-checked deletion, epoch-gated stale rejection
 
 ### Disk Core (`src/disk.rs` — 16 proofs)
-- Extent allocation arithmetic safety
-- Bit isolation in on-disk structures
-- Inode v3 CRC32C integrity
-- Auto-Grow/Vacuum resize bounds soundness
-- WriteBatch chunking and range coalescing
-- Slice clamping bounds
-- Transfer/splice gate invariants
-- FileIo cache/sync/bitmap strategy correctness
-- 128B cache padding invariants
+- Durability mode soundness and range-based consistency
+- `get_block` checked arithmetic prevents wrap-around
+- Inode byte range checked bounds
+- `write_from_start` size invariant
+- `clamp_slice_range` soundness
+- Chunked 64K offset and slicing soundness
+- Sharded directory cache Fibonacci index in-bounds and bijective
+- Indirect hole skip conservation
+- Contiguous mmap run coalescing soundness
+- Seekable truncate incremental compressed size conservation
+- File read handle mmap slice bounds soundness
+- Single block pin range bounds
+- Read-only mount drop and OpenMode invariants
+- Compression dictionary/threshold policy soundness
+- Range coalescing invariants
 
 ### Disk Resize (`src/disk/resize.rs` — 5 proofs)
-- In-place resize bounds soundness
-- Chunked 64K offset and slicing soundness
-- Vacuum/compaction invariants
+- Auto-grow target monotonic and capped
+- Vacuum target blocks sound and no overflow
+- Auto-grow expansion targets sound
+- Relayout copy run coalescing conservation
+- Auto-grow arbitrary float and disabled safe
 
 ### Disk Batch (`src/disk/batch.rs` — 2 proofs)
-- Batch operation atomicity and ordering
+- Batch WAL chunking bounds and conservation
+- Batch WAL byte estimate monotone and no overflow
 
 ### Disk Caches (`src/disk/caches.rs` — 1 proof)
-- Cache eviction and coherency invariants
+- Cache padded and shard indices in bounds
 
 ### Disk Maintenance (`src/disk/maintenance.rs` — 1 proof)
-- Auto-defragmentation state machine invariants
+- Paged bitmap policy and frag scan equivalence
 
 ### Disk Transfer (`src/disk/transfer.rs` — 9 proofs)
-- Splice/copy bounds and alignment
-- Transfer gate state transitions
-- Zero-copy path invariants
+- Transfer fast path gate soundness
+- Transfer tier combine monotone
+- Transfer chunk rebase and errno classification
+- Transfer extent coalescing conservation
+- Splice alignment partition
+- Chunk table shift bijectivity
+- Punch hole zeroed reuse equivalence
+- Can splice fast path soundness
+- Dicts compatible gate soundness
 
 ### Encryption (`src/encryption.rs` — 3 proofs)
-- AES-256-GCM nonce uniqueness and bounds
-- Context-bound key derivation correctness
-- Encryption/decryption roundtrip
+- AAD domain separation and filename AAD layout
+- Constant-time slice equivalence and bounds
+- Encryption cipher roundtrip and v3 filename nonce injectivity
 
 ### FFI (`src/ffi.rs` — 3 proofs)
-- C ABI boundary safety
-- Pointer validity across FFI calls
+- OIFS check version policy soundness
+- Policy to compression mode total and panic-free
+- FFI resize and autogrow conversions total
 
 ### FUSE (`src/fuse.rs` — 3 proofs)
-- FUSE protocol message encoding/decoding bijection
-- Request/response size bounds
+- FUSE nodeid/inode bijection and root mapping
+- FUSE dirent align and record bounds
+- FUSE frame header parse no panic and bounds
 
 ### Inode Format (`src/inode_format.rs` — 3 proofs)
+- Inode v3 encode/decode roundtrip
 - Inode v3 CRC32C detects any single-bit flip
-- Inode serialization roundtrip
-- Inode format version compatibility
+- Inode decode v2 bounds legacy and panic-free
 
 ### I/O Engine (`src/io_engine.rs` — 3 proofs)
-- I/O submission/completion ordering
-- Buffer lifetime and ownership invariants
+- Extent push preserves coverage
+- I/O backend from u8 soundness
+- io_uring cache eligibility bounds
 
 ### IPC (`src/ipc.rs` — 3 proofs)
-- Message framing and sequencing
-- Cross-process synchronization invariants
+- Frame length validation soundness
+- Zero-length frame is valid
+- Frame shrink threshold avoids megabyte thrash
+
+### Keyslot (`src/keyslot.rs` — 3 proofs)
+- Argon2 parameters validation bounds
+- Keyslot header and TLV bounds panic-free
+- Keyslot slot AAD domain separation and injectivity
+
+### KV Bloom Filter (`src/kv/bloom.rs` — 2 proofs)
+- Bloom filter no false negatives
+- Bloom filter decode panic-free
+
+### KV SST (`src/kv/sst.rs` — 3 proofs)
+- SST block roundtrip and search
+- SST block parser panic-free
+- Fence binary search soundness
+
+### KV WAL (`src/kv/wal.rs` — 1 proof)
+- WAL and manifest decode panic-free
 
 ### NFS (`src/nfs.rs` — 4 proofs)
 - NFSv3 procedure encoding/decoding bijection
 - File handle validity and bounds
 
 ### Storage (`src/storage.rs` — 7 proofs)
-- Block device read/write atomicity
-- Slice bounds and alignment
-- Cache coherency and persistence
+- Journal append coalesce bounds and safety
+- File I/O range sync strategy invariants
+- Bitmap slice mut set dirty bits coverage and bounds
+- Coalesce dirty byte spans invariants
+- Storage cache shard index bounds and mixing
+- Data page cache blocks per shard clamping and no overflow
+- Read-only storage access invariants
 
 ### Auto Defrag (`src/auto_defrag.rs` — 1 proof)
-- Defragmentation scheduling invariants
+- Defragmentation scheduling invariants (sanitized config always valid)
 
 ### Zstd Pool (`src/zstd_pool.rs` — 1 proof)
-- Compression context pool thread safety
+- Compression context pool thread safety (padded and shard indices in bounds)
 
 ## Embedded Proof Structure
 
@@ -257,6 +305,53 @@ Key Kani primitives used:
 - **`kani::cover!()`** — Marks specific execution paths to verify they are reachable
 - **`#[kani::unwind(N)]`** — Bounds loop unrolling for termination guarantees
 
+### Common Assumption Patterns
+
+```rust
+// Bounded symbolic integers
+let offset: u64 = kani::any();
+kani::assume(offset < 1024);  // Constrain to tractable range for CBMC
+
+// Boolean choice for branch coverage
+let allocated: bool = kani::any();
+
+// Enumerated variants
+let variant: u8 = kani::any();
+kani::assume(variant < 3);
+
+// Array initialization with symbolic bytes
+let mut data = [0u8; 16];
+for i in 0..16 {
+    data[i] = kani::any();
+}
+```
+
+### Common Assertion Patterns
+
+```rust
+// Bijectivity / roundtrip
+assert_eq!(decode(encode(x)), x);
+
+// Invertibility (no two inputs map to same output)
+assert!(a != b, "distinct inputs must produce distinct outputs");
+
+// Bounds safety
+assert!(result < capacity, "result must be within capacity");
+assert!(index < MAX_LOGICAL_BLOCKS, "index within bounds");
+
+// State invariants
+assert!(used < ring, "used bytes must be less than ring capacity");
+assert_ne!(head, tail, "ring must not appear empty after append");
+
+// Idempotency
+let once = state;
+apply_op(&mut state, op);
+assert_eq!(state, once, "re-application must be identical");
+
+// Corruption rejection
+assert_eq!(decode(corrupted), None, "corrupted input must be rejected");
+```
+
 ## Running Proofs
 
 Execute the full Kani proof suite:
@@ -270,6 +365,7 @@ cargo kani --lib --harness proof_inode_v3_crc32c_detects_any_single_bit_flip --e
 cargo kani --lib --harness proof_in_place_resize_bounds_sound --enable-unstable
 cargo kani --lib --harness proof_chunked_64k_offset_and_slicing_soundness --enable-unstable
 cargo kani --lib --harness proof_chunk_entry_roundtrip_all --enable-unstable
+cargo kani --lib --harness proof_block_path_roundtrip_all_indices --enable-unstable
 ```
 
 The `--enable-unstable` flag is required for certain Kani features like `kani::cover!` and precise loop unwinding control.

@@ -5,13 +5,13 @@ description: "Pure-Rust local loopback NFSv3 server implementing ONC RPC v2, XDR
 tags: ["nfs", "rpc", "xdr", "mount", "loopback", "network-filesystem"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-05T16:39:56.325Z
+    at: 2026-12-11T00:48:14.755Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
   - id: openwiki-source-3631336be3d6ebf7c8d4dd97
     resource: repo://src/nfs.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-05T16:39:56.325Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-11T00:48:14.755Z" }
 ---
 
 # NFS v3 Server
@@ -90,7 +90,7 @@ OIFS embeds a pure-Rust, stateless NFSv3 server (`src/nfs.rs`) that enables **ze
 The codec enforces **panic-free bounds checking** on every read/write:
 
 - **4-byte alignment**: `(len + 3) & !3` padding for all opaque/string payloads
-- **Hard caps**: `NFS_MAX_FRAME_LEN = 2 MiB` per reassembled RPC record; `NFS_MAX_IO_SIZE = 1 MiB` per READ/WRITE
+- **Hard caps**: `NFS_MAX_FRAME_LEN = 2 MiB` per reassembled RPC record; `NFS_MAX_IO_SIZE = 1 MiB` per READ/WRITE; `NFS_PREFERRED_IO_SIZE = 128 KiB`
 - **Malformed input handling**: Returns `None`/`GARBAGE_ARGS` instead of panicking
 
 ```rust
@@ -110,11 +110,11 @@ bit 31 = last_fragment (1 = last)
 bits 0–30 = fragment_length (max 0x7FFF_FFFF)
 ```
 
-`read_rpc_record` reassembles multiple fragments up to `NFS_MAX_FRAME_LEN` (2 MiB). `write_rpc_record` emits a single last-fragment frame.
+`read_rpc_record` reassembles multiple fragments up to `NFS_MAX_FRAME_LEN` (2 MiB) with a limit of `MAX_RPC_FRAGMENTS = 64`. `write_rpc_record` emits a single last-fragment frame.
 
 ### `RpcCallHeader` Parsing
 
-Parses: `xid`, `rpcvers=2`, `prog`, `vers`, `proc_num`, `cred_flavor`, `cred_body`, `verf_flavor`, `verf_body`. Supports `AUTH_NONE` and `AUTH_SYS` (extracts `uid`/`gid`). Malformed or oversized auth fields (>400 bytes) yield `GARBAGE_ARGS`.
+Parses: `xid`, `rpcvers=2`, `prog`, `vers`, `proc_num`, `cred_flavor`, `cred_body`, `verf_flavor`, `verf_body`. Supports `AUTH_NONE` and `AUTH_SYS` (extracts `uid`/`gid`). Malformed or oversized auth fields (>400 bytes) yield `GARBAGE_ARGS`. Invalid `AUTH_SYS` yields `RPC_AUTH_BADCRED`.
 
 ---
 
@@ -130,9 +130,9 @@ pub struct NfsFileHandle {
 }
 ```
 
-- **Layout**: `[fs_generation: u64 LE][inode_id: u64 LE]`
+- **Layout**: `[fs_generation: u64 LE][inode_id: u64 LE]` (little-endian)
 - **Root handle**: `inode_id = 0`
-- **Generation**: Random per-mount-session `fs_generation` (from `OsRng`, non-zero). On macOS this is generated once per `mount_and_serve_nfs` call. A differing generation or an unallocated `inode_id` triggers `NFS3ERR_STALE`.
+- **Generation**: Random per-mount-session `fs_generation` (from `OsRng`, non-zero; Kani harness uses fixed `0x4F49_4653_4E46_5333`). On macOS this is generated once per `mount_and_serve_nfs` call. A differing generation or an unallocated `inode_id` triggers `NFS3ERR_STALE`.
 - **Bijection**: `to_bytes`/`from_bytes` round-trip is lossless; non-16-byte slices decode to `None`.
 
 This design preserves OIFS's single OS file descriptor per image—no per-file OS handles are opened.
@@ -146,7 +146,7 @@ All procedures run over the same loopback port as NFS v3.
 | Procedure | Number | Behavior |
 |-----------|--------|----------|
 | `MNTPROC3_NULL` | 0 | Health check; returns success |
-| `MNTPROC3_MNT` | 1 | Validates export path (`/` or `/oifs`). If mount not yet sealed and caller UID authorized, returns `MNT3_OK` + root file handle + auth flavors (`AUTH_NONE`, `AUTH_SYS`). After `seal_mount()` returns `MNT3ERR_ACCES`. |
+| `MNTPROC3_MNT` | 1 | Validates export path (`/` or `/oifs`). If mount not yet sealed and caller UID authorized, returns `MNT3_OK` + root file handle + auth flavors. After `seal_mount()` returns `MNT3ERR_ACCES`. |
 | `MNTPROC3_DUMP` | 2 | Returns empty mountlist |
 | `MNTPROC3_UMNT` | 3 | Acknowledges unmount |
 | `MNTPROC3_UMNTALL` | 4 | Acknowledges unmount all |
@@ -154,18 +154,19 @@ All procedures run over the same loopback port as NFS v3.
 
 ### Mount Sealing
 
-After the OS kernel client completes `mount_nfs`/`mount -t nfs`, `OifsNfsFs::seal_mount()` is called. This closes `MNTPROC3_MNT` to prevent unrelated local processes from minting root handles over `127.0.0.1:<port>`. `MNTPROC3_EXPORT` returns an empty list once sealed.
+After the OS kernel client completes `mount_nfs`/`mount -t nfs`, `OifsNfsFs::seal_mount()` is called. This closes `MNTPROC3_MNT` to prevent unrelated local processes from minting root handles over `127.0.0.1:<port>`. `MNTPROC3_EXPORT` returns an empty list once sealed. The `seal_on_first_mount` option (default `false`, forced `true` by `mount_and_serve_nfs`) seals atomically on the first successful `MNTPROC3_MNT`.
 
 ### Authorization
 
 - **`allow_other = false` (default)**: Only owner UID (`options.uid`) or root (UID 0) may mount. `AUTH_SYS` required unless `require_auth_sys = false`.
 - **`allow_other = true`**: Any local UID may mount; `AUTH_NONE` accepted.
+- **`require_auth_sys = true`** (enforced by `mount_and_serve_nfs`): Forces `AUTH_SYS` for all non-NULL NFS procedures when `!allow_other`.
 
 ---
 
 ## NFS v3 Procedures (Program 100003, Version 3)
 
-All mutating procedures enforce `is_read_only()` first and return `NFS3ERR_ROFS`.
+All 22 NFS v3 procedures (0–21) are dispatched. Mutating procedures enforce `is_read_only()` first and return `NFS3ERR_ROFS`. Unimplemented procedures return `NFS3ERR_NOTSUPP`.
 
 | Procedure | Number | Key Behavior |
 |-----------|--------|--------------|
@@ -222,11 +223,12 @@ This prevents metadata storms from macOS Finder/Spotlight. Implemented via `crat
 ### UTF-8 Normalization
 
 All filename arguments in `LOOKUP`, `CREATE`, `MKDIR`, `REMOVE`, `RMDIR`, `RENAME` are passed through `crate::fuse::normalize_filename_nfc` before directory operations. This performs canonical composition for:
+
 - Korean Hangul Jamo (L+V → LV, LV+T → LVT)
 - Japanese Hiragana/Katakana dakuten (U+3099) and handakuten (U+309A)
 - Latin/Cyrillic combining diacritics
 
-ASCII and already-composed strings are zero-allocation fast paths.
+ASCII and already-composed strings are zero-allocation fast paths (return `Cow::Borrowed`).
 
 ---
 
@@ -243,10 +245,11 @@ ASCII and already-composed strings are zero-allocation fast paths.
 - Each accepted connection spawns a worker thread (`oifs-nfs-conn`) running `serve_tcp_connection`
 - Per-connection 30-second I/O timeout (`NFS_CONN_IO_TIMEOUT`)
 - `TCP_NODELAY` enabled; blocking I/O after accept
+- Idle connection timeout defaults to 60 seconds (`NFS_CONN_IDLE_TIMEOUT`)
 
 ### Linux Peer UID Verification
 
-On Linux, when `allow_other = false`, each incoming connection is verified against `/proc/net/tcp` to ensure the peer socket UID matches `options.uid` or is root (UID 0). States checked: `ESTABLISHED` (01), `FIN_WAIT1` (04), `FIN_WAIT2` (05). `LISTEN` (0A) and unmatched tuples fail closed.
+On Linux, when `allow_other = false`, each incoming connection is verified against `/proc/net/tcp` to ensure the peer socket UID matches `options.uid` or is root (UID 0). States checked: `ESTABLISHED` (01), `FIN_WAIT1` (04), `FIN_WAIT2` (05). `LISTEN` (0A) and unmatched tuples fail closed. Helper `parse_proc_net_tcp_uid` extracts UID from matching loopback TCP row (local address `0100007F` = 127.0.0.1 little-endian).
 
 ### Authentication
 
@@ -254,6 +257,8 @@ On Linux, when `allow_other = false`, each incoming connection is verified again
 - `AUTH_SYS`: Parses `stamp`, `machinename`, `uid`, `gid`, `gids[≤16]`. Caller UID checked via `is_nfs_uid_authorized(caller_uid, owner_uid, allow_other)` → `allow_other || caller_uid == owner_uid || caller_uid == 0`
 - Invalid `AUTH_SYS` → `RPC_AUTH_BADCRED`
 - `require_auth_sys = true` (set by `mount_and_serve_nfs`) forces `AUTH_SYS` for all non-NULL NFS procedures when `!allow_other`
+
+**Note on peer isolation**: Linux verifies loopback socket ownership via `/proc/net/tcp`, whereas macOS loopback TCP lacks per-socket kernel UID queries and relies on `require_auth_sys = true` + single-mount atomic sealing (`seal_on_first_mount = true`) + CSPRNG handles; prefer `--backend fuse` or `--read-only` on untrusted multi-user macOS.
 
 ---
 
@@ -291,7 +296,9 @@ let nfs_opts = NfsMountOptions {
     allow_other: *allow_other,
     ..NfsMountOptions::default()
 };
-options.require_auth_sys = true; // enforced by mount_and_serve_nfs
+// mount_and_serve_nfs enforces:
+options.require_auth_sys = true;
+options.seal_on_first_mount = true;
 ```
 
 ### `mount_os_nfs` (OS Native Mount Helper)
@@ -301,7 +308,7 @@ options.require_auth_sys = true; // enforced by mount_and_serve_nfs
 | macOS | `mount_nfs` | `nolocks,vers=3,tcp,rsize=131072,wsize=131072,port=P,mountport=P` + `,rdonly` if read-only |
 | Linux | `mount -t nfs` | `nolock,vers=3,proto=tcp,rsize=131072,wsize=131072,port=P,mountport=P` + `,ro` if read-only |
 
-Both use `--` end-of-options and `./<mountpoint>` (via `safe_mountpoint_arg`) to prevent mountpoint injection.
+Both use `--` end-of-options and `./<mountpoint>` (via `safe_mountpoint_arg`) to prevent mountpoint injection. Binary paths resolved via `resolve_trusted_system_binary` (`/sbin/mount_nfs` on macOS; `/usr/bin/mount`, `/bin/mount`, `/sbin/mount` on Linux).
 
 ### Lifecycle
 
@@ -321,7 +328,7 @@ Both use `--` end-of-options and `./<mountpoint>` (via `safe_mountpoint_arg`) to
 - **Read path**: `dm.read_allocated_inode(inode_id)`, `dm.read_at(inode_id, offset, buf)`
 - **Write path**: `dm.write_data(inode_id, offset, data, compression_mode)`, `dm.truncate(inode_id, size)`, `dm.flush()`
 - **Directory ops**: `dm.lookup`, `dm.create_or_open_regular_file`, `dm.create_directory`, `dm.unlink_file`, `dm.rmdir_empty`, `dm.rename_detailed`
-- **Metadata**: `dm.superblock()`, `dm.analyze_fragmentation()`, `dm.count_allocated_inodes()`
+- **Metadata**: `dm.superblock()`, `dm.analyze_fragmentation()`, `dm.count_allocated_inodes()`, `dm.is_inode_allocated(inode_id)`
 
 All operations are stateless relative to the NFS connection—no per-file OS file descriptors are held.
 
@@ -333,7 +340,7 @@ All operations are stateless relative to the NFS connection—no per-file OS fil
 
 ## Formal Verification (Kani Proofs)
 
-The crate includes Kani proof harnesses under `#[cfg(kani)]`:
+The crate includes Kani proof harnesses under `#[cfg(kani)]` in `src/nfs.rs`:
 
 | Proof | Properties Verified |
 |-------|---------------------|
@@ -348,6 +355,6 @@ Run with `cargo kani --package oifs --lib nfs` (requires Kani toolchain).
 
 ## Related Pages
 
-- [Disk Manager and Persistence](../architecture/disk_manager_and_persistence.md) — `DiskManager` read/write sessions, WAL, encryption
-- [FUSE Engine](../architecture/fuse_engine.md) — Alternative mounting backend, shared VFS helpers
-- [CLI Reference](../operations/cli_reference.md) — `oifs mount` flags and backend selection
+- [DiskManager and Persistence](../architecture/disk_manager_and_persistence.md)
+- [FUSE Engine](../architecture/fuse_engine.md)
+- [CLI Reference](../operations/cli_reference.md)

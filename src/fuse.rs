@@ -2519,14 +2519,7 @@ pub fn open_flags_request_write(flags: u32) -> bool {
 /// (including the 16-byte AEAD tag) in `inode.size`.
 #[inline]
 pub(crate) fn logical_regular_file_size(inode: &Inode) -> u64 {
-    if inode.encrypted
-        && (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) == 0
-        && inode.compressed_size == 0
-    {
-        inode.size.saturating_sub(16)
-    } else {
-        inode.size
-    }
+    inode.logical_size()
 }
 
 /// Computes the logical plaintext file size of an OIFS [`Inode`].

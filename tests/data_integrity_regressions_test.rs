@@ -91,14 +91,14 @@ fn test_journaled_double_indirect_shrink_preserves_data_and_fsck() {
 
     // Shrink slightly within double-indirect (525 blocks -> boundary SIB inside DIB[0])
     let mid = pseudo_random_bytes(525 * 4096, 0x2020);
-    dm.write_data(fid, 0, &mid, CompressionMode::Always)
+    dm.write_data_truncated(fid, &mid, CompressionMode::Always)
         .unwrap();
     assert_eq!(dm.read_data(fid).unwrap(), mid);
     assert!(dm.verify_integrity().unwrap().is_clean);
 
     // Shrink across DOUBLE_SPAN -> SINGLE_SPAN boundary (100 blocks)
     let small_sib = pseudo_random_bytes(100 * 4096, 0x3030);
-    dm.write_data(fid, 0, &small_sib, CompressionMode::Always)
+    dm.write_data_truncated(fid, &small_sib, CompressionMode::Always)
         .unwrap();
     assert_eq!(dm.read_data(fid).unwrap(), small_sib);
     assert!(
@@ -108,7 +108,7 @@ fn test_journaled_double_indirect_shrink_preserves_data_and_fsck() {
 
     // Shrink down to direct blocks (5 blocks)
     let tiny = vec![0xABu8; 5 * 4096];
-    dm.write_data(fid, 0, &tiny, CompressionMode::Always)
+    dm.write_data_truncated(fid, &tiny, CompressionMode::Always)
         .unwrap();
     assert_eq!(dm.read_data(fid).unwrap(), tiny);
     assert!(dm.verify_integrity().unwrap().is_clean);

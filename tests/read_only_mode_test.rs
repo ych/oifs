@@ -313,7 +313,8 @@ fn verify_full_read_matrix(
         } else {
             payloads.raw.len()
         };
-        assert_eq!(raw_handle.size() as usize, expected_raw_inode_size);
+        assert_eq!(raw_handle.size() as usize, payloads.raw.len());
+        assert_eq!(raw_handle.inode().size as usize, expected_raw_inode_size);
         let mut hbuf = vec![0u8; 4096];
         let n = raw_handle.read_at(8192, &mut hbuf).expect("handle read_at");
         assert_eq!(n, 4096);

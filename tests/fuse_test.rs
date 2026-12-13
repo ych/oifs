@@ -1813,3 +1813,69 @@ fn test_w2_fuse_readdir_caps_u32_max_budget_and_serve_stream_avoids_eager_alloc(
     let err = srv_handle.join().unwrap().unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
 }
+
+#[test]
+fn test_f01_fuse_offset_zero_partial_write_preserves_tail_encrypted_and_compressed() {
+    let dir = tempdir().expect("tempdir");
+
+    // 1. Encrypted image
+    {
+        let dm = DiskManager::create_encrypted(
+            dir.path().join("fuse_enc_partial0.img"),
+            8 * 1024 * 1024,
+            "fuse-pw-123",
+        )
+        .unwrap();
+        let fs = OifsFuseFs::new(
+            dm,
+            FuseMountOptions {
+                compression_mode: CompressionMode::Never,
+                ..FuseMountOptions::default()
+            },
+        );
+        let (entry, open) = fs
+            .create(FUSE_ROOT_ID, "enc.bin", libc::O_RDWR as u32, 0o644)
+            .unwrap();
+        let initial = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        assert_eq!(
+            fs.write(entry.nodeid, open.fh, 0, initial, 0).unwrap() as usize,
+            initial.len()
+        );
+        assert_eq!(
+            fs.write(entry.nodeid, open.fh, 0, b"HEAD", 0).unwrap(),
+            4
+        );
+        let got = fs.read(entry.nodeid, open.fh, 0, 128).unwrap();
+        assert_eq!(&got, b"HEAD456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        fs.release(entry.nodeid, open.fh).unwrap();
+    }
+
+    // 2. Always-compressed image
+    {
+        let dm = DiskManager::open(dir.path().join("fuse_comp_partial0.img"), 8 * 1024 * 1024).unwrap();
+        let fs = OifsFuseFs::new(
+            dm,
+            FuseMountOptions {
+                compression_mode: CompressionMode::Always,
+                ..FuseMountOptions::default()
+            },
+        );
+        let (entry, open) = fs
+            .create(FUSE_ROOT_ID, "comp.bin", libc::O_RDWR as u32, 0o644)
+            .unwrap();
+        let initial = vec![b'X'; 4096];
+        assert_eq!(
+            fs.write(entry.nodeid, open.fh, 0, &initial, 0).unwrap() as usize,
+            initial.len()
+        );
+        assert_eq!(
+            fs.write(entry.nodeid, open.fh, 0, b"ZSTD_HEAD", 0).unwrap(),
+            9
+        );
+        let got = fs.read(entry.nodeid, open.fh, 0, 8192).unwrap();
+        let mut expected = initial;
+        expected[..9].copy_from_slice(b"ZSTD_HEAD");
+        assert_eq!(got, expected);
+        fs.release(entry.nodeid, open.fh).unwrap();
+    }
+}

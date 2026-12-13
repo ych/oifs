@@ -173,7 +173,7 @@ fn test_concurrent_same_second_writers_and_async_blob_cache_consistency() {
                 }
                 let tag = 0x10u8.wrapping_add(tid).wrapping_add((iter & 0x0F) as u8);
                 let payload = vec![tag; 16 * 1024 + (iter % 5) * 1024];
-                dm_w.write_data(std_id, 0, &payload, CompressionMode::Always)
+                dm_w.write_data_truncated(std_id, &payload, CompressionMode::Always)
                     .unwrap();
                 let s_payload = vec![tag; 64 * 1024];
                 dm_w.write_data(

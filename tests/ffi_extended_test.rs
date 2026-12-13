@@ -12,6 +12,7 @@ use oifs::ffi::{
     oifs_set_default_zstd_dict, oifs_train_zstd_dict, oifs_train_zstd_dict_from_dir,
     oifs_unregister_zstd_dict, oifs_vacuum, oifs_version_code, oifs_version_major,
     oifs_version_minor, oifs_version_patch, oifs_version_string, oifs_write_file,
+    oifs_get_or_open, oifs_session_clear_registry, oifs_session_unregister,
 };
 use std::ffi::{CStr, CString};
 use std::fs;
@@ -543,4 +544,37 @@ fn test_ffi_selectable_cipher_suites() {
         oifs_open_with_cipher(bad_p.as_ptr(), 4 * 1024 * 1024, pw.as_ptr(), 0, 0, 99).is_null()
     );
     assert_eq!(oifs_encryption_cipher(std::ptr::null()), -1);
+}
+
+#[test]
+fn test_f04_ffi_session_unregister_and_clear_release_lock() {
+    let dir = tempdir().unwrap();
+    let img_a = dir.path().join("ffi_reg_a.img");
+    let img_b = dir.path().join("ffi_reg_b.img");
+    let c_a = CString::new(img_a.to_str().unwrap()).unwrap();
+    let c_b = CString::new(img_b.to_str().unwrap()).unwrap();
+
+    // 1. Null path returns -1
+    assert_eq!(oifs_session_unregister(std::ptr::null()), -1);
+
+    // 2. Open via oifs_get_or_open, close handle, then unregister to release F_WRLCK
+    let h_a = oifs_get_or_open(c_a.as_ptr(), 4 * 1024 * 1024);
+    assert!(!h_a.is_null());
+    oifs_close(h_a);
+
+    assert_eq!(oifs_session_unregister(c_a.as_ptr()), 1);
+    assert_eq!(oifs_session_unregister(c_a.as_ptr()), 0);
+
+    // Exclusive lock must now be released (can reopen via DiskManager::open directly)
+    let dm = oifs::disk::DiskManager::open(&img_a, 0).expect("lock released after unregister");
+    drop(dm);
+
+    // 3. clear_registry releases cached handles for remaining paths
+    let h_b = oifs_get_or_open(c_b.as_ptr(), 4 * 1024 * 1024);
+    assert!(!h_b.is_null());
+    oifs_close(h_b);
+    oifs_session_clear_registry();
+    assert_eq!(oifs_session_unregister(c_b.as_ptr()), 0);
+    let dm_b = oifs::disk::DiskManager::open(&img_b, 0).expect("lock released after clear");
+    drop(dm_b);
 }

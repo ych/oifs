@@ -876,9 +876,8 @@ fn test_journaled_overwrite_smaller_compressed_releases_blocks() {
         )
         .expect("write big");
         let before = dm.analyze_fragmentation().expect("stats").used_blocks;
-        dm.write_data(
+        dm.write_data_truncated(
             f,
-            0,
             &incompressible(0x9ABC_DEF0, 4 * 1024),
             CompressionMode::Always,
         )
@@ -1731,9 +1730,8 @@ fn test_full_overwrite_releases_blocks_on_both_paths_compressed() {
         )
         .expect("write big");
         let before = dm.analyze_fragmentation().expect("stats").used_blocks;
-        dm.write_data(
+        dm.write_data_truncated(
             f,
-            0,
             &incompressible(0x1111, 4 * 1024),
             CompressionMode::Always,
         )

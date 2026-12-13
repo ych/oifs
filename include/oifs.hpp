@@ -1514,6 +1514,22 @@ public:
             c_path);
     }
 
+    /// Removes `path` from the process-wide session registry so locks and mappings
+    /// can be released once all `FileSystem` handles are closed.
+    static bool unregister_session(std::string_view path) {
+        std::string c_path = detail::to_c_string(path);
+        int32_t rc = oifs_session_unregister(c_path.c_str());
+        if (rc < 0) {
+            throw Error("oifs_session_unregister failed for '" + c_path + "'");
+        }
+        return rc == 1;
+    }
+
+    /// Clears all cached sessions from the process-wide session registry.
+    static void clear_session_registry() {
+        oifs_session_clear_registry();
+    }
+
     /**
      * Opens an existing OIFS image in read-only mode (shared F_RDLCK lock, zero writes).
      * Works on 0444 images and allows concurrent read-only mounts across processes.

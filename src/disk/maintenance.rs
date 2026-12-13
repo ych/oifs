@@ -327,15 +327,14 @@ impl FragmentationScanState {
 }
 
 impl DiskManager {
-    pub(crate) fn analyze_fragmentation_internal(
-        guard: &DiskManagerInner,
+    pub(super) fn analyze_fragmentation_parts(
+        backing: &crate::storage::ImageBacking,
+        sb: &SuperBlock,
     ) -> Result<FragmentationStats, DiskManagerError> {
-        let sb = &guard.superblock;
         let total_blocks = sb.block_count.saturating_sub(sb.data_block_start) as usize;
         let mut rem = total_blocks;
         let mut scanner = FragmentationScanState::new();
-        guard
-            .backing
+        backing
             .for_each_data_bitmap_chunk(sb, |chunk| {
                 if rem == 0 {
                     return;
@@ -346,6 +345,12 @@ impl DiskManager {
             })
             .map_err(DiskManagerError::Io)?;
         Ok(scanner.finish(total_blocks))
+    }
+
+    pub(crate) fn analyze_fragmentation_internal(
+        guard: &DiskManagerInner,
+    ) -> Result<FragmentationStats, DiskManagerError> {
+        Self::analyze_fragmentation_parts(&guard.backing, &guard.superblock)
     }
 
     #[inline]
@@ -569,9 +574,10 @@ impl DiskManager {
         }
     }
 
-    /// Safe defragmentation: creates new image with defragmented layout,
-    /// stream-rewrites files under an exclusive write lock without OOM or lock gaps,
-    /// verifies integrity, and atomically swaps the live handle.
+    /// Safe defragmentation: plans physical block/chunk compaction across live allocated inodes,
+    /// streams data runs into a locked sibling image with bounded 1 MiB scratch (preserving sparse
+    /// holes, timestamps, and pre-encoded compressed/encrypted frames), verifies integrity, and
+    /// atomically swaps the live handle.
     fn defragment_safe(
         &self,
         _source_path: &str,
@@ -611,8 +617,21 @@ impl DiskManager {
         }
 
         let stats_before = Self::analyze_fragmentation_internal(&guard)?;
-        let enc_key = guard.encryption_key.clone();
         let storage_mode = guard.backing.mode();
+        let total_len = guard.backing.len();
+
+        // Collect all currently allocated inode IDs and plan contiguous physical compaction.
+        let mut allocated_ids = Vec::new();
+        if let Some(ib_slice) = guard.inode_bitmap_slice() {
+            let bm = crate::bitmap::BitmapRef::new(ib_slice);
+            bm.for_each_set_bit(sb.usable_inode_count() as usize, |idx| {
+                allocated_ids.push(idx as u64);
+            });
+        }
+        let plan =
+            Self::plan_physical_relayout(&guard, &allocated_ids, sb.data_block_start, sb.block_count)?;
+        let files_processed = plan.files_processed;
+        let bytes_moved = plan.blocks_relocated.saturating_mul(BLOCK_SIZE as u64);
 
         let temp_path: PathBuf = if let Some(out) = output_path {
             PathBuf::from(out)
@@ -630,7 +649,8 @@ impl DiskManager {
             }
         };
 
-        // Atomically create a private temp file (refusing existing files and symlinks).
+        // Atomically create a private temp file (refusing existing files and symlinks) and lock it
+        // continuously until atomic rename so no external process can mount an unlocked swap target.
         let mut create_opts = OpenOptions::new();
         create_opts.read(true).write(true).create_new(true);
         #[cfg(unix)]
@@ -639,170 +659,70 @@ impl DiskManager {
             .custom_flags(libc::O_NOFOLLOW);
         let tmp_file = create_opts.open(&temp_path)?;
         let mut tmp_guard = DefragTempPathGuard(Some(temp_path.clone()));
-
-        #[cfg(unix)]
-        let tmp_dev_ino = {
-            use std::os::unix::fs::MetadataExt;
-            let meta = tmp_file.metadata()?;
-            (meta.dev(), meta.ino())
-        };
-
-        // Step 1: Copy quiescent bytes directly from `&guard.backing` (never by path).
-        let total_len = guard.backing.len();
         tmp_file.set_len(total_len as u64)?;
-        let mut scratch = vec![0u8; 256 * BLOCK_SIZE];
-        let mut off = 0usize;
-        while off < total_len {
-            let step = (total_len - off).min(scratch.len());
-            guard.backing.read_exact_at(off as u64, &mut scratch[..step])?;
-            crate::storage::file_write_all_at(&tmp_file, off as u64, &scratch[..step])?;
-            off += step;
-        }
-        crate::retry_eintr(|| tmp_file.sync_data())?;
-        drop(tmp_file);
+        Self::try_lock_whole_file(&tmp_file)?;
 
-        // Step 2: Open temp copy with preserved encryption key and storage mode.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let meta = std::fs::symlink_metadata(&temp_path)?;
-            if !meta.file_type().is_file() || (meta.dev(), meta.ino()) != tmp_dev_ino {
-                return Err(DiskManagerError::Io(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "Defrag temp file identity changed",
-                )));
-            }
+        // Step 1: Copy Block 0 verbatim (preserving SuperBlock, header_mac, and KeyslotTable).
+        let mut blk0 = [0u8; BLOCK_SIZE];
+        guard.backing.read_exact_at(0, &mut blk0)?;
+        crate::storage::file_write_all_at(&tmp_file, 0, &blk0)?;
+
+        // Step 2: Stream coalesced physical data/directory/chunk runs via bounded 1 MiB scratch.
+        super::resize::copy_relayout_runs(&guard.backing, &tmp_file, &plan.copy_runs)?;
+
+        // Step 3: Write rewritten indirect pointer blocks.
+        for (new_ind_blk, buf) in &plan.ind_blocks {
+            crate::storage::file_write_all_at(&tmp_file, new_ind_blk * BLOCK_SIZE as u64, buf)?;
         }
-        let temp_dm = DiskManager::open_with_key_and_storage_mode(
-            &temp_path,
-            0,
-            enc_key,
-            storage_mode,
+
+        // Step 4: Write all allocated inode slots (supporting v1, v2, v3, and mid-migration) and
+        // build compacted inode/data bitmaps.
+        let inode_tbl_off = sb.inode_table_block * BLOCK_SIZE as u64;
+        let mut new_ib = vec![0u8; sb.inode_bitmap_blocks() as usize * BLOCK_SIZE];
+        for (inode_id, inode) in &plan.updated_inodes {
+            let slot = Self::build_inode_post_image(&guard, *inode_id, inode)?;
+            let off = inode_tbl_off + inode_id * crate::inode_format::INODE_SLOT_SIZE as u64;
+            crate::storage::file_write_all_at(&tmp_file, off, &slot)?;
+            let mut bm = crate::bitmap::Bitmap::new(&mut new_ib);
+            bm.set(*inode_id as usize);
+        }
+        crate::storage::file_write_all_at(
+            &tmp_file,
+            sb.inode_bitmap_block * BLOCK_SIZE as u64,
+            &new_ib,
         )?;
-        // Propagate registered Zstd dictionaries so dict-compressed files recompress identically.
-        {
-            let dicts = Arc::clone(&guard.zstd_dicts);
-            let mut tg = temp_dm.inner.write().unwrap();
-            tg.zstd_dicts = dicts;
+
+        let mut new_db = vec![0u8; sb.data_bitmap_blocks() as usize * BLOCK_SIZE];
+        let total_used_data = plan.next_target.saturating_sub(sb.data_block_start) as usize;
+        if total_used_data > 0 {
+            let mut bm = crate::bitmap::Bitmap::new(&mut new_db);
+            bm.set_range(0, total_used_data);
         }
+        crate::storage::file_write_all_at(
+            &tmp_file,
+            sb.data_bitmap_block * BLOCK_SIZE as u64,
+            &new_db,
+        )?;
 
-        // Collect all active, allocated inodes and lightweight metadata.
-        let temp_sb = temp_dm.superblock();
-        let mut file_meta_list = Vec::new();
-        let mut directory_blocks = Vec::new();
-
-        let mut allocated_inodes = Vec::new();
-        {
-            let tguard = temp_dm.inner.read().unwrap();
-            if let Some(bitmap_slice) = tguard.inode_bitmap_slice() {
-                let bitmap = crate::bitmap::BitmapRef::new(bitmap_slice);
-                bitmap.for_each_set_bit(temp_sb.inode_count as usize, |idx| {
-                    allocated_inodes.push(idx as u64);
-                });
+        // Step 5: Write clean WAL region if journaled.
+        if sb.has_journal_layout() {
+            let mut j_buf =
+                vec![0u8; crate::journal::JOURNAL_RESERVED_BLOCKS as usize * BLOCK_SIZE];
+            {
+                let mut ring = crate::journal::JournalRing::create(&mut j_buf, BLOCK_SIZE as u64)
+                    .map_err(DiskManagerError::Journal)?;
+                ring.mark_clean_shutdown();
             }
+            crate::storage::file_write_all_at(
+                &tmp_file,
+                sb.journal_header_block() * BLOCK_SIZE as u64,
+                &j_buf,
+            )?;
         }
+        crate::retry_eintr(|| tmp_file.sync_all())?;
 
-        for inode_id in allocated_inodes {
-            if let Ok(inode) = temp_dm.read_inode(inode_id) {
-                if inode.mode == crate::inode::FileType::Directory {
-                    let tguard = temp_dm.inner.read().unwrap();
-                    let dir_blks = Self::collect_inode_blocks(&tguard.backing, &inode);
-                    directory_blocks.extend(dir_blks);
-                } else if inode.mode == crate::inode::FileType::File
-                    && (inode.size > 0
-                        || inode.compressed_size > 0
-                        || inode.blocks.iter().any(|&b| b != 0)
-                        || inode.triple_indirect != 0)
-                {
-                    let comp_mode = if inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K != 0 {
-                        CompressionMode::Seekable {
-                            chunk_size: crate::inode::CHUNK_SIZE_64K as u32,
-                            level: 0,
-                        }
-                    } else if inode.compressed_size > 0 {
-                        CompressionMode::Always
-                    } else {
-                        CompressionMode::Never
-                    };
-                    let filter_cfg = crate::filters::FilterConfig {
-                        typesize: inode.filter_typesize,
-                        delta: inode.filter_delta,
-                        shuffle: inode.filter_shuffle,
-                        bitshuffle: inode.filter_bitshuffle,
-                    };
-                    file_meta_list.push((inode_id, inode, comp_mode, filter_cfg));
-
-                    let mut cleared_inode = inode;
-                    cleared_inode.size = 0;
-                    cleared_inode.compressed_size = 0;
-                    cleared_inode.blocks = [0; 12];
-                    cleared_inode.triple_indirect = 0;
-                    temp_dm.write_inode(inode_id, &cleared_inode)?;
-                }
-            }
-        }
-
-        // Step 3: Clear data bitmap and preserve directory blocks
-        {
-            let mut tguard = temp_dm.inner.write().unwrap();
-            let data_start = tguard.superblock.data_block_start;
-            if let Some(mut bitmap_slice) = tguard.data_bitmap_slice_mut() {
-                bitmap_slice.fill(0);
-                let mut bitmap = crate::bitmap::Bitmap::new(&mut bitmap_slice);
-                for &dir_blk in &directory_blocks {
-                    if dir_blk >= data_start {
-                        let bit_idx = (dir_blk - data_start) as usize;
-                        bitmap.set(bit_idx);
-                    }
-                }
-                bitmap_slice.set_dirty_full();
-                bitmap_slice.flush_writeback()?;
-            }
-        }
-
-        // Step 4: Stream files one-by-one from locked `&guard` into `temp_dm` (bounded memory, zero lost writes).
-        let mut files_processed = 0;
-        let mut bytes_moved = 0u64;
-        for (inode_id, inode, comp_mode, filter_cfg) in file_meta_list {
-            let data = Self::read_data_internal(&guard, inode_id, &inode)?;
-            bytes_moved += data.len() as u64;
-            temp_dm.write_data_with_filters(inode_id, 0, &data, comp_mode, filter_cfg)?;
-            files_processed += 1;
-        }
-
-        // Step 5: Flush and verify integrity BEFORE atomic swap.
-        temp_dm.flush()?;
-        let stats_after = temp_dm.analyze_fragmentation()?;
-        let fsck = temp_dm.verify_integrity()?;
-        if !fsck.is_clean {
-            return Err(DiskManagerError::Io(std::io::Error::other(format!(
-                "Safe defragmentation integrity check failed: {:?}",
-                fsck
-            ))));
-        }
-        drop(temp_dm);
-
-        // Step 6: Acquire exclusive lock on replacement file BEFORE rename, then atomically swap under `guard`.
-        let mut open_new = OpenOptions::new();
-        open_new.read(true).write(true);
-        #[cfg(unix)]
-        open_new.custom_flags(libc::O_NOFOLLOW);
-        let new_file = open_new.open(&temp_path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let meta = new_file.metadata()?;
-            if (meta.dev(), meta.ino()) != tmp_dev_ino {
-                return Err(DiskManagerError::Io(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "Defrag temp file changed before atomic swap",
-                )));
-            }
-        }
-        Self::try_lock_whole_file(&new_file)?;
-        crate::retry_eintr(|| new_file.sync_all())?;
-
-        let mut new_backing = crate::storage::ImageBacking::open(&new_file, storage_mode)?;
+        // Step 6: Open new backing, validate geometry, run structural fsck BEFORE atomic swap.
+        let mut new_backing = crate::storage::ImageBacking::open(&tmp_file, storage_mode)?;
         let mut sb_buf = [0u8; BLOCK_SIZE];
         new_backing.read_exact_at(0, &mut sb_buf)?;
         let new_sb: SuperBlock = bincode::deserialize(&sb_buf)?;
@@ -813,6 +733,15 @@ impl DiskManager {
             .map_err(DiskManagerError::CorruptedSuperblock)?;
         new_backing.configure_regions(&new_sb)?;
 
+        let fsck = Self::verify_integrity_parts(&new_backing, &new_sb)?;
+        if !fsck.is_clean {
+            return Err(DiskManagerError::Io(std::io::Error::other(format!(
+                "Safe defragmentation integrity check failed: {:?}",
+                fsck
+            ))));
+        }
+        let stats_after = Self::analyze_fragmentation_parts(&new_backing, &new_sb)?;
+
         std::fs::rename(&temp_path, &guard.backing_path)?;
         tmp_guard.0 = None;
         if let Some(parent) = guard.backing_path.parent()
@@ -822,11 +751,15 @@ impl DiskManager {
             let _ = dir_f.sync_all();
         }
 
-        guard.file = new_file;
+        guard.file = tmp_file;
         guard.backing = new_backing;
         guard.superblock = new_sb;
         guard.keyslots = new_keyslots;
-        guard.free_block_hint = new_sb.data_block_start;
+        guard.free_block_hint = if plan.next_target >= new_sb.block_count {
+            new_sb.data_block_start
+        } else {
+            plan.next_target
+        };
         guard.free_inode_hint = 0;
         guard.inode_cache = BoundedInodeCache::with_capacity(INODE_CACHE_CAPACITY);
         guard.dir_cache.clear();
@@ -1941,8 +1874,15 @@ impl DiskManager {
         inner: &Arc<InnerLock>,
     ) -> Result<FsckReport, DiskManagerError> {
         let guard = inner.read().unwrap();
-        let sb = guard.superblock;
+        Self::verify_integrity_parts(&guard.backing, &guard.superblock)
+    }
 
+    /// Structural consistency check directly over `(backing, sb)` (used by both live `fsck`
+    /// and pre-rename `defragment_safe` verification).
+    pub(super) fn verify_integrity_parts(
+        backing: &crate::storage::ImageBacking,
+        sb: &SuperBlock,
+    ) -> Result<FsckReport, DiskManagerError> {
         let max_inodes = sb.inode_count as usize;
         let db_start = sb.data_block_start;
         let max_data_blocks = sb.block_count.saturating_sub(db_start) as usize;
@@ -1972,7 +1912,7 @@ impl DiskManager {
         };
 
         let mut record_inode_blocks = |inode: &Inode| {
-            Self::for_each_inode_block(&guard.backing, inode, |blk| {
+            Self::for_each_inode_block(backing, inode, |blk| {
                 if blk >= db_start && (blk - db_start) < max_data_blocks as u64 {
                     let idx = (blk - db_start) as usize;
                     let mask = 1u64 << (idx % 64);
@@ -1992,7 +1932,7 @@ impl DiskManager {
         let mut dir_queue: Vec<Inode> = Vec::new();
         let mut corrupted_inodes: Vec<u64> = Vec::new();
         mark_inode_referenced(sb.root_inode);
-        match Self::read_inode_uncached(&guard, sb.root_inode) {
+        match Self::read_inode_uncached_parts(backing, sb, sb.root_inode) {
             Ok(root_inode) => {
                 record_inode_blocks(&root_inode);
                 if root_inode.mode == crate::inode::FileType::Directory {
@@ -2007,14 +1947,14 @@ impl DiskManager {
         while let Some(dir_inode) = dir_queue.pop() {
             let num_blocks = Self::dir_num_blocks(&dir_inode);
             for blk_idx in 0..num_blocks {
-                let phys_blk = Self::resolve_logical_block_id(&guard.backing, &dir_inode, blk_idx);
+                let phys_blk = Self::resolve_logical_block_id(backing, &dir_inode, blk_idx);
                 if phys_blk == 0 {
                     continue;
                 }
-                let _ = guard.backing.with_block(phys_blk, |block_data| {
+                let _ = backing.with_block(phys_blk, |block_data| {
                     crate::directory::for_each_valid_inode_in_block(block_data, |child_id| {
                         if mark_inode_referenced(child_id) {
-                            match Self::read_inode_uncached(&guard, child_id) {
+                            match Self::read_inode_uncached_parts(backing, sb, child_id) {
                                 Ok(child_inode) => {
                                     record_inode_blocks(&child_inode);
                                     if child_inode.mode == crate::inode::FileType::Directory {
@@ -2050,7 +1990,7 @@ impl DiskManager {
 
         // A. Orphan Inodes: allocated in inode bitmap (`1`) & unreferenced (`0`)
         let mut orphan_inodes = Vec::new();
-        if let Some(ib_slice) = guard.inode_bitmap_slice() {
+        if let Some(ib_slice) = backing.inode_bitmap_slice(sb) {
             for (w_idx, &ref_w) in ref_inodes.iter().enumerate() {
                 let alloc_w = read_bitmap_word(ib_slice, w_idx, max_inodes);
                 let mut diff = alloc_w & !ref_w;
@@ -2066,7 +2006,7 @@ impl DiskManager {
         let mut leaked_blocks = Vec::new();
         let mut missing_blocks = Vec::new();
         let mut cross_linked_blocks = Vec::new();
-        let db_slice = guard.data_bitmap_slice().unwrap_or(&[]);
+        let db_slice = backing.data_bitmap_slice(sb).unwrap_or(&[]);
 
         for w_idx in 0..data_words {
             let alloc_w = read_bitmap_word(db_slice, w_idx, max_data_blocks);
@@ -2106,7 +2046,7 @@ impl DiskManager {
 
         // Also verify integrity of allocated orphan inodes so silent corruption is surfaced.
         for &oid in &orphan_inodes {
-            if Self::read_inode_uncached(&guard, oid).is_err() {
+            if Self::read_inode_uncached_parts(backing, sb, oid).is_err() {
                 corrupted_inodes.push(oid);
             }
         }

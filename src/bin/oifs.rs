@@ -1691,6 +1691,7 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let seekable = (inode.flags & oifs::inode::INODE_FLAG_SEEKABLE_64K) != 0;
             let created = format_local_timestamp(inode.created_at);
             let modified = format_local_timestamp(inode.modified_at);
+            let logical_size = inode.logical_size();
             if cli.json {
                 println!(
                     "{}",
@@ -1699,7 +1700,7 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         "path": path,
                         "inode": inode_id,
                         "kind": kind,
-                        "size": inode.size,
+                        "size": logical_size,
                         "compressed_size": inode.compressed_size,
                         "encrypted": inode.encrypted,
                         "seekable_64k": seekable,
@@ -1711,7 +1712,7 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("Path:            {}", path);
                 println!("Inode:           {}", inode_id);
                 println!("Type:            {}", kind);
-                println!("Size:            {} bytes", inode.size);
+                println!("Size:            {} bytes", logical_size);
                 println!("Compressed Size: {} bytes", inode.compressed_size);
                 println!("Encrypted:       {}", inode.encrypted);
                 println!("Seekable 64K:    {}", seekable);
@@ -1857,7 +1858,7 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 results.push(LsEntry {
                     name: path.as_deref().unwrap_or(".").to_string(),
                     kind: "f".to_string(),
-                    size: target_inode.size,
+                    size: target_inode.logical_size(),
                     comp_size,
                     modified,
                 });
@@ -1912,7 +1913,7 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         results.push(LsEntry {
                             name: full_path.clone(),
                             kind: kind.to_string(),
-                            size: entry_inode.size,
+                            size: entry_inode.logical_size(),
                             comp_size,
                             modified,
                         });
@@ -2446,9 +2447,10 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 if src_inode.mode != FileType::File {
                     return Err("transfer only supports regular files".into());
                 }
+                let src_logical_size = src_inode.logical_size();
                 let src_off = offset.unwrap_or(0);
                 let dst_off = dst_offset.unwrap_or(src_off);
-                let splice_len = len.unwrap_or_else(|| src_inode.size.saturating_sub(src_off));
+                let splice_len = len.unwrap_or_else(|| src_logical_size.saturating_sub(src_off));
                 let dst_ino = match dst_session.lookup(dst_parent, &dst_name) {
                     Ok(id) => id,
                     Err(_) => dst_session.create_file(dst_parent, &dst_name)?,
@@ -2470,78 +2472,152 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         },
                     )?,
                     _ => {
-                        let eff_len = if src_off >= src_inode.size {
+                        const STREAM_CHUNK: usize = 1024 * 1024;
+                        let eff_len = if src_off >= src_logical_size {
                             0
                         } else {
-                            splice_len.min(src_inode.size - src_off)
+                            splice_len.min(src_logical_size - src_off)
                         };
-                        let mut buf = vec![0u8; eff_len as usize];
-                        let mut got = 0usize;
-                        while got < buf.len() {
-                            let r = src_session.read_at(
-                                src_ino,
-                                src_off + got as u64,
-                                &mut buf[got..],
-                            )?;
-                            if r == 0 {
-                                buf.truncate(got);
-                                break;
-                            }
-                            got += r;
-                        }
                         let dst_inode = dst_session.read_inode(dst_ino)?;
                         let (dst_mode, dst_filters) = inode_compression_and_filters(&dst_inode, 1);
-                        if !buf.is_empty() {
-                            dst_session.write_data_with_filters(
-                                dst_ino,
-                                dst_off,
-                                &buf,
-                                dst_mode,
-                                dst_filters,
-                            )?;
+
+                        let mut total_copied = 0u64;
+                        if eff_len > 0 {
+                            let buf_cap = usize::try_from(eff_len.min(STREAM_CHUNK as u64))
+                                .unwrap_or(STREAM_CHUNK);
+                            let mut chunk = vec![0u8; buf_cap];
+                            while total_copied < eff_len {
+                                let step = ((eff_len - total_copied) as usize).min(chunk.len());
+                                let mut got = 0usize;
+                                while got < step {
+                                    let r = src_session.read_at(
+                                        src_ino,
+                                        src_off + total_copied + got as u64,
+                                        &mut chunk[got..step],
+                                    )?;
+                                    if r == 0 {
+                                        break;
+                                    }
+                                    got += r;
+                                }
+                                if got == 0 {
+                                    break;
+                                }
+                                dst_session.write_data_with_filters(
+                                    dst_ino,
+                                    dst_off + total_copied,
+                                    &chunk[..got],
+                                    dst_mode,
+                                    dst_filters,
+                                )?;
+                                total_copied += got as u64;
+                            }
                         }
-                        if parsed_trim != oifs::SpliceTrimMode::Keep && !buf.is_empty() {
+
+                        if parsed_trim != oifs::SpliceTrimMode::Keep && total_copied > 0 {
                             dst_session.flush()?;
                             let (src_mode, src_filters) =
                                 inode_compression_and_filters(&src_inode, 1);
                             match parsed_trim {
                                 oifs::SpliceTrimMode::Keep => {}
                                 oifs::SpliceTrimMode::PunchHole => {
-                                    let zeros = vec![0u8; buf.len()];
-                                    src_session.write_data_with_filters(
-                                        src_ino,
-                                        src_off,
-                                        &zeros,
-                                        src_mode,
-                                        src_filters,
-                                    )?;
+                                    let zero_cap = usize::try_from(
+                                        total_copied.min(STREAM_CHUNK as u64),
+                                    )
+                                    .unwrap_or(STREAM_CHUNK);
+                                    let zeros = vec![0u8; zero_cap];
+                                    let mut punched = 0u64;
+                                    while punched < total_copied {
+                                        let step =
+                                            ((total_copied - punched) as usize).min(zeros.len());
+                                        src_session.write_data_with_filters(
+                                            src_ino,
+                                            src_off + punched,
+                                            &zeros[..step],
+                                            src_mode,
+                                            src_filters,
+                                        )?;
+                                        punched += step as u64;
+                                    }
                                 }
                                 oifs::SpliceTrimMode::CollapseRange => {
-                                    let mut full = src_session.read_data(src_ino)?;
-                                    let s = (src_off as usize).min(full.len());
-                                    let e = ((src_off + buf.len() as u64) as usize).min(full.len());
-                                    full.drain(s..e);
-                                    src_session.write_data_with_filters(
-                                        src_ino,
-                                        0,
-                                        &full,
-                                        src_mode,
-                                        src_filters,
-                                    )?;
-                                    src_session.truncate(src_ino, full.len() as u64)?;
+                                    let is_seekable = (src_inode.flags
+                                        & oifs::inode::INODE_FLAG_SEEKABLE_64K)
+                                        != 0;
+                                    if !is_seekable
+                                        && (src_inode.compressed_size > 0 || src_inode.encrypted)
+                                        && src_logical_size <= oifs::ipc::MAX_IPC_DATA_PAYLOAD as u64
+                                    {
+                                        let mut full = src_session.read_data(src_ino)?;
+                                        let s = (src_off as usize).min(full.len());
+                                        let e = ((src_off + total_copied) as usize).min(full.len());
+                                        full.drain(s..e);
+                                        if !full.is_empty() {
+                                            src_session.write_data_with_filters(
+                                                src_ino,
+                                                0,
+                                                &full,
+                                                src_mode,
+                                                src_filters,
+                                            )?;
+                                        }
+                                        src_session.truncate(src_ino, full.len() as u64)?;
+                                    } else {
+                                        let tail_start = src_off + total_copied;
+                                        let tail_total = src_logical_size.saturating_sub(tail_start);
+                                        if tail_total > 0 {
+                                            let buf_cap = usize::try_from(
+                                                tail_total.min(STREAM_CHUNK as u64),
+                                            )
+                                            .unwrap_or(STREAM_CHUNK);
+                                            let mut shift_buf = vec![0u8; buf_cap];
+                                            let mut moved = 0u64;
+                                            while moved < tail_total {
+                                                let step = ((tail_total - moved) as usize)
+                                                    .min(shift_buf.len());
+                                                let mut got = 0usize;
+                                                while got < step {
+                                                    let r = src_session.read_at(
+                                                        src_ino,
+                                                        tail_start + moved + got as u64,
+                                                        &mut shift_buf[got..step],
+                                                    )?;
+                                                    if r == 0 {
+                                                        break;
+                                                    }
+                                                    got += r;
+                                                }
+                                                if got == 0 {
+                                                    break;
+                                                }
+                                                src_session.write_data_with_filters(
+                                                    src_ino,
+                                                    src_off + moved,
+                                                    &shift_buf[..got],
+                                                    src_mode,
+                                                    src_filters,
+                                                )?;
+                                                moved += got as u64;
+                                            }
+                                        }
+                                        src_session.truncate(
+                                            src_ino,
+                                            src_logical_size.saturating_sub(total_copied),
+                                        )?;
+                                    }
                                 }
                             }
                         }
                         oifs::SpliceStats {
                             src_inode: src_ino,
                             dst_inode: dst_ino,
-                            bytes_spliced: buf.len() as u64,
-                            logical_rmw_bytes: buf.len() as u64,
+                            bytes_spliced: total_copied,
+                            logical_rmw_bytes: total_copied,
                             body_fast_path_bytes: 0,
                             physical_bytes: 0,
                             extents_transferred: 0,
                             src_blocks_freed: 0,
-                            method: if buf.is_empty() {
+                            method: if total_copied == 0 {
                                 oifs::TransferMethod::RawBlockCopy
                             } else {
                                 oifs::TransferMethod::LogicalReencode

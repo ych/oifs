@@ -347,12 +347,22 @@ impl OifsSession {
         let mut guard = crate::lock_unpoisoned(registry);
 
         if let Some(session) = guard.get(&canon_key) {
+            let existing_mode = match session {
+                OifsSession::Direct { mode, .. } | OifsSession::Remote { mode, .. } => mode,
+            };
+            if mode != SessionMode::Standalone && *existing_mode != mode {
+                return Err(SessionError::Io(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "Path is already registered in SESSION_REGISTRY with a different SessionMode; unregister first",
+                )));
+            }
             match session {
                 OifsSession::Direct { dm, .. } => {
                     dm.verify_password(password)?;
                 }
                 OifsSession::Remote {
                     password: cached_pwd,
+                    image_path,
                     dm_fallback,
                     has_fallback,
                     ..
@@ -373,7 +383,30 @@ impl OifsSession {
                                 .ok_or(DiskManagerError::PasswordRequired)?;
                             if !crate::encryption::ct_eq_slice(pwd.as_bytes(), expected.as_bytes())
                             {
-                                return Err(DiskManagerError::DecryptionFailed.into());
+                                let mut keyslot_ok = false;
+                                if let Ok(mut f) = fs::File::open(image_path)
+                                    && let Ok(meta) = f.metadata()
+                                {
+                                    use std::io::Read;
+                                    let mut blk0 = [0u8; crate::BLOCK_SIZE];
+                                    if f.read_exact(&mut blk0).is_ok()
+                                        && let Ok(sb) = bincode::deserialize::<SuperBlock>(&blk0)
+                                        && sb.validate(meta.len() as usize).is_ok()
+                                        && matches!(
+                                            crate::keyslot::KeyslotTable::decode_from_block0(&blk0),
+                                            Ok(Some(_))
+                                        )
+                                        && crate::encryption::unlock_key_from_block0(
+                                            &blk0, &sb, pwd,
+                                        )
+                                        .is_ok()
+                                    {
+                                        keyslot_ok = true;
+                                    }
+                                }
+                                if !keyslot_ok {
+                                    return Err(DiskManagerError::DecryptionFailed.into());
+                                }
                             }
                         }
                     }

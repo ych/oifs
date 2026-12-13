@@ -150,6 +150,18 @@ int32_t oifs_is_read_only(const OIFSHandle *handle);
 
 OIFSHandle* oifs_get_or_open(const char *path, uint64_t size);
 OIFSHandle* oifs_get_or_open_with_password(const char *path, uint64_t size, const char *password);
+/**
+ * Removes `path` from the process-wide session registry so the underlying
+ * file lock and mmap are released after `oifs_close`.
+ *
+ * @return 1 if an entry was removed, 0 if not registered, or -1 on error
+ */
+int32_t oifs_session_unregister(const char *path);
+/**
+ * Clears all cached sessions from the process-wide session registry so
+ * closed handles release their file locks and mappings immediately.
+ */
+void oifs_session_clear_registry(void);
 void oifs_close(OIFSHandle *handle);
 int32_t oifs_flush(OIFSHandle *handle);
 int32_t oifs_set_durability_mode(OIFSHandle *handle, uint8_t mode);

@@ -833,3 +833,68 @@ fn test_mcp_tool_annotations_resources_keyslot_status_and_schema_sync() {
         "docs/mcp-tools.schema.json drifted from oifs_mcp --print-schema; regenerate it"
     );
 }
+
+#[test]
+fn test_f02_mcp_encrypted_append_file_no_nul_injection_and_exact_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("mcp_f02_enc_append.img");
+    let img_str = img_path.to_str().unwrap();
+    let pw = "McpAppendEnc#2026";
+    let fast_params = oifs::keyslot::Argon2Params::new(512, 1, 1).unwrap();
+
+    // Seed an empty encrypted container with fast Argon2id params.
+    {
+        let _dm = oifs::disk::DiskManager::open_with_options_and_argon2(
+            &img_path,
+            8 * 1024 * 1024,
+            Some(pw),
+            true,
+            oifs::storage::StorageMode::Mmap,
+            oifs::EncryptionCipher::Aes256Gcm,
+            fast_params,
+        )
+        .unwrap();
+    }
+
+    let reqs = vec![
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"append_file","arguments":{"path":"log.txt","content":"line1"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"append_file","arguments":{"path":"log.txt","content":"line2"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"log.txt"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"stat_path","arguments":{"path":"log.txt"}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_dir","arguments":{"path":"."}}}),
+    ];
+    let responses = send_mcp_requests_with_env(&[img_str], &[("OIFS_PASSWORD", pw)], &reqs);
+    let by_id = |target_id: i64| -> serde_json::Value {
+        responses
+            .iter()
+            .find(|v| v["id"].as_i64() == Some(target_id))
+            .unwrap()
+            .clone()
+    };
+
+    let app1 = parse_mcp_tool_text_json(&by_id(2).to_string());
+    assert_eq!(app1["ok"], true);
+    assert_eq!(app1["total_bytes"], 6);
+
+    let app2 = parse_mcp_tool_text_json(&by_id(3).to_string());
+    assert_eq!(app2["ok"], true);
+    assert_eq!(app2["total_bytes"], 12);
+
+    let read_text = by_id(4)["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(read_text, "line1\nline2\n");
+    assert!(!read_text.contains('\0'));
+
+    let stat_json = parse_mcp_tool_text_json(&by_id(5).to_string());
+    assert_eq!(stat_json["size"], 12);
+
+    let list_text = by_id(6)["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let entry: serde_json::Value = serde_json::from_str(list_text.trim()).unwrap();
+    assert_eq!(entry["name"], "log.txt");
+    assert_eq!(entry["size"], 12);
+}

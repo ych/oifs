@@ -1135,6 +1135,7 @@ fn payload_is_transformed(
 /// Decide which of the four write cases applies and compute the exact bytes and
 /// sizes that result, performing CPU-intensive filtering, compression, and encryption
 /// without holding any filesystem lock.
+#[allow(clippy::too_many_arguments)]
 fn plan_write_prepared<'a>(
     inode: &Inode,
     file_offset: u64,
@@ -1143,6 +1144,7 @@ fn plan_write_prepared<'a>(
     filter_config: &crate::filters::FilterConfig,
     existing_decompressed: Option<&[u8]>,
     encryption: EncryptionContext<'_>,
+    truncate_to_write_end: bool,
 ) -> Result<WritePlan<'a>, DiskManagerError> {
     let effective = DiskManager::effective_filter(inode, filter_config);
     plan_write_prepared_with_dict(
@@ -1154,7 +1156,7 @@ fn plan_write_prepared<'a>(
         existing_decompressed,
         encryption,
         None,
-        false,
+        truncate_to_write_end,
     )
 }
 
@@ -1173,15 +1175,20 @@ fn plan_write_prepared_with_dict<'a>(
     let encryption_key = encryption.key;
     let aad = encryption.aad;
     let old_size = inode.size;
+    let logical_old_size = inode.logical_size();
     let old_compressed_size = inode.compressed_size;
     // A transformed payload (compressed, filtered or encrypted) always has to be
     // rebuilt as a whole; it can never be patched in place.
     let transformed = payload_is_transformed(inode, filter_config, encryption_key);
 
-    // A write at offset 0 replaces the whole file when requested to truncate to the
-    // write end, when extending/matching the current size, when empty, or when transformed.
+    // A write at offset 0 replaces the whole file ONLY when explicitly truncating to
+    // the write end, when the file is currently empty, or when the write covers/extends
+    // the entire logical plaintext length. Partial offset-0 writes into transformed
+    // files preserve `[data.len()..logical_old_size)` via `Recompress` or Seekable upgrade.
     let is_full_overwrite = file_offset == 0
-        && (truncate_to_write_end || old_size == 0 || data.len() as u64 >= old_size || transformed);
+        && (truncate_to_write_end
+            || logical_old_size == 0
+            || data.len() as u64 >= logical_old_size);
 
     if is_full_overwrite {
         // The effective filter keeps a file's stored filter pipeline when the
@@ -1359,11 +1366,11 @@ fn plan_write<'a>(
     truncate_to_write_end: bool,
 ) -> Result<WritePlan<'a>, DiskManagerError> {
     let transformed = payload_is_transformed(inode, filter_config, guard.encryption_key.as_ref());
+    let logical_old_size = inode.logical_size();
     let is_full_overwrite = file_offset == 0
         && (truncate_to_write_end
-            || inode.size == 0
-            || data.len() as u64 >= inode.size
-            || transformed);
+            || logical_old_size == 0
+            || data.len() as u64 >= logical_old_size);
     let fast_append = may_append_zstd_frame(
         inode,
         file_offset,
@@ -1374,7 +1381,7 @@ fn plan_write<'a>(
     // A transformed payload is rebuilt from the file's decoded content, so that
     // content has to be read before the plan is computed.
     let existing_decompressed =
-        if !is_full_overwrite && transformed && inode.size > 0 && !fast_append {
+        if !is_full_overwrite && transformed && logical_old_size > 0 && !fast_append {
             Some(DiskManager::read_data_internal(guard, inode_id, inode)?)
         } else {
             None
@@ -6508,10 +6515,11 @@ impl DiskManager {
                 "Cannot read non-file inode",
             )));
         }
-        if file_offset >= inode.size || max_len == 0 {
+        let logical_size = inode.logical_size();
+        if file_offset >= logical_size || max_len == 0 {
             return Ok(Vec::new());
         }
-        let available = usize::try_from(inode.size - file_offset).unwrap_or(usize::MAX);
+        let available = usize::try_from(logical_size - file_offset).unwrap_or(usize::MAX);
         let mut buf = Self::try_alloc_zeroed_vec(max_len.min(available))?;
         let n = Self::read_at_with_guard(&guard, inode_id, &inode, file_offset, &mut buf)?;
         buf.truncate(n);
@@ -7593,12 +7601,15 @@ impl DiskManager {
 
             let explicit_seekable = inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K != 0
                 || matches!(compression_mode, CompressionMode::Seekable { .. });
-            // Non-zero-offset writes on encrypted Format-v2+ non-filtered files
-            // transparently upgrade to 64 KiB context-bound AEAD chunks, turning O(N^2)
-            // whole-file decrypt+splice+re-encrypt appends into O(1) per-chunk COW updates.
+            // Partial writes (non-zero offset, or offset-0 shorter than logical size without
+            // truncation) on encrypted Format-v2+ non-filtered files transparently upgrade to
+            // 64 KiB context-bound AEAD chunks, turning O(N^2) whole-file decrypt+splice+re-encrypt
+            // updates into O(1) per-chunk COW updates while preserving trailing bytes.
+            let logical_old_size = inode.logical_size();
             let encrypted_partial_upgrade = !explicit_seekable
-                && file_offset > 0
+                && !truncate_to_write_end
                 && !data.is_empty()
+                && (file_offset > 0 || (data.len() as u64) < logical_old_size)
                 && (inode.encrypted || guard.encryption_key.is_some())
                 && guard.superblock.inode_record_version_for(inode_id)
                     >= SuperBlock::FORMAT_VERSION_FIXED_INODE
@@ -7636,9 +7647,8 @@ impl DiskManager {
                     payload_is_transformed(&inode, &filter_config, guard.encryption_key.as_ref());
                 let is_full_overwrite = file_offset == 0
                     && (truncate_to_write_end
-                        || inode.size == 0
-                        || data.len() as u64 >= inode.size
-                        || transformed);
+                        || logical_old_size == 0
+                        || data.len() as u64 >= logical_old_size);
 
                 let fast_append = may_append_zstd_frame(
                     &inode,
@@ -7650,7 +7660,7 @@ impl DiskManager {
                 // A transformed payload is rebuilt from the file's decoded content,
                 // so that content has to be read before the plan is computed.
                 let existing =
-                    if !is_full_overwrite && transformed && inode.size > 0 && !fast_append {
+                    if !is_full_overwrite && transformed && logical_old_size > 0 && !fast_append {
                         Some(Self::read_data_internal(&guard, inode_id, &inode)?)
                     } else {
                         None
@@ -8063,6 +8073,17 @@ impl DiskManager {
         Ok(inode)
     }
 
+    /// Decodes an inode directly from `(backing, sb)` without accessing `inode_cache`.
+    pub(super) fn read_inode_uncached_parts(
+        backing: &ImageBacking,
+        sb: &SuperBlock,
+        inode_id: u64,
+    ) -> Result<Inode, DiskManagerError> {
+        let (offset, end) = Self::inode_slot_range_for(sb, backing.len(), inode_id)?;
+        let version = sb.inode_record_version_for(inode_id);
+        Self::decode_inode_from_backing(backing, offset, end, version)
+    }
+
     /// Decodes an inode directly from the on-disk slot (returning the cached entry if present)
     /// without inserting misses into `inode_cache` — avoids evicting hot working-set inodes
     /// during full-filesystem scans (`fsck`, `defragment`).
@@ -8076,9 +8097,7 @@ impl DiskManager {
             return Ok(cached);
         }
 
-        let (offset, end) = Self::inode_slot_range(guard, inode_id)?;
-        let version = guard.superblock.inode_record_version_for(inode_id);
-        Self::decode_inode_from_backing(&guard.backing, offset, end, version)
+        Self::read_inode_uncached_parts(&guard.backing, &guard.superblock, inode_id)
     }
 
     fn write_inode_internal(
@@ -9768,6 +9787,22 @@ impl DiskManager {
         data: &[u8],
         compression_mode: CompressionMode,
     ) -> Result<(), DiskManagerError> {
+        self.write_data_truncated_with_filters(
+            inode_id,
+            data,
+            compression_mode,
+            crate::filters::FilterConfig::none(),
+        )
+    }
+
+    /// Writes data from offset 0 with filters and truncates the file to exactly `data.len()` bytes.
+    pub fn write_data_truncated_with_filters(
+        &self,
+        inode_id: u64,
+        data: &[u8],
+        compression_mode: CompressionMode,
+        filter_config: crate::filters::FilterConfig,
+    ) -> Result<(), DiskManagerError> {
         if self.is_read_only() {
             return Err(DiskManagerError::ReadOnly);
         }
@@ -9778,14 +9813,20 @@ impl DiskManager {
             self.read_inode(inode_id)?.flags & crate::inode::INODE_FLAG_SEEKABLE_64K != 0;
         if is_existing_seekable || matches!(compression_mode, CompressionMode::Seekable { .. }) {
             self.truncate(inode_id, 0)?;
-            return self.write_data(inode_id, 0, data, compression_mode);
+            return self.write_data_with_filters(
+                inode_id,
+                0,
+                data,
+                compression_mode,
+                filter_config,
+            );
         }
         self.write_data_with_filters_inner(
             inode_id,
             0,
             data,
             compression_mode,
-            crate::filters::FilterConfig::none(),
+            filter_config,
             true,
         )
     }
@@ -9827,7 +9868,7 @@ impl DiskManager {
             )));
         }
 
-        if new_size == inode.size {
+        if new_size == inode.logical_size() {
             return Ok(());
         }
         let max_logical_bytes =
@@ -9908,6 +9949,7 @@ impl DiskManager {
                     aad: &aad_buf[..aad_len],
                     scheme,
                 },
+                true,
             )?;
 
             if guard.superblock.has_journal_layout() {
@@ -10738,10 +10780,10 @@ impl<'s, 'a> FileReadHandle<'s, 'a> {
         &self.inode
     }
 
-    /// Returns the logical file size in bytes.
+    /// Returns the logical plaintext file size in bytes.
     #[inline]
     pub fn size(&self) -> u64 {
-        self.inode.size
+        self.inode.logical_size()
     }
 
     /// Reads the entire contents of this file.
@@ -11851,16 +11893,13 @@ mod verification {
     fn proof_write_from_start_size_invariant() {
         let old_size: u64 = kani::any();
         let new_data_len: u64 = kani::any();
-        let compressed_size: u64 = kani::any();
-        let encrypted: bool = kani::any();
-        let filter_active: bool = kani::any();
+        let truncate_to_write_end: bool = kani::any();
 
         kani::assume(old_size <= 1024 * 1024 * 1024);
         kani::assume(new_data_len <= 1024 * 1024 * 1024);
-        kani::assume(compressed_size <= 1024 * 1024 * 1024);
 
         let is_full_overwrite =
-            new_data_len >= old_size || compressed_size > 0 || encrypted || filter_active;
+            truncate_to_write_end || old_size == 0 || new_data_len >= old_size;
 
         let expected_size = if is_full_overwrite {
             new_data_len

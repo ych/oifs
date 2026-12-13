@@ -551,3 +551,19 @@ fn test_symlink_inter_process_cli_and_session() {
         let _ = fs::remove_file(p);
     }
 }
+
+#[test]
+fn test_f04_get_or_open_with_mode_rejects_mismatched_ipc_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = dir.path().join("mode_mismatch.img");
+    OifsSession::unregister_from_registry(&img);
+
+    let _standalone = OifsSession::get_or_open(&img, 4 * 1024 * 1024).unwrap();
+    let err = OifsSession::get_or_open_local(&img, 4 * 1024 * 1024);
+    assert!(
+        err.is_err(),
+        "get_or_open_with_mode must reject switching an active Standalone path to Local IPC"
+    );
+
+    OifsSession::unregister_from_registry(&img);
+}

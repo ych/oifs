@@ -154,7 +154,7 @@ impl OifsMcpServer {
             entries.push(EntryInfo {
                 name: entry.name,
                 kind: kind.to_string(),
-                size: child_inode.size,
+                size: child_inode.logical_size(),
             });
         }
         Ok((entries, total))
@@ -184,16 +184,16 @@ impl OifsMcpServer {
             return Err("Path is not a regular file".into());
         }
         let offset_val = offset.unwrap_or(0);
-        if offset_val >= inode.size {
+        let logical_size = inode.logical_size();
+        if offset_val >= logical_size {
             return Ok(String::new());
         }
         let explicit_slice = offset.is_some() || max_bytes.is_some();
         let cap = max_bytes
             .unwrap_or(DEFAULT_MCP_READ_MAX_BYTES)
             .clamp(1, HARD_MCP_READ_MAX_BYTES);
-        let remaining = inode.size - offset_val;
-        // Read up to `cap + 1` bytes so we detect true decrypted EOF accurately even when
-        // `inode.size` includes whole-blob AEAD tag overhead on encrypted files.
+        let remaining = logical_size - offset_val;
+        // Read up to `cap + 1` bytes so we detect true decrypted EOF accurately.
         let probe_len = remaining.min((cap as u64).saturating_add(1)) as usize;
         let mut data = vec![0u8; probe_len];
         let n = dm.read_at(inode_id, offset_val, &mut data)?;
@@ -222,7 +222,7 @@ impl OifsMcpServer {
                 "{}\n[oifs_mcp: truncated at {} of {} bytes to protect context budget; call read_file with offset={} to continue]",
                 text,
                 text.len(),
-                inode.size,
+                logical_size,
                 offset_val.saturating_add(text.len() as u64)
             ))
         } else {
@@ -771,7 +771,7 @@ impl OifsMcpServer {
             let (inode_id, existing_size) = match dm.lookup(parent_id, &name) {
                 Ok(existing_id) => {
                     let ino = dm.read_inode(existing_id)?;
-                    (existing_id, ino.size)
+                    (existing_id, ino.logical_size())
                 }
                 Err(_) => (dm.create_file(parent_id, &name)?, 0),
             };
@@ -862,7 +862,7 @@ impl OifsMcpServer {
                 "ok": true,
                 "inode": inode_id,
                 "kind": kind,
-                "size": inode.size,
+                "size": inode.logical_size(),
                 "compressed_size": inode.compressed_size,
                 "created_at": inode.created_at,
                 "modified_at": inode.modified_at,
@@ -1155,12 +1155,13 @@ impl OifsMcpServer {
                 let sess = dm.begin_read();
                 let fh = sess.open_file(inode_id)?;
                 let inode = fh.inode();
-                if inode.size == 0 || inode.size > oifs::MAX_ZSTD_DICT_BYTES as u64 {
+                let dict_size = inode.logical_size();
+                if dict_size == 0 || dict_size > oifs::MAX_ZSTD_DICT_BYTES as u64 {
                     return Err(DiskManagerError::Io(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
                         format!(
                             "Dictionary file size ({}) must be between 1 and {} bytes",
-                            inode.size,
+                            dict_size,
                             oifs::MAX_ZSTD_DICT_BYTES
                         ),
                     ))

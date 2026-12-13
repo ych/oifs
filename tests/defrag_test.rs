@@ -523,3 +523,88 @@ fn repro_m3_defrag_safe_rejects_symlinks_and_serializes_writers() {
     }
     assert!(dm.verify_integrity().unwrap().is_clean);
 }
+
+#[test]
+fn test_f03_safe_defrag_preserves_sparse_holes_mtime_and_zstd_dict_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("safe_defrag_preserve.img");
+    let img_str = img_path.to_str().unwrap();
+
+    let samples: Vec<Vec<u8>> = (0..32)
+        .map(|i| {
+            format!(
+                "{{\"seq\":{i},\"service\":\"oifs-audit\",\"status\":\"ok\",\"region\":\"ap-east-1\"}}"
+            )
+            .into_bytes()
+        })
+        .collect();
+    let dict = DiskManager::train_zstd_dict(&samples, 4096).unwrap();
+
+    let (dict_id, dict_payload) = {
+        let dm = DiskManager::open_journaled(&img_path, 4 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+
+        // 1. 20 MiB sparse file inside a 4 MiB image (only 1 tail block allocated)
+        let sparse_id = dm.create_file(root, "sparse_20m.bin").unwrap();
+        dm.truncate(sparse_id, 20 * 1024 * 1024).unwrap();
+        dm.write_data(
+            sparse_id,
+            20 * 1024 * 1024 - 4,
+            b"TAIL",
+            CompressionMode::Never,
+        )
+        .unwrap();
+
+        // 2. Fragmentation gap before dict-compressed file
+        let gap_id = dm.create_file(root, "gap.bin").unwrap();
+        dm.write_data(gap_id, 0, &[0x99u8; 64 * 1024], CompressionMode::Never)
+            .unwrap();
+
+        dm.register_and_use_zstd_dict(&dict).unwrap();
+        let dict_file = dm.create_file(root, "dict.json").unwrap();
+        let dict_payload = samples[0].repeat(40);
+        dm.write_data(dict_file, 0, &dict_payload, CompressionMode::Always)
+            .unwrap();
+
+        dm.delete_file(root, "gap.bin").unwrap();
+
+        // Capture modified_at timestamps and reset in-memory dict registry by reopening without dicts
+        let orig_sparse_ino = dm.read_inode(sparse_id).unwrap();
+        let orig_dict_ino = dm.read_inode(dict_file).unwrap();
+        assert_eq!(orig_sparse_ino.size, 20 * 1024 * 1024);
+        assert!(orig_dict_ino.compressed_size > 0);
+        dm.flush().unwrap();
+        drop(dm);
+
+        // Reopen WITHOUT loading the Zstd dictionary in memory, then run DefragMode::Safe!
+        let dm2 = DiskManager::open(&img_path, 0).unwrap();
+        let stats = dm2
+            .defragment(img_str, DefragMode::Safe, None)
+            .expect("safe defrag must handle 20 MiB sparse file in 4 MiB image and dict-compressed files without dict");
+        assert!(stats.files_processed >= 2);
+        assert_eq!(dm2.read_inode(sparse_id).unwrap().modified_at, orig_sparse_ino.modified_at);
+        assert_eq!(dm2.read_inode(dict_file).unwrap().modified_at, orig_dict_ino.modified_at);
+        assert_eq!(
+            dm2.read_inode(dict_file).unwrap().compressed_size,
+            orig_dict_ino.compressed_size
+        );
+
+        let mut head = [0xAAu8; 64];
+        assert_eq!(dm2.read_at(sparse_id, 0, &mut head).unwrap(), 64);
+        assert_eq!(head, [0u8; 64]);
+        let mut tail = [0u8; 4];
+        assert_eq!(
+            dm2.read_at(sparse_id, 20 * 1024 * 1024 - 4, &mut tail)
+                .unwrap(),
+            4
+        );
+        assert_eq!(&tail, b"TAIL");
+        assert!(dm2.verify_integrity().unwrap().is_clean);
+        (dict_file, dict_payload)
+    };
+
+    // Reopen and register dict to verify the dictionary-compressed payload is intact byte-for-byte
+    let dm3 = DiskManager::open(&img_path, 0).unwrap();
+    dm3.register_zstd_dict(&dict).unwrap();
+    assert_eq!(dm3.read_data(dict_id).unwrap(), dict_payload);
+}

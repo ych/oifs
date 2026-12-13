@@ -315,7 +315,12 @@ fn list_dir_to_cb(
     for entry in entries {
         if let Ok(inode) = dm.read_inode(entry.inode) {
             let c_name = CString::new(entry.name).unwrap_or_default();
-            cb_fn(c_name.as_ptr(), inode.size, inode.modified_at, user_data);
+            cb_fn(
+                c_name.as_ptr(),
+                inode.logical_size(),
+                inode.modified_at,
+                user_data,
+            );
         }
     }
     Ok(())
@@ -400,6 +405,41 @@ pub extern "C" fn oifs_get_or_open_with_password(
             Err(e) => Err(e.to_string()),
         }
     })
+}
+
+/// Removes `path` from the process-wide session registry if present, allowing the
+/// underlying file lock and `mmap` to be released once all handles are closed.
+///
+/// Returns `1` if an entry was removed, `0` if not present, or `-1` on invalid input.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_session_unregister(path: *const c_char) -> i32 {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if path.is_null() {
+            set_thread_last_error(Some("Null path provided".to_string()));
+            return -1;
+        }
+        let Ok(path_str) = (unsafe { CStr::from_ptr(path) }).to_str() else {
+            set_thread_last_error(Some("Invalid UTF-8 path".to_string()));
+            return -1;
+        };
+        set_thread_last_error(None);
+        i32::from(crate::session::OifsSession::unregister_from_registry(path_str).is_some())
+    }));
+    res.unwrap_or_else(|_| {
+        set_thread_last_error(Some(
+            "Panic occurred while unregistering OIFS session".to_string(),
+        ));
+        -1
+    })
+}
+
+/// Clears all entries from the process-wide session registry so closed handles release
+/// their file locks and memory mappings immediately.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_session_clear_registry() {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::session::OifsSession::clear_registry();
+    }));
 }
 
 #[unsafe(no_mangle)]
@@ -2550,7 +2590,7 @@ pub extern "C" fn oifs_stat(
             let inode = h.dm.read_inode(inode_id).map_err(|e| e.to_string())?;
             *out_stat = OIFSFileStat {
                 inode_id,
-                size: inode.size,
+                size: inode.logical_size(),
                 compressed_size: inode.compressed_size,
                 created_at: inode.created_at,
                 modified_at: inode.modified_at,

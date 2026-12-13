@@ -1395,3 +1395,108 @@ fn test_w2_nfs_default_requires_auth_sys_single_mount_seal_and_idle_timeout() {
 
     server.stop();
 }
+
+#[test]
+fn test_f01_nfs_offset_zero_partial_write_preserves_tail_encrypted_and_compressed() {
+    for (label, encrypted, comp_mode) in [
+        ("encrypted", true, CompressionMode::Never),
+        ("compressed", false, CompressionMode::Always),
+    ] {
+        let dir = tempdir().unwrap();
+        let img = dir.path().join(format!("nfs_partial0_{label}.img"));
+        let dm = if encrypted {
+            Arc::new(DiskManager::create_encrypted(&img, 8 * 1024 * 1024, "nfs-pw-123").unwrap())
+        } else {
+            Arc::new(DiskManager::open(&img, 8 * 1024 * 1024).unwrap())
+        };
+        let opts = NfsMountOptions {
+            compression_mode: comp_mode,
+            ..NfsMountOptions::default()
+        };
+        let mut server = OifsNfsServer::bind(Arc::clone(&dm), opts).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", server.port())).unwrap();
+        let root_fh = mount_root_via_tcp(&mut stream);
+
+        // CREATE file
+        let mut create_args = XdrWriter::new();
+        create_args.write_opaque(&root_fh);
+        create_args.write_string("target.bin");
+        create_args.write_u32(oifs::nfs::CREATE_GUARDED);
+        write_empty_sattr3(&mut create_args, None);
+        let create_reply = rpc_roundtrip(
+            &mut stream,
+            200,
+            NFS_PROGRAM,
+            NFS_VERSION_3,
+            NFSPROC3_CREATE,
+            &create_args.into_bytes(),
+        );
+        let mut cr = XdrReader::new(&create_reply);
+        assert_eq!(cr.read_u32(), Some(NFS3_OK), "{label}: CREATE failed");
+        assert_eq!(cr.read_bool(), Some(true));
+        let file_fh = cr.read_opaque(64).unwrap().to_vec();
+
+        // WRITE initial payload at offset 0
+        let initial = vec![b'K'; 4096];
+        let mut w1 = XdrWriter::new();
+        w1.write_opaque(&file_fh);
+        w1.write_u64(0);
+        w1.write_u32(initial.len() as u32);
+        w1.write_u32(FILE_SYNC);
+        w1.write_opaque(&initial);
+        let r1 = rpc_roundtrip(
+            &mut stream,
+            201,
+            NFS_PROGRAM,
+            NFS_VERSION_3,
+            NFSPROC3_WRITE,
+            &w1.into_bytes(),
+        );
+        assert_eq!(XdrReader::new(&r1).read_u32(), Some(NFS3_OK));
+
+        // Partial WRITE at offset 0 without SETATTR truncate
+        let patch = b"NFS_HEAD";
+        let mut w2 = XdrWriter::new();
+        w2.write_opaque(&file_fh);
+        w2.write_u64(0);
+        w2.write_u32(patch.len() as u32);
+        w2.write_u32(FILE_SYNC);
+        w2.write_opaque(patch);
+        let r2 = rpc_roundtrip(
+            &mut stream,
+            202,
+            NFS_PROGRAM,
+            NFS_VERSION_3,
+            NFSPROC3_WRITE,
+            &w2.into_bytes(),
+        );
+        assert_eq!(XdrReader::new(&r2).read_u32(), Some(NFS3_OK));
+
+        // READ back entire file and verify tail was preserved
+        let mut rd = XdrWriter::new();
+        rd.write_opaque(&file_fh);
+        rd.write_u64(0);
+        rd.write_u32(8192);
+        let rd_reply = rpc_roundtrip(
+            &mut stream,
+            203,
+            NFS_PROGRAM,
+            NFS_VERSION_3,
+            NFSPROC3_READ,
+            &rd.into_bytes(),
+        );
+        let mut rr = XdrReader::new(&rd_reply);
+        assert_eq!(rr.read_u32(), Some(NFS3_OK));
+        let _ = skip_post_op_attr(&mut rr);
+        let count = rr.read_u32().unwrap();
+        let eof = rr.read_bool().unwrap();
+        let data = rr.read_opaque(8192).unwrap();
+        assert_eq!(count as usize, initial.len(), "{label}: count");
+        assert!(eof);
+        let mut expected = initial;
+        expected[..patch.len()].copy_from_slice(patch);
+        assert_eq!(data, expected.as_slice(), "{label}: tail corrupted");
+
+        server.stop();
+    }
+}

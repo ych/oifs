@@ -752,7 +752,12 @@ const FICLONERANGE: libc::Ioctl = 0x4020_940d as libc::Ioctl;
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
-    fn clonefile(src: *const libc::c_char, dst: *const libc::c_char, flags: u32) -> libc::c_int;
+    fn fclonefileat(
+        srcfd: libc::c_int,
+        dst_dirfd: libc::c_int,
+        dst: *const libc::c_char,
+        flags: u32,
+    ) -> libc::c_int;
 }
 
 /// Transfers `len` bytes from `src_fd` at `src_offset` to `dst_fd` at `dst_offset` using
@@ -1043,10 +1048,19 @@ impl DiskManager {
     ) -> Result<CloneMethod, DiskManagerError> {
         let src = src_path.as_ref();
         let dst = dst_path.as_ref();
-        if dst.exists() {
+
+        let mut src_open = OpenOptions::new();
+        src_open.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            src_open.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut src_file = src_open.open(src)?;
+        if !src_file.metadata()?.file_type().is_file() {
             return Err(DiskManagerError::Io(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                format!("Destination image already exists: {}", dst.display()),
+                std::io::ErrorKind::InvalidInput,
+                format!("Source image is not a regular file: {}", src.display()),
             )));
         }
 
@@ -1054,17 +1068,32 @@ impl DiskManager {
         {
             use std::ffi::CString;
             use std::os::unix::ffi::OsStrExt;
-            if let (Ok(c_src), Ok(c_dst)) = (
-                CString::new(src.as_os_str().as_bytes()),
-                CString::new(dst.as_os_str().as_bytes()),
-            ) {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            if let Ok(c_dst) = CString::new(dst.as_os_str().as_bytes()) {
                 loop {
-                    // SAFETY: `c_src` and `c_dst` are valid NUL-terminated paths.
-                    let rc = unsafe { clonefile(c_src.as_ptr(), c_dst.as_ptr(), 0) };
+                    // SAFETY: `src_file` is an open regular file FD and `c_dst` is NUL-terminated.
+                    let rc =
+                        unsafe { fclonefileat(src_file.as_raw_fd(), libc::AT_FDCWD, c_dst.as_ptr(), 0) };
                     if rc == 0 {
+                        let post_clone: Result<(), std::io::Error> = (|| {
+                            let dst_file = OpenOptions::new()
+                                .read(true)
+                                .custom_flags(libc::O_NOFOLLOW)
+                                .open(dst)?;
+                            dst_file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                            crate::retry_eintr(|| dst_file.sync_data())
+                        })();
+                        if let Err(e) = post_clone {
+                            let _ = std::fs::remove_file(dst);
+                            return Err(e.into());
+                        }
                         return Ok(CloneMethod::ApfsClonefile);
                     }
-                    if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::AlreadyExists {
+                        return Err(err.into());
+                    }
+                    if err.kind() != std::io::ErrorKind::Interrupted {
                         break;
                     }
                 }
@@ -1074,12 +1103,12 @@ impl DiskManager {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            let src_file = File::open(src)?;
             let dst_file = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
                 .open(dst)?;
             loop {
                 // SAFETY: both descriptors are valid open regular files.
@@ -1107,13 +1136,14 @@ impl DiskManager {
 
         #[cfg(not(target_os = "linux"))]
         {
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut src_file = File::open(src)?;
-            let mut dst_file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(dst)?;
+            let mut dst_open = OpenOptions::new();
+            dst_open.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                dst_open.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            }
+            let mut dst_file = dst_open.open(dst)?;
             if let Err(e) = std::io::copy(&mut src_file, &mut dst_file) {
                 let _ = std::fs::remove_file(dst);
                 return Err(e.into());
@@ -1345,7 +1375,7 @@ impl DiskManager {
                 return Ok(TransferStats {
                     src_inode: src_ino,
                     dst_inode: src_ino,
-                    logical_bytes: src_inode.size,
+                    logical_bytes: src_inode.logical_size(),
                     physical_bytes: 0,
                     extents_transferred: 0,
                     method: TransferMethod::Reflink,
@@ -1370,7 +1400,7 @@ impl DiskManager {
                 return Ok(TransferStats {
                     src_inode: src_ino,
                     dst_inode: src_ino,
-                    logical_bytes: src_inode.size,
+                    logical_bytes: src_inode.logical_size(),
                     physical_bytes: 0,
                     extents_transferred: 0,
                     method: TransferMethod::Reflink,
@@ -2232,7 +2262,7 @@ impl DiskManager {
         Ok(TransferStats {
             src_inode: src_ino,
             dst_inode: dst_ino,
-            logical_bytes: src_inode.size,
+            logical_bytes: src_inode.logical_size(),
             physical_bytes,
             extents_transferred,
             method,
@@ -2310,11 +2340,12 @@ impl DiskManager {
             (dst_inode, dst_encrypted, dst_file_id, dst_dicts)
         };
 
-        // Clamp length to available bytes in source.
-        let eff_len = if src_off >= src_inode.size || len == 0 {
+        // Clamp length to available logical plaintext bytes in source.
+        let src_logical_size = src_inode.logical_size();
+        let eff_len = if src_off >= src_logical_size || len == 0 {
             0
         } else {
-            len.min(src_inode.size - src_off)
+            len.min(src_logical_size - src_off)
         };
         if eff_len == 0 {
             return Ok(SpliceStats {
@@ -2404,8 +2435,8 @@ impl DiskManager {
             Ok(buf)
         };
 
-        // Helper for writing a logical splice slice without truncating the tail of a
-        // stream-compressed / encrypted / filtered non-seekable destination file.
+        // Helper for writing a logical splice slice without truncating the tail of the
+        // destination file.
         let write_splice_logical =
             |dst_off_u64: u64, slice: &[u8]| -> Result<(), DiskManagerError> {
                 if slice.is_empty() {
@@ -2419,28 +2450,6 @@ impl DiskManager {
                     )));
                 }
                 let (cur_comp_mode, cur_filter_cfg) = inode_write_params(&cur_dst);
-                let is_cur_seekable = (cur_dst.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) != 0;
-                let is_cur_transformed = cur_dst.compressed_size > 0
-                    || cur_dst.encrypted
-                    || dst.is_encrypted()
-                    || cur_filter_cfg.is_active();
-                if !is_cur_seekable
-                    && is_cur_transformed
-                    && dst_off_u64 == 0
-                    && (slice.len() as u64) < cur_dst.size
-                {
-                    let mut full = dst.read_data(dst_inode_id)?;
-                    if full.len() > slice.len() {
-                        full[..slice.len()].copy_from_slice(slice);
-                        return dst.write_data_with_filters(
-                            dst_inode_id,
-                            0,
-                            &full,
-                            cur_comp_mode,
-                            cur_filter_cfg,
-                        );
-                    }
-                }
                 dst.write_data_with_filters(
                     dst_inode_id,
                     dst_off_u64,
@@ -3310,11 +3319,12 @@ impl DiskManager {
                 None
             };
 
-            if src_off >= inode.size {
+            let logical_size = inode.logical_size();
+            if src_off >= logical_size {
                 return Ok(0);
             }
-            let eff_len = len.min(inode.size - src_off);
-            let removes_to_eof = src_off.saturating_add(eff_len) >= inode.size;
+            let eff_len = len.min(logical_size - src_off);
+            let removes_to_eof = src_off.saturating_add(eff_len) >= logical_size;
             // Encrypted seekable chunks bind AEAD AAD to `chunk_idx`, so shifting trailing chunks
             // left without re-encrypting is ONLY valid when unencrypted (or removing to EOF with
             // no shifted trailing chunks).
@@ -3327,10 +3337,10 @@ impl DiskManager {
             if can_pointer_shift {
                 let unit_size = unit_size_opt.unwrap();
                 let start_unit = (src_off / unit_size) as usize;
-                let total_units = inode.size.div_ceil(unit_size) as usize;
+                let total_units = logical_size.div_ceil(unit_size) as usize;
                 let remove_units = eff_len.div_ceil(unit_size) as usize;
                 let remove_end = start_unit.saturating_add(remove_units);
-                let new_size = inode.size.saturating_sub(eff_len);
+                let new_size = logical_size.saturating_sub(eff_len);
                 let new_total_units = new_size.div_ceil(unit_size) as usize;
 
                 let mut removed_entries: Vec<u64> = Vec::new();
@@ -3508,11 +3518,16 @@ impl DiskManager {
         let (src_inode, src_encrypted, is_seekable) = fallback_info;
 
         // Unaligned / stream-compressed / encrypted collapse fallback:
-        // shift trailing bytes left and truncate to `src_inode.size - len`.
+        // shift trailing bytes left and truncate to `src_logical_size - eff_len`.
         let (src_comp_mode, src_filter_cfg) = inode_write_params(&src_inode);
-        let tail_start = src_off + len;
-        let new_size = src_inode.size.saturating_sub(len);
-        if tail_start >= src_inode.size {
+        let src_logical_size = src_inode.logical_size();
+        if src_off >= src_logical_size {
+            return Ok(0);
+        }
+        let eff_len = len.min(src_logical_size - src_off);
+        let tail_start = src_off.saturating_add(eff_len);
+        let new_size = src_logical_size.saturating_sub(eff_len);
+        if tail_start >= src_logical_size {
             self.truncate(src_inode_id, new_size)?;
             return Ok(0);
         }
@@ -3522,15 +3537,17 @@ impl DiskManager {
             let s = (src_off as usize).min(full.len());
             let e = (tail_start as usize).min(full.len());
             full.drain(s..e);
-            self.write_data_with_filters(src_inode_id, 0, &full, src_comp_mode, src_filter_cfg)?;
-            if full.is_empty() {
-                self.truncate(src_inode_id, 0)?;
-            }
+            self.write_data_truncated_with_filters(
+                src_inode_id,
+                &full,
+                src_comp_mode,
+                src_filter_cfg,
+            )?;
             return Ok(0);
         }
 
         // Stream-shift trailing bytes forward in 256 KiB chunks (safe: `dst_pos < src_pos`).
-        let tail_total = src_inode.size - tail_start;
+        let tail_total = src_logical_size - tail_start;
         let mut moved = 0u64;
         let mut buf = vec![0u8; 256 * 1024];
         while moved < tail_total {

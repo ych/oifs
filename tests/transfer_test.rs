@@ -1999,3 +1999,44 @@ fn test_w1_punch_hole_from_offset_zero_preserves_tail_on_transformed_files() {
         assert_eq!(src.read_data(src_ino).unwrap(), expected_after_punch);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn test_f04_clone_image_rejects_symlinks_and_enforces_0600_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let src_img = dir.path().join("clone_perm_src.img");
+    {
+        let dm = DiskManager::open(&src_img, 4 * 1024 * 1024).unwrap();
+        let _ = dm
+            .create_file_with_data(0, "hello.txt", b"secret", CompressionMode::Never)
+            .unwrap();
+    }
+
+    // 1. Source with 0o644 must clone with tightened 0o600
+    std::fs::set_permissions(&src_img, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let dst_644 = dir.path().join("clone_from_644.img");
+    DiskManager::clone_image(&src_img, &dst_644).unwrap();
+    let mode_644 = std::fs::metadata(&dst_644).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode_644, 0o600);
+
+    // 2. Read-only 0o444 source must also clone cleanly with 0o600 permissions
+    std::fs::set_permissions(&src_img, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let dst_444 = dir.path().join("clone_from_444.img");
+    DiskManager::clone_image(&src_img, &dst_444).unwrap();
+    let mode_444 = std::fs::metadata(&dst_444).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode_444, 0o600);
+    std::fs::set_permissions(&src_img, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    // 3. Symlink source must be rejected (O_NOFOLLOW)
+    let sym_src = dir.path().join("sym_src.img");
+    std::os::unix::fs::symlink(&src_img, &sym_src).unwrap();
+    let dst_sym = dir.path().join("clone_from_sym.img");
+    let err = DiskManager::clone_image(&sym_src, &dst_sym);
+    assert!(err.is_err(), "clone_image must reject symlink source");
+    assert!(!dst_sym.exists());
+
+    // 4. Existing destination returns AlreadyExists
+    assert!(DiskManager::clone_image(&src_img, &dst_644).is_err());
+}

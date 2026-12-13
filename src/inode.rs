@@ -188,6 +188,29 @@ impl Inode {
             flags: 0,
         }
     }
+
+    /// Returns `true` when this regular file stores an uncompressed, non-seekable
+    /// whole-blob AEAD payload whose on-disk `size` includes the trailing 16-byte tag.
+    #[inline]
+    pub const fn has_whole_blob_aead_tag(&self) -> bool {
+        matches!(self.mode, FileType::File)
+            && self.encrypted
+            && (self.flags & INODE_FLAG_SEEKABLE_64K) == 0
+            && self.compressed_size == 0
+    }
+
+    /// Returns the logical plaintext byte length of this inode.
+    ///
+    /// Uncompressed, non-seekable encrypted files record `plaintext_len + 16`
+    /// in `self.size`; this strips the 16-byte AEAD tag.
+    #[inline]
+    pub const fn logical_size(&self) -> u64 {
+        if self.has_whole_blob_aead_tag() {
+            self.size.saturating_sub(16)
+        } else {
+            self.size
+        }
+    }
 }
 /// Number of direct block pointers in an inode (`blocks[0..10]`).
 pub const DIRECT_BLOCKS: usize = 10;

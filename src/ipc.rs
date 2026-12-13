@@ -924,6 +924,10 @@ pub enum IpcResponse {
 /// amounts of memory by simply announcing a huge length.
 pub const MAX_FRAME_BYTES: usize = 128 * 1024 * 1024;
 
+/// Maximum plaintext/payload bytes allowed in a single `ReadData` or `ReadAt` IPC response,
+/// leaving headroom below [`MAX_FRAME_BYTES`] for the bincode `IpcResponse` envelope.
+pub const MAX_IPC_DATA_PAYLOAD: usize = MAX_FRAME_BYTES - 64;
+
 /// Chunk size used to stream frame payloads off the wire.
 const FRAME_READ_CHUNK: usize = 64 * 1024;
 
@@ -2056,15 +2060,32 @@ impl IpcServer {
             } => dm
                 .lookup(parent_inode_id, &name)
                 .map(IpcResponseData::InodeId),
-            IpcRequest::ReadData { inode_id } => dm.read_data(inode_id).map(IpcResponseData::Data),
+            IpcRequest::ReadData { inode_id } => {
+                let inode = dm.read_inode(inode_id)?;
+                if inode.mode != crate::inode::FileType::File {
+                    return Err(DiskManagerError::Io(std::io::Error::other(
+                        "Cannot read non-file inode",
+                    )));
+                }
+                let logical_size = inode.logical_size();
+                if logical_size > MAX_IPC_DATA_PAYLOAD as u64 {
+                    return Err(DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!(
+                            "File size ({logical_size} bytes) exceeds IPC frame limit ({MAX_IPC_DATA_PAYLOAD} bytes); use chunked ReadAt"
+                        ),
+                    )));
+                }
+                dm.read_data(inode_id).map(IpcResponseData::Data)
+            }
             IpcRequest::ReadAt {
                 inode_id,
                 file_offset,
                 len,
             } => dm
                 // Single shared-lock acquisition and single inode lookup via
-                // `read_at_vec` (which clamps allocation to `inode.size - file_offset`).
-                .read_at_vec(inode_id, file_offset, len.min(MAX_FRAME_BYTES))
+                // `read_at_vec` (which clamps allocation to `inode.logical_size() - file_offset`).
+                .read_at_vec(inode_id, file_offset, len.min(MAX_IPC_DATA_PAYLOAD))
                 .map(IpcResponseData::Data),
             IpcRequest::WriteData {
                 inode_id,
@@ -2925,5 +2946,24 @@ mod repro_tests {
         assert!(!IpcServer::is_fatal_accept_error(
             &io::Error::from_raw_os_error(libc::EMFILE)
         ));
+    }
+
+    #[test]
+    fn test_f03_ipc_read_data_rejects_oversized_sparse_file_before_alloc() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("ipc_oversized_sparse.img");
+        let dm = crate::disk::DiskManager::open(&img, 4 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+        let fid = dm.create_file(root, "sparse_150m.bin").unwrap();
+        dm.truncate(fid, 150 * 1024 * 1024).unwrap();
+
+        let err = IpcServer::handle_request(&dm, IpcRequest::ReadData { inode_id: fid })
+            .expect_err("ReadData on 150 MiB file must reject before allocating");
+        match err {
+            crate::disk::DiskManagerError::Io(io_err) => {
+                assert_eq!(io_err.kind(), io::ErrorKind::InvalidInput);
+            }
+            other => panic!("expected InvalidInput Io error, got {other:?}"),
+        }
     }
 }

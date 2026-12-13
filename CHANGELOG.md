@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-13
+
+### Security & Fixed
+- **v1.9.0 Security Audit Waves 1–3 & Supply-Chain Hardening (`9be6528`, `f842991`, `22dbe7d`, `a3d3a07`)**:
+  - Resolved all 11 Wave 1 High, 17 Wave 2 Medium, and 7 Wave 3 Low / supply-chain findings across core storage, IPC, FUSE, NFSv3, FFI/C++, CLI (`--password-file`, `--password-fd`), encryption/keyslots, KV, and CI/dependency audits.
+- **512-Byte Sector-0 SuperBlock Atomicity (`a4d3d71`)**:
+  - Kept `persist_superblock` writes within sector 0 (`[0..512)`) to preserve 512B torn-sector safety.
+- **Data Integrity, Logical Sizing, DoS & Session/Clone Audit Fixes (`7a1a709`, F-01–F-04)**:
+  - Preserved trailing bytes on non-truncating `offset = 0` partial `write_data` over compressed, encrypted, or filtered files (`src/disk.rs`, `src/disk/transfer.rs`), reserving truncation for `write_data_truncated(_with_filters)`.
+  - Added `Inode::logical_size()` / `Inode::has_whole_blob_aead_tag()` (`src/inode.rs`) and applied consistently across `truncate_internal`, `read_at_vec`, `FileReadHandle::size()`, `transfer.rs`, FUSE, NFSv3, FFI, CLI, and MCP (`append_file`, `stat_path`) so non-seekable encrypted files no longer expose the 16-byte AEAD tag in logical sizes.
+  - Enforced `MAX_IPC_DATA_PAYLOAD` before allocating in `IpcRequest::ReadData` (`src/ipc.rs`), streamed CLI remote `transfer`/`splice`/`PunchHole`/`CollapseRange` in 1 MiB chunks (`src/bin/oifs.rs`), and refactored `defragment_safe` (`src/disk/maintenance.rs`, `src/disk/resize.rs`) to physical block/chunk compaction via `plan_physical_relayout` (preserving sparse holes, `modified_at`, and Zstd dictionary frames).
+  - Added FFI/C++ `oifs_session_unregister` / `oifs_session_clear_registry` (`FileSystem::unregister_session` / `clear_session_registry`), enforced `SessionMode` checks and multi-keyslot password verification on cached sessions in `OifsSession::get_or_open_with_mode` (`src/session.rs`), and hardened `DiskManager::clone_image` with `O_NOFOLLOW`, macOS `fclonefileat`, `0o600` permissions, and `sync_data`.
+
+### Performance
+- **Single-Lock Direct-Read FUSE / NFSv3 / IPC Paths & Vectored RPC Framing (`src/disk.rs`, `src/fuse.rs`, `src/nfs.rs`, `src/sync.rs`)**:
+  - Added `DiskManager::read_allocated_at_append`, `ReadAtDst::AppendVec`, and `OifsFuseState::read_frame` to eliminate duplicate read locks, redundant inode decodes, whole-buffer pre-zeroing on raw `Mmap`/blob-cache hits, and intermediate 1 MiB payload copies (`38.83 GiB/s` FUSE / `39.06 GiB/s` NFSv3 1 MiB dispatch).
+  - Updated `write_rpc_record` and `ShutdownAwareStream::write_vectored` to coalesce the 4-byte ONC RPC record marker and reply payload into a single `writev` call under `TCP_NODELAY`.
+- **Word-Level Contiguous Bitmap Scan, Lock-Free Dict Bypass & Worker Pool Wakeup (`src/bitmap.rs`, `src/zstd_pool.rs`)**:
+  - Added 64-bit word/remainder reverse scan (`BitmapRef::find_last_set_in_range`) and bounded wrap-around (`start + count - 1`) in `BitmapRef::find_contiguous_free_*` (`30.78 µs/op` on 1M-bit fragmented bitmaps), backed by 2 new Kani proofs (`156` total `#[kani::proof]` harnesses in `src/`).
+  - Added lock-free `AtomicU32` / `AtomicUsize` empty-registry fast paths in `ZstdDictRegistry` (`1.32 ns/op`), and moved `par_for_index` `condvar::notify_*` outside mutexes while removing the redundant `WaitGuard::drop` re-lock.
+- **Threshold-Gated Transparent Seekable-64K Upgrade for Compressed Partial Writes (`src/disk.rs`)**:
+  - Non-append partial overwrites on `>= 128 KiB` non-filtered Format-v2+ stream-compressed files now transparently upgrade to Seekable 64K (unless `CompressionMode::Never`), cutting repeated 4 KiB header/random rewrites on a 4 MiB compressed file from `3.642 ms` to `112.04 µs/op` (`O(1)` steady state).
+
+### Documentation
+- Updated `README.md`, `README_zh.md`, `docs/index.html`, `docs/formal_verification/README.md`, `docs/llms-full.txt`, `docs/mcp-tools.schema.json`, `server.json`, `.well-known/*`, `CHANGELOG.md`, and `include/oifs.h` for `v1.9.1` and 156 Kani proofs.
+
 ## [1.9.0] - 2026-12-06
 
 ### Added

@@ -810,8 +810,8 @@ int32_t oifs_get_io_backend(OIFSHandle *handle);
  */
 #define OIFS_VERSION_MAJOR 1
 #define OIFS_VERSION_MINOR 9
-#define OIFS_VERSION_PATCH 0
-#define OIFS_VERSION_STRING "1.9.0"
+#define OIFS_VERSION_PATCH 1
+#define OIFS_VERSION_STRING "1.9.1"
 #define OIFS_VERSION_CODE (((uint64_t)OIFS_VERSION_MAJOR << 32) | ((uint64_t)OIFS_VERSION_MINOR << 16) | (uint64_t)OIFS_VERSION_PATCH)
 
 /*

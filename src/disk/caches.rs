@@ -19,6 +19,7 @@ type ChunkCacheShard = crate::CachePadded<RwLock<VecDeque<(ChunkCacheKey, Arc<Ve
 
 pub(crate) struct ChunkReadCache {
     shards: Box<[ChunkCacheShard]>,
+    counters: Box<[crate::CachePadded<crate::metrics::CacheShardCounters>]>,
     entry_count: crate::CachePadded<AtomicUsize>,
 }
 
@@ -38,6 +39,7 @@ impl ChunkReadCache {
         }
         Self {
             shards: shards.into_boxed_slice(),
+            counters: crate::metrics::CacheShardCounters::new_boxed(NUM_PAYLOAD_CACHE_SHARDS),
             entry_count: crate::CachePadded::new(AtomicUsize::new(0)),
         }
     }
@@ -72,15 +74,22 @@ impl ChunkReadCache {
         in_chunk_offset: usize,
         dst: &mut [u8],
     ) -> Option<usize> {
+        let s_idx = Self::shard_idx(inode_id, chunk_idx);
         if self.entry_count.load(Ordering::Acquire) == 0 {
+            self.counters[s_idx].record_miss();
             return None;
         }
         let key = (inode_id, chunk_idx, raw_entry, valid_len);
-        let shard = crate::read_unpoisoned(&self.shards[Self::shard_idx(inode_id, chunk_idx)]);
-        let data = shard
+        let shard = crate::read_unpoisoned(&self.shards[s_idx]);
+        let Some(data) = shard
             .iter()
             .rev()
-            .find_map(|(k, v)| if *k == key { Some(v) } else { None })?;
+            .find_map(|(k, v)| if *k == key { Some(v) } else { None })
+        else {
+            self.counters[s_idx].record_miss();
+            return None;
+        };
+        self.counters[s_idx].record_hit();
         let available = data.len().saturating_sub(in_chunk_offset).min(dst.len());
         if available > 0 {
             dst[..available].copy_from_slice(&data[in_chunk_offset..in_chunk_offset + available]);
@@ -98,15 +107,22 @@ impl ChunkReadCache {
         in_chunk_offset: usize,
         max_len: usize,
     ) -> Option<Vec<u8>> {
+        let s_idx = Self::shard_idx(inode_id, chunk_idx);
         if self.entry_count.load(Ordering::Acquire) == 0 {
+            self.counters[s_idx].record_miss();
             return None;
         }
         let key = (inode_id, chunk_idx, raw_entry, valid_len);
-        let shard = crate::read_unpoisoned(&self.shards[Self::shard_idx(inode_id, chunk_idx)]);
-        let data = shard
+        let shard = crate::read_unpoisoned(&self.shards[s_idx]);
+        let Some(data) = shard
             .iter()
             .rev()
-            .find_map(|(k, v)| if *k == key { Some(v) } else { None })?;
+            .find_map(|(k, v)| if *k == key { Some(v) } else { None })
+        else {
+            self.counters[s_idx].record_miss();
+            return None;
+        };
+        self.counters[s_idx].record_hit();
         let available = data.len().saturating_sub(in_chunk_offset).min(max_len);
         Some(data[in_chunk_offset..in_chunk_offset + available].to_vec())
     }
@@ -120,7 +136,8 @@ impl ChunkReadCache {
         data: Arc<Vec<u8>>,
     ) {
         let key = (inode_id, chunk_idx, raw_entry, valid_len);
-        let mut shard = crate::write_unpoisoned(&self.shards[Self::shard_idx(inode_id, chunk_idx)]);
+        let s_idx = Self::shard_idx(inode_id, chunk_idx);
+        let mut shard = crate::write_unpoisoned(&self.shards[s_idx]);
         let mut delta: isize = 1;
         if let Some(pos) = shard.iter().position(|(k, _)| *k == key) {
             shard.remove(pos);
@@ -128,6 +145,7 @@ impl ChunkReadCache {
         }
         while shard.len() >= Self::MAX_PER_SHARD {
             if shard.pop_front().is_some() {
+                self.counters[s_idx].record_eviction();
                 delta -= 1;
             } else {
                 break;
@@ -171,6 +189,16 @@ impl ChunkReadCache {
         }
         self.entry_count.store(0, Ordering::Relaxed);
     }
+
+    #[inline]
+    pub(crate) fn metrics_snapshot(&self) -> crate::metrics::CacheMetrics {
+        crate::metrics::CacheShardCounters::snapshot_all(&self.counters)
+    }
+
+    #[inline]
+    pub(crate) fn reset_metrics(&self) {
+        crate::metrics::CacheShardCounters::reset_all(&self.counters);
+    }
 }
 
 /// Sharded bounded decoded-payload cache for positional `read_at` on non-seekable
@@ -182,6 +210,7 @@ type DecodedBlobShard = crate::CachePadded<RwLock<VecDeque<(DecodedBlobKey, Arc<
 
 pub(crate) struct DecodedBlobCache {
     shards: Box<[DecodedBlobShard]>,
+    counters: Box<[crate::CachePadded<crate::metrics::CacheShardCounters>]>,
     entry_count: crate::CachePadded<AtomicUsize>,
     total_bytes: crate::CachePadded<AtomicUsize>,
 }
@@ -213,6 +242,7 @@ impl DecodedBlobCache {
         }
         Self {
             shards: shards.into_boxed_slice(),
+            counters: crate::metrics::CacheShardCounters::new_boxed(NUM_PAYLOAD_CACHE_SHARDS),
             entry_count: crate::CachePadded::new(AtomicUsize::new(0)),
             total_bytes: crate::CachePadded::new(AtomicUsize::new(0)),
         }
@@ -234,15 +264,24 @@ impl DecodedBlobCache {
     }
 
     pub(crate) fn get(&self, inode_id: u64, inode: &Inode) -> Option<Arc<Vec<u8>>> {
+        let s_idx = Self::shard_idx(inode_id);
         if self.entry_count.load(Ordering::Acquire) == 0 {
+            self.counters[s_idx].record_miss();
             return None;
         }
         let key = Self::key_for(inode_id, inode);
-        let shard = crate::read_unpoisoned(&self.shards[Self::shard_idx(inode_id)]);
-        shard
+        let shard = crate::read_unpoisoned(&self.shards[s_idx]);
+        if let Some(v) = shard
             .iter()
             .rev()
             .find_map(|(k, v)| if *k == key { Some(Arc::clone(v)) } else { None })
+        {
+            self.counters[s_idx].record_hit();
+            Some(v)
+        } else {
+            self.counters[s_idx].record_miss();
+            None
+        }
     }
 
     pub(crate) fn insert(&self, inode_id: u64, inode: &Inode, blob: Arc<Vec<u8>>) {
@@ -280,6 +319,7 @@ impl DecodedBlobCache {
                         > Self::MAX_TOTAL_BYTES)
             {
                 if let Some((_, evicted)) = shard.pop_front() {
+                    self.counters[target_idx].record_eviction();
                     self.entry_count.fetch_sub(1, Ordering::AcqRel);
                     self.total_bytes.fetch_sub(evicted.len(), Ordering::AcqRel);
                 }
@@ -301,6 +341,7 @@ impl DecodedBlobCache {
                     && self.total_bytes.load(Ordering::Acquire) > Self::MAX_TOTAL_BYTES
                 {
                     if let Some((_, evicted)) = shard.pop_front() {
+                        self.counters[idx].record_eviction();
                         self.entry_count.fetch_sub(1, Ordering::AcqRel);
                         self.total_bytes.fetch_sub(evicted.len(), Ordering::AcqRel);
                     }
@@ -349,6 +390,16 @@ impl DecodedBlobCache {
         self.entry_count.store(0, Ordering::Relaxed);
         self.total_bytes.store(0, Ordering::Relaxed);
     }
+
+    #[inline]
+    pub(crate) fn metrics_snapshot(&self) -> crate::metrics::CacheMetrics {
+        crate::metrics::CacheShardCounters::snapshot_all(&self.counters)
+    }
+
+    #[inline]
+    pub(crate) fn reset_metrics(&self) {
+        crate::metrics::CacheShardCounters::reset_all(&self.counters);
+    }
 }
 
 /// In-memory index of one directory's entries.
@@ -388,6 +439,7 @@ type DirCacheShard = crate::CachePadded<RwLock<FxHashMap<u64, DirIndex>>>;
 
 pub(crate) struct ShardedDirCache {
     shards: Box<[DirCacheShard]>,
+    counters: Box<[crate::CachePadded<crate::metrics::CacheShardCounters>]>,
     num_shards: usize,
 }
 
@@ -404,12 +456,36 @@ impl ShardedDirCache {
             .map(|_| crate::CachePadded::new(RwLock::new(FxHashMap::default())))
             .collect::<Vec<_>>()
             .into_boxed_slice();
-        Self { shards, num_shards }
+        Self {
+            shards,
+            counters: crate::metrics::CacheShardCounters::new_boxed(num_shards),
+            num_shards,
+        }
     }
 
     #[inline]
     fn shard_index(&self, dir_inode_id: u64) -> usize {
         (dir_inode_id.wrapping_mul(0x517cc1b727220a95) as usize) & (self.num_shards - 1)
+    }
+
+    #[inline]
+    pub(crate) fn record_hit(&self, dir_inode_id: u64) {
+        self.counters[self.shard_index(dir_inode_id)].record_hit();
+    }
+
+    #[inline]
+    pub(crate) fn record_miss(&self, dir_inode_id: u64) {
+        self.counters[self.shard_index(dir_inode_id)].record_miss();
+    }
+
+    #[inline]
+    pub(crate) fn metrics_snapshot(&self) -> crate::metrics::CacheMetrics {
+        crate::metrics::CacheShardCounters::snapshot_all(&self.counters)
+    }
+
+    #[inline]
+    pub(crate) fn reset_metrics(&self) {
+        crate::metrics::CacheShardCounters::reset_all(&self.counters);
     }
 
     #[inline]
@@ -489,7 +565,8 @@ impl InodeCacheShard {
         Some(entry.inode)
     }
 
-    fn insert(&mut self, inode_id: u64, inode: Inode) {
+    fn insert(&mut self, inode_id: u64, inode: Inode) -> usize {
+        let mut evicted = 0usize;
         if let Some(existing) = self.map.get_mut(&inode_id) {
             existing.inode = inode;
             existing.referenced.store(true, Ordering::Relaxed);
@@ -513,10 +590,11 @@ impl InodeCacheShard {
                 .is_some_and(|e| e.referenced.swap(false, Ordering::Relaxed));
             if give_second_chance {
                 self.order.push_back(candidate);
-            } else {
-                self.map.remove(&candidate);
+            } else if self.map.remove(&candidate).is_some() {
+                evicted += 1;
             }
         }
+        evicted
     }
 
     fn remove(&mut self, inode_id: u64) {
@@ -538,6 +616,7 @@ impl InodeCacheShard {
 /// Sharded, thread-safe bounded inode cache (32 independent `RwLock` shards).
 pub(crate) struct BoundedInodeCache {
     shards: Box<[crate::CachePadded<RwLock<InodeCacheShard>>]>,
+    counters: Box<[crate::CachePadded<crate::metrics::CacheShardCounters>]>,
     num_shards: usize,
 }
 
@@ -555,7 +634,11 @@ impl BoundedInodeCache {
             .map(|_| crate::CachePadded::new(RwLock::new(InodeCacheShard::new(shard_cap))))
             .collect::<Vec<_>>()
             .into_boxed_slice();
-        Self { shards, num_shards }
+        Self {
+            shards,
+            counters: crate::metrics::CacheShardCounters::new_boxed(num_shards),
+            num_shards,
+        }
     }
 
     #[inline]
@@ -569,17 +652,34 @@ impl BoundedInodeCache {
 
     #[inline]
     pub(crate) fn get(&self, inode_id: u64) -> Option<Inode> {
-        self.shards[self.shard_index(inode_id)]
-            .read()
-            .unwrap()
-            .get(inode_id)
+        let s_idx = self.shard_index(inode_id);
+        let res = self.shards[s_idx].read().unwrap().get(inode_id);
+        if res.is_some() {
+            self.counters[s_idx].record_hit();
+        } else {
+            self.counters[s_idx].record_miss();
+        }
+        res
     }
 
     pub(crate) fn insert(&self, inode_id: u64, inode: Inode) {
-        self.shards[self.shard_index(inode_id)]
-            .write()
-            .unwrap()
-            .insert(inode_id, inode);
+        let s_idx = self.shard_index(inode_id);
+        let evicted = self.shards[s_idx].write().unwrap().insert(inode_id, inode);
+        if evicted > 0 {
+            self.counters[s_idx]
+                .evictions
+                .fetch_add(evicted as u64, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn metrics_snapshot(&self) -> crate::metrics::CacheMetrics {
+        crate::metrics::CacheShardCounters::snapshot_all(&self.counters)
+    }
+
+    #[inline]
+    pub(crate) fn reset_metrics(&self) {
+        crate::metrics::CacheShardCounters::reset_all(&self.counters);
     }
 
     pub(crate) fn remove(&self, inode_id: u64) {

@@ -299,7 +299,11 @@ enum Commands {
         remote_name: String,
     },
     /// Display filesystem superblock and configuration information
-    Info,
+    Info {
+        /// Include runtime latency, cache, and WAL metrics snapshot
+        #[arg(long)]
+        metrics: bool,
+    },
     /// Display inode metadata for a file or directory
     Stat {
         /// Path in OIFS
@@ -464,6 +468,49 @@ enum Commands {
     Keyslot {
         #[command(subcommand)]
         action: KeyslotCommands,
+    },
+    /// Inspect and manage POSIX extended attributes (xattrs)
+    Xattr {
+        #[command(subcommand)]
+        action: XattrCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum XattrCommands {
+    /// Get an extended attribute value for a file or directory
+    Get {
+        /// Path in OIFS
+        path: String,
+        /// Extended attribute name (e.g. user.tag)
+        name: String,
+    },
+    /// Set an extended attribute value on a file or directory
+    Set {
+        /// Path in OIFS
+        path: String,
+        /// Extended attribute name
+        name: String,
+        /// Attribute value (UTF-8 string)
+        value: String,
+        /// Fail if the attribute already exists (XATTR_CREATE)
+        #[arg(long)]
+        create: bool,
+        /// Fail if the attribute does not already exist (XATTR_REPLACE)
+        #[arg(long)]
+        replace: bool,
+    },
+    /// List extended attribute names on a file or directory
+    List {
+        /// Path in OIFS
+        path: String,
+    },
+    /// Remove an extended attribute from a file or directory
+    Rm {
+        /// Path in OIFS
+        path: String,
+        /// Extended attribute name
+        name: String,
     },
 }
 
@@ -1608,7 +1655,7 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         }
-        Commands::Info => {
+        Commands::Info { metrics } => {
             let dm = session_ctx.open(image, false, true)?;
             let sb = dm.superblock()?;
             let total_bytes = sb.block_count.saturating_mul(sb.block_size as u64);
@@ -1639,27 +1686,33 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 OifsSession::Direct { dm: inner_dm, .. } => inner_dm.keyslots(),
                 OifsSession::Remote { .. } => Vec::new(),
             };
+            let metrics_snap = if *metrics {
+                Some(dm.metrics_snapshot()?)
+            } else {
+                None
+            };
             if cli.json {
-                println!(
-                    "{}",
-                    json!({
-                        "ok": true,
-                        "image": image.to_string_lossy(),
-                        "block_size": sb.block_size,
-                        "block_count": sb.block_count,
-                        "total_bytes": total_bytes,
-                        "inode_count": sb.inode_count,
-                        "data_block_start": sb.data_block_start,
-                        "format_version": sb.inode_record_version(),
-                        "encrypted": sb.encrypted,
-                        "encryption_version": sb.encryption_version,
-                        "cipher": cipher_str,
-                        "keyslot_count": keyslots.len(),
-                        "keyslots": keyslots,
-                        "journaled": journaled,
-                        "read_only": cli.read_only,
-                    })
-                );
+                let mut obj = json!({
+                    "ok": true,
+                    "image": image.to_string_lossy(),
+                    "block_size": sb.block_size,
+                    "block_count": sb.block_count,
+                    "total_bytes": total_bytes,
+                    "inode_count": sb.inode_count,
+                    "data_block_start": sb.data_block_start,
+                    "format_version": sb.inode_record_version(),
+                    "encrypted": sb.encrypted,
+                    "encryption_version": sb.encryption_version,
+                    "cipher": cipher_str,
+                    "keyslot_count": keyslots.len(),
+                    "keyslots": keyslots,
+                    "journaled": journaled,
+                    "read_only": cli.read_only,
+                });
+                if let Some(m) = metrics_snap {
+                    obj["metrics"] = serde_json::to_value(m)?;
+                }
+                println!("{}", obj);
             } else {
                 println!("=== OIFS Image Information ===");
                 println!("Image:          {}", image.display());
@@ -1672,6 +1725,22 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("Keyslots:       {}", keyslots.len());
                 println!("Journaled:      {}", journaled);
                 println!("Read-Only:      {}", cli.read_only);
+                if let Some(m) = metrics_snap {
+                    println!("--- Runtime Metrics ---");
+                    println!("Metrics Enabled: {}", m.enabled);
+                    println!("Bytes Read:      {}", m.bytes_read);
+                    println!("Bytes Written:   {}", m.bytes_written);
+                    println!("WAL Commits:     {}", m.wal_commits);
+                    println!("WAL Checkpoints: {}", m.wal_checkpoints);
+                    println!(
+                        "Read Latency:    count={} p50={}ns p95={}ns p99={}ns",
+                        m.read.count, m.read.p50_ns, m.read.p95_ns, m.read.p99_ns
+                    );
+                    println!(
+                        "Write Latency:   count={} p50={}ns p95={}ns p99={}ns",
+                        m.write.count, m.write.p50_ns, m.write.p95_ns, m.write.p99_ns
+                    );
+                }
             }
             Ok(())
         }
@@ -1692,6 +1761,7 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let created = format_local_timestamp(inode.created_at);
             let modified = format_local_timestamp(inode.modified_at);
             let logical_size = inode.logical_size();
+            let xattrs = dm.list_xattrs(inode_id).unwrap_or_default();
             if cli.json {
                 println!(
                     "{}",
@@ -1706,6 +1776,7 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         "seekable_64k": seekable,
                         "created": created,
                         "modified": modified,
+                        "xattrs": xattrs,
                     })
                 );
             } else {
@@ -1718,6 +1789,9 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("Seekable 64K:    {}", seekable);
                 println!("Created:         {}", created);
                 println!("Modified:        {}", modified);
+                if !xattrs.is_empty() {
+                    println!("Xattrs:          {}", xattrs.join(", "));
+                }
             }
             Ok(())
         }
@@ -3052,6 +3126,134 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     println!("{}", json!({"ok": true, "removed_slot_id": slot_id}));
                 } else {
                     println!("✅ Removed keyslot #{slot_id}");
+                }
+                Ok(())
+            }
+        },
+        Commands::Xattr { action } => match action {
+            XattrCommands::Get { path, name } => {
+                let dm = session_ctx.open(image, false, true)?;
+                let inode_id = if path == "/" || path.is_empty() {
+                    dm.superblock()?.root_inode
+                } else {
+                    dm.resolve_path(path)?
+                };
+                let Some(val) = dm.get_xattr(inode_id, name)? else {
+                    return Err(format!(
+                        "Extended attribute '{}' not found on '{}'",
+                        name, path
+                    )
+                    .into());
+                };
+                if cli.json {
+                    println!(
+                        "{}",
+                        json!({
+                            "ok": true,
+                            "path": path,
+                            "name": name,
+                            "value": String::from_utf8_lossy(&val),
+                            "len": val.len(),
+                        })
+                    );
+                } else {
+                    println!("{}", String::from_utf8_lossy(&val));
+                }
+                Ok(())
+            }
+            XattrCommands::Set {
+                path,
+                name,
+                value,
+                create,
+                replace,
+            } => {
+                if cli.read_only {
+                    return Err(oifs::disk::DiskManagerError::ReadOnly.into());
+                }
+                if *create && *replace {
+                    return Err("--create and --replace cannot be combined".into());
+                }
+                let flags = if *create {
+                    oifs::xattr::XATTR_CREATE
+                } else if *replace {
+                    oifs::xattr::XATTR_REPLACE
+                } else {
+                    0
+                };
+                let dm = session_ctx.open(image, true, true)?;
+                let inode_id = if path == "/" || path.is_empty() {
+                    dm.superblock()?.root_inode
+                } else {
+                    dm.resolve_path(path)?
+                };
+                dm.set_xattr(inode_id, name, value.as_bytes(), flags)?;
+                dm.flush()?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        json!({
+                            "ok": true,
+                            "path": path,
+                            "name": name,
+                            "len": value.len(),
+                        })
+                    );
+                } else {
+                    println!("Set xattr '{}' ({} bytes) on '{}'", name, value.len(), path);
+                }
+                Ok(())
+            }
+            XattrCommands::List { path } => {
+                let dm = session_ctx.open(image, false, true)?;
+                let inode_id = if path == "/" || path.is_empty() {
+                    dm.superblock()?.root_inode
+                } else {
+                    dm.resolve_path(path)?
+                };
+                let names = dm.list_xattrs(inode_id)?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        json!({
+                            "ok": true,
+                            "path": path,
+                            "xattrs": names,
+                        })
+                    );
+                } else {
+                    for name in names {
+                        println!("{}", name);
+                    }
+                }
+                Ok(())
+            }
+            XattrCommands::Rm { path, name } => {
+                if cli.read_only {
+                    return Err(oifs::disk::DiskManagerError::ReadOnly.into());
+                }
+                let dm = session_ctx.open(image, true, true)?;
+                let inode_id = if path == "/" || path.is_empty() {
+                    dm.superblock()?.root_inode
+                } else {
+                    dm.resolve_path(path)?
+                };
+                let removed = dm.remove_xattr(inode_id, name)?;
+                dm.flush()?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        json!({
+                            "ok": true,
+                            "path": path,
+                            "name": name,
+                            "removed": removed,
+                        })
+                    );
+                } else if removed {
+                    println!("Removed xattr '{}' from '{}'", name, path);
+                } else {
+                    println!("Extended attribute '{}' not present on '{}'", name, path);
                 }
                 Ok(())
             }

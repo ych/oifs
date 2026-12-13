@@ -604,7 +604,8 @@ impl DiskManager {
                 && (inode.size > 0
                     || inode.compressed_size > 0
                     || inode.blocks.iter().any(|&b| b != 0)
-                    || inode.triple_indirect != 0)
+                    || inode.triple_indirect != 0
+                    || inode.xattr_block != 0)
             {
                 files_processed += 1;
             }
@@ -678,6 +679,10 @@ impl DiskManager {
                 } else {
                     inode.triple_indirect = 0;
                 }
+            }
+
+            if inode.xattr_block != 0 {
+                inode.xattr_block = rstate.remap_leaf(guard, inode.xattr_block, false)?;
             }
 
             updated_inodes.push((inode_id, inode));

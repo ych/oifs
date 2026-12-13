@@ -1308,8 +1308,7 @@ fn test_fuse_macos_metadata_storm_xattr_nfc_and_os_mount_options() {
         .expect("NFC Kana lookup matches NFD-created file");
     assert_eq!(found_kana.nodeid, kana_entry.nodeid);
 
-    // 8e. Extended attributes MUST return -ENOTSUP (never -ENOSYS or -EINVAL)
-    //     for both Linux (8B) and macOS (16B with `position`) wire headers!
+    // 8e. Full Linux (8B) and macOS (16B) extended attributes protocol roundtrip!
     let getx_lin = FuseGetXattrIn {
         size: 64,
         ..FuseGetXattrIn::default()
@@ -1319,11 +1318,11 @@ fn test_fuse_macos_metadata_storm_xattr_nfc_and_os_mount_options() {
             FUSE_GETXATTR,
             1,
             cafe_entry.nodeid,
-            &build_cstr_payload(&getx_lin.to_bytes(), "com.apple.quarantine"),
+            &build_cstr_payload(&getx_lin.to_bytes(), "user.missing"),
         ),
         FuseAbiPlatform::Linux,
     );
-    assert_eq!(parse_reply(&resp).0.error, -libc::ENOTSUP);
+    assert_eq!(parse_reply(&resp).0.error, -oifs::fuse::FUSE_LINUX_ENODATA);
 
     let getx_mac = FuseGetXattrIn {
         size: 64,
@@ -1340,11 +1339,11 @@ fn test_fuse_macos_metadata_storm_xattr_nfc_and_os_mount_options() {
         ),
         FuseAbiPlatform::MacOs,
     );
-    assert_eq!(parse_reply(&resp).0.error, -libc::ENOTSUP);
+    assert_eq!(parse_reply(&resp).0.error, -oifs::fuse::FUSE_MACOS_ENOATTR);
 
     let setx_lin = FuseSetXattrIn {
         size: 4,
-        flags: 0,
+        flags: 0x1, // Linux XATTR_CREATE
         position: 0,
         padding: 0,
     };
@@ -1354,32 +1353,111 @@ fn test_fuse_macos_metadata_storm_xattr_nfc_and_os_mount_options() {
         &FuseInHeader::build_frame(FUSE_SETXATTR, 3, cafe_entry.nodeid, &setx_lin_payload),
         FuseAbiPlatform::Linux,
     );
-    assert_eq!(parse_reply(&resp).0.error, -libc::ENOTSUP);
+    assert_eq!(parse_reply(&resp).0.error, 0);
 
+    // XATTR_CREATE again must fail with EEXIST on Linux.
+    let resp = fs.dispatch_frame_for_platform(
+        &FuseInHeader::build_frame(FUSE_SETXATTR, 30, cafe_entry.nodeid, &setx_lin_payload),
+        FuseAbiPlatform::Linux,
+    );
+    assert_eq!(parse_reply(&resp).0.error, -libc::EEXIST);
+
+    let setx_mac = FuseSetXattrIn {
+        size: 5,
+        flags: 0x2, // macOS XATTR_CREATE
+        position: 0,
+        padding: 0,
+    };
     let mut setx_mac_payload =
-        build_cstr_payload(&setx_lin.to_macos_bytes(), "com.apple.quarantine");
-    setx_mac_payload.extend_from_slice(b"val1");
+        build_cstr_payload(&setx_mac.to_macos_bytes(), "com.apple.quarantine");
+    setx_mac_payload.extend_from_slice(b"qval2");
     let resp = fs.dispatch_frame_for_platform(
         &FuseInHeader::build_frame(FUSE_SETXATTR, 4, cafe_entry.nodeid, &setx_mac_payload),
         FuseAbiPlatform::MacOs,
     );
-    assert_eq!(parse_reply(&resp).0.error, -libc::ENOTSUP);
+    assert_eq!(parse_reply(&resp).0.error, 0);
 
-    let resp = fs.dispatch_frame(&FuseInHeader::build_frame(
-        FUSE_LISTXATTR,
-        5,
-        cafe_entry.nodeid,
-        &getx_lin.to_bytes(),
-    ));
-    assert_eq!(parse_reply(&resp).0.error, -libc::ENOTSUP);
+    // Querying size == 0 returns 8-byte FuseGetXattrOut; small non-zero size returns -ERANGE.
+    let getx_probe = FuseGetXattrIn {
+        size: 0,
+        ..FuseGetXattrIn::default()
+    };
+    let resp = fs.dispatch_frame_for_platform(
+        &FuseInHeader::build_frame(
+            FUSE_GETXATTR,
+            41,
+            cafe_entry.nodeid,
+            &build_cstr_payload(&getx_probe.to_bytes(), "user.test"),
+        ),
+        FuseAbiPlatform::Linux,
+    );
+    let (hdr, body) = parse_reply(&resp);
+    assert_eq!(hdr.error, 0);
+    let out_sz = oifs::fuse::FuseGetXattrOut::parse(body).expect("FuseGetXattrOut");
+    assert_eq!(out_sz.size, 4);
 
-    let resp = fs.dispatch_frame(&FuseInHeader::build_frame(
-        FUSE_REMOVEXATTR,
-        6,
-        cafe_entry.nodeid,
-        &build_cstr_payload(&[], "user.test"),
-    ));
-    assert_eq!(parse_reply(&resp).0.error, -libc::ENOTSUP);
+    let getx_small = FuseGetXattrIn {
+        size: 2,
+        ..FuseGetXattrIn::default()
+    };
+    let resp = fs.dispatch_frame_for_platform(
+        &FuseInHeader::build_frame(
+            FUSE_GETXATTR,
+            42,
+            cafe_entry.nodeid,
+            &build_cstr_payload(&getx_small.to_bytes(), "user.test"),
+        ),
+        FuseAbiPlatform::Linux,
+    );
+    assert_eq!(parse_reply(&resp).0.error, -libc::ERANGE);
+
+    let resp = fs.dispatch_frame_for_platform(
+        &FuseInHeader::build_frame(
+            FUSE_GETXATTR,
+            43,
+            cafe_entry.nodeid,
+            &build_cstr_payload(&getx_lin.to_bytes(), "user.test"),
+        ),
+        FuseAbiPlatform::Linux,
+    );
+    let (hdr, body) = parse_reply(&resp);
+    assert_eq!(hdr.error, 0);
+    assert_eq!(body, b"val1");
+
+    let list_lin = FuseGetXattrIn {
+        size: 256,
+        ..FuseGetXattrIn::default()
+    };
+    let resp = fs.dispatch_frame_for_platform(
+        &FuseInHeader::build_frame(FUSE_LISTXATTR, 5, cafe_entry.nodeid, &list_lin.to_bytes()),
+        FuseAbiPlatform::Linux,
+    );
+    let (hdr, body) = parse_reply(&resp);
+    assert_eq!(hdr.error, 0);
+    assert_eq!(body, b"com.apple.quarantine\0user.test\0");
+
+    let resp = fs.dispatch_frame_for_platform(
+        &FuseInHeader::build_frame(
+            FUSE_REMOVEXATTR,
+            6,
+            cafe_entry.nodeid,
+            &build_cstr_payload(&[], "user.test"),
+        ),
+        FuseAbiPlatform::Linux,
+    );
+    assert_eq!(parse_reply(&resp).0.error, 0);
+
+    // Removing again returns ENODATA/ENOATTR.
+    let resp = fs.dispatch_frame_for_platform(
+        &FuseInHeader::build_frame(
+            FUSE_REMOVEXATTR,
+            7,
+            cafe_entry.nodeid,
+            &build_cstr_payload(&[], "user.test"),
+        ),
+        FuseAbiPlatform::MacOs,
+    );
+    assert_eq!(parse_reply(&resp).0.error, -oifs::fuse::FUSE_MACOS_ENOATTR);
 
     // 8f. OS-filtered mount options: Linux must strip macOS-only options; macOS must include them.
     let macos_opts = fs.build_mount_options_for_os("macos");

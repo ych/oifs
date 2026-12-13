@@ -66,6 +66,9 @@ pub struct Inode {
 
     /// Extended inode flags (e.g. INODE_FLAG_SEEKABLE_64K)
     pub flags: u32,
+
+    /// Optional 4 KiB extended-attribute metadata block pointer (`0` = no xattrs)
+    pub xattr_block: u64,
 }
 
 /// Standard chunk size for seekable compressed files (64KB).
@@ -186,6 +189,8 @@ impl Inode {
             triple_indirect: 0,
             // Extended flags
             flags: 0,
+            // Extended attributes block
+            xattr_block: 0,
         }
     }
 

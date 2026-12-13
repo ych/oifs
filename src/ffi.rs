@@ -3674,6 +3674,342 @@ pub extern "C" fn oifs_train_zstd_dict_from_dir(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Runtime Observability Metrics (#10), Sparse Seeking (#9a), & POSIX Xattr (#9b)
+// ---------------------------------------------------------------------------
+
+pub const OIFS_XATTR_CREATE: u32 = crate::xattr::XATTR_CREATE;
+pub const OIFS_XATTR_REPLACE: u32 = crate::xattr::XATTR_REPLACE;
+pub const OIFS_XATTR_NOT_FOUND: i64 = -2;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OIFSLatencyStats {
+    pub count: u64,
+    pub sum_ns: u64,
+    pub mean_ns: u64,
+    pub p50_ns: u64,
+    pub p95_ns: u64,
+    pub p99_ns: u64,
+    pub max_ns: u64,
+}
+
+impl From<crate::metrics::LatencyStats> for OIFSLatencyStats {
+    #[inline]
+    fn from(s: crate::metrics::LatencyStats) -> Self {
+        Self {
+            count: s.count,
+            sum_ns: s.sum_ns,
+            mean_ns: s.mean_ns,
+            p50_ns: s.p50_ns,
+            p95_ns: s.p95_ns,
+            p99_ns: s.p99_ns,
+            max_ns: s.max_ns,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OIFSCacheMetrics {
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+}
+
+impl From<crate::metrics::CacheMetrics> for OIFSCacheMetrics {
+    #[inline]
+    fn from(c: crate::metrics::CacheMetrics) -> Self {
+        Self {
+            hits: c.hits,
+            misses: c.misses,
+            evictions: c.evictions,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OIFSMetricsSnapshot {
+    pub enabled: u8,
+    pub _pad: [u8; 7],
+    pub read: OIFSLatencyStats,
+    pub write: OIFSLatencyStats,
+    pub metadata: OIFSLatencyStats,
+    pub lookup: OIFSLatencyStats,
+    pub flush: OIFSLatencyStats,
+    pub bytes_read: u64,
+    pub bytes_written: u64,
+    pub wal_commits: u64,
+    pub wal_checkpoints: u64,
+    pub inode_cache: OIFSCacheMetrics,
+    pub dir_cache: OIFSCacheMetrics,
+    pub chunk_read_cache: OIFSCacheMetrics,
+    pub decoded_blob_cache: OIFSCacheMetrics,
+    pub metadata_block_cache: OIFSCacheMetrics,
+    pub data_page_cache: OIFSCacheMetrics,
+}
+
+/// Writes the current runtime observability metrics snapshot into `*out_metrics`.
+/// Returns `0` on success, `-1` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_get_metrics(
+    handle: *const OIFSHandle,
+    out_metrics: *mut OIFSMetricsSnapshot,
+) -> i32 {
+    unsafe {
+        ffi_with_handle(handle, false, "Panic occurred during oifs_get_metrics", |h| {
+            if out_metrics.is_null() {
+                return Err("Null output metrics pointer provided".to_string());
+            }
+            let snap = h.dm.metrics_snapshot();
+            *out_metrics = OIFSMetricsSnapshot {
+                enabled: u8::from(snap.enabled),
+                _pad: [0; 7],
+                read: snap.read.into(),
+                write: snap.write.into(),
+                metadata: snap.metadata.into(),
+                lookup: snap.lookup.into(),
+                flush: snap.flush.into(),
+                bytes_read: snap.bytes_read,
+                bytes_written: snap.bytes_written,
+                wal_commits: snap.wal_commits,
+                wal_checkpoints: snap.wal_checkpoints,
+                inode_cache: snap.inode_cache.into(),
+                dir_cache: snap.dir_cache.into(),
+                chunk_read_cache: snap.chunk_read_cache.into(),
+                decoded_blob_cache: snap.decoded_blob_cache.into(),
+                metadata_block_cache: snap.metadata_block_cache.into(),
+                data_page_cache: snap.data_page_cache.into(),
+            };
+            Ok(0)
+        })
+    }
+}
+
+/// Resets all runtime latency histograms, I/O/WAL counters, and cache counters to zero.
+/// Returns `0` on success, `-1` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_reset_metrics(handle: *mut OIFSHandle) -> i32 {
+    unsafe {
+        ffi_with_handle(
+            handle,
+            false,
+            "Panic occurred during oifs_reset_metrics",
+            |h| {
+                h.dm.reset_metrics();
+                Ok(0)
+            },
+        )
+    }
+}
+
+/// Enables (`enabled != 0`) or disables (`enabled == 0`) runtime metrics recording.
+/// Returns `0` on success, `-1` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_set_metrics_enabled(handle: *mut OIFSHandle, enabled: u8) -> i32 {
+    unsafe {
+        ffi_with_handle(
+            handle,
+            false,
+            "Panic occurred during oifs_set_metrics_enabled",
+            |h| {
+                h.dm.set_metrics_enabled(enabled != 0);
+                Ok(0)
+            },
+        )
+    }
+}
+
+/// Seeks to the next allocated data byte offset `>= offset` (`SEEK_DATA`).
+///
+/// Returns `1` (setting `*out_offset`) if found, `0` if none (`ENXIO`), or `-1` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_seek_data(
+    handle: *const OIFSHandle,
+    inode_id: u64,
+    offset: u64,
+    out_offset: *mut u64,
+) -> i32 {
+    unsafe {
+        ffi_with_handle(handle, false, "Panic occurred during oifs_seek_data", |h| {
+            if out_offset.is_null() {
+                return Err("Null output offset pointer provided".to_string());
+            }
+            match h.dm.seek_data(inode_id, offset).map_err(|e| e.to_string())? {
+                Some(pos) => {
+                    *out_offset = pos;
+                    Ok(1)
+                }
+                None => Ok(0),
+            }
+        })
+    }
+}
+
+/// Seeks to the next sparse hole (or EOF) byte offset `>= offset` (`SEEK_HOLE`).
+///
+/// Returns `1` (setting `*out_offset`) if found, `0` if `offset >= file_size` (`ENXIO`), or `-1` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_seek_hole(
+    handle: *const OIFSHandle,
+    inode_id: u64,
+    offset: u64,
+    out_offset: *mut u64,
+) -> i32 {
+    unsafe {
+        ffi_with_handle(handle, false, "Panic occurred during oifs_seek_hole", |h| {
+            if out_offset.is_null() {
+                return Err("Null output offset pointer provided".to_string());
+            }
+            match h.dm.seek_hole(inode_id, offset).map_err(|e| e.to_string())? {
+                Some(pos) => {
+                    *out_offset = pos;
+                    Ok(1)
+                }
+                None => Ok(0),
+            }
+        })
+    }
+}
+
+/// Sets or updates an extended attribute on `path`.
+/// Returns `0` on success or `-1` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_set_xattr(
+    handle: *mut OIFSHandle,
+    path: *const c_char,
+    name: *const c_char,
+    value: *const u8,
+    value_len: usize,
+    flags: u32,
+) -> i32 {
+    unsafe {
+        ffi_with_handle(handle, false, "Panic occurred during oifs_set_xattr", |h| {
+            let path_str = cstr_to_str(path).map_err(str::to_owned)?;
+            let name_str = cstr_to_str(name).map_err(str::to_owned)?;
+            let val_slice = ffi_slice(value, value_len as u64).map_err(str::to_owned)?;
+            let inode_id = h.dm.resolve_path(path_str).map_err(|e| e.to_string())?;
+            h.dm.set_xattr(inode_id, name_str, val_slice, flags)
+                .map_err(|e| e.to_string())?;
+            Ok(0)
+        })
+    }
+}
+
+/// Reads an extended attribute `name` from `path`.
+///
+/// - If `out_buf == NULL && out_cap == 0`, probes and returns the exact attribute byte length (`>= 0`).
+/// - Returns `>= 0` (the total attribute byte length) on success (returning `-1` with an error if
+///   `out_cap < total_len`), `-2` (`OIFS_XATTR_NOT_FOUND`) when absent, or `-1` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_get_xattr(
+    handle: *const OIFSHandle,
+    path: *const c_char,
+    name: *const c_char,
+    out_buf: *mut u8,
+    out_cap: usize,
+) -> i64 {
+    unsafe {
+        ffi_with_handle(handle, false, "Panic occurred during oifs_get_xattr", |h| {
+            if out_buf.is_null() && out_cap > 0 {
+                return Err("Null output buffer with non-zero capacity".to_string());
+            }
+            if !ffi_slice_bytes_valid(out_cap, 1) {
+                return Err("Output capacity exceeds isize::MAX".to_string());
+            }
+            let path_str = cstr_to_str(path).map_err(str::to_owned)?;
+            let name_str = cstr_to_str(name).map_err(str::to_owned)?;
+            let inode_id = h.dm.resolve_path(path_str).map_err(|e| e.to_string())?;
+            let Some(val) = h.dm.get_xattr(inode_id, name_str).map_err(|e| e.to_string())? else {
+                return Ok(OIFS_XATTR_NOT_FOUND);
+            };
+            let total = i64::try_from(val.len()).map_err(|_| "xattr size overflow".to_string())?;
+            if out_buf.is_null() && out_cap == 0 {
+                return Ok(total);
+            }
+            if out_cap < val.len() {
+                return Err(format!(
+                    "Buffer too small ({out_cap} bytes provided, need {})",
+                    val.len()
+                ));
+            }
+            if !val.is_empty() {
+                std::ptr::copy_nonoverlapping(val.as_ptr(), out_buf, val.len());
+            }
+            Ok(total)
+        })
+    }
+}
+
+/// Lists all extended attribute names on `path` as `\0`-delimited UTF-8 strings.
+///
+/// - If `out_buf == NULL && out_cap == 0`, probes and returns the exact byte length (`>= 0`).
+/// - Returns total byte length (`>= 0`) on success, or `-1` on error/insufficient capacity.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_list_xattrs(
+    handle: *const OIFSHandle,
+    path: *const c_char,
+    out_buf: *mut u8,
+    out_cap: usize,
+) -> i64 {
+    unsafe {
+        ffi_with_handle(handle, false, "Panic occurred during oifs_list_xattrs", |h| {
+            if out_buf.is_null() && out_cap > 0 {
+                return Err("Null output buffer with non-zero capacity".to_string());
+            }
+            if !ffi_slice_bytes_valid(out_cap, 1) {
+                return Err("Output capacity exceeds isize::MAX".to_string());
+            }
+            let path_str = cstr_to_str(path).map_err(str::to_owned)?;
+            let inode_id = h.dm.resolve_path(path_str).map_err(|e| e.to_string())?;
+            let list = h.dm.list_xattrs_nul(inode_id).map_err(|e| e.to_string())?;
+            let total =
+                i64::try_from(list.len()).map_err(|_| "xattr list size overflow".to_string())?;
+            if out_buf.is_null() && out_cap == 0 {
+                return Ok(total);
+            }
+            if out_cap < list.len() {
+                return Err(format!(
+                    "Buffer too small ({out_cap} bytes provided, need {})",
+                    list.len()
+                ));
+            }
+            if !list.is_empty() {
+                std::ptr::copy_nonoverlapping(list.as_ptr(), out_buf, list.len());
+            }
+            Ok(total)
+        })
+    }
+}
+
+/// Removes extended attribute `name` from `path`.
+/// Returns `1` if removed, `0` if not present, or `-1` on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn oifs_remove_xattr(
+    handle: *mut OIFSHandle,
+    path: *const c_char,
+    name: *const c_char,
+) -> i32 {
+    unsafe {
+        ffi_with_handle(
+            handle,
+            false,
+            "Panic occurred during oifs_remove_xattr",
+            |h| {
+                let path_str = cstr_to_str(path).map_err(str::to_owned)?;
+                let name_str = cstr_to_str(name).map_err(str::to_owned)?;
+                let inode_id = h.dm.resolve_path(path_str).map_err(|e| e.to_string())?;
+                let removed = h
+                    .dm
+                    .remove_xattr(inode_id, name_str)
+                    .map_err(|e| e.to_string())?;
+                Ok(i32::from(removed))
+            },
+        )
+    }
+}
+
 #[cfg(kani)]
 mod verification {
     use super::*;

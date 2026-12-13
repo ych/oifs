@@ -495,6 +495,15 @@ impl DiskManager {
             }
         }
 
+        if inode.xattr_block != 0 {
+            if !guard.is_data_block(inode.xattr_block) {
+                return Err(Self::corrupt_defrag_err(
+                    "xattr block pointer outside data area during defragmentation",
+                ));
+            }
+            payload_blocks.push(inode.xattr_block);
+        }
+
         Ok((payload_blocks, indirect_blocks))
     }
 
@@ -858,7 +867,8 @@ impl DiskManager {
                 && (inode.size > 0
                     || inode.compressed_size > 0
                     || inode.blocks.iter().any(|&b| b != 0)
-                    || inode.triple_indirect != 0)
+                    || inode.triple_indirect != 0
+                    || inode.xattr_block != 0)
             {
                 file_inodes.push((inode_id, inode));
             } else {
@@ -1098,6 +1108,12 @@ impl DiskManager {
                 inode.triple_indirect = new_tib;
                 modified = true;
             }
+            if inode.xattr_block != 0
+                && let Some(&new_xb) = old_to_new.get(&inode.xattr_block)
+            {
+                inode.xattr_block = new_xb;
+                modified = true;
+            }
             if modified {
                 Self::write_inode_internal(guard, *inode_id, inode)?;
             }
@@ -1168,6 +1184,9 @@ impl DiskManager {
                 inode_idx: usize,
             },
             InodeTib {
+                inode_idx: usize,
+            },
+            InodeXattr {
                 inode_idx: usize,
             },
             IndirectSlot {
@@ -1450,6 +1469,38 @@ impl DiskManager {
                     self_ind_idx: Some(ind_idx),
                 });
             }
+
+            if inode.xattr_block != 0 {
+                let xb = inode.xattr_block;
+                if !guard.is_data_block(xb) {
+                    return Err(Self::corrupt_defrag_err(
+                        "xattr block pointer outside data area during journaled defragmentation",
+                    ));
+                }
+                let Some(end_target) = next_target.checked_add(1) else {
+                    return Err(Self::corrupt_defrag_err("Target block overflow"));
+                };
+                if end_target > max_target {
+                    return Err(Self::corrupt_defrag_err(
+                        "Relocated blocks exceed filesystem capacity",
+                    ));
+                }
+                let target = next_target;
+                next_target = end_target;
+                if old_to_new.insert(xb, target).is_some() {
+                    return Err(Self::corrupt_defrag_err(
+                        "Duplicate xattr block ownership during journaled defragmentation",
+                    ));
+                }
+                units.push(RelocUnit {
+                    curr_start: xb,
+                    block_count: 1,
+                    target_start: target,
+                    owner: UnitOwner::InodeXattr { inode_idx },
+                    chunk_entry: None,
+                    self_ind_idx: None,
+                });
+            }
         }
 
         let mut pending: Vec<usize> = units
@@ -1558,7 +1609,8 @@ impl DiskManager {
                     UnitOwner::InodeDirect { inode_idx, .. }
                     | UnitOwner::InodeSib { inode_idx }
                     | UnitOwner::InodeDib { inode_idx }
-                    | UnitOwner::InodeTib { inode_idx } => {
+                    | UnitOwner::InodeTib { inode_idx }
+                    | UnitOwner::InodeXattr { inode_idx } => {
                         if !touched_inode_set.contains(&inode_idx) {
                             delta += 1 + 8 + crate::journal::INODE_BYTES;
                         }
@@ -1576,7 +1628,8 @@ impl DiskManager {
                 if let UnitOwner::InodeDirect { inode_idx, .. }
                 | UnitOwner::InodeSib { inode_idx }
                 | UnitOwner::InodeDib { inode_idx }
-                | UnitOwner::InodeTib { inode_idx } = u.owner
+                | UnitOwner::InodeTib { inode_idx }
+                | UnitOwner::InodeXattr { inode_idx } = u.owner
                 {
                     touched_inode_set.insert(inode_idx);
                 }
@@ -1722,6 +1775,12 @@ impl DiskManager {
                             .entry(inode_idx)
                             .or_insert_with(|| inodes[inode_idx].1);
                         inode.triple_indirect = new_slot_val;
+                    }
+                    UnitOwner::InodeXattr { inode_idx } => {
+                        let inode = touched_inodes
+                            .entry(inode_idx)
+                            .or_insert_with(|| inodes[inode_idx].1);
+                        inode.xattr_block = new_slot_val;
                     }
                     UnitOwner::IndirectSlot {
                         parent_ind_idx,
@@ -1912,7 +1971,7 @@ impl DiskManager {
         };
 
         let mut record_inode_blocks = |inode: &Inode| {
-            Self::for_each_inode_block(backing, inode, |blk| {
+            let mut record_blk = |blk: u64| {
                 if blk >= db_start && (blk - db_start) < max_data_blocks as u64 {
                     let idx = (blk - db_start) as usize;
                     let mask = 1u64 << (idx % 64);
@@ -1925,7 +1984,11 @@ impl DiskManager {
                 } else if !out_of_range_seen_blocks.insert(blk) {
                     out_of_range_cross_linked.insert(blk);
                 }
-            });
+            };
+            Self::for_each_inode_block(backing, inode, &mut record_blk);
+            if inode.xattr_block != 0 {
+                record_blk(inode.xattr_block);
+            }
         };
 
         // Single-pass reachable tree walk starting from root_inode

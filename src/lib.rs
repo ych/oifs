@@ -14,11 +14,13 @@ pub mod ipc;
 pub mod journal;
 pub mod keyslot;
 pub mod kv;
+pub mod metrics;
 pub mod nfs;
 pub mod session;
 pub mod storage;
 pub mod superblock;
 pub(crate) mod sync;
+pub mod xattr;
 pub mod zstd_pool;
 
 pub use auto_defrag::{AutoDefragConfig, AutoDefragStats};
@@ -26,13 +28,13 @@ pub use disk::{
     AutoGrowConfig, BatchCommitResult, BatchOp, CloneMethod, CreateOrOpenOutcome, DiskManager,
     DiskManagerError, DurabilityMode, FileReadHandle, LogicalRun, OifsAsyncTask, PinnedReadSlice,
     ReadRequest, ReadSession, ReflinkFallback, RenameOutcome, ResizeMethod, ResizeStats,
-    SpliceOptions, SplicePartition, SpliceStats, SpliceTrimMode, TransferMethod, TransferOptions,
-    TransferStats, VacuumOptions, VacuumStats, WriteBatch, can_splice_fast_path,
+    SeekWhence, SpliceOptions, SplicePartition, SpliceStats, SpliceTrimMode, TransferMethod,
+    TransferOptions, TransferStats, VacuumOptions, VacuumStats, WriteBatch, can_splice_fast_path,
     canonical_file_id, classify_reflink_errno, clear_unsupported_reflink_cache,
     coalesce_logical_runs, combine_transfer_tier, is_reflink_device_pair_unsupported,
     mark_reflink_device_pair_unsupported, plan_splice_partition, punch_host_file_blocks,
-    punch_table_slot, push_logical_block_run, rebase_chunk_entry, shift_table_collapse,
-    should_use_raw_fast_path, slot_reads_as_zero, transfer_byte_range,
+    punch_table_slot, push_logical_block_run, rebase_chunk_entry, seek_sparse_offset,
+    shift_table_collapse, should_use_raw_fast_path, slot_reads_as_zero, transfer_byte_range,
 };
 pub use encryption::EncryptionCipher;
 pub use filters::{FilterConfig, FilterPipeline, FilterType};
@@ -48,9 +50,11 @@ pub use kv::{
     KvCompactStats, KvEntry, KvError, KvOptions, KvPinnedRangeIter, KvRangeIter, KvReadSession,
     KvStats, KvTable, KvValue, KvWriteBatch,
 };
+pub use metrics::{CacheMetrics, LatencyStats, OifsMetricsSnapshot};
 pub use nfs::{NfsFileHandle, NfsMountOptions, OifsNfsFs, OifsNfsServer};
 pub use session::{OifsSession, SessionError};
 pub use storage::StorageMode;
+pub use xattr::{XATTR_CREATE, XATTR_REPLACE};
 pub use zstd_pool::{MAX_ZSTD_DICT_BYTES, ZstdDictRegistry};
 
 pub const BLOCK_SIZE: usize = 4096;

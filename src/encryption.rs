@@ -918,6 +918,7 @@ const AAD_KIND_CHUNK: u8 = 0x02;
 
 /// The context kind of an encrypted directory filename entry.
 const AAD_KIND_FILENAME: u8 = 0x03;
+const AAD_KIND_XATTR: u8 = 0x04;
 
 /// Stack-allocated associated data for a whole-file ciphertext (zero heap allocations).
 #[inline]
@@ -949,6 +950,17 @@ pub fn filename_aad_stack(parent_inode: u64) -> [u8; 20] {
     aad[0] = AAD_KIND_FILENAME;
     aad[1..12].copy_from_slice(AAD_DOMAIN);
     aad[12..20].copy_from_slice(&parent_inode.to_le_bytes());
+    aad
+}
+
+/// Stack-allocated associated data binding an encrypted extended-attribute block
+/// (`OXAE`) to its owning `inode_id`.
+#[inline]
+pub fn xattr_aad_stack(inode_id: u64) -> [u8; 20] {
+    let mut aad = [0u8; 20];
+    aad[0] = AAD_KIND_XATTR;
+    aad[1..12].copy_from_slice(AAD_DOMAIN);
+    aad[12..20].copy_from_slice(&inode_id.to_le_bytes());
     aad
 }
 
@@ -2394,15 +2406,23 @@ mod verification {
         let c_aad = chunk_aad_stack(id_a, chunk_idx, flags);
         let fn_aad_a = filename_aad_stack(id_a);
         let fn_aad_b = filename_aad_stack(id_b);
+        let xa_aad_a = xattr_aad_stack(id_a);
+        let xa_aad_b = xattr_aad_stack(id_b);
 
-        // Kind tags must never collide across file, chunk, and filename domains
+        // Kind tags must never collide across file, chunk, filename, and xattr domains
         assert_ne!(f_aad[0], c_aad[0]);
         assert_ne!(f_aad[0], fn_aad_a[0]);
+        assert_ne!(f_aad[0], xa_aad_a[0]);
         assert_ne!(c_aad[0], fn_aad_a[0]);
+        assert_ne!(c_aad[0], xa_aad_a[0]);
+        assert_ne!(fn_aad_a[0], xa_aad_a[0]);
         assert_ne!(f_aad, fn_aad_a);
+        assert_ne!(f_aad, xa_aad_a);
+        assert_ne!(fn_aad_a, xa_aad_a);
 
-        // Filename AAD is injective in parent_inode
+        // Filename and xattr AADs are injective in their inode IDs
         assert_eq!(fn_aad_a == fn_aad_b, id_a == id_b);
+        assert_eq!(xa_aad_a == xa_aad_b, id_a == id_b);
     }
 
     #[kani::proof]

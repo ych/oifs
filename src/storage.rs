@@ -473,6 +473,7 @@ impl ShardedCacheShard {
 /// blocks hash to the same shard.
 struct ShardedBlockCache<const NUM_SHARDS: usize, const INITIAL_REF: bool> {
     shards: Box<[crate::CachePadded<RwLock<ShardedCacheShard>>]>,
+    counters: Box<[crate::CachePadded<crate::metrics::CacheShardCounters>]>,
     /// Maximum cached blocks per shard (`0` disables the cache).
     max_per_shard: crate::CachePadded<AtomicUsize>,
     /// Total currently cached blocks across all shards; allows `O(1)` lock-free skip on writes
@@ -497,6 +498,7 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
         }
         Self {
             shards: shards.into_boxed_slice(),
+            counters: crate::metrics::CacheShardCounters::new_boxed(NUM_SHARDS),
             max_per_shard: crate::CachePadded::new(AtomicUsize::new(max_per_shard)),
             count: crate::CachePadded::new(AtomicUsize::new(0)),
         }
@@ -537,11 +539,19 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
 
     #[inline]
     fn get(&self, block_id: u64) -> Option<Arc<[u8; BLOCK_SIZE]>> {
+        let idx = Self::shard_idx(block_id);
         if self.count.load(Ordering::Relaxed) == 0 {
+            self.counters[idx].record_miss();
             return None;
         }
-        let shard = self.read_shard(block_id);
-        Self::get_hit_entry(&shard, block_id).map(|entry| Arc::clone(&entry.data))
+        let shard = self.shards[idx].read().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = Self::get_hit_entry(&shard, block_id) {
+            self.counters[idx].record_hit();
+            Some(Arc::clone(&entry.data))
+        } else {
+            self.counters[idx].record_miss();
+            None
+        }
     }
 
     /// Reads an 8-byte little-endian `u64` directly under the leaf shard read lock without
@@ -551,9 +561,14 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
         if self.count.load(Ordering::Relaxed) == 0 {
             return None;
         }
-        let shard = self.read_shard(block_id);
-        Self::get_hit_entry(&shard, block_id)
-            .map(|entry| u64::from_le_bytes(entry.data[off..off + 8].try_into().unwrap()))
+        let idx = Self::shard_idx(block_id);
+        let shard = self.shards[idx].read().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = Self::get_hit_entry(&shard, block_id) {
+            self.counters[idx].record_hit();
+            Some(u64::from_le_bytes(entry.data[off..off + 8].try_into().unwrap()))
+        } else {
+            None
+        }
     }
 
     /// Returns `true` if `block_id` is currently cached (shared shard read lock only).
@@ -569,14 +584,18 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
     /// Returns `true` on hit (under a shared shard read lock with lock-free clock bit update).
     #[inline]
     fn try_copy_into(&self, block_id: u64, in_blk_off: usize, dst: &mut [u8]) -> bool {
+        let idx = Self::shard_idx(block_id);
         if self.count.load(Ordering::Relaxed) == 0 {
+            self.counters[idx].record_miss();
             return false;
         }
-        let shard = self.read_shard(block_id);
+        let shard = self.shards[idx].read().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = Self::get_hit_entry(&shard, block_id) {
+            self.counters[idx].record_hit();
             dst.copy_from_slice(&entry.data[in_blk_off..in_blk_off + dst.len()]);
             true
         } else {
+            self.counters[idx].record_miss();
             false
         }
     }
@@ -649,7 +668,8 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
         if self.max_per_shard.load(Ordering::Acquire) == 0 {
             return;
         }
-        let mut shard = self.shards[Self::shard_idx(block_id)]
+        let idx = Self::shard_idx(block_id);
+        let mut shard = self.shards[idx]
             .write()
             .unwrap_or_else(|e| e.into_inner());
         let limit = self.max_per_shard.load(Ordering::Acquire);
@@ -664,6 +684,7 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
         let mut net_delta: isize = 1;
         while shard.map.len() >= limit {
             if Self::evict_one_locked(&mut shard, limit).is_some() {
+                self.counters[idx].record_eviction();
                 net_delta -= 1;
             } else {
                 break;
@@ -802,6 +823,16 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
                 self.count.fetch_sub(removed, Ordering::AcqRel);
             }
         }
+    }
+
+    #[inline]
+    fn metrics_snapshot(&self) -> crate::metrics::CacheMetrics {
+        crate::metrics::CacheShardCounters::snapshot_all(&self.counters)
+    }
+
+    #[inline]
+    fn reset_metrics(&self) {
+        crate::metrics::CacheShardCounters::reset_all(&self.counters);
     }
 }
 
@@ -3422,6 +3453,29 @@ impl ImageBacking {
 
                 Ok(())
             }
+        }
+    }
+
+    /// Returns `(metadata_block_cache, data_page_cache)` hit/miss/eviction metrics.
+    #[inline]
+    pub(crate) fn cache_metrics_snapshot(
+        &self,
+    ) -> (crate::metrics::CacheMetrics, crate::metrics::CacheMetrics) {
+        match self {
+            Self::File(fb) => (
+                fb.block_cache.metrics_snapshot(),
+                fb.data_cache.metrics_snapshot(),
+            ),
+            Self::Mmap(_) | Self::MmapReadOnly(_) => Default::default(),
+        }
+    }
+
+    /// Resets `MetadataBlockCache` and `DataPageCache` hit/miss/eviction counters.
+    #[inline]
+    pub(crate) fn reset_cache_metrics(&self) {
+        if let Self::File(fb) = self {
+            fb.block_cache.reset_metrics();
+            fb.data_cache.reset_metrics();
         }
     }
 

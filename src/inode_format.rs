@@ -85,14 +85,24 @@ pub const INODE_V2_RECORD_VERSION_NO_CRC: u8 = 2;
 /// `record_version` written by this implementation (`3`: includes CRC32C over `[0..171)`).
 pub const INODE_V2_RECORD_VERSION: u8 = 3;
 
+/// `record_version` written when [`Inode::xattr_block`] is non-zero (`4`: includes
+/// `xattr_block` at `[175..183)` and CRC32C over `[0..171)` + `[175..183)`).
+pub const INODE_V2_RECORD_VERSION_XATTR: u8 = 4;
+
 /// Byte offset of the flags field inside a format v2 inode slot.
 pub const INODE_V2_FLAGS_OFFSET: usize = 167;
 
 /// Byte offset of the hardware-accelerated CRC32C checksum over `[0..171)`.
 pub const INODE_V2_CRC32C_OFFSET: usize = INODE_V2_FLAGS_OFFSET + 4;
 
-/// First byte not yet assigned by any record revision; reserved for future fields.
+/// First byte not yet assigned by any record revision up to v3; in v4 holds `xattr_block`.
 pub const INODE_V2_RESERVED_START: usize = INODE_V2_CRC32C_OFFSET + 4;
+
+/// Byte offset of [`Inode::xattr_block`] inside a format v4 inode slot (`175..183`).
+pub const INODE_V2_XATTR_BLOCK_OFFSET: usize = INODE_V2_RESERVED_START;
+
+/// First byte not yet assigned by any record revision through v4 (`183..256`).
+pub const INODE_V4_RESERVED_START: usize = INODE_V2_XATTR_BLOCK_OFFSET + 8;
 
 /// On-disk format version that introduced the fixed 256-byte inode record.
 ///
@@ -204,6 +214,78 @@ pub fn encode_v2(inode: &Inode) -> [u8; INODE_SLOT_SIZE] {
     encode_v2_inner(inode, true)
 }
 
+/// Historical `bincode` representation of format v1 inodes (excludes post-v1 `xattr_block`).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LegacyInodeV1 {
+    mode: FileType,
+    size: u64,
+    compressed_size: u64,
+    created_at: u64,
+    modified_at: u64,
+    blocks: [u64; 12],
+    encrypted: bool,
+    encryption_nonce: [u8; 24],
+    filter_typesize: u8,
+    filter_delta: bool,
+    filter_shuffle: bool,
+    filter_bitshuffle: bool,
+    triple_indirect: u64,
+    flags: u32,
+}
+
+impl From<&Inode> for LegacyInodeV1 {
+    fn from(i: &Inode) -> Self {
+        Self {
+            mode: i.mode,
+            size: i.size,
+            compressed_size: i.compressed_size,
+            created_at: i.created_at,
+            modified_at: i.modified_at,
+            blocks: i.blocks,
+            encrypted: i.encrypted,
+            encryption_nonce: i.encryption_nonce,
+            filter_typesize: i.filter_typesize,
+            filter_delta: i.filter_delta,
+            filter_shuffle: i.filter_shuffle,
+            filter_bitshuffle: i.filter_bitshuffle,
+            triple_indirect: i.triple_indirect,
+            flags: i.flags,
+        }
+    }
+}
+
+impl From<LegacyInodeV1> for Inode {
+    fn from(v1: LegacyInodeV1) -> Self {
+        Self {
+            mode: v1.mode,
+            size: v1.size,
+            compressed_size: v1.compressed_size,
+            created_at: v1.created_at,
+            modified_at: v1.modified_at,
+            blocks: v1.blocks,
+            encrypted: v1.encrypted,
+            encryption_nonce: v1.encryption_nonce,
+            filter_typesize: v1.filter_typesize,
+            filter_delta: v1.filter_delta,
+            filter_shuffle: v1.filter_shuffle,
+            filter_bitshuffle: v1.filter_bitshuffle,
+            triple_indirect: v1.triple_indirect,
+            flags: v1.flags,
+            xattr_block: 0,
+        }
+    }
+}
+
+#[inline]
+fn inode_v4_crc32c(slot: &[u8]) -> u32 {
+    let mut covered = [0u8; INODE_V2_CRC32C_OFFSET + 8];
+    covered[..INODE_V2_CRC32C_OFFSET].copy_from_slice(&slot[..INODE_V2_CRC32C_OFFSET]);
+    covered[INODE_V2_CRC32C_OFFSET..].copy_from_slice(
+        &slot[INODE_V2_XATTR_BLOCK_OFFSET..INODE_V4_RESERVED_START],
+    );
+    crate::journal::crc32c(&covered)
+}
+
 #[inline]
 fn encode_v2_inner(inode: &Inode, stamp_v3_crc: bool) -> [u8; INODE_SLOT_SIZE] {
     let mut buf = [0u8; INODE_SLOT_SIZE];
@@ -225,13 +307,20 @@ fn encode_v2_inner(inode: &Inode, stamp_v3_crc: bool) -> [u8; INODE_SLOT_SIZE] {
     put_u64(&mut buf, 158, inode.triple_indirect);
     put_u32(&mut buf, INODE_V2_FLAGS_OFFSET, inode.flags);
     if stamp_v3_crc {
-        buf[INODE_V2_RECORD_VERSION_OFFSET] = INODE_V2_RECORD_VERSION;
-        let crc = crate::journal::crc32c(&buf[..INODE_V2_CRC32C_OFFSET]);
-        put_u32(&mut buf, INODE_V2_CRC32C_OFFSET, crc);
+        if inode.xattr_block != 0 {
+            buf[INODE_V2_RECORD_VERSION_OFFSET] = INODE_V2_RECORD_VERSION_XATTR;
+            put_u64(&mut buf, INODE_V2_XATTR_BLOCK_OFFSET, inode.xattr_block);
+            let crc = inode_v4_crc32c(&buf);
+            put_u32(&mut buf, INODE_V2_CRC32C_OFFSET, crc);
+        } else {
+            buf[INODE_V2_RECORD_VERSION_OFFSET] = INODE_V2_RECORD_VERSION;
+            let crc = crate::journal::crc32c(&buf[..INODE_V2_CRC32C_OFFSET]);
+            put_u32(&mut buf, INODE_V2_CRC32C_OFFSET, crc);
+        }
     } else {
         buf[INODE_V2_RECORD_VERSION_OFFSET] = INODE_V2_RECORD_VERSION_NO_CRC;
     }
-    // buf[INODE_V2_RESERVED_START..256] stays zero.
+    // Unassigned tail bytes stay zero.
 
     debug_assert_eq!(INODE_V2_PAYLOAD_LEN, 166);
     buf
@@ -248,13 +337,26 @@ pub fn decode_v2(slot: &[u8]) -> Result<Inode, InodeFormatError> {
     let s = &slot[..INODE_SLOT_SIZE];
 
     let mode = tag_to_file_type(s[0])?;
-    if s[INODE_V2_RECORD_VERSION_OFFSET] == INODE_V2_RECORD_VERSION {
-        let expected = get_u32(s, INODE_V2_CRC32C_OFFSET);
-        let actual = crate::journal::crc32c(&s[..INODE_V2_CRC32C_OFFSET]);
-        if actual != expected {
-            return Err(InodeFormatError::ChecksumMismatch { expected, actual });
+    let rec_ver = s[INODE_V2_RECORD_VERSION_OFFSET];
+    let xattr_block = match rec_ver {
+        INODE_V2_RECORD_VERSION => {
+            let expected = get_u32(s, INODE_V2_CRC32C_OFFSET);
+            let actual = crate::journal::crc32c(&s[..INODE_V2_CRC32C_OFFSET]);
+            if actual != expected {
+                return Err(InodeFormatError::ChecksumMismatch { expected, actual });
+            }
+            0
         }
-    }
+        INODE_V2_RECORD_VERSION_XATTR => {
+            let expected = get_u32(s, INODE_V2_CRC32C_OFFSET);
+            let actual = inode_v4_crc32c(s);
+            if actual != expected {
+                return Err(InodeFormatError::ChecksumMismatch { expected, actual });
+            }
+            get_u64(s, INODE_V2_XATTR_BLOCK_OFFSET)
+        }
+        _ => 0,
+    };
     let mut blocks = [0u64; 12];
     for (i, blk) in blocks.iter_mut().enumerate() {
         *blk = get_u64(s, 33 + i * 8);
@@ -277,6 +379,7 @@ pub fn decode_v2(slot: &[u8]) -> Result<Inode, InodeFormatError> {
         filter_bitshuffle: s[157] != 0,
         triple_indirect: get_u64(s, 158),
         flags: get_u32(s, INODE_V2_FLAGS_OFFSET),
+        xattr_block,
     })
 }
 
@@ -286,7 +389,8 @@ pub fn decode_v2(slot: &[u8]) -> Result<Inode, InodeFormatError> {
 /// prefix and deliberately leaves the rest of the slot untouched. Preserving that
 /// behaviour keeps unmigrated v1 images byte-identical to how they were written.
 pub fn encode_v1_payload(inode: &Inode) -> Result<Vec<u8>, InodeFormatError> {
-    bincode::serialize(inode).map_err(|e| InodeFormatError::Legacy(e.to_string()))
+    let legacy = LegacyInodeV1::from(inode);
+    bincode::serialize(&legacy).map_err(|e| InodeFormatError::Legacy(e.to_string()))
 }
 
 /// Decode a format v1 (`bincode`) record from an inode slot.
@@ -297,7 +401,8 @@ pub fn decode_v1(slot: &[u8]) -> Result<Inode, InodeFormatError> {
     if slot.len() < INODE_SLOT_SIZE {
         return Err(InodeFormatError::Truncated { got: slot.len() });
     }
-    bincode::deserialize(&slot[..INODE_SLOT_SIZE])
+    bincode::deserialize::<LegacyInodeV1>(&slot[..INODE_SLOT_SIZE])
+        .map(Inode::from)
         .map_err(|e| InodeFormatError::Legacy(e.to_string()))
 }
 
@@ -312,7 +417,8 @@ pub fn encode_for(
     if format_version >= INODE_FORMAT_V2 {
         return Ok(encode_v2(inode));
     }
-    let bytes = bincode::serialize(inode).map_err(|e| InodeFormatError::Legacy(e.to_string()))?;
+    let legacy = LegacyInodeV1::from(inode);
+    let bytes = bincode::serialize(&legacy).map_err(|e| InodeFormatError::Legacy(e.to_string()))?;
     let mut slot = [0u8; INODE_SLOT_SIZE];
     if bytes.len() > INODE_SLOT_SIZE {
         return Err(InodeFormatError::Legacy(format!(
@@ -484,13 +590,14 @@ mod tests {
     #[test]
     fn test_v1_still_decodes() {
         let i = sample();
-        let bytes = bincode::serialize(&i).expect("ser");
+        let bytes = encode_v1_payload(&i).expect("ser");
         let mut slot = [0xCDu8; INODE_SLOT_SIZE];
         slot[..bytes.len()].copy_from_slice(&bytes);
         let decoded = decode_v1(&slot).expect("v1 decode");
         assert_eq!(decoded.size, i.size);
         assert_eq!(decoded.blocks, i.blocks);
         assert_eq!(decoded.triple_indirect, i.triple_indirect);
+        assert_eq!(decoded.xattr_block, 0);
     }
 
     #[test]
@@ -509,7 +616,7 @@ mod tests {
     fn test_decode_for_dispatches_on_version() {
         let i = sample();
         let mut slot = [0u8; INODE_SLOT_SIZE];
-        let bytes = bincode::serialize(&i).expect("ser");
+        let bytes = encode_v1_payload(&i).expect("ser");
         slot[..bytes.len()].copy_from_slice(&bytes);
         assert_eq!(decode_for(&slot, 1).expect("v1").size, i.size);
         assert_eq!(decode_for(&encode_v2(&i), 2).expect("v2").size, i.size);
@@ -522,9 +629,30 @@ mod tests {
         let i = sample();
         let v2 = encode_v2(&i);
         let mut v1slot = [0u8; INODE_SLOT_SIZE];
-        let bytes = bincode::serialize(&i).expect("ser");
+        let bytes = encode_v1_payload(&i).expect("ser");
         v1slot[..bytes.len()].copy_from_slice(&bytes);
         assert_ne!(v2[..bytes.len()], v1slot[..bytes.len()]);
+    }
+
+    #[test]
+    fn test_v4_xattr_block_roundtrip_and_bitflip_rejection() {
+        let mut orig = sample();
+        orig.xattr_block = 0x1234_5678_9ABC;
+        let slot = encode_v2(&orig);
+        assert_eq!(
+            slot[INODE_V2_RECORD_VERSION_OFFSET],
+            INODE_V2_RECORD_VERSION_XATTR
+        );
+        assert!(slot[INODE_V4_RESERVED_START..].iter().all(|&b| b == 0));
+        let decoded = decode_v2(&slot).expect("valid v4");
+        assert_eq!(decoded, orig);
+
+        let mut flip_xattr = slot;
+        flip_xattr[INODE_V2_XATTR_BLOCK_OFFSET + 3] ^= 0x04;
+        assert!(matches!(
+            decode_v2(&flip_xattr),
+            Err(InodeFormatError::ChecksumMismatch { .. })
+        ));
     }
 
     #[test]
@@ -696,5 +824,33 @@ mod kani_proofs {
         buf[0] = u8::from(is_dir);
         buf[INODE_V2_RECORD_VERSION_OFFSET] = INODE_V2_RECORD_VERSION_NO_CRC;
         assert!(decode_v2(&buf).is_ok());
+    }
+
+    #[kani::proof]
+    fn proof_inode_v4_xattr_crc32c_detects_any_single_bit_flip() {
+        let mut orig = Inode::new(FileType::File);
+        orig.size = 0x1234_5678;
+        orig.blocks[0] = 42;
+        orig.flags = 0x0001;
+        orig.xattr_block = 777;
+
+        let base_slot = encode_v2(&orig);
+        assert_eq!(
+            base_slot[INODE_V2_RECORD_VERSION_OFFSET],
+            INODE_V2_RECORD_VERSION_XATTR
+        );
+        let decoded = decode_v2(&base_slot).expect("base v4 roundtrip");
+        assert_eq!(decoded.xattr_block, 777);
+
+        let bit_idx: u8 = kani::any();
+        kani::assume(bit_idx < 8);
+        let byte_idx: usize = kani::any();
+        kani::assume((INODE_V2_FLAGS_OFFSET..INODE_V4_RESERVED_START).contains(&byte_idx));
+        let mut corrupted = base_slot;
+        corrupted[byte_idx] ^= 1u8 << bit_idx;
+        assert!(matches!(
+            decode_v2(&corrupted),
+            Err(InodeFormatError::ChecksumMismatch { .. })
+        ));
     }
 }

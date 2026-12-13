@@ -1621,7 +1621,10 @@ impl DiskManager {
                             "Is a directory",
                         )));
                     }
-                    let old_blocks = Self::collect_inode_blocks(&dst_guard.backing, &old_inode);
+                    let old_blocks = Self::collect_all_inode_blocks_including_xattr(
+                        &dst_guard.backing,
+                        &old_inode,
+                    );
                     Some((old_ino, old_dir_blk, old_blocks))
                 } else {
                     None
@@ -2253,6 +2256,7 @@ impl DiskManager {
         };
 
         dst.maybe_drain_async_ranges();
+        self.copy_xattrs_to(src_ino, &src_inode, dst, dst_ino)?;
 
         if options.move_file {
             dst.flush()?;
@@ -3826,6 +3830,7 @@ impl DiskManager {
                 Err(e) => return Err(e),
             }
         };
+        self.copy_xattrs_to(src_ino, src_inode, dst, dst_ino)?;
         if options.move_file {
             dst.flush()?;
             self.delete_file(src_parent, src_name)?;
@@ -3900,6 +3905,30 @@ impl DiskManager {
             return Ok(());
         }
         Self::set_logical_raw_slot(guard, inode, logical_idx, phys_blk, None)
+    }
+
+    fn copy_xattrs_to(
+        &self,
+        src_ino: u64,
+        src_inode: &Inode,
+        dst: &DiskManager,
+        dst_ino: u64,
+    ) -> Result<(), DiskManagerError> {
+        if src_inode.xattr_block == 0 {
+            return Ok(());
+        }
+        let xb = {
+            let guard = self.inner.read().unwrap();
+            let cur = Self::read_allocated_inode_internal(&guard, src_ino).unwrap_or(*src_inode);
+            Self::load_xattr_block_internal(&guard, src_ino, &cur)?
+        };
+        if xb.is_empty() {
+            return Ok(());
+        }
+        for (name, val) in xb.entries {
+            dst.set_xattr(dst_ino, &name, &val, 0)?;
+        }
+        Ok(())
     }
 }
 

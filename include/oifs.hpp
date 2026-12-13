@@ -2391,6 +2391,181 @@ public:
         return out;
     }
 
+    /**
+     * Captures a consistent snapshot of runtime latency histograms, throughput, WAL, and cache counters.
+     */
+    OIFSMetricsSnapshot metrics() const {
+        ensure_open();
+        OIFSMetricsSnapshot out{};
+        check_zero(oifs_get_metrics(handle_, &out));
+        return out;
+    }
+
+    /**
+     * Resets all runtime metrics counters and latency histograms to zero.
+     */
+    void reset_metrics() {
+        ensure_open();
+        check_zero(oifs_reset_metrics(handle_));
+    }
+
+    /**
+     * Enables or disables runtime metrics collection (latency histograms & I/O counters).
+     */
+    void set_metrics_enabled(bool enabled) {
+        ensure_open();
+        check_zero(oifs_set_metrics_enabled(handle_, enabled ? 1 : 0));
+    }
+
+    /**
+     * Finds the byte offset of the next data region at or after `offset` for `inode_id` (`SEEK_DATA`).
+     * Returns std::nullopt if at or past EOF with no remaining data.
+     */
+    std::optional<uint64_t> seek_data(uint64_t inode_id, uint64_t offset) const {
+        ensure_open();
+        uint64_t out_offset = 0;
+        int32_t rc = oifs_seek_data(handle_, inode_id, offset, &out_offset);
+        if (rc < 0) {
+            throw Error(last_error());
+        }
+        if (rc == 0) {
+            return std::nullopt;
+        }
+        return out_offset;
+    }
+
+    /**
+     * Path-based overload of `seek_data(inode_id, offset)`.
+     */
+    std::optional<uint64_t> seek_data(std::string_view path, uint64_t offset) const {
+        return seek_data(stat(path).inode_id, offset);
+    }
+
+    /**
+     * Finds the byte offset of the next sparse hole at or after `offset` for `inode_id` (`SEEK_HOLE`).
+     * Returns std::nullopt if `offset` is at or past EOF.
+     */
+    std::optional<uint64_t> seek_hole(uint64_t inode_id, uint64_t offset) const {
+        ensure_open();
+        uint64_t out_offset = 0;
+        int32_t rc = oifs_seek_hole(handle_, inode_id, offset, &out_offset);
+        if (rc < 0) {
+            throw Error(last_error());
+        }
+        if (rc == 0) {
+            return std::nullopt;
+        }
+        return out_offset;
+    }
+
+    /**
+     * Path-based overload of `seek_hole(inode_id, offset)`.
+     */
+    std::optional<uint64_t> seek_hole(std::string_view path, uint64_t offset) const {
+        return seek_hole(stat(path).inode_id, offset);
+    }
+
+    /**
+     * Sets a POSIX extended attribute (`flags` may be 0, OIFS_XATTR_CREATE, or OIFS_XATTR_REPLACE).
+     */
+    void set_xattr(std::string_view path,
+                   std::string_view name,
+                   ByteView value,
+                   uint32_t flags = 0) {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        std::string c_name = detail::to_c_string(name);
+        check_zero(oifs_set_xattr(handle_,
+                                  c_path.c_str(),
+                                  c_name.c_str(),
+                                  value.data(),
+                                  value.size(),
+                                  flags));
+    }
+
+    /**
+     * Reads a POSIX extended attribute from `path`, returning std::nullopt if not present.
+     */
+    std::optional<std::vector<uint8_t>> get_xattr(std::string_view path,
+                                                  std::string_view name) const {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        std::string c_name = detail::to_c_string(name);
+        int64_t probed = oifs_get_xattr(handle_, c_path.c_str(), c_name.c_str(), nullptr, 0);
+        if (probed == OIFS_XATTR_NOT_FOUND) {
+            return std::nullopt;
+        }
+        if (probed < 0) {
+            throw Error(last_error());
+        }
+        if (probed == 0) {
+            return std::vector<uint8_t>{};
+        }
+        std::vector<uint8_t> out(static_cast<std::size_t>(probed));
+        int64_t got = oifs_get_xattr(handle_,
+                                     c_path.c_str(),
+                                     c_name.c_str(),
+                                     out.data(),
+                                     out.size());
+        if (got == OIFS_XATTR_NOT_FOUND) {
+            return std::nullopt;
+        }
+        if (got < 0) {
+            throw Error(last_error());
+        }
+        out.resize(static_cast<std::size_t>(got));
+        return out;
+    }
+
+    /**
+     * Lists all POSIX extended attribute names attached to `path`.
+     */
+    std::vector<std::string> list_xattrs(std::string_view path) const {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        int64_t probed = oifs_list_xattrs(handle_, c_path.c_str(), nullptr, 0);
+        if (probed < 0) {
+            throw Error(last_error());
+        }
+        if (probed == 0) {
+            return {};
+        }
+        std::vector<uint8_t> raw(static_cast<std::size_t>(probed));
+        int64_t got = oifs_list_xattrs(handle_, c_path.c_str(), raw.data(), raw.size());
+        if (got < 0) {
+            throw Error(last_error());
+        }
+        raw.resize(static_cast<std::size_t>(got));
+        std::vector<std::string> names;
+        std::size_t start = 0;
+        for (std::size_t i = 0; i < raw.size(); ++i) {
+            if (raw[i] == 0) {
+                if (i > start) {
+                    names.emplace_back(reinterpret_cast<const char*>(raw.data() + start), i - start);
+                }
+                start = i + 1;
+            }
+        }
+        if (start < raw.size()) {
+            names.emplace_back(reinterpret_cast<const char*>(raw.data() + start), raw.size() - start);
+        }
+        return names;
+    }
+
+    /**
+     * Removes a POSIX extended attribute from `path`, returning true if it existed.
+     */
+    bool remove_xattr(std::string_view path, std::string_view name) {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        std::string c_name = detail::to_c_string(name);
+        int32_t rc = oifs_remove_xattr(handle_, c_path.c_str(), c_name.c_str());
+        if (rc < 0) {
+            throw Error(last_error());
+        }
+        return rc == 1;
+    }
+
 private:
     using LsContext = detail::LsCaptureContext<DirEntry>;
 

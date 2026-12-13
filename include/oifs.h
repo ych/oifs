@@ -801,6 +801,69 @@ int32_t oifs_set_io_backend(OIFSHandle *handle, uint8_t backend);
 int32_t oifs_get_io_backend(OIFSHandle *handle);
 
 /*
+ * Runtime Observability Metrics (#10), Sparse Seeking (#9a), & POSIX Extended Attributes (#9b)
+ */
+#define OIFS_XATTR_CREATE     1
+#define OIFS_XATTR_REPLACE    2
+#define OIFS_XATTR_NOT_FOUND  (-2)
+
+typedef struct {
+    uint64_t count;
+    uint64_t sum_ns;
+    uint64_t mean_ns;
+    uint64_t p50_ns;
+    uint64_t p95_ns;
+    uint64_t p99_ns;
+    uint64_t max_ns;
+} OIFSLatencyStats;
+
+typedef struct {
+    uint64_t hits;
+    uint64_t misses;
+    uint64_t evictions;
+} OIFSCacheMetrics;
+
+typedef struct {
+    uint8_t enabled;
+    uint8_t _pad[7];
+    OIFSLatencyStats read;
+    OIFSLatencyStats write;
+    OIFSLatencyStats metadata;
+    OIFSLatencyStats lookup;
+    OIFSLatencyStats flush;
+    uint64_t bytes_read;
+    uint64_t bytes_written;
+    uint64_t wal_commits;
+    uint64_t wal_checkpoints;
+    OIFSCacheMetrics inode_cache;
+    OIFSCacheMetrics dir_cache;
+    OIFSCacheMetrics chunk_read_cache;
+    OIFSCacheMetrics decoded_blob_cache;
+    OIFSCacheMetrics metadata_block_cache;
+    OIFSCacheMetrics data_page_cache;
+} OIFSMetricsSnapshot;
+
+int32_t oifs_get_metrics(const OIFSHandle *handle, OIFSMetricsSnapshot *out_metrics);
+int32_t oifs_reset_metrics(OIFSHandle *handle);
+int32_t oifs_set_metrics_enabled(OIFSHandle *handle, uint8_t enabled);
+
+/**
+ * Returns 1 (writing *out_offset) if found, 0 if no data/hole remains before/at EOF, or -1 on error.
+ */
+int32_t oifs_seek_data(const OIFSHandle *handle, uint64_t inode_id, uint64_t offset, uint64_t *out_offset);
+int32_t oifs_seek_hole(const OIFSHandle *handle, uint64_t inode_id, uint64_t offset, uint64_t *out_offset);
+
+/**
+ * POSIX extended attributes API.
+ * oifs_get_xattr returns attribute byte length (>= 0), OIFS_XATTR_NOT_FOUND (-2), or -1 on error.
+ * Pass out_buf = NULL and out_cap = 0 to probe required buffer length.
+ */
+int32_t oifs_set_xattr(OIFSHandle *handle, const char *path, const char *name, const uint8_t *value, size_t value_len, uint32_t flags);
+int64_t oifs_get_xattr(const OIFSHandle *handle, const char *path, const char *name, uint8_t *out_buf, size_t out_cap);
+int64_t oifs_list_xattrs(const OIFSHandle *handle, const char *path, uint8_t *out_buf, size_t out_cap);
+int32_t oifs_remove_xattr(OIFSHandle *handle, const char *path, const char *name);
+
+/*
  * Dynamic Library Versioning & Compatibility Handshake
  *
  * Policy: "Only block older versions; do NOT block newer versions."

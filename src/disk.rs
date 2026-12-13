@@ -406,6 +406,8 @@ pub(crate) struct DiskManagerInner {
     pub(crate) zstd_dicts: Arc<crate::zstd_pool::ZstdDictRegistry>,
     /// Policy controlling automatic image growth on block/inode exhaustion
     pub(crate) auto_grow: AutoGrowConfig,
+    /// Built-in runtime latency & counter observability state
+    pub(crate) metrics: Arc<crate::metrics::DiskMetrics>,
 }
 
 impl DiskManagerInner {
@@ -971,6 +973,48 @@ pub(crate) use crate::CachePadded;
 
 pub(crate) type InnerLock = crate::sync::SendRwLock<CachePadded<DiskManagerInner>>;
 
+/// Direction selector for sparse-file hole/data seeking (`SEEK_DATA` / `SEEK_HOLE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeekWhence {
+    /// Locate the next byte offset at or after `offset` containing allocated data.
+    Data,
+    /// Locate the next byte offset at or after `offset` that is a sparse hole (or EOF).
+    Hole,
+}
+
+/// Pure, unit-based sparse `SEEK_DATA` / `SEEK_HOLE` reference algorithm.
+#[inline]
+pub fn seek_sparse_offset(
+    offset: u64,
+    file_size: u64,
+    unit_bytes: u64,
+    whence: SeekWhence,
+    mut is_unit_present: impl FnMut(u64) -> bool,
+) -> Option<u64> {
+    if offset >= file_size || unit_bytes == 0 {
+        return None;
+    }
+    let want_present = matches!(whence, SeekWhence::Data);
+    let total_units = file_size.div_ceil(unit_bytes);
+    let start_u = offset / unit_bytes;
+    let mut u = start_u;
+    while u < total_units {
+        if is_unit_present(u) == want_present {
+            return Some(if u == start_u {
+                offset
+            } else {
+                u.saturating_mul(unit_bytes)
+            });
+        }
+        u += 1;
+    }
+    if want_present {
+        None
+    } else {
+        Some(file_size)
+    }
+}
+
 /// Provides thread-safe access to the file system through an Arc<RwLock<>> wrapper.
 /// Supports:
 /// - File and directory creation/deletion
@@ -988,6 +1032,8 @@ pub struct DiskManager {
     auto_grow_enabled: Arc<CachePadded<std::sync::atomic::AtomicBool>>,
     /// Background automatic defragmentation coordinator
     auto_defrag: Arc<crate::auto_defrag::AutoDefragController>,
+    /// Built-in runtime latency & counter observability state
+    metrics: Arc<crate::metrics::DiskMetrics>,
 }
 
 /// Outcome of an on-disk format migration.
@@ -1956,6 +2002,7 @@ impl DiskManager {
                 _ => IoBackend::Pread,
             },
         };
+        let metrics = Arc::new(crate::metrics::DiskMetrics::new());
         let inner = DiskManagerInner {
             file,
             backing_path,
@@ -1978,6 +2025,7 @@ impl DiskManager {
             read_only,
             zstd_dicts: Arc::new(crate::zstd_pool::ZstdDictRegistry::new()),
             auto_grow: AutoGrowConfig::disabled(),
+            metrics: Arc::clone(&metrics),
         };
 
         let inner = Arc::new(crate::sync::SendRwLock::new(CachePadded(inner)));
@@ -1989,6 +2037,7 @@ impl DiskManager {
                 false,
             ))),
             auto_defrag: Arc::new(crate::auto_defrag::AutoDefragController::new(&inner)),
+            metrics,
         }
     }
 
@@ -3379,9 +3428,11 @@ impl DiskManager {
                 ix.stored.get(name).map(|&(id, _, _)| id)
             };
             if let Some(id) = hit {
+                guard.dir_cache.record_hit(parent_id);
                 return Ok(Some(id));
             }
             if ix.complete && (!encrypted || ix.plain_complete) {
+                guard.dir_cache.record_hit(parent_id);
                 return Ok(None);
             }
         }
@@ -3415,6 +3466,7 @@ impl DiskManager {
         };
 
         if let Some(found) = indexed {
+            guard.dir_cache.record_hit(parent_id);
             // On an authoritative negative lookup, return immediately without taking shard `.write()`.
             if let Some(id) = found {
                 let mut cache = guard.dir_cache.write_shard(parent_id);
@@ -3429,6 +3481,8 @@ impl DiskManager {
             }
             return Ok(found);
         }
+
+        guard.dir_cache.record_miss(parent_id);
 
         // 3. First-touch unindexed directory: build the complete index in a single pass
         //    instead of scanning all blocks twice on a cold negative lookup.
@@ -3692,6 +3746,9 @@ impl DiskManager {
             }
         }
         Self::commit_journal_tx(guard, &ops)?;
+        if guard.superblock.has_journal_layout() {
+            guard.metrics.inc_wal_commit();
+        }
         Self::apply_journal_ops(guard, &ops)?;
         on_applied(guard);
         if sync.sync_range_async && guard.durability_mode() == DurabilityMode::RangeAsync {
@@ -4055,6 +4112,7 @@ impl DiskManager {
                 None => {
                     guard.backing.flush()?;
                     Self::checkpoint_journal(&mut guard.backing, &sb)?;
+                    guard.metrics.inc_wal_checkpoint();
 
                     let mut region = guard.backing.journal_region_mut(&sb)?;
                     let (written, wrap_pad, staged_state) = {
@@ -4130,6 +4188,7 @@ impl DiskManager {
             if !Self::try_append_journal_tx_once(guard, &sb, bs, ops, false)? {
                 guard.backing.flush().map_err(DiskManagerError::Io)?;
                 Self::checkpoint_journal(&mut guard.backing, &sb)?;
+                guard.metrics.inc_wal_checkpoint();
                 let _ = Self::try_append_journal_tx_once(guard, &sb, bs, ops, true)?;
             }
         } else {
@@ -4217,6 +4276,19 @@ impl DiskManager {
     fn collect_inode_blocks(backing: &ImageBacking, inode: &Inode) -> Vec<u64> {
         let mut blks = Vec::new();
         Self::for_each_inode_block(backing, inode, |blk| blks.push(blk));
+        blks
+    }
+
+    /// Collects every block owned by `inode` for permanent deletion/replacement or `fsck`,
+    /// including both payload/indirect blocks and any optional `xattr_block`.
+    pub(super) fn collect_all_inode_blocks_including_xattr(
+        backing: &ImageBacking,
+        inode: &Inode,
+    ) -> Vec<u64> {
+        let mut blks = Self::collect_inode_blocks(backing, inode);
+        if inode.xattr_block != 0 {
+            blks.push(inode.xattr_block);
+        }
         blks
     }
 
@@ -4479,6 +4551,7 @@ impl DiskManager {
         if needs_ckpt {
             guard.backing.flush()?;
             Self::checkpoint_journal(&mut guard.backing, &sb)?;
+            guard.metrics.inc_wal_checkpoint();
         }
         Ok(())
     }
@@ -4512,6 +4585,7 @@ impl DiskManager {
         if header_len > 0 {
             guard.backing.flush_range(start, header_len)?;
         }
+        guard.metrics.inc_wal_checkpoint();
         Ok(discarded)
     }
 
@@ -4810,6 +4884,7 @@ impl DiskManager {
             ))
         })?;
 
+        let t0 = self.metrics.start_timer();
         // --- STAGE 1: Out-of-Lock Fast Validation & Filename Encryption ---
         let (stored_name, stored_hash) = {
             let guard = self.inner.read().unwrap();
@@ -4853,6 +4928,7 @@ impl DiskManager {
             match res {
                 Ok((new_inode_id, _)) => {
                     self.maybe_drain_async_ranges();
+                    self.metrics.record_metadata(t0);
                     return Ok(new_inode_id);
                 }
                 Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
@@ -4860,9 +4936,13 @@ impl DiskManager {
                 {
                     continue;
                 }
-                Err(other) => return Err(other),
+                Err(other) => {
+                    self.metrics.record_metadata(t0);
+                    return Err(other);
+                }
             }
         }
+        self.metrics.record_metadata(t0);
         Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
     }
 
@@ -4927,6 +5007,7 @@ impl DiskManager {
             return Ok(inode_id);
         }
 
+        let t0 = self.metrics.start_timer();
         // --- STAGE 1: Out-of-Lock Validation & Filename Encryption ---
         let (stored_name, stored_hash, cdict, enc_key, enc_scheme, predicted_inode_id) = {
             let guard = self.inner.read().unwrap();
@@ -5028,6 +5109,11 @@ impl DiskManager {
                     compression_mode,
                     filter_config,
                 );
+            }
+            if res.is_ok() {
+                self.metrics.record_write(t0, data.len());
+            } else {
+                self.metrics.record_write(t0, 0);
             }
             return res;
         }
@@ -5158,8 +5244,10 @@ impl DiskManager {
         };
         drop(guard);
         self.maybe_drain_async_ranges();
-        sync_res?;
-        Ok(new_inode_id)
+        let res = sync_res.map(|()| new_inode_id);
+        self.metrics
+            .record_write(t0, if res.is_ok() { data.len() } else { 0 });
+        res
     }
 
     pub(super) fn rollback_unlinked_file(
@@ -5167,7 +5255,7 @@ impl DiskManager {
         inode_id: u64,
         inode: &Inode,
     ) {
-        let blocks = Self::collect_inode_blocks(&guard.backing, inode);
+        let blocks = Self::collect_all_inode_blocks_including_xattr(&guard.backing, inode);
         let _ = Self::free_data_blocks_internal(guard, &blocks, true);
         let _ = Self::free_inode_internal(guard, inode_id, true);
         guard.inode_cache.remove(inode_id);
@@ -5435,6 +5523,24 @@ impl DiskManager {
         exclusive: bool,
         truncate_to: Option<u64>,
     ) -> Result<CreateOrOpenOutcome, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
+        let res = self.create_or_open_regular_file_impl(
+            parent_inode_id,
+            name,
+            exclusive,
+            truncate_to,
+        );
+        self.metrics.record_metadata(t0);
+        res
+    }
+
+    fn create_or_open_regular_file_impl(
+        &self,
+        parent_inode_id: u64,
+        name: &str,
+        exclusive: bool,
+        truncate_to: Option<u64>,
+    ) -> Result<CreateOrOpenOutcome, DiskManagerError> {
         if self.is_read_only() {
             return Err(DiskManagerError::ReadOnly);
         }
@@ -5663,6 +5769,7 @@ impl DiskManager {
 
     /// Looks up a file/directory by name within a parent directory
     pub fn lookup(&self, parent_inode_id: u64, name: &str) -> Result<u64, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
         crate::directory::validate_filename(name).map_err(|e| {
             DiskManagerError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -5670,12 +5777,14 @@ impl DiskManager {
             ))
         })?;
         let guard = self.inner.read().unwrap();
-        Self::dir_lookup(&guard, parent_inode_id, name)?.ok_or_else(|| {
+        let res = Self::dir_lookup(&guard, parent_inode_id, name)?.ok_or_else(|| {
             DiskManagerError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "Not found",
             ))
-        })
+        });
+        self.metrics.record_lookup(t0);
+        res
     }
 
     #[inline]
@@ -6402,9 +6511,13 @@ impl DiskManager {
     /// The file's data as a Vec<u8>. If the file is compressed, it will be
     /// automatically decompressed before returning.
     pub fn read_data(&self, inode_id: u64) -> Result<Vec<u8>, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
         let guard = self.inner.read().unwrap();
-        let inode = Self::read_inode_internal(&guard, inode_id)?;
-        Self::read_data_internal(&guard, inode_id, &inode)
+        let res = Self::read_inode_internal(&guard, inode_id)
+            .and_then(|inode| Self::read_data_internal(&guard, inode_id, &inode));
+        self.metrics
+            .record_read(t0, res.as_ref().map_or(0, Vec::len));
+        res
     }
 
     /// Opens a shared read-lock session ([`ReadSession`]) over this filesystem.
@@ -6510,9 +6623,13 @@ impl DiskManager {
         file_offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
         let guard = self.inner.read().unwrap();
-        let inode = Self::read_inode_internal(&guard, inode_id)?;
-        Self::read_at_with_guard(&guard, inode_id, &inode, file_offset, buf)
+        let res = Self::read_inode_internal(&guard, inode_id)
+            .and_then(|inode| Self::read_at_with_guard(&guard, inode_id, &inode, file_offset, buf));
+        self.metrics
+            .record_read(t0, res.as_ref().copied().unwrap_or(0));
+        res
     }
 
     /// Single-lock, single-inode-lookup positional read returning a clamped `Vec<u8>`.
@@ -6559,10 +6676,17 @@ impl DiskManager {
     where
         F: FnOnce(&Inode, usize) -> Vec<u8>,
     {
+        let t0 = self.metrics.start_timer();
         let guard = self.inner.read().unwrap();
-        let inode = Self::read_allocated_inode_internal(&guard, inode_id)
-            .map_err(AllocatedReadError::LookupFailed)?;
+        let inode = match Self::read_allocated_inode_internal(&guard, inode_id) {
+            Ok(i) => i,
+            Err(e) => {
+                self.metrics.record_read(t0, 0);
+                return Err(AllocatedReadError::LookupFailed(e));
+            }
+        };
         if inode.mode != crate::inode::FileType::File {
+            self.metrics.record_read(t0, 0);
             return Err(AllocatedReadError::NotFile(Box::new(inode)));
         }
         let logical_size = inode.logical_size();
@@ -6576,11 +6700,17 @@ impl DiskManager {
         let mut out = prepare_dst(&inode, to_read);
         match Self::append_read_at_with_guard(&guard, inode_id, &inode, file_offset, to_read, &mut out)
         {
-            Ok(n) => Ok((inode, out, n)),
-            Err(error) => Err(AllocatedReadError::ReadFailed {
-                inode: Box::new(inode),
-                error,
-            }),
+            Ok(n) => {
+                self.metrics.record_read(t0, n);
+                Ok((inode, out, n))
+            }
+            Err(error) => {
+                self.metrics.record_read(t0, 0);
+                Err(AllocatedReadError::ReadFailed {
+                    inode: Box::new(inode),
+                    error,
+                })
+            }
         }
     }
 
@@ -7768,14 +7898,19 @@ impl DiskManager {
         filter_config: crate::filters::FilterConfig,
         truncate_to_write_end: bool,
     ) -> Result<(), DiskManagerError> {
+        let t0 = self.metrics.start_timer();
         if self.is_read_only() {
+            self.metrics.record_write(t0, 0);
             return Err(DiskManagerError::ReadOnly);
         }
         let est_blks = {
             let p = data.len().div_ceil(BLOCK_SIZE) as u64;
             p + p.div_ceil(512) + 8
         };
-        self.ensure_capacity_for(est_blks, 0)?;
+        if let Err(e) = self.ensure_capacity_for(est_blks, 0) {
+            self.metrics.record_write(t0, 0);
+            return Err(e);
+        }
 
         for attempt in 0..2 {
             match self.write_data_with_filters_once(
@@ -7791,9 +7926,14 @@ impl DiskManager {
                 {
                     continue;
                 }
-                other => return other,
+                other => {
+                    self.metrics
+                        .record_write(t0, if other.is_ok() { data.len() } else { 0 });
+                    return other;
+                }
             }
         }
+        self.metrics.record_write(t0, 0);
         Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
     }
 
@@ -8657,11 +8797,14 @@ impl DiskManager {
 
     // Path resolution API (public) - wraps lookup with zero heap allocations
     pub fn resolve_path(&self, path: &str) -> Result<u64, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
         let guard = self.inner.read().unwrap();
-        Self::resolve_path_iter(
+        let res = Self::resolve_path_iter(
             &guard,
             path.split('/').filter(|s| !s.is_empty() && *s != "."),
-        )
+        );
+        self.metrics.record_lookup(t0);
+        res
     }
 
     pub fn get_block_copy(&self, block_id: u64) -> Option<Vec<u8>> {
@@ -8677,8 +8820,11 @@ impl DiskManager {
         &self,
         dir_inode_id: u64,
     ) -> Result<Vec<crate::directory::DirectoryEntry>, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
         let guard = self.inner.read().unwrap();
-        Self::list_dir_with_guard(&guard, dir_inode_id)
+        let res = Self::list_dir_with_guard(&guard, dir_inode_id);
+        self.metrics.record_lookup(t0);
+        res
     }
 
     fn list_dir_with_guard(
@@ -8858,6 +9004,13 @@ impl DiskManager {
     }
 
     fn flush_internal(&self, sync_wal_first_on_mmap: bool) -> Result<(), DiskManagerError> {
+        let t0 = self.metrics.start_timer();
+        let res = self.flush_internal_inner(sync_wal_first_on_mmap);
+        self.metrics.record_flush(t0);
+        res
+    }
+
+    fn flush_internal_inner(&self, sync_wal_first_on_mmap: bool) -> Result<(), DiskManagerError> {
         if self.is_read_only() {
             return Ok(());
         }
@@ -8921,6 +9074,9 @@ impl DiskManager {
                 };
                 if updated && header_len > 0 {
                     guard.backing.flush_range(start, header_len)?;
+                }
+                if updated {
+                    guard.metrics.inc_wal_checkpoint();
                 }
             }
         }
@@ -9133,7 +9289,8 @@ impl DiskManager {
             })
             .unwrap_or(None);
 
-        let blocks_to_free = Self::collect_inode_blocks(&guard.backing, &file_inode);
+        let blocks_to_free =
+            Self::collect_all_inode_blocks_including_xattr(&guard.backing, &file_inode);
         parent_inode.modified_at = unix_now_secs();
         let parent_image = Self::build_inode_post_image(guard, parent_inode_id, &parent_inode)?;
 
@@ -9250,7 +9407,8 @@ impl DiskManager {
         guard.dir_cache.remove(target_inode_id);
 
         // Free Inode & Blocks
-        let blocks_to_free = Self::collect_inode_blocks(&guard.backing, &file_inode);
+        let blocks_to_free =
+            Self::collect_all_inode_blocks_including_xattr(&guard.backing, &file_inode);
         Self::free_data_blocks_internal(guard, &blocks_to_free, false)?;
         Self::free_inode_internal(guard, target_inode_id, false)?;
         guard.inode_cache.remove(target_inode_id);
@@ -9278,6 +9436,18 @@ impl DiskManager {
     }
 
     fn delete_entry_internal(
+        &self,
+        parent_inode_id: u64,
+        name: &str,
+        policy: DeleteTargetPolicy,
+    ) -> Result<u64, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
+        let res = self.delete_entry_internal_inner(parent_inode_id, name, policy);
+        self.metrics.record_metadata(t0);
+        res
+    }
+
+    fn delete_entry_internal_inner(
         &self,
         parent_inode_id: u64,
         name: &str,
@@ -9490,6 +9660,26 @@ impl DiskManager {
         new_name: &str,
         no_replace: bool,
     ) -> Result<RenameOutcome, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
+        let res = self.rename_detailed_inner(
+            old_parent_inode_id,
+            old_name,
+            new_parent_inode_id,
+            new_name,
+            no_replace,
+        );
+        self.metrics.record_metadata(t0);
+        res
+    }
+
+    fn rename_detailed_inner(
+        &self,
+        old_parent_inode_id: u64,
+        old_name: &str,
+        new_parent_inode_id: u64,
+        new_name: &str,
+        no_replace: bool,
+    ) -> Result<RenameOutcome, DiskManagerError> {
         if self.is_read_only() {
             return Err(DiskManagerError::ReadOnly);
         }
@@ -9673,7 +9863,8 @@ impl DiskManager {
                 }
                 _ => {}
             }
-            let dst_blocks = Self::collect_inode_blocks(&guard.backing, &dst_inode);
+            let dst_blocks =
+                Self::collect_all_inode_blocks_including_xattr(&guard.backing, &dst_inode);
             Some((dst_inode_id, dst_phys_blk, dst_blocks, dst_inode.mode))
         } else {
             None
@@ -10010,9 +10201,11 @@ impl DiskManager {
     /// If `new_size` is greater than current size, the file is extended (sparse
     /// extension with zeroed reads for raw files; zero-padded for compressed/encrypted files).
     pub fn truncate(&self, inode_id: u64, new_size: u64) -> Result<(), DiskManagerError> {
+        let t0 = self.metrics.start_timer();
         let res = {
             let mut guard = self.inner.write().unwrap();
             if guard.read_only {
+                self.metrics.record_metadata(t0);
                 return Err(DiskManagerError::ReadOnly);
             }
             Self::truncate_internal(&mut guard, inode_id, new_size)
@@ -10020,7 +10213,730 @@ impl DiskManager {
         if res.is_ok() {
             self.maybe_drain_async_ranges();
         }
+        self.metrics.record_metadata(t0);
         res
+    }
+
+    /// Returns a point-in-time snapshot of runtime latency histograms, I/O/WAL counters,
+    /// and hit/miss/eviction metrics across all six in-memory cache tiers.
+    pub fn metrics_snapshot(&self) -> crate::metrics::OifsMetricsSnapshot {
+        let guard = self.inner.read().unwrap();
+        let (metadata_block_cache, data_page_cache) = guard.backing.cache_metrics_snapshot();
+        self.metrics.base_snapshot(
+            guard.inode_cache.metrics_snapshot(),
+            guard.dir_cache.metrics_snapshot(),
+            guard.chunk_read_cache.metrics_snapshot(),
+            guard.decoded_blob_cache.metrics_snapshot(),
+            metadata_block_cache,
+            data_page_cache,
+        )
+    }
+
+    /// Resets all runtime latency histograms, I/O/WAL counters, and cache counters to zero.
+    pub fn reset_metrics(&self) {
+        let guard = self.inner.read().unwrap();
+        self.metrics.reset();
+        guard.inode_cache.reset_metrics();
+        guard.dir_cache.reset_metrics();
+        guard.chunk_read_cache.reset_metrics();
+        guard.decoded_blob_cache.reset_metrics();
+        guard.backing.reset_cache_metrics();
+    }
+
+    /// Enables or disables runtime histogram and byte-counter recording.
+    pub fn set_metrics_enabled(&self, enabled: bool) {
+        self.metrics.set_enabled(enabled);
+    }
+
+    /// Returns `true` when runtime metrics recording is active.
+    #[inline]
+    pub fn is_metrics_enabled(&self) -> bool {
+        self.metrics.is_enabled()
+    }
+
+    /// Locates the next byte offset `>= offset` containing allocated file data (`SEEK_DATA`).
+    ///
+    /// Returns `Ok(None)` when `offset >= file_size` or only sparse holes remain until EOF
+    /// (corresponding to POSIX `ENXIO`). Returns an error if `inode_id` is invalid or a directory.
+    pub fn seek_data(&self, inode_id: u64, offset: u64) -> Result<Option<u64>, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
+        let res = self.seek_data_or_hole(inode_id, offset, SeekWhence::Data);
+        self.metrics.record_lookup(t0);
+        res
+    }
+
+    /// Locates the next byte offset `>= offset` that falls inside a sparse hole (`SEEK_HOLE`),
+    /// or `Some(file_size)` for the implicit virtual hole at EOF when all remaining bytes are data.
+    ///
+    /// Returns `Ok(None)` when `offset >= file_size` (`ENXIO`).
+    pub fn seek_hole(&self, inode_id: u64, offset: u64) -> Result<Option<u64>, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
+        let res = self.seek_data_or_hole(inode_id, offset, SeekWhence::Hole);
+        self.metrics.record_lookup(t0);
+        res
+    }
+
+    fn seek_data_or_hole(
+        &self,
+        inode_id: u64,
+        offset: u64,
+        whence: SeekWhence,
+    ) -> Result<Option<u64>, DiskManagerError> {
+        let guard = self.inner.read().unwrap();
+        let inode = Self::read_allocated_inode_internal(&guard, inode_id)?;
+        if inode.mode != crate::inode::FileType::File {
+            return Err(DiskManagerError::Io(std::io::Error::other(
+                "Is a directory",
+            )));
+        }
+        Ok(Self::seek_inode_data_or_hole(&guard, &inode, offset, whence))
+    }
+
+    pub(super) fn seek_inode_data_or_hole(
+        guard: &DiskManagerInner,
+        inode: &Inode,
+        offset: u64,
+        whence: SeekWhence,
+    ) -> Option<u64> {
+        use crate::inode::{CHUNK_SIZE_64K, DIRECT_BLOCKS, MAX_LOGICAL_BLOCKS, PTRS_PER_BLOCK};
+
+        let file_size = inode.logical_size();
+        if offset >= file_size {
+            return None;
+        }
+        let is_seekable = (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) != 0;
+        if !is_seekable
+            && (inode.compressed_size > 0 || inode.encrypted || inode.filter_typesize > 0)
+        {
+            return match whence {
+                SeekWhence::Data => Some(offset),
+                SeekWhence::Hole => Some(file_size),
+            };
+        }
+
+        let unit_bytes = if is_seekable {
+            CHUNK_SIZE_64K as u64
+        } else {
+            BLOCK_SIZE as u64
+        };
+        let want_present = matches!(whence, SeekWhence::Data);
+        let total_units = file_size
+            .div_ceil(unit_bytes)
+            .min(MAX_LOGICAL_BLOCKS as u64);
+        let start_u = offset / unit_bytes;
+        if start_u >= total_units {
+            return if want_present { None } else { Some(file_size) };
+        }
+
+        #[inline]
+        fn result_offset(u: u64, start_u: u64, offset: u64, unit_bytes: u64) -> u64 {
+            if u == start_u {
+                offset
+            } else {
+                u.saturating_mul(unit_bytes)
+            }
+        }
+
+        #[inline]
+        fn slot_is_present(guard: &DiskManagerInner, is_seekable: bool, raw: u64) -> bool {
+            if raw == 0 {
+                return false;
+            }
+            if is_seekable {
+                let ce = crate::inode::ChunkEntry(raw);
+                !ce.is_empty()
+                    && ce.block_count() > 0
+                    && guard.is_data_block(ce.start_block() as u64)
+            } else {
+                guard.is_data_block(raw)
+            }
+        }
+
+        fn read_ptr_block(guard: &DiskManagerInner, blk: u64) -> [u64; PTRS_PER_BLOCK] {
+            let mut ptrs = [0u64; PTRS_PER_BLOCK];
+            let _ = guard.backing.with_block(blk, |slice| {
+                let count = PTRS_PER_BLOCK.min(slice.len() / 8);
+                for (dst, chunk) in ptrs[..count]
+                    .iter_mut()
+                    .zip(slice[..count * 8].as_chunks::<8>().0)
+                {
+                    *dst = u64::from_le_bytes(*chunk);
+                }
+            });
+            ptrs
+        }
+
+        const DIRECT_END: u64 = DIRECT_BLOCKS as u64;
+        const SINGLE_SPAN: u64 = PTRS_PER_BLOCK as u64;
+        const SINGLE_END: u64 = DIRECT_END + SINGLE_SPAN;
+        const DOUBLE_SUB: u64 = PTRS_PER_BLOCK as u64 * PTRS_PER_BLOCK as u64;
+        const DOUBLE_END: u64 = SINGLE_END + DOUBLE_SUB;
+
+        let mut u = start_u;
+
+        // 1. Direct slots (0..10)
+        while u < DIRECT_END && u < total_units {
+            if slot_is_present(guard, is_seekable, inode.blocks[u as usize]) == want_present {
+                return Some(result_offset(u, start_u, offset, unit_bytes));
+            }
+            u += 1;
+        }
+
+        // 2. Single Indirect (10..522)
+        let s_limit = total_units.min(SINGLE_END);
+        if u < s_limit {
+            let sib = inode.blocks[10];
+            if !guard.is_data_block(sib) {
+                if !want_present {
+                    return Some(result_offset(u, start_u, offset, unit_bytes));
+                }
+                u = s_limit;
+            } else {
+                let ptrs = read_ptr_block(guard, sib);
+                while u < s_limit {
+                    let slot = (u - DIRECT_END) as usize;
+                    if slot_is_present(guard, is_seekable, ptrs[slot]) == want_present {
+                        return Some(result_offset(u, start_u, offset, unit_bytes));
+                    }
+                    u += 1;
+                }
+            }
+        }
+
+        // 3. Double Indirect (522..262_666)
+        let d_limit = total_units.min(DOUBLE_END);
+        if u < d_limit {
+            let dib = inode.blocks[11];
+            if !guard.is_data_block(dib) {
+                if !want_present {
+                    return Some(result_offset(u, start_u, offset, unit_bytes));
+                }
+                u = d_limit;
+            } else {
+                let dib_ptrs = read_ptr_block(guard, dib);
+                while u < d_limit {
+                    let rel = u - SINGLE_END;
+                    let a = (rel / SINGLE_SPAN) as usize;
+                    let sib = dib_ptrs[a];
+                    let sib_end = (SINGLE_END + ((a as u64) + 1) * SINGLE_SPAN).min(d_limit);
+                    if !guard.is_data_block(sib) {
+                        if !want_present {
+                            return Some(result_offset(u, start_u, offset, unit_bytes));
+                        }
+                        u = sib_end;
+                    } else {
+                        let sib_ptrs = read_ptr_block(guard, sib);
+                        while u < sib_end {
+                            let b = ((u - SINGLE_END) % SINGLE_SPAN) as usize;
+                            if slot_is_present(guard, is_seekable, sib_ptrs[b]) == want_present {
+                                return Some(result_offset(u, start_u, offset, unit_bytes));
+                            }
+                            u += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Triple Indirect (262_666..MAX_LOGICAL_BLOCKS)
+        if u < total_units {
+            let tib = inode.triple_indirect;
+            if !guard.is_data_block(tib) {
+                if !want_present {
+                    return Some(result_offset(u, start_u, offset, unit_bytes));
+                }
+                return None;
+            }
+            let tib_ptrs = read_ptr_block(guard, tib);
+            while u < total_units {
+                let rel = u - DOUBLE_END;
+                let a = (rel / DOUBLE_SUB) as usize;
+                let dib = tib_ptrs[a];
+                let dib_end = (DOUBLE_END + ((a as u64) + 1) * DOUBLE_SUB).min(total_units);
+                if !guard.is_data_block(dib) {
+                    if !want_present {
+                        return Some(result_offset(u, start_u, offset, unit_bytes));
+                    }
+                    u = dib_end;
+                    continue;
+                }
+                let dib_ptrs = read_ptr_block(guard, dib);
+                while u < dib_end {
+                    let sub_rel = (u - DOUBLE_END) % DOUBLE_SUB;
+                    let b = (sub_rel / SINGLE_SPAN) as usize;
+                    let sib = dib_ptrs[b];
+                    let sib_start = DOUBLE_END + (a as u64) * DOUBLE_SUB + (b as u64) * SINGLE_SPAN;
+                    let sib_end = (sib_start + SINGLE_SPAN).min(dib_end);
+                    if !guard.is_data_block(sib) {
+                        if !want_present {
+                            return Some(result_offset(u, start_u, offset, unit_bytes));
+                        }
+                        u = sib_end;
+                    } else {
+                        let sib_ptrs = read_ptr_block(guard, sib);
+                        while u < sib_end {
+                            let c = ((u - DOUBLE_END) % SINGLE_SPAN) as usize;
+                            if slot_is_present(guard, is_seekable, sib_ptrs[c]) == want_present {
+                                return Some(result_offset(u, start_u, offset, unit_bytes));
+                            }
+                            u += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        if want_present {
+            None
+        } else {
+            Some(file_size)
+        }
+    }
+
+    pub(super) fn load_xattr_block_internal(
+        guard: &DiskManagerInner,
+        inode_id: u64,
+        inode: &Inode,
+    ) -> Result<crate::xattr::XattrBlock, DiskManagerError> {
+        let xb_blk = inode.xattr_block;
+        if xb_blk == 0 {
+            return Ok(crate::xattr::XattrBlock::new());
+        }
+        if !guard.is_data_block(xb_blk) {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Inode xattr block pointer outside data area",
+            )));
+        }
+        let mut raw = [0u8; BLOCK_SIZE];
+        guard
+            .backing
+            .with_block(xb_blk, |slice| raw.copy_from_slice(&slice[..BLOCK_SIZE]))?;
+        if guard.superblock.encrypted {
+            let key = guard
+                .encryption_key
+                .as_ref()
+                .ok_or(DiskManagerError::DecryptionFailed)?;
+            crate::xattr::XattrBlock::decode_encrypted_block(
+                &raw,
+                key,
+                guard.superblock.encryption_version,
+                inode_id,
+            )
+        } else {
+            crate::xattr::XattrBlock::decode_plain_block(&raw)
+        }
+    }
+
+    fn encode_xattr_block_bytes(
+        guard: &DiskManagerInner,
+        inode_id: u64,
+        xb: &crate::xattr::XattrBlock,
+    ) -> Result<[u8; BLOCK_SIZE], DiskManagerError> {
+        if guard.superblock.encrypted {
+            let key = guard
+                .encryption_key
+                .as_ref()
+                .ok_or(DiskManagerError::DecryptionFailed)?;
+            xb.encode_encrypted_block(key, guard.superblock.encryption_version, inode_id)
+        } else {
+            xb.encode_plain_block()
+        }
+    }
+
+    /// Reads an extended attribute value for `inode_id`, returning `Ok(None)` if absent.
+    pub fn get_xattr(
+        &self,
+        inode_id: u64,
+        name: &str,
+    ) -> Result<Option<Vec<u8>>, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
+        if let Err(e) = crate::xattr::validate_xattr_name(name) {
+            self.metrics.record_lookup(t0);
+            return Err(DiskManagerError::Io(e));
+        }
+        let guard = self.inner.read().unwrap();
+        let res = Self::read_allocated_inode_internal(&guard, inode_id)
+            .and_then(|inode| Self::load_xattr_block_internal(&guard, inode_id, &inode))
+            .map(|xb| xb.get(name).map(<[u8]>::to_vec));
+        self.metrics.record_lookup(t0);
+        res
+    }
+
+    /// Lists all extended attribute names on `inode_id` in sorted order.
+    pub fn list_xattrs(&self, inode_id: u64) -> Result<Vec<String>, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
+        let guard = self.inner.read().unwrap();
+        let res = Self::read_allocated_inode_internal(&guard, inode_id)
+            .and_then(|inode| Self::load_xattr_block_internal(&guard, inode_id, &inode))
+            .map(|xb| xb.list_names());
+        self.metrics.record_lookup(t0);
+        res
+    }
+
+    /// Lists all extended attribute names on `inode_id` as a `\0`-separated POSIX buffer.
+    pub(crate) fn list_xattrs_nul(&self, inode_id: u64) -> Result<Vec<u8>, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
+        let guard = self.inner.read().unwrap();
+        let res = Self::read_allocated_inode_internal(&guard, inode_id)
+            .and_then(|inode| Self::load_xattr_block_internal(&guard, inode_id, &inode))
+            .map(|xb| xb.encode_nul_list());
+        self.metrics.record_lookup(t0);
+        res
+    }
+
+    /// Sets or updates an extended attribute on `inode_id`.
+    ///
+    /// Supported `flags`: `0`, [`crate::XATTR_CREATE`], or [`crate::XATTR_REPLACE`].
+    pub fn set_xattr(
+        &self,
+        inode_id: u64,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+    ) -> Result<(), DiskManagerError> {
+        let t0 = self.metrics.start_timer();
+        if self.is_read_only() {
+            self.metrics.record_metadata(t0);
+            return Err(DiskManagerError::ReadOnly);
+        }
+        if let Err(e) = crate::xattr::validate_xattr_name(name)
+            .and_then(|()| crate::xattr::validate_xattr_flags(flags))
+        {
+            self.metrics.record_metadata(t0);
+            return Err(DiskManagerError::Io(e));
+        }
+        if let Err(e) = self.ensure_capacity_for(2, 0) {
+            self.metrics.record_metadata(t0);
+            return Err(e);
+        }
+
+        for attempt in 0..2 {
+            let mut block_payload_overflow = false;
+            let res = {
+                let mut guard = self.inner.write().unwrap();
+                Self::set_xattr_in_lock(
+                    &mut guard,
+                    inode_id,
+                    name,
+                    value,
+                    flags,
+                    &mut block_payload_overflow,
+                )
+            };
+            match res {
+                Ok(()) => {
+                    self.maybe_drain_async_ranges();
+                    self.metrics.record_metadata(t0);
+                    return Ok(());
+                }
+                Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
+                    if attempt == 0
+                        && !block_payload_overflow
+                        && self.try_auto_grow_on_nospace(2, 0)? =>
+                {
+                    continue;
+                }
+                Err(e) => {
+                    self.metrics.record_metadata(t0);
+                    return Err(e);
+                }
+            }
+        }
+        self.metrics.record_metadata(t0);
+        Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
+    }
+
+    fn set_xattr_in_lock(
+        guard: &mut DiskManagerInner,
+        inode_id: u64,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+        block_payload_overflow: &mut bool,
+    ) -> Result<(), DiskManagerError> {
+        guard.ensure_writable()?;
+        if guard.superblock.inode_record_version_for(inode_id)
+            < crate::inode_format::INODE_FORMAT_V2
+        {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Extended attributes require format v2 or newer (run `oifs migrate` first)",
+            )));
+        }
+
+        let mut inode = Self::read_allocated_inode_internal(guard, inode_id)?;
+        let mut xb = Self::load_xattr_block_internal(guard, inode_id, &inode)?;
+        if let Err(e) = xb.set(name, value, flags) {
+            if matches!(e, DiskManagerError::Allocator(AllocatorError::NoSpace)) {
+                *block_payload_overflow = true;
+            }
+            return Err(e);
+        }
+        let encoded_block = match Self::encode_xattr_block_bytes(guard, inode_id, &xb) {
+            Ok(b) => b,
+            Err(e) => {
+                if matches!(e, DiskManagerError::Allocator(AllocatorError::NoSpace)) {
+                    *block_payload_overflow = true;
+                }
+                return Err(e);
+            }
+        };
+
+        let now = unix_now_secs();
+        inode.modified_at = now;
+        let journaled = guard.superblock.has_journal_layout();
+        let existing_xb = inode.xattr_block;
+
+        if journaled {
+            let mut ops = Vec::with_capacity(4);
+            let (next_block_hint, alloc_bitmap) = if existing_xb == 0 {
+                let mut sim = crate::journal::AllocSim::new_data_only(
+                    guard,
+                    guard.free_inode_hint,
+                    guard.free_block_hint,
+                )?;
+                let blk = sim.alloc_block(&guard.backing)?;
+                inode.xattr_block = blk;
+                ops.push(crate::journal::MetadataOp::SetDataBitmap {
+                    block_id: blk,
+                    allocated: true,
+                });
+                ops.push(crate::journal::minimal_fresh_block_slice_op(
+                    &guard.backing,
+                    blk,
+                    &encoded_block,
+                ));
+                (Some(sim.free_block_hint), true)
+            } else {
+                let mut old_block = [0u8; BLOCK_SIZE];
+                guard
+                    .backing
+                    .with_block(existing_xb, |s| old_block.copy_from_slice(&s[..BLOCK_SIZE]))?;
+                if let Some(op) =
+                    crate::journal::minimal_diff_block_slice_op(existing_xb, &old_block, &encoded_block)
+                {
+                    ops.push(op);
+                }
+                (None, false)
+            };
+            let inode_post = Self::build_inode_post_image(guard, inode_id, &inode)?;
+            ops.push(crate::journal::MetadataOp::WriteInode {
+                inode_id,
+                inode_bytes: Box::new(inode_post),
+            });
+            let inode_ids = [inode_id];
+            Self::commit_and_sync_journal_tx(
+                guard,
+                ops,
+                JournalTxSync {
+                    sync_inode_bitmap: false,
+                    sync_data_bitmap: alloc_bitmap,
+                    inode_ids: &inode_ids,
+                    payload_ranges: &[],
+                    flush_strict_payloads: false,
+                    sync_range_async: true,
+                    sync_legacy_whole_mmap: true,
+                },
+                |guard| {
+                    if let Some(hint) = next_block_hint {
+                        guard.free_block_hint = hint;
+                    }
+                    guard.cache_inode(inode_id, inode);
+                },
+            )?;
+            return Ok(());
+        }
+
+        // Non-journaled path
+        let target_blk = if existing_xb == 0 {
+            let blk = Self::allocate_block(guard)?;
+            let off = blk * BLOCK_SIZE as u64;
+            if let Err(e) = guard.backing.write_all_at(off, &encoded_block) {
+                let _ = Self::free_data_blocks_internal(guard, &[blk], true);
+                return Err(e.into());
+            }
+            inode.xattr_block = blk;
+            if let Err(e) = Self::write_inode_internal(guard, inode_id, &inode) {
+                let _ = Self::free_data_blocks_internal(guard, &[blk], true);
+                return Err(e);
+            }
+            blk
+        } else {
+            let off = existing_xb * BLOCK_SIZE as u64;
+            guard.backing.write_all_at(off, &encoded_block)?;
+            Self::write_inode_internal(guard, inode_id, &inode)?;
+            existing_xb
+        };
+        guard.bump_inode_gen(inode_id);
+        if guard.durability_mode().is_range_based() {
+            let mut ranges = Vec::with_capacity(3);
+            if existing_xb == 0 {
+                ranges.push(guard.data_bitmap_byte_range());
+            }
+            ranges.push(guard.block_byte_range(target_blk));
+            ranges.push(guard.inode_byte_range(inode_id));
+            guard.sync_mutation_ranges(&ranges)
+        } else {
+            guard.sync_mutation_ranges(&[])
+        }
+    }
+
+    /// Removes an extended attribute from `inode_id`, returning `Ok(true)` if removed
+    /// or `Ok(false)` if it did not exist.
+    pub fn remove_xattr(&self, inode_id: u64, name: &str) -> Result<bool, DiskManagerError> {
+        let t0 = self.metrics.start_timer();
+        if self.is_read_only() {
+            self.metrics.record_metadata(t0);
+            return Err(DiskManagerError::ReadOnly);
+        }
+        if let Err(e) = crate::xattr::validate_xattr_name(name) {
+            self.metrics.record_metadata(t0);
+            return Err(DiskManagerError::Io(e));
+        }
+
+        let res = {
+            let mut guard = self.inner.write().unwrap();
+            Self::remove_xattr_in_lock(&mut guard, inode_id, name)
+        };
+        if matches!(res, Ok(true)) {
+            self.maybe_drain_async_ranges();
+        }
+        self.metrics.record_metadata(t0);
+        res
+    }
+
+    fn remove_xattr_in_lock(
+        guard: &mut DiskManagerInner,
+        inode_id: u64,
+        name: &str,
+    ) -> Result<bool, DiskManagerError> {
+        guard.ensure_writable()?;
+        if guard.superblock.inode_record_version_for(inode_id)
+            < crate::inode_format::INODE_FORMAT_V2
+        {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Extended attributes require format v2 or newer (run `oifs migrate` first)",
+            )));
+        }
+
+        let mut inode = Self::read_allocated_inode_internal(guard, inode_id)?;
+        if inode.xattr_block == 0 {
+            return Ok(false);
+        }
+        let old_xb = inode.xattr_block;
+        let mut xb = Self::load_xattr_block_internal(guard, inode_id, &inode)?;
+        if !xb.remove(name)? {
+            return Ok(false);
+        }
+
+        let now = unix_now_secs();
+        inode.modified_at = now;
+        let journaled = guard.superblock.has_journal_layout();
+
+        if xb.is_empty() {
+            inode.xattr_block = 0;
+            if journaled {
+                let inode_post = Self::build_inode_post_image(guard, inode_id, &inode)?;
+                let ops = vec![
+                    crate::journal::MetadataOp::SetDataBitmap {
+                        block_id: old_xb,
+                        allocated: false,
+                    },
+                    crate::journal::MetadataOp::WriteInode {
+                        inode_id,
+                        inode_bytes: Box::new(inode_post),
+                    },
+                ];
+                let inode_ids = [inode_id];
+                Self::commit_and_sync_journal_tx(
+                    guard,
+                    ops,
+                    JournalTxSync {
+                        sync_inode_bitmap: false,
+                        sync_data_bitmap: true,
+                        inode_ids: &inode_ids,
+                        payload_ranges: &[],
+                        flush_strict_payloads: false,
+                        sync_range_async: true,
+                        sync_legacy_whole_mmap: true,
+                    },
+                    |guard| {
+                        if old_xb < guard.free_block_hint {
+                            guard.free_block_hint = old_xb;
+                        }
+                        guard.cache_inode(inode_id, inode);
+                    },
+                )?;
+                return Ok(true);
+            }
+
+            Self::write_inode_internal(guard, inode_id, &inode)?;
+            Self::free_data_blocks_internal(guard, &[old_xb], false)?;
+            guard.bump_inode_gen(inode_id);
+            let sync_res = if guard.durability_mode().is_range_based() {
+                let ranges = [
+                    guard.data_bitmap_byte_range(),
+                    guard.inode_byte_range(inode_id),
+                ];
+                guard.sync_mutation_ranges(&ranges)
+            } else {
+                guard.sync_mutation_ranges(&[])
+            };
+            sync_res?;
+            return Ok(true);
+        }
+
+        let encoded_block = Self::encode_xattr_block_bytes(guard, inode_id, &xb)?;
+        if journaled {
+            let mut old_block = [0u8; BLOCK_SIZE];
+            guard
+                .backing
+                .with_block(old_xb, |s| old_block.copy_from_slice(&s[..BLOCK_SIZE]))?;
+            let mut ops = Vec::with_capacity(2);
+            if let Some(op) =
+                crate::journal::minimal_diff_block_slice_op(old_xb, &old_block, &encoded_block)
+            {
+                ops.push(op);
+            }
+            let inode_post = Self::build_inode_post_image(guard, inode_id, &inode)?;
+            ops.push(crate::journal::MetadataOp::WriteInode {
+                inode_id,
+                inode_bytes: Box::new(inode_post),
+            });
+            let inode_ids = [inode_id];
+            Self::commit_and_sync_journal_tx(
+                guard,
+                ops,
+                JournalTxSync {
+                    sync_inode_bitmap: false,
+                    sync_data_bitmap: false,
+                    inode_ids: &inode_ids,
+                    payload_ranges: &[],
+                    flush_strict_payloads: false,
+                    sync_range_async: true,
+                    sync_legacy_whole_mmap: true,
+                },
+                |guard| {
+                    guard.cache_inode(inode_id, inode);
+                },
+            )?;
+            return Ok(true);
+        }
+
+        let off = old_xb * BLOCK_SIZE as u64;
+        guard.backing.write_all_at(off, &encoded_block)?;
+        Self::write_inode_internal(guard, inode_id, &inode)?;
+        guard.bump_inode_gen(inode_id);
+        let sync_res = if guard.durability_mode().is_range_based() {
+            let ranges = [guard.block_byte_range(old_xb), guard.inode_byte_range(inode_id)];
+            guard.sync_mutation_ranges(&ranges)
+        } else {
+            guard.sync_mutation_ranges(&[])
+        };
+        sync_res?;
+        Ok(true)
     }
 
     /// Truncates or extends a file by its path.
@@ -10822,18 +11738,21 @@ impl<'a> ReadSession<'a> {
 
     /// Looks up a child entry by name in `parent_inode_id` without re-acquiring the outer lock.
     pub fn lookup(&self, parent_inode_id: u64, name: &str) -> Result<u64, DiskManagerError> {
+        let t0 = self.guard.metrics.start_timer();
         crate::directory::validate_filename(name).map_err(|e| {
             DiskManagerError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 e.to_string(),
             ))
         })?;
-        DiskManager::dir_lookup(&self.guard, parent_inode_id, name)?.ok_or_else(|| {
+        let res = DiskManager::dir_lookup(&self.guard, parent_inode_id, name)?.ok_or_else(|| {
             DiskManagerError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "Not found",
             ))
-        })
+        });
+        self.guard.metrics.record_lookup(t0);
+        res
     }
 
     /// Reads an inode's metadata without re-acquiring the outer lock.
@@ -10865,13 +11784,21 @@ impl<'a> ReadSession<'a> {
         &self,
         dir_inode_id: u64,
     ) -> Result<Vec<crate::directory::DirectoryEntry>, DiskManagerError> {
-        DiskManager::list_dir_with_guard(&self.guard, dir_inode_id)
+        let t0 = self.guard.metrics.start_timer();
+        let res = DiskManager::list_dir_with_guard(&self.guard, dir_inode_id);
+        self.guard.metrics.record_lookup(t0);
+        res
     }
 
     /// Reads the entire contents of `inode_id` without re-acquiring the outer lock.
     pub fn read_data(&self, inode_id: u64) -> Result<Vec<u8>, DiskManagerError> {
-        let inode = DiskManager::read_inode_internal(&self.guard, inode_id)?;
-        DiskManager::read_data_internal(&self.guard, inode_id, &inode)
+        let t0 = self.guard.metrics.start_timer();
+        let res = DiskManager::read_inode_internal(&self.guard, inode_id)
+            .and_then(|inode| DiskManager::read_data_internal(&self.guard, inode_id, &inode));
+        self.guard
+            .metrics
+            .record_read(t0, res.as_ref().map_or(0, Vec::len));
+        res
     }
 
     /// Performs a positional read from `inode_id` without re-acquiring the outer lock.
@@ -10882,8 +11809,14 @@ impl<'a> ReadSession<'a> {
         file_offset: u64,
         buf: &mut [u8],
     ) -> Result<usize, DiskManagerError> {
-        let inode = DiskManager::read_inode_internal(&self.guard, inode_id)?;
-        DiskManager::read_at_with_guard(&self.guard, inode_id, &inode, file_offset, buf)
+        let t0 = self.guard.metrics.start_timer();
+        let res = DiskManager::read_inode_internal(&self.guard, inode_id).and_then(|inode| {
+            DiskManager::read_at_with_guard(&self.guard, inode_id, &inode, file_offset, buf)
+        });
+        self.guard
+            .metrics
+            .record_read(t0, res.as_ref().copied().unwrap_or(0));
+        res
     }
 
     /// Pins a validated regular file [`Inode`] into a [`FileReadHandle`] so repeated
@@ -11149,6 +12082,17 @@ impl<'s, 'a> FileReadHandle<'s, 'a> {
     /// Reads up to `buf.len()` bytes starting at `file_offset`.
     #[inline]
     pub fn read_at(&self, file_offset: u64, buf: &mut [u8]) -> Result<usize, DiskManagerError> {
+        let t0 = self.session.guard.metrics.start_timer();
+        let res = self.read_at_inner(file_offset, buf);
+        self.session
+            .guard
+            .metrics
+            .record_read(t0, res.as_ref().copied().unwrap_or(0));
+        res
+    }
+
+    #[inline]
+    fn read_at_inner(&self, file_offset: u64, buf: &mut [u8]) -> Result<usize, DiskManagerError> {
         if self.is_raw_fast {
             if file_offset >= self.inode.size || buf.is_empty() {
                 return Ok(0);
@@ -12658,6 +13602,77 @@ mod verification {
                     .iter()
                     .any(|&(s, l)| s <= off && s.saturating_add(l) >= want_end);
                 assert!(covered);
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn proof_seek_data_hole_posix_invariants() {
+        let mask: u8 = kani::any();
+        let unit_bytes: u64 = if kani::any() {
+            BLOCK_SIZE as u64
+        } else {
+            crate::inode::CHUNK_SIZE_64K as u64
+        };
+        let file_size: u64 = kani::any();
+        let offset: u64 = kani::any();
+        kani::assume(file_size <= 8 * unit_bytes);
+        kani::assume(offset <= 9 * unit_bytes);
+
+        let present = |u: u64| -> bool { u < 8 && ((mask >> u) & 1) != 0 };
+        let data_res = seek_sparse_offset(offset, file_size, unit_bytes, SeekWhence::Data, present);
+        let hole_res = seek_sparse_offset(offset, file_size, unit_bytes, SeekWhence::Hole, present);
+
+        if offset >= file_size {
+            assert_eq!(data_res, None);
+            assert_eq!(hole_res, None);
+            return;
+        }
+
+        // `SEEK_HOLE` always succeeds strictly within `[offset, file_size]`.
+        let h = hole_res.expect("SEEK_HOLE before EOF must succeed");
+        assert!(h >= offset && h <= file_size);
+        let start_u = offset / unit_bytes;
+        if h < file_size {
+            let h_u = h / unit_bytes;
+            assert!(!present(h_u));
+            assert!(h_u >= start_u);
+            for u in start_u..h_u {
+                assert!(present(u));
+            }
+            if h_u > start_u {
+                assert_eq!(h, h_u * unit_bytes);
+            } else {
+                assert_eq!(h, offset);
+            }
+        }
+
+        // `SEEK_DATA` returns the earliest present unit >= start_u or `None`.
+        match data_res {
+            Some(d) => {
+                assert!(d >= offset && d < file_size);
+                let d_u = d / unit_bytes;
+                assert!(present(d_u));
+                for u in start_u..d_u {
+                    assert!(!present(u));
+                }
+                if d_u > start_u {
+                    assert_eq!(d, d_u * unit_bytes);
+                } else {
+                    assert_eq!(d, offset);
+                }
+                // Next hole after `d` strictly advances.
+                let next_h =
+                    seek_sparse_offset(d, file_size, unit_bytes, SeekWhence::Hole, present)
+                        .expect("next hole after data must exist");
+                assert!(next_h > d);
+            }
+            None => {
+                let total_u = file_size.div_ceil(unit_bytes);
+                for u in start_u..total_u {
+                    assert!(!present(u));
+                }
             }
         }
     }

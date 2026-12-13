@@ -3497,6 +3497,92 @@ static void test_selectable_encryption_ciphers(const std::string& v3_img, const 
     }
 }
 
+static void test_metrics_seek_and_xattrs(const std::string& img_path) {
+    (void)std::remove(img_path.c_str());
+
+    oifs::FileSystem fs = oifs::FileSystem::open(img_path, 8 * 1024 * 1024);
+    fs.reset_metrics();
+
+    // Create a sparse raw file: [0..4096) data, [4096..16384) hole, [16384..20480) data
+    std::vector<uint8_t> blk0(4096, 0x11);
+    std::vector<uint8_t> blk1(4096, 0x22);
+    uint64_t fid = fs.create_file_with_data(
+        "sparse.bin", oifs::ByteView(blk0), oifs::WritePolicy::Raw);
+    fs.write_file("sparse.bin", 16384, oifs::ByteView(blk1), oifs::WritePolicy::Raw);
+    auto got = fs.read_file("sparse.bin");
+    OIFS_CHECK(got.size() == 20480);
+
+    // 1. Runtime Observability Metrics (#10)
+    OIFSMetricsSnapshot m = fs.metrics();
+    OIFS_CHECK(m.enabled == 1);
+    OIFS_CHECK(m.write.count >= 2);
+    OIFS_CHECK(m.read.count >= 1);
+    OIFS_CHECK(m.bytes_written >= 8192);
+    OIFS_CHECK(m.bytes_read >= 20480);
+    OIFS_CHECK(m.read.p50_ns <= m.read.p95_ns);
+    OIFS_CHECK(m.read.p95_ns <= m.read.p99_ns);
+    OIFS_CHECK(m.read.p99_ns <= m.read.max_ns);
+
+    fs.set_metrics_enabled(false);
+    fs.reset_metrics();
+    (void)fs.read_file("sparse.bin");
+    OIFS_CHECK(fs.metrics().read.count == 0);
+    OIFS_CHECK(fs.metrics().enabled == 0);
+    fs.set_metrics_enabled(true);
+
+    // 2. Sparse SEEK_DATA / SEEK_HOLE (#9a) — both inode_id and path overloads
+    auto d0 = fs.seek_data(fid, 0);
+    OIFS_CHECK(d0.has_value() && *d0 == 0);
+    auto h0 = fs.seek_hole("sparse.bin", 0);
+    OIFS_CHECK(h0.has_value() && *h0 == 4096);
+    auto d1 = fs.seek_data("sparse.bin", 5000);
+    OIFS_CHECK(d1.has_value() && *d1 == 16384);
+    auto h_eof = fs.seek_hole(fid, 16384);
+    OIFS_CHECK(h_eof.has_value() && *h_eof == 20480);
+    OIFS_CHECK(!fs.seek_data(fid, 20480).has_value());
+    OIFS_CHECK(!fs.seek_hole(fid, 20480).has_value());
+
+    // 3. POSIX Extended Attributes (#9b)
+    OIFS_CHECK(!fs.get_xattr("sparse.bin", "user.missing").has_value());
+
+    std::string val1 = "hello_xattr";
+    fs.set_xattr("sparse.bin", "user.tag", oifs::ByteView(val1), OIFS_XATTR_CREATE);
+
+    bool threw_create = false;
+    try {
+        fs.set_xattr("sparse.bin", "user.tag", oifs::ByteView(val1), OIFS_XATTR_CREATE);
+    } catch (const oifs::Error&) {
+        threw_create = true;
+    }
+    OIFS_CHECK(threw_create);
+
+    std::string val2 = "updated_xattr";
+    fs.set_xattr("sparse.bin", "user.tag", oifs::ByteView(val2), OIFS_XATTR_REPLACE);
+
+    bool threw_replace = false;
+    try {
+        fs.set_xattr("sparse.bin", "user.absent", oifs::ByteView(val2), OIFS_XATTR_REPLACE);
+    } catch (const oifs::Error&) {
+        threw_replace = true;
+    }
+    OIFS_CHECK(threw_replace);
+
+    fs.set_xattr("sparse.bin", "user.empty", oifs::ByteView(static_cast<const uint8_t*>(nullptr), 0));
+
+    auto got_tag = fs.get_xattr("sparse.bin", "user.tag");
+    OIFS_CHECK(got_tag.has_value());
+    OIFS_CHECK(std::string(got_tag->begin(), got_tag->end()) == val2);
+
+    auto got_empty = fs.get_xattr("sparse.bin", "user.empty");
+    OIFS_CHECK(got_empty.has_value() && got_empty->empty());
+
+    auto names = fs.list_xattrs("sparse.bin");
+    OIFS_CHECK(names.size() == 2);
+    OIFS_CHECK(fs.remove_xattr("sparse.bin", "user.tag"));
+    OIFS_CHECK(!fs.remove_xattr("sparse.bin", "user.tag"));
+    OIFS_CHECK(!fs.get_xattr("sparse.bin", "user.tag").has_value());
+}
+
 int main(int argc, char** argv) {
     OIFS_CHECK(OIFS_CHECK_VERSION() == OIFS_VERSION_COMPAT_OK);
 
@@ -3538,6 +3624,7 @@ int main(int argc, char** argv) {
     const std::string cipher_v3_img = join_path(data_dir, "cpp_cipher_v3.img");
     const std::string cipher_v2_img = join_path(data_dir, "cpp_cipher_v2.img");
     const std::string coro_img = join_path(data_dir, "cpp_coro.img");
+    const std::string msx_img = join_path(data_dir, "cpp_msx.img");
 
     test_pinnable_slice_zero_copy_and_fallbacks(mmap_img, file_io_img, enc_img);
     test_out_of_order_destruction_safety(mmap_img);
@@ -3551,6 +3638,7 @@ int main(int argc, char** argv) {
     test_clone_transfer_splice_and_get_or_open(data_dir);
     test_autogrow_resize_vacuum_batch_and_zstd_dict(v161_img);
     test_selectable_encryption_ciphers(cipher_v3_img, cipher_v2_img);
+    test_metrics_seek_and_xattrs(msx_img);
 #if defined(OIFS_HAS_CPP20_COROUTINE)
     test_cpp20_coroutine_co_await(coro_img);
 #else

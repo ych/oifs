@@ -1060,6 +1060,9 @@ impl JournalBatchOverlay {
             |data_blk| sim.is_data_block(data_blk),
             |blk| blks.push(blk),
         );
+        if inode.xattr_block != 0 && sim.is_data_block(inode.xattr_block) {
+            blks.push(inode.xattr_block);
+        }
         blks
     }
 
@@ -1743,7 +1746,7 @@ impl BatchBackend for InPlaceBatchState {
     }
 
     fn collect_inode_blocks(&self, guard: &DiskManagerInner, inode: &Inode) -> Vec<u64> {
-        DiskManager::collect_inode_blocks(&guard.backing, inode)
+        DiskManager::collect_all_inode_blocks_including_xattr(&guard.backing, inode)
     }
 
     fn remove_dir_entry(

@@ -102,7 +102,7 @@ fn downgrade_to_v1(path: &Path) {
         let off = (sb.inode_table_block * 4096) as usize + inode_id as usize * INODE_SLOT_SIZE;
         let slot = &image[off..off + INODE_SLOT_SIZE];
         let inode = oifs::inode_format::decode_v2(slot).expect("decode v2");
-        let bin = bincode::serialize(&inode).expect("serialize v1 inode");
+        let bin = oifs::inode_format::encode_v1_payload(&inode).expect("serialize v1 inode");
         // v1 writers left the tail untouched, so emulate stale bytes there.
         image[off + bin.len()..off + INODE_SLOT_SIZE].fill(0x5A);
         image[off..off + bin.len()].copy_from_slice(&bin);

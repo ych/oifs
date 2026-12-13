@@ -240,6 +240,7 @@ impl OifsMcpServer {
         let ag = dm.auto_grow_config();
         let sb = dm.superblock();
         let keyslots = dm.keyslots();
+        let metrics = dm.metrics_snapshot();
         Ok(serde_json::json!({
             "image": image_display,
             "image_size_bytes": dm.image_size_bytes(),
@@ -258,6 +259,7 @@ impl OifsMcpServer {
             "free_blocks": frag.free_blocks,
             "free_bytes": (frag.free_blocks as u64).saturating_mul(oifs::BLOCK_SIZE as u64),
             "fragmentation": frag.fragmentation_ratio,
+            "metrics": metrics,
         }))
     }
 
@@ -858,6 +860,7 @@ impl OifsMcpServer {
                 FileType::File => "file",
                 FileType::Directory => "dir",
             };
+            let xattrs = dm.list_xattrs(inode_id).unwrap_or_default();
             Ok(serde_json::json!({
                 "ok": true,
                 "inode": inode_id,
@@ -868,6 +871,7 @@ impl OifsMcpServer {
                 "modified_at": inode.modified_at,
                 "encrypted": inode.encrypted,
                 "seekable_64k": (inode.flags & oifs::inode::INODE_FLAG_SEEKABLE_64K) != 0,
+                "xattrs": xattrs,
             })
             .to_string())
         })

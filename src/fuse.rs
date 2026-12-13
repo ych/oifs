@@ -106,6 +106,10 @@ pub const FUSE_XATTR_IN_SIZE: usize = 8;
 pub const FUSE_XATTR_IN_MACOS_SIZE: usize = 16;
 /// Wire size of `fuse_getxattr_out` in bytes.
 pub const FUSE_GETXATTR_OUT_SIZE: usize = 8;
+/// Linux `ENODATA` errno returned when an extended attribute is missing.
+pub const FUSE_LINUX_ENODATA: i32 = 61;
+/// macOS / XNU `ENOATTR` errno returned when an extended attribute is missing.
+pub const FUSE_MACOS_ENOATTR: i32 = 93;
 
 /// Maximum FUSE request frame accepted over a stream (16 MiB).
 pub const FUSE_MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
@@ -185,6 +189,19 @@ pub const FUSE_CREATE: u32 = 35;
 pub const FUSE_DESTROY: u32 = 38;
 pub const FUSE_BATCH_FORGET: u32 = 42;
 pub const FUSE_RENAME2: u32 = 45;
+pub const FUSE_LSEEK: u32 = 46;
+/// Wire size of `fuse_lseek_in` in bytes.
+pub const FUSE_LSEEK_IN_SIZE: usize = 24;
+/// Wire size of `fuse_lseek_out` in bytes.
+pub const FUSE_LSEEK_OUT_SIZE: usize = 8;
+/// Linux ABI `SEEK_DATA` whence constant.
+pub const FUSE_LINUX_SEEK_DATA: u32 = 3;
+/// Linux ABI `SEEK_HOLE` whence constant.
+pub const FUSE_LINUX_SEEK_HOLE: u32 = 4;
+/// macOS / XNU ABI `SEEK_HOLE` whence constant.
+pub const FUSE_MACOS_SEEK_HOLE: u32 = 3;
+/// macOS / XNU ABI `SEEK_DATA` whence constant.
+pub const FUSE_MACOS_SEEK_DATA: u32 = 4;
 /// `renameat2(2)` flag: fail with `EEXIST` if destination already exists.
 pub const FUSE_RENAME_NOREPLACE: u32 = 1 << 0;
 /// macOS / XNU `renamex_np(2)` `RENAME_EXCL` flag (`0x0000_0004`).
@@ -259,6 +276,59 @@ impl FuseAbiPlatform {
             Self::MacOs => FUSE_XATTR_IN_MACOS_SIZE,
         }
     }
+
+    /// Decodes a `FUSE_LSEEK` `whence` value according to this platform ABI.
+    #[inline]
+    pub const fn decode_seek_whence(self, whence: u32) -> Option<crate::disk::SeekWhence> {
+        match (self, whence) {
+            (Self::Linux, FUSE_LINUX_SEEK_DATA) | (Self::MacOs, FUSE_MACOS_SEEK_DATA) => {
+                Some(crate::disk::SeekWhence::Data)
+            }
+            (Self::Linux, FUSE_LINUX_SEEK_HOLE) | (Self::MacOs, FUSE_MACOS_SEEK_HOLE) => {
+                Some(crate::disk::SeekWhence::Hole)
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns the negated errno (`-ENODATA` on Linux, `-ENOATTR` on macOS) for missing xattrs.
+    #[inline]
+    pub const fn enodata_errno(self) -> i32 {
+        match self {
+            Self::Linux => -FUSE_LINUX_ENODATA,
+            Self::MacOs => -FUSE_MACOS_ENOATTR,
+        }
+    }
+
+    /// Translates platform-specific `setxattr(2)` flags into canonical `OIFS` `XATTR_*` flags.
+    #[inline]
+    pub const fn decode_xattr_flags(self, raw_flags: u32) -> Result<u32, i32> {
+        let (create, replace, unknown) = match self {
+            Self::Linux => (
+                (raw_flags & 0x1) != 0,
+                (raw_flags & 0x2) != 0,
+                (raw_flags & !0x3) != 0,
+            ),
+            Self::MacOs => (
+                (raw_flags & 0x2) != 0,
+                (raw_flags & 0x4) != 0,
+                // Ignore VFS-level macOS flags (`XATTR_NOFOLLOW=0x1`, `XATTR_NOSECURITY=0x8`,
+                // `XATTR_NODEFAULT=0x10`, `XATTR_SHOWCOMPRESSION=0x20`).
+                (raw_flags & !(0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20)) != 0,
+            ),
+        };
+        if unknown || (create && replace) {
+            return Err(-libc::EINVAL);
+        }
+        let mut out = 0u32;
+        if create {
+            out |= crate::xattr::XATTR_CREATE;
+        }
+        if replace {
+            out |= crate::xattr::XATTR_REPLACE;
+        }
+        Ok(out)
+    }
 }
 
 /// Discovered macOS userspace FUSE backend.
@@ -330,6 +400,7 @@ pub enum FuseOpcode {
     Destroy = FUSE_DESTROY,
     BatchForget = FUSE_BATCH_FORGET,
     Rename2 = FUSE_RENAME2,
+    Lseek = FUSE_LSEEK,
 }
 
 impl FuseOpcode {
@@ -366,6 +437,7 @@ impl FuseOpcode {
             FUSE_DESTROY => Some(Self::Destroy),
             FUSE_BATCH_FORGET => Some(Self::BatchForget),
             FUSE_RENAME2 => Some(Self::Rename2),
+            FUSE_LSEEK => Some(Self::Lseek),
             _ => None,
         }
     }
@@ -1668,6 +1740,18 @@ pub struct FuseGetXattrIn {
 
 impl_fuse_xattr_in!(FuseGetXattrIn, padding, padding2);
 
+/// 8-byte `FUSE_GETXATTR` / `FUSE_LISTXATTR` size query response (`struct fuse_getxattr_out`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FuseGetXattrOut {
+    pub size: u32,
+    pub padding: u32,
+}
+
+impl_fuse_le_wire!(FuseGetXattrOut, FUSE_GETXATTR_OUT_SIZE, {
+    size: u32 => 0,
+    padding: u32 => 4,
+});
+
 /// 8-byte forget notification (`struct fuse_forget_in`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FuseForgetIn {
@@ -1676,6 +1760,32 @@ pub struct FuseForgetIn {
 
 impl_fuse_le_wire!(FuseForgetIn, FUSE_FORGET_IN_SIZE, {
     nlookup: u64 => 0,
+});
+
+/// 24-byte `FUSE_LSEEK` request (`struct fuse_lseek_in`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FuseLseekIn {
+    pub fh: u64,
+    pub offset: u64,
+    pub whence: u32,
+    pub padding: u32,
+}
+
+impl_fuse_le_wire!(FuseLseekIn, FUSE_LSEEK_IN_SIZE, {
+    fh: u64 => 0,
+    offset: u64 => 8,
+    whence: u32 => 16,
+    padding: u32 => 20,
+});
+
+/// 8-byte `FUSE_LSEEK` response (`struct fuse_lseek_out`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FuseLseekOut {
+    pub offset: u64,
+}
+
+impl_fuse_le_wire!(FuseLseekOut, FUSE_LSEEK_OUT_SIZE, {
+    offset: u64 => 0,
 });
 
 /// On-wire `fuse_dirent` entry returned by `FUSE_READDIR`.
@@ -3391,48 +3501,153 @@ impl OifsFuseState {
         Ok(())
     }
 
-    /// Extended attributes are unsupported on OIFS; returns `-libc::ENOTSUP` (never
-    /// `-libc::ENOSYS` or `-libc::EINVAL`, which would cause macOS Finder copies to abort).
+    pub fn lseek(
+        &self,
+        dm: &DiskManager,
+        nodeid: u64,
+        fh: u64,
+        offset: u64,
+        whence: crate::disk::SeekWhence,
+    ) -> Result<u64, i32> {
+        let inode_id = self.resolve_read_inode_id(nodeid, fh)?;
+        let res = match whence {
+            crate::disk::SeekWhence::Data => dm.seek_data(inode_id, offset),
+            crate::disk::SeekWhence::Hole => dm.seek_hole(inode_id, offset),
+        };
+        match res {
+            Ok(Some(pos)) => Ok(pos),
+            Ok(None) => Err(-libc::ENXIO),
+            Err(e) => Err(disk_error_to_errno(&e)),
+        }
+    }
+
+    /// Sets or updates an extended attribute (`XATTR_CREATE` / `XATTR_REPLACE`).
     pub fn setxattr(
         &self,
         dm: &DiskManager,
         nodeid: u64,
-        _name: &str,
-        _value: &[u8],
-        _flags: u32,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+    ) -> Result<(), i32> {
+        self.setxattr_for_platform(dm, nodeid, name, value, flags, FuseAbiPlatform::host())
+    }
+
+    pub fn setxattr_for_platform(
+        &self,
+        dm: &DiskManager,
+        nodeid: u64,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+        platform: FuseAbiPlatform,
     ) -> Result<(), i32> {
         if self.is_read_only(dm) {
             return Err(-libc::EROFS);
         }
-        let _ = self.resolve_file_inode(dm, nodeid)?;
-        Err(-libc::ENOTSUP)
+        let (inode_id, _) = self.resolve_file_inode(dm, nodeid)?;
+        let canon_flags = platform.decode_xattr_flags(flags)?;
+        match dm.set_xattr(inode_id, name, value, canon_flags) {
+            Ok(()) => Ok(()),
+            Err(DiskManagerError::Io(ref e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(platform.enodata_errno())
+            }
+            Err(e) => Err(disk_error_to_errno(&e)),
+        }
     }
 
-    /// Extended attributes are unsupported on OIFS; returns `-libc::ENOTSUP`.
+    fn getxattr_raw(
+        &self,
+        dm: &DiskManager,
+        nodeid: u64,
+        name: &str,
+        platform: FuseAbiPlatform,
+    ) -> Result<Vec<u8>, i32> {
+        let (inode_id, _) = self.resolve_file_inode(dm, nodeid)?;
+        match dm.get_xattr(inode_id, name) {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => Err(platform.enodata_errno()),
+            Err(e) => Err(disk_error_to_errno(&e)),
+        }
+    }
+
+    /// Reads an extended attribute value (`size == 0` returns 8-byte `FuseGetXattrOut`).
     pub fn getxattr(
         &self,
         dm: &DiskManager,
         nodeid: u64,
-        _name: &str,
-        _size: u32,
+        name: &str,
+        size: u32,
     ) -> Result<Vec<u8>, i32> {
-        let _ = self.resolve_file_inode(dm, nodeid)?;
-        Err(-libc::ENOTSUP)
+        self.getxattr_for_platform(dm, nodeid, name, size, FuseAbiPlatform::host())
     }
 
-    /// Extended attributes are unsupported on OIFS; returns `-libc::ENOTSUP`.
-    pub fn listxattr(&self, dm: &DiskManager, nodeid: u64, _size: u32) -> Result<Vec<u8>, i32> {
-        let _ = self.resolve_file_inode(dm, nodeid)?;
-        Err(-libc::ENOTSUP)
+    pub fn getxattr_for_platform(
+        &self,
+        dm: &DiskManager,
+        nodeid: u64,
+        name: &str,
+        size: u32,
+        platform: FuseAbiPlatform,
+    ) -> Result<Vec<u8>, i32> {
+        let val = self.getxattr_raw(dm, nodeid, name, platform)?;
+        if size == 0 {
+            let len_u32 = u32::try_from(val.len()).map_err(|_| -libc::E2BIG)?;
+            return Ok(FuseGetXattrOut {
+                size: len_u32,
+                padding: 0,
+            }
+            .to_bytes()
+            .to_vec());
+        }
+        if (size as usize) < val.len() {
+            return Err(-libc::ERANGE);
+        }
+        Ok(val)
     }
 
-    /// Extended attributes are unsupported on OIFS; returns `-libc::ENOTSUP` (or `-libc::EROFS` when read-only).
-    pub fn removexattr(&self, dm: &DiskManager, nodeid: u64, _name: &str) -> Result<(), i32> {
+    /// Lists `\0`-separated extended attribute names (`size == 0` returns 8-byte `FuseGetXattrOut`).
+    pub fn listxattr(&self, dm: &DiskManager, nodeid: u64, size: u32) -> Result<Vec<u8>, i32> {
+        let (inode_id, _) = self.resolve_file_inode(dm, nodeid)?;
+        let list = dm
+            .list_xattrs_nul(inode_id)
+            .map_err(|e| disk_error_to_errno(&e))?;
+        if size == 0 {
+            let len_u32 = u32::try_from(list.len()).map_err(|_| -libc::E2BIG)?;
+            return Ok(FuseGetXattrOut {
+                size: len_u32,
+                padding: 0,
+            }
+            .to_bytes()
+            .to_vec());
+        }
+        if (size as usize) < list.len() {
+            return Err(-libc::ERANGE);
+        }
+        Ok(list)
+    }
+
+    /// Removes an extended attribute (`-EROFS` on read-only, `-ENODATA`/`-ENOATTR` when absent).
+    pub fn removexattr(&self, dm: &DiskManager, nodeid: u64, name: &str) -> Result<(), i32> {
+        self.removexattr_for_platform(dm, nodeid, name, FuseAbiPlatform::host())
+    }
+
+    pub fn removexattr_for_platform(
+        &self,
+        dm: &DiskManager,
+        nodeid: u64,
+        name: &str,
+        platform: FuseAbiPlatform,
+    ) -> Result<(), i32> {
         if self.is_read_only(dm) {
             return Err(-libc::EROFS);
         }
-        let _ = self.resolve_file_inode(dm, nodeid)?;
-        Err(-libc::ENOTSUP)
+        let (inode_id, _) = self.resolve_file_inode(dm, nodeid)?;
+        match dm.remove_xattr(inode_id, name) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(platform.enodata_errno()),
+            Err(e) => Err(disk_error_to_errno(&e)),
+        }
     }
 
     fn handle_init(
@@ -3738,34 +3953,57 @@ impl OifsFuseState {
                 }
             }
             FuseOpcode::Setxattr => {
-                let Some((xattr_in, hdr_len)) = FuseSetXattrIn::parse_for(payload, platform)
-                    .or_else(|| FuseSetXattrIn::parse_for(payload, FuseAbiPlatform::Linux))
-                else {
+                let Some((xattr_in, hdr_len)) = FuseSetXattrIn::parse_for(payload, platform) else {
                     return FuseOutHeader::error_frame(unique, -libc::EINVAL);
                 };
+                if xattr_in.position != 0 {
+                    return FuseOutHeader::error_frame(unique, -libc::EINVAL);
+                }
                 let rest = &payload[hdr_len..];
-                let name = parse_fuse_name(rest).unwrap_or("");
-                match self.setxattr(dm, hdr.nodeid, name, &[], xattr_in.flags) {
+                let Some(nul) = rest.iter().position(|&b| b == 0) else {
+                    return FuseOutHeader::error_frame(unique, -libc::EINVAL);
+                };
+                if nul == 0 {
+                    return FuseOutHeader::error_frame(unique, -libc::EINVAL);
+                }
+                if nul > crate::xattr::XATTR_NAME_MAX {
+                    return FuseOutHeader::error_frame(unique, -libc::ENAMETOOLONG);
+                }
+                let Ok(name) = std::str::from_utf8(&rest[..nul]) else {
+                    return FuseOutHeader::error_frame(unique, -libc::EINVAL);
+                };
+                let val_start = nul + 1;
+                let Some(val_end) = val_start.checked_add(xattr_in.size as usize) else {
+                    return FuseOutHeader::error_frame(unique, -libc::EINVAL);
+                };
+                if val_end > rest.len() {
+                    return FuseOutHeader::error_frame(unique, -libc::EINVAL);
+                }
+                let value = &rest[val_start..val_end];
+                match self.setxattr_for_platform(dm, hdr.nodeid, name, value, xattr_in.flags, platform)
+                {
                     Ok(()) => FuseOutHeader::ok_frame(unique, &[]),
                     Err(e) => FuseOutHeader::error_frame(unique, e),
                 }
             }
             FuseOpcode::Getxattr => {
-                let Some((xattr_in, hdr_len)) = FuseGetXattrIn::parse_for(payload, platform)
-                    .or_else(|| FuseGetXattrIn::parse_for(payload, FuseAbiPlatform::Linux))
-                else {
+                let Some((xattr_in, hdr_len)) = FuseGetXattrIn::parse_for(payload, platform) else {
                     return FuseOutHeader::error_frame(unique, -libc::EINVAL);
                 };
-                let name = parse_fuse_name(&payload[hdr_len..]).unwrap_or("");
-                match self.getxattr(dm, hdr.nodeid, name, xattr_in.size) {
+                if xattr_in.position != 0 {
+                    return FuseOutHeader::error_frame(unique, -libc::EINVAL);
+                }
+                let name = match parse_fuse_name(&payload[hdr_len..]) {
+                    Ok(n) => n,
+                    Err(e) => return FuseOutHeader::error_frame(unique, e),
+                };
+                match self.getxattr_for_platform(dm, hdr.nodeid, name, xattr_in.size, platform) {
                     Ok(val) => FuseOutHeader::ok_frame(unique, &val),
                     Err(e) => FuseOutHeader::error_frame(unique, e),
                 }
             }
             FuseOpcode::Listxattr => {
-                let Some((xattr_in, _)) =
-                    FuseGetXattrIn::parse_for(payload, FuseAbiPlatform::Linux)
-                else {
+                let Some((xattr_in, _)) = FuseGetXattrIn::parse_for(payload, platform) else {
                     return FuseOutHeader::error_frame(unique, -libc::EINVAL);
                 };
                 match self.listxattr(dm, hdr.nodeid, xattr_in.size) {
@@ -3778,7 +4016,7 @@ impl OifsFuseState {
                     Ok(n) => n,
                     Err(e) => return FuseOutHeader::error_frame(unique, e),
                 };
-                match self.removexattr(dm, hdr.nodeid, name) {
+                match self.removexattr_for_platform(dm, hdr.nodeid, name, platform) {
                     Ok(()) => FuseOutHeader::ok_frame(unique, &[]),
                     Err(e) => FuseOutHeader::error_frame(unique, e),
                 }
@@ -3843,6 +4081,18 @@ impl OifsFuseState {
                 };
                 match self.access(dm, hdr.nodeid, access_in.mask) {
                     Ok(()) => FuseOutHeader::ok_frame(unique, &[]),
+                    Err(e) => FuseOutHeader::error_frame(unique, e),
+                }
+            }
+            FuseOpcode::Lseek => {
+                let Some(lseek_in) = FuseLseekIn::parse(payload) else {
+                    return FuseOutHeader::error_frame(unique, -libc::EINVAL);
+                };
+                let Some(whence) = platform.decode_seek_whence(lseek_in.whence) else {
+                    return FuseOutHeader::error_frame(unique, -libc::EINVAL);
+                };
+                match self.lseek(dm, hdr.nodeid, lseek_in.fh, lseek_in.offset, whence) {
+                    Ok(pos) => FuseOutHeader::ok_frame(unique, &FuseLseekOut { offset: pos }.to_bytes()),
                     Err(e) => FuseOutHeader::error_frame(unique, e),
                 }
             }
@@ -4010,6 +4260,16 @@ impl OifsFuseFs {
 
     pub fn access(&self, nodeid: u64, mask: u32) -> Result<(), i32> {
         self.state.access(&self.dm, nodeid, mask)
+    }
+
+    pub fn lseek(
+        &self,
+        nodeid: u64,
+        fh: u64,
+        offset: u64,
+        whence: crate::disk::SeekWhence,
+    ) -> Result<u64, i32> {
+        self.state.lseek(&self.dm, nodeid, fh, offset, whence)
     }
 
     pub fn setxattr(&self, nodeid: u64, name: &str, value: &[u8], flags: u32) -> Result<(), i32> {

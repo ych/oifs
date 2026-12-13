@@ -898,3 +898,47 @@ fn test_f02_mcp_encrypted_append_file_no_nul_injection_and_exact_sizes() {
     assert_eq!(entry["name"], "log.txt");
     assert_eq!(entry["size"], 12);
 }
+
+#[test]
+fn test_mcp_status_metrics_and_stat_path_xattrs() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("mcp_metrics_xattr.img");
+    let img_str = img_path.to_str().unwrap();
+
+    {
+        let dm = oifs::disk::DiskManager::open(&img_path, 4 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+        let fid = dm
+            .create_file_with_data(
+                root,
+                "tagged.txt",
+                b"hello mcp xattr",
+                oifs::disk::CompressionMode::Never,
+            )
+            .unwrap();
+        dm.set_xattr(fid, "user.owner", b"alice", 0).unwrap();
+        dm.flush().unwrap();
+    }
+
+    let reqs = vec![
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{}}}),
+        serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"stat_path","arguments":{"path":"tagged.txt"}}}),
+    ];
+    let responses = send_mcp_requests_with_env(&[img_str], &[], &reqs);
+    let by_id = |target_id: i64| -> serde_json::Value {
+        responses
+            .iter()
+            .find(|v| v["id"].as_i64() == Some(target_id))
+            .unwrap()
+            .clone()
+    };
+
+    let status_json = parse_mcp_tool_text_json(&by_id(2).to_string());
+    assert_eq!(status_json["metrics"]["enabled"], true);
+    assert!(status_json["metrics"]["read"].is_object());
+    assert!(status_json["metrics"]["write"].is_object());
+    assert!(status_json["metrics"]["inode_cache"].is_object());
+
+    let stat_json = parse_mcp_tool_text_json(&by_id(3).to_string());
+    assert_eq!(stat_json["xattrs"], serde_json::json!(["user.owner"]));
+}

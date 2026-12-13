@@ -492,3 +492,134 @@ fn test_e1_cli_create_argon2_keyslot_manage_and_passwd() {
     let ok_json: serde_json::Value = serde_json::from_slice(&ok_info.stdout).unwrap();
     assert_eq!(ok_json["keyslot_count"], 1);
 }
+
+#[test]
+fn test_cli_info_metrics_and_xattr_commands() {
+    let bin_path = env!("CARGO_BIN_EXE_oifs");
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir.path().join("cli_msx.img");
+    let img_str = img_path.to_str().unwrap();
+
+    // Initialize an 8 MiB image and upload a host file via `create` / `put`
+    let create_out = Command::new(bin_path)
+        .args(["-i", img_str, "create", "--size", "8"])
+        .output()
+        .unwrap();
+    assert!(
+        create_out.status.success(),
+        "create failed: {}",
+        String::from_utf8_lossy(&create_out.stderr)
+    );
+
+    let host_file = dir.path().join("sample.txt");
+    std::fs::write(&host_file, b"hello cli xattr").unwrap();
+    let put_out = Command::new(bin_path)
+        .args(["-i", img_str, "put", host_file.to_str().unwrap(), "doc.txt"])
+        .output()
+        .unwrap();
+    assert!(
+        put_out.status.success(),
+        "put failed: {}",
+        String::from_utf8_lossy(&put_out.stderr)
+    );
+
+    // `xattr set`
+    let set_out = Command::new(bin_path)
+        .args([
+            "--json",
+            "-i",
+            img_str,
+            "xattr",
+            "set",
+            "doc.txt",
+            "user.tag",
+            "hello",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        set_out.status.success(),
+        "xattr set failed: {}",
+        String::from_utf8_lossy(&set_out.stderr)
+    );
+    let set_json: serde_json::Value = serde_json::from_slice(&set_out.stdout).unwrap();
+    assert_eq!(set_json["ok"], true);
+    assert_eq!(set_json["len"], 5);
+
+    // `xattr set --create` must fail on existing attribute
+    let create_dup = Command::new(bin_path)
+        .args([
+            "-i",
+            img_str,
+            "xattr",
+            "set",
+            "--create",
+            "doc.txt",
+            "user.tag",
+            "dup",
+        ])
+        .output()
+        .unwrap();
+    assert!(!create_dup.status.success());
+
+    // `xattr set --replace` updates existing attribute
+    let replace_out = Command::new(bin_path)
+        .args([
+            "-i",
+            img_str,
+            "xattr",
+            "set",
+            "--replace",
+            "doc.txt",
+            "user.tag",
+            "world",
+        ])
+        .output()
+        .unwrap();
+    assert!(replace_out.status.success());
+
+    // `xattr get` & `xattr list` & `stat --json`
+    let get_out = Command::new(bin_path)
+        .args(["--json", "-i", img_str, "xattr", "get", "doc.txt", "user.tag"])
+        .output()
+        .unwrap();
+    assert!(get_out.status.success());
+    let get_json: serde_json::Value = serde_json::from_slice(&get_out.stdout).unwrap();
+    assert_eq!(get_json["value"], "world");
+
+    let list_out = Command::new(bin_path)
+        .args(["--json", "-i", img_str, "xattr", "list", "doc.txt"])
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let list_json: serde_json::Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list_json["xattrs"], serde_json::json!(["user.tag"]));
+
+    let stat_out = Command::new(bin_path)
+        .args(["--json", "-i", img_str, "stat", "doc.txt"])
+        .output()
+        .unwrap();
+    assert!(stat_out.status.success());
+    let stat_json: serde_json::Value = serde_json::from_slice(&stat_out.stdout).unwrap();
+    assert_eq!(stat_json["xattrs"], serde_json::json!(["user.tag"]));
+
+    // `xattr rm`
+    let rm_out = Command::new(bin_path)
+        .args(["--json", "-i", img_str, "xattr", "rm", "doc.txt", "user.tag"])
+        .output()
+        .unwrap();
+    assert!(rm_out.status.success());
+    let rm_json: serde_json::Value = serde_json::from_slice(&rm_out.stdout).unwrap();
+    assert_eq!(rm_json["removed"], true);
+
+    // `info --metrics` exposes runtime metrics object
+    let info_out = Command::new(bin_path)
+        .args(["--json", "-i", img_str, "info", "--metrics"])
+        .output()
+        .unwrap();
+    assert!(info_out.status.success());
+    let info_json: serde_json::Value = serde_json::from_slice(&info_out.stdout).unwrap();
+    assert_eq!(info_json["metrics"]["enabled"], true);
+    assert!(info_json["metrics"]["read"].is_object());
+    assert!(info_json["metrics"]["inode_cache"].is_object());
+}

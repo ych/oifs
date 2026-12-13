@@ -1391,6 +1391,67 @@ impl OifsSession {
         Ok(self.require_direct("vacuum")?.vacuum(options)?)
     }
 
+    /// Returns a runtime observability metrics snapshot (`Direct` mode).
+    pub fn metrics_snapshot(&self) -> Result<crate::metrics::OifsMetricsSnapshot, SessionError> {
+        Ok(self.require_direct("metrics")?.metrics_snapshot())
+    }
+
+    /// Resets runtime observability counters and histograms (`Direct` mode).
+    pub fn reset_metrics(&self) -> Result<(), SessionError> {
+        self.require_direct("metrics")?.reset_metrics();
+        Ok(())
+    }
+
+    /// Enables or disables runtime metrics recording (`Direct` mode).
+    pub fn set_metrics_enabled(&self, enabled: bool) -> Result<(), SessionError> {
+        self.require_direct("metrics")?.set_metrics_enabled(enabled);
+        Ok(())
+    }
+
+    /// Seeks to the next allocated data byte offset `>= offset` (`SEEK_DATA`, `Direct` mode).
+    pub fn seek_data(&self, inode_id: u64, offset: u64) -> Result<Option<u64>, SessionError> {
+        Ok(self
+            .require_direct("seek_data/seek_hole")?
+            .seek_data(inode_id, offset)?)
+    }
+
+    /// Seeks to the next sparse hole (or EOF) byte offset `>= offset` (`SEEK_HOLE`, `Direct` mode).
+    pub fn seek_hole(&self, inode_id: u64, offset: u64) -> Result<Option<u64>, SessionError> {
+        Ok(self
+            .require_direct("seek_data/seek_hole")?
+            .seek_hole(inode_id, offset)?)
+    }
+
+    /// Reads an extended attribute value (`Direct` mode).
+    pub fn get_xattr(&self, inode_id: u64, name: &str) -> Result<Option<Vec<u8>>, SessionError> {
+        Ok(self.require_direct("xattr")?.get_xattr(inode_id, name)?)
+    }
+
+    /// Lists sorted extended attribute names on `inode_id` (`Direct` mode).
+    pub fn list_xattrs(&self, inode_id: u64) -> Result<Vec<String>, SessionError> {
+        Ok(self.require_direct("xattr")?.list_xattrs(inode_id)?)
+    }
+
+    /// Sets or updates an extended attribute (`Direct` mode).
+    pub fn set_xattr(
+        &self,
+        inode_id: u64,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+    ) -> Result<(), SessionError> {
+        self.require_direct("xattr")?
+            .set_xattr(inode_id, name, value, flags)?;
+        Ok(())
+    }
+
+    /// Removes an extended attribute (`Direct` mode).
+    pub fn remove_xattr(&self, inode_id: u64, name: &str) -> Result<bool, SessionError> {
+        Ok(self
+            .require_direct("xattr")?
+            .remove_xattr(inode_id, name)?)
+    }
+
     /// Reads a copy of a raw block (used by debug and low level tools)
     pub fn get_block_copy(&self, block_id: u64) -> Result<Option<Vec<u8>>, SessionError> {
         dispatch_rpc!(

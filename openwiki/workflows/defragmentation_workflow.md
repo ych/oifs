@@ -5,7 +5,7 @@ description: Step-by-step guide to analyzing filesystem fragmentation, executing
 tags: [defragmentation, fragmentation-analysis, safe-mode, in-place-mode, atomic-rename, wal, auto-defrag, workflow]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T17:56:01.542Z
+    at: 2026-12-12T23:27:30.304Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -13,7 +13,7 @@ sources:
     resource: repo://src/disk/maintenance.rs
   - id: openwiki-source-bb40fa17bd09d24ebba1a72a
     resource: repo://tests/defrag_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T17:56:01.542Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-12T23:27:30.304Z" }
 ---
 
 ## Fragmentation Analysis
@@ -53,7 +53,7 @@ The `FragmentationStats` structure provides:
 - `avg_gap_size`: Average size of free runs (total gap size / free_runs).
 - `fragmentation_ratio`: Computed as `(free_runs - 1) / max(free_blocks - 1, 1)`. A ratio > 0.25 typically warrants defragmentation (this is the default auto-defrag threshold).
 
-**Evidence:** [`analyze_fragmentation_internal`](repo://src/disk/maintenance.rs#L150-L255) performs the 64-bit word scanning and ratio calculation.
+**Evidence:** [`analyze_fragmentation_internal`](repo://src/disk/maintenance.rs#L274-L300) performs the 64-bit word scanning and ratio calculation.
 
 ---
 
@@ -102,15 +102,46 @@ The `defragment` method returns a `DefragStats` struct containing:
 
 The safe defragmentation pipeline (`defragment_safe`) executes in six stages:
 
-1. **Snapshot creation** — `std::fs::copy` duplicates the entire image to `{source}.defrag.tmp`
-2. **Inode scan & metadata preservation** — Opens temp image with preserved encryption key; collects directory blocks and file compression/filter configs; zeros inodes on disk to free blocks
-3. **Bitmap reset** — Clears data bitmap, re-marks only preserved directory blocks
-4. **Contiguous file rewrite** — Streams files one-by-one from original into temp using `read_data`/`write_data_with_filters` (bounded memory, no OOM)
+```mermaid
+sequenceDiagram
+    participant User
+    participant DM as DiskManager
+    participant Temp as Temp Image
+    participant FS as Filesystem
+    User->>DM: defragment(DefragMode::Safe)
+    DM->>FS: Byte-for-byte copy to .defrag.tmp
+    DM->>Temp: Open with preserved encryption key
+    DM->>Temp: Scan inodes, preserve directory blocks
+    DM->>Temp: Extract file data + compression/filter config
+    DM->>Temp: Clear data bitmap (restore only dir blocks)
+    DM->>Temp: Reallocate & rewrite files contiguously
+    DM->>Temp: Flush
+    DM->>FS: rename temp -> source (atomic swap)
+    DM->>Temp: Verify (open, fsck)
+    alt Verification OK
+        DM->>FS: sync parent directory
+        DM->>DM: reload_from_disk()
+    else Verification Failed
+        DM->>FS: unlink temp (original untouched)
+    end
+```
+
+**Caption:** Safe defragmentation six-stage pipeline with atomic rename and verification.
+
+1. **Snapshot creation** — Copies the entire image byte-for-byte directly from the `ImageBacking` using `read_exact_at`/`file_write_all_at` to `{source}.defrag.{pid}.{seq}.tmp`. The original image is never touched.
+
+2. **Inode scan & metadata preservation** — Opens temp image with preserved encryption key and storage mode; collects directory block addresses (to preserve parent pointer graphs), file compression modes, and filter configurations; zeros inodes on disk to free their blocks.
+
+3. **Bitmap reset** — Clears the entire data bitmap, then re-marks only the preserved directory blocks as allocated. All other data blocks become free for contiguous reassignment.
+
+4. **Contiguous file rewrite** — Streams files one-by-one from the original image into the temp image using `read_data`/`write_data_with_filters` (bounded memory, no OOM). Seekable 64K chunked files have their `ChunkEntry` runs expanded to constituent blocks, then reallocated as a single contiguous run with a rebased `ChunkEntry` (`start_block = target_start`, preserving `block_count`, `flags`, `compressed_len`).
+
 5. **Flush and atomic 3-step rename** —
    - `rename(source, source.old)` — original becomes backup
    - `rename(temp, source)` — defragged image takes canonical name
    - Verification: opens new image, runs `verify_integrity()` (fsck), removes backup on success; rolls back on failure
-6. **Live handle reload** — Calls `reload_from_disk()` to re-mmap the new file and clear all caches
+
+6. **Live handle reload** — Calls `reload_from_disk()` to re-mmap the new file and clear all caches, allowing the same `DiskManager` handle to continue operating on the defragmented image.
 
 This design guarantees the original image remains untouched until the defragmented image passes full integrity verification.
 
@@ -138,16 +169,16 @@ let stats = dm.defragment("/path/to/image.img", DefragMode::InPlace, None)?;
 
 ### How In-Place COW Defragmentation Works
 
-**Entry point:** [`defragment_inplace_on`](repo://src/disk/maintenance.rs#L707-L812) — shared by manual invocation and the auto-defrag coordinator.
+**Entry point:** [`defragment_inplace_on`](repo://src/disk/maintenance.rs#L814-L920) — shared by manual invocation and the auto-defrag coordinator.
 
 **On journaled images** (WAL-enabled):
-1. **Quiesce journal** — drains pending async ranges, flushes dirty pages, checkpoints WAL ring to `used() == 0`
-2. **Collect all inodes** in one pass (directories, regular files, others) without thrashing `inode_cache`
+1. **Quiesce journal** — Drains pending async ranges, flushes dirty pages, checkpoints WAL ring to `used() == 0`.
+2. **Collect all inodes** in one pass (directories, regular files, others) without thrashing `inode_cache`.
 3. **Assign contiguous targets** sequentially from `data_block_start`:
    - Directory blocks first (payloads → indirect)
    - File blocks next (including seekable 64K chunk runs)
    - Builds `old_to_new` mapping for every block
-4. **Round-based COW passes** ([`defragment_inplace_journaled_cow`](repo://src/disk/maintenance.rs#L1028-L1580)):
+4. **Round-based COW passes** ([`defragment_inplace_journaled_cow`](repo://src/disk/maintenance.rs#L1070-L1580)):
    - Each **RelocUnit** represents a contiguous run (single block or seekable chunk run)
    - Selects units whose targets are **currently free** in an in-memory bitmap mirror
    - Limits batch by WAL payload budget (half the journal ring)
@@ -156,10 +187,10 @@ let stats = dm.defragment("/path/to/image.img", DefragMode::InPlace, None)?;
    - Stages metadata ops: pointer updates (`WriteInode`/`WriteBlockSlice`), bitmap flips (`SetDataBitmapRange`)
    - Commits single bounded WAL transaction, applies via `apply_journal_ops`
    - Updates in-memory bitmap mirror, checkpoints WAL, repeats until all units placed
-5. **Final verification** — runs `verify_integrity()` (fsck) before returning
+5. **Final verification** — Runs `verify_integrity()` (fsck) before returning.
 
 **On non-journaled images**:
-- Falls back to **cycle-aware block permutation** ([`defragment_inplace_legacy`](repo://src/disk/maintenance.rs#L819-L1026))
+- Falls back to **cycle-aware block permutation** ([`defragment_inplace_legacy`](repo://src/disk/maintenance.rs#L922-L1069))
 - Directly copies blocks using a scratch buffer to rotate cycles
 - Rebuilds data bitmap as contiguous prefix
 - **No crash safety** — a mid-permutation crash can leave the image inconsistent
@@ -233,6 +264,15 @@ if let Some(err) = stats.last_error {
 }
 ```
 
+The `AutoDefragStats` structure exposes:
+- `checks`: Number of fragmentation measurements performed
+- `passes`: Number of defragmentation passes that actually ran
+- `skipped`: Number of passes skipped (below threshold, too full, or journaled with `allow_journaled=false`)
+- `errors`: Number of passes that failed
+- `last_fragmentation_ratio`: Fragmentation ratio measured by the most recent check
+- `last_pass`: Statistics of the most recent successful pass (`DefragStats`)
+- `last_error`: Message describing the most recent skip or failure
+
 ### Worker Behavior
 
 The daemon thread (`run_worker` in [`auto_defrag.rs`](repo://src/auto_defrag.rs#L323-L368)):
@@ -261,52 +301,6 @@ The daemon thread (`run_worker` in [`auto_defrag.rs`](repo://src/auto_defrag.rs#
 
 ---
 
-## Cross-Image CoW Extent Migration (Reflink Tier)
-
-While defragmentation rewrites blocks within a single image, the **transfer/splice subsystem** ([`src/disk/transfer.rs`](repo://src/disk/transfer.rs)) provides a 3-tier **zero-copy CoW extent cloning** pipeline used by `transfer_file_to`, `splice_range_to`, and `clone_image`:
-
-```mermaid
-flowchart TD
-    A[Transfer Request] --> B{Encrypted?}
-    B -->|Yes| C[Logical Re-encode]
-    B -->|No| D[Plan Splice Partition]
-    D --> E[Head: Logical RW]
-    D --> F[Body: 3-Tier Fast Path]
-    D --> G[Tail: Logical RW]
-    F --> H{Tier 1: Reflink}
-    H -->|Supported| I[ioctl FICLONERANGE]
-    H -->|EOPNOTSUPP/ENOTTY/EXDEV/ENOSYS| J{Tier 2: copy_file_range}
-    J -->|Supported| K[In-kernel copy]
-    J -->|No| L[Tier 3: RawBlockCopy]
-    L --> M[pread/pwrite extents]
-```
-
-### Three Tiers
-
-1. **Tier 1 — Reflink** (`TransferMethod::Reflink`): Linux `ioctl(FICLONERANGE)` clones extents between two `.img` files on Btrfs, XFS (`reflink=1`), bcachefs, NFSv4.2, Lustre Lreflink. Zero-copy, zero-space, CoW semantics.
-
-2. **Tier 2 — CopyFileRange** (`TransferMethod::CopyFileRange`): Linux `copy_file_range(2)` copies data in-kernel without userspace bounce buffers (ext4, cross-OST Lustre).
-
-3. **Tier 3 — RawBlockCopy** (`TransferMethod::RawBlockCopy`): Portable `pread`/`pwrite` of raw compressed extents, skipping Zstd decompression, inverse SIMD filters, and re-compression.
-
-### Encryption Boundary
-
-If either source or destination image is encrypted (independent Argon2id salts, inode-bound AEAD AAD), the pipeline forces `TransferMethod::LogicalReencode` (decrypt + re-encrypt) because raw extents are bound to the source inode's encryption context.
-
-### Negative Device-Pair Cache
-
-`FICLONERANGE` returning `EOPNOTSUPP`, `ENOTTY`, `EXDEV`, `ENOSYS` caches the `(src_dev, dst_dev)` pair so subsequent extents skip the failing ioctl immediately. Transient `EINVAL`/`EPERM`/`ETXTBSY` falls back per-extent without poisoning the cache.
-
-### Splice Partition (Head/Body/Tail)
-
-`plan_splice_partition` aligns sub-range copies to 4 KiB (uncompressed) or 64 KiB (seekable) boundaries. The aligned `Body` uses the 3-tier fast path; unaligned `Head`/`Tail` use logical read-modify-write. `shift_table_collapse` and `punch_table_slot` implement `CollapseRange` / `PunchHole` trim modes by shifting logical pointer/chunk tables left and freeing removed extents.
-
-### Relevance to Defragmentation
-
-Although the in-place defragmenter copies blocks via `copy_block` (not reflink), the same `ChunkEntry` rebase logic, logical run coalescing (`coalesce_logical_runs`), and indirect block pointer rewriting are shared. A future optimization could use `FICLONERANGE` to clone a file's extents into a temporary image during safe defrag, but the current bounded-memory stream-rewrite is simpler and works on all storage backends.
-
----
-
 ## CLI Reference Summary
 
 | Command | Description |
@@ -314,7 +308,7 @@ Although the in-place defragmenter copies blocks via `copy_block` (not reflink),
 | `oifs -i img analyze` | Output fragmentation metrics (total/used/free blocks, free runs, largest run, avg gap, fragmentation ratio) |
 | `oifs -i img defrag` | Safe defragmentation (default) |
 | `oifs -i img defrag --mode safe` | Explicit safe mode |
-| `oifs -i img defrag --mode inplace` | In-place WAL-atomic COW defragmentation |
+| `oifs -i img defrag --mode inplace` | In-place WAL-atomic COW defragmentation (prints warning, waits 3s) |
 | `oifs -i img --auto-defrag 0.25 --defrag-interval 300 cmd` | Enable background auto-defrag with threshold 0.25, 5-min interval |
 
 **JSON output** (`--json`):

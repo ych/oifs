@@ -1,14 +1,18 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:f37824ba9817ba70711a9f3f1bb7718b8809c95754bf30aac67c5e96f24c0b6b",
+  "pageVersion": "sha256:8e1479aeddfad4a301dad49f690793dec5aab2f7a73d92a685126981d4308f1e",
   "claims": [
     {
       "id": "claim_3d28a4981936448fa050abdae37f6df1",
       "statement": "Fragmentation analysis is performed via the `analyze_fragmentation` method on a `DiskManager` instance, which scans the data bitmap in 64-bit word chunks to compute free-block statistics.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L160-L265",
-          "version": "repo-lines-v1:sha256:fb0a31141105729e2e3e793514507a01ca2987bdb204f6e1ba122176a0730a7c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhZmQyNTNmZTRhMDY2ODQ1ZjFmN2RlZGEwNDY0ZGY0NDExYzk2OWMzZjg4MzExNDZhZWI0YmYyNDViYjcyNDg3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4Y2UxNDgwZmEwN2ZlMmE3NzgzN2NkNTJjYWM5MjE3NTJkNjMzZWI1NjgwMmM0YzAzZGU5YTc2N2E4YjhjMzEyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3MGM2Y2M3N2M4MDM2N2MzMzNhZjRiODMyYWI2MzZiZjZjY2IzY2E5YmI1NWY4NDY5NGIyMWM4OWI1NTU4OTM2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyMGU5MWNjMjZiODRjMGU0ZjYxMzFmYjE4OTgyNDkwZmM4MmIwNzRkNjA1OTY5ODY2YzIyNGM2OGNlN2I4YzhmIn0"
+          "resource": "repo://src/disk/maintenance.rs#L175-L183",
+          "version": "repo-lines-v1:sha256:cc60a281b22bb904192c0453b48cbcd9153a05383829e14f3b9a9e20edb98d07:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDdiYzIxMTAxOTVjNGY0YzdhZmY4OGI2Yjc0MzIwZmU2OGQ3YmZlY2Q1MGJhMjQwZjdhMzI0ODlkMDM3YjcxNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDdiYzIxMTAxOTVjNGY0YzdhZmY4OGI2Yjc0MzIwZmU2OGQ3YmZlY2Q1MGJhMjQwZjdhMzI0ODlkMDM3YjcxNSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODhhMjcyZDljZmFkZTNjZmI0ZGY5ZDk4MGZkNWZmOGRmMWFlMWNjMTk2MDM2YjVlOWI0NDIyMjA0OTU1MjMyMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTllNzYzNTVjZjExOTk0ODBjM2Y5OTgzNmIxNDg2Yzg0MWQ4OTFmYWFkOTA0YzYwOGUwOTMwMjJkMzc1N2FlZSJ9"
+        },
+        {
+          "resource": "repo://src/disk/maintenance.rs#L330-L348",
+          "version": "repo-lines-v1:sha256:05cc38aed2fcf39d4bf655bf1fa492597c0cfad990867f8f4690506f5210a646:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFmZDI1M2ZlNGEwNjY4NDVmMWY3ZGVkYTA0NjRkZjQ0MTFjOTY5YzNmODgzMTE0NmFlYjRiZjI0NWJiNzI0ODciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIyMWZiZjM5OGY3YWQ2OGUyMzdmNmMzY2YzNjE1YzA2ZjlhZjhjMTk5ZmFiZTQxMDE3Yzg1NDc0NWE1MTRhYzYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ2NzIxM2U5MGExOWIyMDM0MWM0MmExMzIzMWNiODQwN2ZhYmEzNjMyNWZhZjdkMzY2NzdkZWI3ZWQ2Mjc4MzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM3ZTA2M2VmNGQ3ZjE4MzRjNTE4YmE2N2FjZjQwMzliNjgwNDExMTJhZmRlNmZiODczMmIyZTAyMTNkYTg0YzEifQ"
         }
       ]
     },
@@ -17,12 +21,12 @@
       "statement": "Safe defragmentation is initiated via the `defrag` subcommand of the `oifs` CLI or via the `DiskManager::defragment` method with `DefragMode::Safe`.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L1560-L1620",
-          "version": "repo-lines-v1:sha256:e4f90d846336fe80b9494abd66e35f267d4210be9a15de700965ee04beb4c793:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMwYWE0NjBhM2MxNTZmN2NlZjQ5ZjcwZDMxMTI5NDUxNTUzNjllOTAyMTUxNWQ4NzFhNTIyOGUwNDQ0MmQwNTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ1NmNlZDgwOGFiNTQxZWRjZWViYTU5MTcwZjFmNzdlMjYxZWQ4OTU2YTczN2Y4YTI3NjJhNjEzODQxYjg5NmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwOWQzOGVjZWU1NzY4MzhiYWZhNmQ2NGI4OTE1YjNmZWFlMTc2YWVjMjU4MmYxMTY2YWNkNTM5YzY4NzExOTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA5MmQ2OGMxMTdkZGVjNjMzZjNkZWQ2ZjRmMDg1Y2E5MTlhY2NhNjFiZjYzNzFkZGI0NThjZTczZDRmMjIzYjEifQ"
+          "resource": "repo://src/bin/oifs.rs#L1755-L1800",
+          "version": "repo-lines-v1:sha256:d89f47360d176aba4adf98aa4f02a297c6155ac8d4438112ecd2d9f84872a30d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI4NWFiNTdhYzBlOWNjNDJhZWRhZjk3MmJlOWZmNzgyOTYyNzM2ODFhZWYyY2U1NDNlNzIxZDA1MzY3MzU4MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU3YTVmZmEzZTA5NWRmMDViNmIzMzMzODcxYWJhMWMxYjNlMjVhYjNkYmYxZDQ5MmYxNTRjMmNjMmIxMjJmNTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMwOTM4YTIwNjIzOGY4OWIzNDM0YjI3Y2IxYjNmMGI3MzRmZjg3Mzg2ZWIyNDIwYTJmYWY0Zjg3MTY5ODY3NmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg1YTc3NDg5NmJiZThmY2ZiNWJmMzYxZjcwZDhmOTYyZDI4MmVhNDFlMWFlNDc4NTFmZGNhN2QyZGMyMDY1NzAifQ"
         },
         {
           "resource": "repo://src/disk/maintenance.rs#L460-L480",
-          "version": "repo-lines-v1:sha256:5fa942390a4206006c30ccac6b36a2b17f34c85578083125901bb510075857fd:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2MjhiODQ3NDZiZjI4Y2FlM2IwNzJiMDE4YjNiNTY4N2RkMmQwYThiZDBmY2E0MTE0ZDAzODk3ZjQ0YzFkYmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5ZDI5ZjNhMmJmMzdiOTE2MTBhMTVjNDc1ZmNmYWNkODJiZmRjMDQ5ODI2NTIyZWIyNThmNTZkZDkwZmQ2NmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVlYjVmYjUyYjE5MGVkYWJiZWU0NWI3Yjc0NTc4MzAxNmJmYmRlZTczOWI0Y2RkZjgxNjg1MjgwYzYxNGZkY2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRmMWZhMTQ2Y2VhYjQzMDk2NGNlNzUwMzVhZTBjYzkwY2EzODZmZGY4MzAxNDY4NzA0MGQxMmMxNGFlZDBkMzEifQ"
+          "version": "repo-lines-v1:sha256:7ccd5c88053f4e68e1aee8e5cf38a542c5c29b539209fdfe7a79a105b1725406:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVmMGY2NjM5Y2Q2NTFkZGM2NWIxODQ5OWQ2Y2VmZmU3NTQzZDc2NTBkZjg5YzA2YTM0ZDI0MmM2ZDgyNzE1NjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg5MzZiNGM5OWM5ZTEzMjAzMzIwYzc1NDk1MjU2MTVmNDRmOTkyMTYwOGM0YjRhNjdlNDY3ZjZiMjQ1MTk2NWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUxNDc5NGNmODU5MDEyNDdmZjE4YTIwODJhOTBjNTk0MzQyZjJlYTNjYzRjNjlhMjdkMTViNmQyNDQ1Y2U1MzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVkMGMxY2Q4YWZlMDM5NWRhMjU2NmJiOGE0ODA1ZTJjMWRjZWI1NjUzMWFjMzlmOTcwZjU5Y2I1MWFhMDdmOGQifQ"
         },
         {
           "resource": "repo://tests/defrag_test.rs#L66-L69",
@@ -35,7 +39,7 @@
       "statement": "The safe defragmentation process begins by copying the entire image to a temporary file (`{image}.defrag.tmp`), leaving the original untouched.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L498-L502",
+          "resource": "repo://src/disk/maintenance.rs#L553-L557",
           "version": "repo-lines-v1:sha256:1d18374cfc67a3033a0c4a0e4dd8c1782dfb12d43004e3c7d723f4055f2ebb67:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZGVhOTdlNTAxMDZkNTYxYjMzNDgwMGQ5ODI1YjI2NmQ5Yzc4ODdhOWVmNTFhYjQxMDEzZjVlMTNmYzIzMzg0MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzkzNjg3NDM1OGViODVjNWRlOTcyYTk4NzNhNTFjNGI1YzIzNTUzN2Y5ZmYyNWFkMjJhNWQ0OTNiYzE4NjJjNSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjA3ZDQyNjY2MmM0NGFiN2JhOGQyZGRlYzM0YTJlYmIxYjBlMWRhMjhmM2ZiNGRkYmQxNGMwZmIzY2Y4YWEwMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMWNiYTY4MTliMmEyNDc4MDA5NzJiMWVhNDBmNGE5OTY5YmU5NjdjMDU2ZTFiNzRiM2FkMGVhNDRiZTAyZDkxYiJ9"
         }
       ]
@@ -45,8 +49,8 @@
       "statement": "During defragmentation, directory block addresses are preserved to avoid breaking parent pointer graphs, and file data, compression status, and filter configurations are extracted.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L514-L534",
-          "version": "repo-lines-v1:sha256:daff7f90a1a0cde4989c67d9da105fbf3fa2baa1988cdc367dfc8152c7af31c6:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZlMzMwN2E2MTM2NDYwN2JhYTBkNmU1YjlmYjhhYjAyZWNjMjUwZTM0ODFiYjAzMzE2Yzc3MDc1YzkwYzdiNjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQyY2FlNWFhMjYxMzBjMGIxNjI1OTE0YTc3NWM2MWEwZjc0YmMyMTcwODg1ZGE2MTVkNDNlZDI1YjRjNWUwMWYifQ"
+          "resource": "repo://src/disk/maintenance.rs#L612-L644",
+          "version": "repo-lines-v1:sha256:8ea392ce99d2f0a3ee9b0312de795bbf05bc10613b513963d9a034a337295ac7:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3NmNjZGIxYjE5N2FkMGZiNDU4NDFmMmMwNDQ0MTZkOTNjMTQ4OWYwNGE5NGM2NmYxMjUxNjQxZGExZjZlZDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjViYzMwNGM1ZDg4OGIwMzU2YzZiMjNkNTczNWI1NjgwZDc5MGM2MjA2ZWRjNTk0ZTljMGJlM2Y3OWVkZjlmOGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk4NTk2ZDI1Y2ZmMDMzZDE0ZTIyOTI3ZmMyZDM5ODRkM2Q3M2FjZTNmZGY0YTFhOTczNjUzZWY5ZGM1YzE3NTQifQ"
         }
       ]
     },
@@ -55,8 +59,8 @@
       "statement": "The temporary image's data bitmap is cleared and then only preserved directory blocks are re-marked as allocated, making all other data blocks free for contiguous reassignment.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L592-L600",
-          "version": "repo-lines-v1:sha256:c98f3580e9bdebe848fa9b26a0cdc0bff439cf111d5cab5c33f73a127d2f336c:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDZmYjg4YzY5YWYzOTgxZDAwYmQ1YWJhYzgxNzZjMzE2MDVkNmU2MzE2NTE0ZGUzZGU2YjYzODk2NTdmN2Y4NCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2U1MWMyODViNTJhMWQ2NzZiMGQ0MGFlNTkxODIwOGNmOWI3NWQwZDNiYjYwZWI4YzI2N2FkMTJkZTY2NzI5OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjYyYzBiMDRmYjdlZTNmNTYwZjMyYTJmYzdlNGMyOGU2MWNkNzAzNDcwMWExMDYwODc0NDk0MmVmMzYzNzM4MSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzg2YWE5ZWE1ZWE4MGU4ODJmZDQ4YWUxZTFkNGIxNTBjMzY1MTZjMWMwODYwZjA1MWQ5NmUxZjZmMzk5MjA0NCJ9"
+          "resource": "repo://src/disk/maintenance.rs#L660-L675",
+          "version": "repo-lines-v1:sha256:2d0a4ac612828f06cbbf6d9b577694a443ed8ec5327418c963634d86ed707987:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRiZDE5N2FhZDM2ZTgzMWFiMzgwNTcwMzBjZWZlZWIzN2QzMWZiNGUwYTYwZDkzZDNmYzk4ZTFhMjYxNjlkZWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJmMTRiMTAxYzgyYzI3ZGQwY2JiYjFmNTgwOTgwYTMyOTBkOTFkOGJiYzdmNDY2YTQxZWY1OGQzNWI2ZWFiYTgifQ"
         }
       ]
     },
@@ -65,8 +69,8 @@
       "statement": "Files are reallocated contiguously starting from the first data block using sequential hint-based allocation, and the original compression mode and filter settings are reapplied.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L548-L557",
-          "version": "repo-lines-v1:sha256:eff5e1a57a2b4f606c35f8d4e28505b4e3325c38afa82b9fee3a03e8d97f7825:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJmYTA3N2FhMTIyMTgyYzFlNzBmN2EyMjRiNGIyNjNkMjc4ZDQzODRmMjI5MGE1MmVhNDg5OTQxYTk4MmI2YzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMyNTM5ZDgzODc3NDg2MjI2YWE3ZWM3NjdhYmM1ZWMzYzhlZmM1MDlhN2U1MDY3MjQ0ZGY2ZDRmZThhMTgyOTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI5Zjk2YjU4MjU4MTUxM2QzMmJiMTBjNjBiYmMxNzdlNWFmNDJhNDdmMmNmZDNlNzhlZTRlMWNiZmI5OWNjMGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRkMjJkZjAyMGRiOTI1OTVlNTcxNjUyYjkyZGQ3YjA2MDdmZGEzNmI5ZDk1NWRiOTBlNmQyZWFjNmM3NjI4ZjEifQ"
+          "resource": "repo://src/disk/maintenance.rs#L678-L720",
+          "version": "repo-lines-v1:sha256:1f1c31cce912fffd5429798d873ae36bf41cc332a611f66b7bc411a11fc53e6a:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNmY2U3YmZkMzc5NWZkZDRjMWVjMTcxZjJiYjY0NDUxYzJlYzNhYzU0Zjc3MDJhMTA5OGEyM2QwOTRmZmE2ZDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmZTFkNTIzNzk0YzUwMjY5MmU2MWY1YTM5YWNjY2NkNGMzY2VhNDM0ZmY3NDk1NjE5ZTM5ODU0YzEyZDlhOWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNkMjA0MjkyZWJiMDBmZTBkYzNkMTM3ZWNhNGRmYTYwZTQ4MjgyMjFlZWFiODUyNmQ3NTFmZGU0M2JkODU2YmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImExOGM3MDY5ZTMyMjk2NWZhMzQwNTEzODFkNDE1Y2Y4YWJiNjYxNWI1OGM0NDAzNTVmYTA4MDIwNDY4MTNjMzIifQ"
         }
       ]
     },
@@ -75,14 +79,14 @@
       "statement": "After flushing the temporary image to disk, an atomic rename sequence swaps images: original → backup, temporary → original, followed by verification and rollback on failure.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L563-L597",
-          "version": "repo-lines-v1:sha256:b1dd77a13ec9ea16e99909f05e7f59dd7ac489ff4ef5510051a73890fdf276da:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3MDcxYjdjMGQwMmY5NjU5MTIyZjJmYzE4MTI4ZWVhMzJjZjI0MDc1M2YyMTgxN2E0YTk0YzVkMTQyMDJiZWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUyMTQ4ZjBjMGM3YmY4Njc5N2M5OTZlNWJjNDlhNjkxODdhYzlhZDFjZGE5OTc5YTU4OGI5ODUzMzJkY2Y3NTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI1MWM2M2RlNGVlYTI3MjFmZTM2ZmZmZjVhMWIzZGNhZWNjMzU2M2FjMTZjMDg2ZTk2NzE2MzRiMjE0ZGRjNTcifQ"
+          "resource": "repo://src/disk/maintenance.rs#L725-L770",
+          "version": "repo-lines-v1:sha256:2fe0cec8e31a572884ac4c67b648a58f321be56af67be49b126326fdf7959c2b:eyJzZWxlY3RlZExpbmVDb3VudCI6NDYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiODk5ZjA4NTk0MjBmNGQyZmJkMTYxYmYxMDgxNDA2NmM2NGQ0MzcyZjgyZGY5ZDkzNDQ1ZmViYmM0OGQ4Y2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhkYjQ2MDhlM2ZhODA5NmVmMTM5NjZiOGQxNmY2NjI5NTU2NjcxNDdlMWZhMDQ3YjI5MDQ0MzEwOTllNjgyYTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFhZjFkMGZiOTFkNjQ0ZmI4Zjk4ZTY4ZmJmOWFlMDM1ODliNzRhOTE0MzdiYzM4NjMyNjVjYThiODYxODgzNTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ5NzNmY2Q1YWI2NzkwODFiNWU1ZWY2MTg2ZTc4ZjZjNTMxZjIzOTcyZjQ1ZmZlYjA2ODYyODUxNzRlMjUxMmUifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-26T17:56:01.542Z"
+    "at": "2026-12-12T23:27:30.304Z"
   }
 }

@@ -116,6 +116,66 @@ impl<'a> BitmapRef<'a> {
         self.find_next_free_bounded(hint, self.data.len() * 8)
     }
 
+    /// Finds the highest set bit (`1`) index within `[start_bit, end_bit)`.
+    ///
+    /// Scans 64-bit words and remainder bytes in reverse using `leading_zeros()` so any
+    /// set bit near the end of a candidate contiguous range immediately skips the entire range.
+    fn find_last_set_in_range(&self, start_bit: usize, end_bit: usize) -> Option<usize> {
+        let total_bits = self.data.len() * 8;
+        let end = end_bit.min(total_bits);
+        if start_bit >= end {
+            return None;
+        }
+
+        let (chunks, remainder) = self.data.as_chunks::<8>();
+        let chunk_bits = chunks.len() * 64;
+
+        // 1. Remainder bytes [chunk_bits..total_bits) in reverse
+        if end > chunk_bits {
+            let rem_start_bit = start_bit.max(chunk_bits);
+            let first_rem_byte = (rem_start_bit - chunk_bits) / 8;
+            let last_rem_byte = (end - 1 - chunk_bits) / 8;
+            for rem_byte_idx in (first_rem_byte..=last_rem_byte).rev() {
+                let byte_base = chunk_bits + rem_byte_idx * 8;
+                let lo = rem_start_bit.saturating_sub(byte_base);
+                let hi = (end - byte_base).min(8);
+                let low_clear_mask = !((1u8 << lo) - 1);
+                let high_keep_mask = if hi == 8 { u8::MAX } else { (1u8 << hi) - 1 };
+                let masked = remainder[rem_byte_idx] & low_clear_mask & high_keep_mask;
+                if masked != 0 {
+                    let bit = 7 - masked.leading_zeros() as usize;
+                    return Some(byte_base + bit);
+                }
+            }
+        }
+
+        // 2. 64-bit little-endian words [0..chunk_bits) in reverse
+        let chunk_end = end.min(chunk_bits);
+        if start_bit < chunk_end {
+            let first_chunk = start_bit / 64;
+            let last_chunk = (chunk_end - 1) / 64;
+            for c_idx in (first_chunk..=last_chunk).rev() {
+                let word_base = c_idx * 64;
+                let lo = start_bit.saturating_sub(word_base);
+                let hi = (chunk_end - word_base).min(64);
+                let low_clear_mask = !((1u64 << lo) - 1);
+                let high_keep_mask = if hi == 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << hi) - 1
+                };
+                let word = u64::from_le_bytes(chunks[c_idx]);
+                let masked = word & low_clear_mask & high_keep_mask;
+                if masked != 0 {
+                    let bit = 63 - masked.leading_zeros() as usize;
+                    return Some(word_base + bit);
+                }
+            }
+        }
+
+        None
+    }
+
     /// Find first range of `count` contiguous free bits (0s) starting from `start_bit` strictly below `limit`.
     pub fn find_contiguous_free_in_range(
         &self,
@@ -146,19 +206,9 @@ impl<'a> BitmapRef<'a> {
                 return None;
             }
 
-            let mut all_free = true;
-            let mut i = 1;
-            while i < count {
-                let check_bit = candidate + i;
-                if self.get(check_bit) {
-                    start_bit = check_bit + 1;
-                    all_free = false;
-                    break;
-                }
-                i += 1;
-            }
-
-            if all_free {
+            if let Some(bad_bit) = self.find_last_set_in_range(candidate + 1, candidate + count) {
+                start_bit = bad_bit + 1;
+            } else {
                 return Some(candidate);
             }
         }
@@ -190,8 +240,10 @@ impl<'a> BitmapRef<'a> {
             return Some(idx);
         }
         if start > 0 {
-            self.find_contiguous_free_in_range(0, count, limit)
-                .filter(|&idx| idx < start)
+            // Wrap around: a run starting at `idx < start` cannot extend past `start + count - 1`,
+            // avoiding rescanning `[start + count - 1 .. limit)`.
+            let wrap_limit = start.saturating_add(count - 1).min(limit);
+            self.find_contiguous_free_in_range(0, count, wrap_limit)
         } else {
             None
         }
@@ -206,14 +258,15 @@ impl<'a> BitmapRef<'a> {
     /// Find `count` contiguous free bits starting from `hint`.
     /// If not found after `hint`, wraps around to 0.
     pub fn find_contiguous_free_wrapped(&self, hint: usize, count: usize) -> Option<usize> {
-        if let Some(idx) = self.find_contiguous_free_from(hint, count) {
-            Some(idx)
-        } else if hint > 0 {
-            self.find_contiguous_free_from(0, count)
-                .filter(|&idx| idx < hint)
-        } else {
-            None
+        let total_bits = self.data.len() * 8;
+        if count == 0 {
+            return if hint <= total_bits {
+                Some(hint)
+            } else {
+                Some(0)
+            };
         }
+        self.find_contiguous_free_bounded(hint, count, total_bits)
     }
 
     /// Fast 64-bit word population count over the first `total_bits` bits in the bitmap.
@@ -561,6 +614,92 @@ mod tests {
         assert_eq!(bm.find_contiguous_free_from(100, 10), None);
         assert_eq!(bm.find_contiguous_free_wrapped(100, 10), Some(70));
     }
+
+    fn naive_find_contiguous_free_in_range(
+        bm: &BitmapRef<'_>,
+        start_bit: usize,
+        count: usize,
+        limit: usize,
+    ) -> Option<usize> {
+        let total_bits = (bm.data.len() * 8).min(limit);
+        if count == 0 {
+            return (start_bit <= total_bits).then_some(start_bit);
+        }
+        if count > total_bits || start_bit >= total_bits {
+            return None;
+        }
+        for candidate in start_bit..=total_bits - count {
+            if (0..count).all(|i| !bm.get(candidate + i)) {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn test_p05_word_boundary_remainder_and_wrap_around_parity() {
+        let patterns: &[u8] = &[0x00, 0xFF, 0xAA, 0x55, 0xF0, 0x0F, 0x81, 0x3C];
+        for len in [1usize, 7, 8, 9, 10, 16, 17] {
+            let mut buf = vec![0u8; len];
+            for (idx, b) in buf.iter_mut().enumerate() {
+                *b = patterns[(idx + len) % patterns.len()];
+            }
+            // Also inject a 12-bit free run crossing the 64-bit boundary & a 5-bit run in remainder.
+            if len >= 10 {
+                let mut bm_mut = Bitmap::new(&mut buf);
+                bm_mut.clear_range(58, 12); // bits 58..70 free (spans word 0 and remainder/word 1)
+                bm_mut.set_range(70, len * 8 - 70);
+                if len >= 17 {
+                    bm_mut.clear_range(129, 5); // bits 129..134 inside trailing remainder byte 16
+                }
+            }
+            let bm = BitmapRef::new(&buf);
+            let total = len * 8;
+            for limit in [0usize, 1, 8, 63, 64, 65, total.saturating_sub(3), total, total + 10] {
+                let eff_limit = limit.min(total);
+                for count in [0usize, 1, 2, 3, 5, 8, 12, 17, 65] {
+                    for start in [0usize, 1, 7, 8, 57, 58, 62, 64, 65, 68, eff_limit, total + 4] {
+                        assert_eq!(
+                            bm.find_contiguous_free_in_range(start, count, limit),
+                            naive_find_contiguous_free_in_range(&bm, start, count, limit),
+                            "in_range mismatch len={len} start={start} count={count} limit={limit}"
+                        );
+                        let expected_bounded = if count == 0 {
+                            (start <= eff_limit).then_some(start)
+                        } else if count > eff_limit {
+                            None
+                        } else {
+                            let s = start.min(eff_limit);
+                            naive_find_contiguous_free_in_range(&bm, s, count, limit).or_else(|| {
+                                if s > 0 {
+                                    naive_find_contiguous_free_in_range(&bm, 0, count, limit)
+                                        .filter(|&i| i < s)
+                                } else {
+                                    None
+                                }
+                            })
+                        };
+                        assert_eq!(
+                            bm.find_contiguous_free_bounded(start, count, limit),
+                            expected_bounded,
+                            "bounded mismatch len={len} start={start} count={count} limit={limit}"
+                        );
+                    }
+                }
+            }
+
+            // Verify wrapped search crossing `hint` (e.g., run [62..70) crosses hint = 65).
+            let mut cross_buf = vec![0xFFu8; 10];
+            {
+                let mut bm_mut = Bitmap::new(&mut cross_buf);
+                bm_mut.clear_range(62, 8);
+            }
+            let cross_bm = BitmapRef::new(&cross_buf);
+            assert_eq!(cross_bm.find_contiguous_free_wrapped(65, 8), Some(62));
+            assert_eq!(cross_bm.find_contiguous_free_wrapped(62, 8), Some(62));
+            assert_eq!(cross_bm.find_contiguous_free_wrapped(63, 9), None);
+        }
+    }
 }
 
 #[cfg(kani)]
@@ -748,5 +887,71 @@ mod kani_proofs {
         assert_eq!(fast, expected);
         kani::cover!(limit > 64 && !limit.is_multiple_of(8), "Partial word and tail bits");
         kani::cover!(total_bits > len * 8, "Clamped total_bits");
+    }
+
+    /// Formally proves that 64-bit word + remainder reverse scan `find_last_set_in_range`
+    /// finds the exact highest set bit across two 64-bit words and a trailing remainder byte.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn proof_find_last_set_in_range_soundness() {
+        let buf: [u8; 17] = kani::any(); // 136 bits: 2x 64-bit words + 1 remainder byte
+        let start_bit: usize = kani::any();
+        let end_bit: usize = kani::any();
+        let probe: usize = kani::any();
+        kani::assume(start_bit <= 138);
+        kani::assume(end_bit <= 138);
+        kani::assume(probe < 136);
+
+        let bm = BitmapRef::new(&buf);
+        let res = bm.find_last_set_in_range(start_bit, end_bit);
+        let eff_end = end_bit.min(136);
+
+        if start_bit >= eff_end {
+            assert!(res.is_none());
+        } else if let Some(idx) = res {
+            assert!(idx >= start_bit && idx < eff_end);
+            assert!(bm.get(idx));
+            if probe > idx && probe < eff_end {
+                assert!(!bm.get(probe));
+            }
+        } else if probe >= start_bit && probe < eff_end {
+            assert!(!bm.get(probe));
+        }
+
+        kani::cover!(matches!(res, Some(idx) if idx < 64), "hit in word 0");
+        kani::cover!(
+            matches!(res, Some(idx) if (64..128).contains(&idx)),
+            "hit in word 1"
+        );
+        kani::cover!(
+            matches!(res, Some(idx) if idx >= 128),
+            "hit in remainder byte"
+        );
+        kani::cover!(
+            res.is_none() && start_bit < 64 && eff_end > 128,
+            "all free spanning both words and remainder"
+        );
+    }
+
+    /// Formally prove across the entire `usize` domain that restricting the wrap-around
+    /// search upper bound to `start.saturating_add(count - 1).min(limit)` accepts the exact same
+    /// candidate ranges `[idx, idx + count)` as scanning `[0, limit)` and filtering `idx < start`.
+    #[kani::proof]
+    fn proof_find_contiguous_free_bounded_wrap_limit_soundness() {
+        let limit: usize = kani::any();
+        let count: usize = kani::any();
+        let start: usize = kani::any();
+        let idx: usize = kani::any();
+        kani::assume(count >= 1 && count <= limit);
+        kani::assume(start > 0 && start <= limit);
+
+        let wrap_limit = start.saturating_add(count - 1).min(limit);
+        let in_old_wrap = idx < start && idx.checked_add(count).is_some_and(|end| end <= limit);
+        let in_new_wrap = idx.checked_add(count).is_some_and(|end| end <= wrap_limit);
+
+        assert_eq!(in_new_wrap, in_old_wrap);
+        assert!(wrap_limit <= limit);
+        kani::cover!(in_new_wrap && idx + count > start, "wrap-around run crosses start hint");
+        kani::cover!(wrap_limit < limit, "wrap-around skips redundant tail scan");
     }
 }

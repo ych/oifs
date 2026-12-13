@@ -761,3 +761,158 @@ fn bench_cache_coherence_and_simd_filters() {
         st.bytes_moved, df_ms
     );
 }
+
+#[test]
+fn test_p08_compressed_partial_write_auto_upgrades_to_seekable_64k() {
+    use oifs::filters::FilterConfig;
+    use oifs::storage::StorageMode;
+
+    for (journaled, storage_mode) in [
+        (false, StorageMode::Mmap),
+        (true, StorageMode::Mmap),
+        (true, StorageMode::FileIo),
+    ] {
+        let img = TempImg::new(if journaled {
+            "p08_comp_upgrade_wal"
+        } else {
+            "p08_comp_upgrade_leg"
+        });
+        let dm = DiskManager::open_with_options(&img.0, 32 * MB, None, journaled, storage_mode)
+            .unwrap();
+        let root = dm.superblock().root_inode;
+
+        // 1. Small compressed file (< 128 KiB): stays non-seekable on offset-0 and mid-file partial writes.
+        let small_id = dm.create_file(root, "small_64k.bin").unwrap();
+        let mut small_expected = patterned_bytes(64 * 1024, 0x31);
+        dm.write_data(small_id, 0, &small_expected, CompressionMode::Auto)
+            .unwrap();
+        let small_ino0 = dm.read_inode(small_id).unwrap();
+        assert!(small_ino0.compressed_size > 0);
+        assert_eq!(small_ino0.flags & INODE_FLAG_SEEKABLE_64K, 0);
+
+        let small_patch0 = patterned_bytes(4096, 0x77);
+        dm.write_data(small_id, 0, &small_patch0, CompressionMode::Auto)
+            .unwrap();
+        small_expected[..4096].copy_from_slice(&small_patch0);
+        let small_patch1 = patterned_bytes(2048, 0x88);
+        dm.write_data(small_id, 20_000, &small_patch1, CompressionMode::Auto)
+            .unwrap();
+        small_expected[20_000..22_048].copy_from_slice(&small_patch1);
+        assert_eq!(
+            dm.read_inode(small_id).unwrap().flags & INODE_FLAG_SEEKABLE_64K,
+            0,
+            "< 128 KiB file must stay non-seekable (journaled={journaled}, mode={storage_mode:?})"
+        );
+        assert_eq!(dm.read_data(small_id).unwrap(), small_expected);
+
+        // 2. Large compressed file (>= 128 KiB):
+        //    - initial write stays non-seekable
+        //    - pure append stays non-seekable (may_append_zstd_frame fast path)
+        //    - offset-0 4 KiB header partial write transparently upgrades to Seekable 64K
+        let large_id = dm.create_file(root, "large_256k.bin").unwrap();
+        let mut large_expected = patterned_bytes(256 * 1024, 0x41);
+        dm.write_data(large_id, 0, &large_expected, CompressionMode::Auto)
+            .unwrap();
+        let large_ino0 = dm.read_inode(large_id).unwrap();
+        assert!(large_ino0.compressed_size > 0);
+        assert_eq!(large_ino0.flags & INODE_FLAG_SEEKABLE_64K, 0);
+
+        let app = patterned_bytes(4096, 0x52);
+        dm.write_data(
+            large_id,
+            large_expected.len() as u64,
+            &app,
+            CompressionMode::Auto,
+        )
+        .unwrap();
+        large_expected.extend_from_slice(&app);
+        assert_eq!(
+            dm.read_inode(large_id).unwrap().flags & INODE_FLAG_SEEKABLE_64K,
+            0,
+            "pure Zstd frame append must remain non-seekable"
+        );
+        assert_eq!(dm.read_data(large_id).unwrap(), large_expected);
+
+        let hdr_patch = patterned_bytes(4096, 0x9A);
+        dm.write_data(large_id, 0, &hdr_patch, CompressionMode::Auto)
+            .unwrap();
+        large_expected[..4096].copy_from_slice(&hdr_patch);
+        let upgraded_ino = dm.read_inode(large_id).unwrap();
+        assert_ne!(
+            upgraded_ino.flags & INODE_FLAG_SEEKABLE_64K,
+            0,
+            ">= 128 KiB offset-0 partial write must upgrade to Seekable 64K"
+        );
+        assert_eq!(upgraded_ino.size, large_expected.len() as u64);
+        assert_eq!(dm.read_data(large_id).unwrap(), large_expected);
+
+        // Subsequent mid-file and offset-0 partial writes update cleanly in O(1) chunk mode.
+        let mid_patch = patterned_bytes(8192, 0xB3);
+        dm.write_data(large_id, 130_000, &mid_patch, CompressionMode::Auto)
+            .unwrap();
+        large_expected[130_000..138_192].copy_from_slice(&mid_patch);
+        let hdr_patch2 = patterned_bytes(1024, 0xC4);
+        dm.write_data(large_id, 0, &hdr_patch2, CompressionMode::Auto)
+            .unwrap();
+        large_expected[..1024].copy_from_slice(&hdr_patch2);
+        assert_eq!(dm.read_data(large_id).unwrap(), large_expected);
+
+        // 3. Non-upgrade guards on >= 128 KiB compressed files:
+        //    (a) write_data_truncated stays non-seekable.
+        let trunc_id = dm.create_file(root, "trunc_guard.bin").unwrap();
+        let trunc_v1 = patterned_bytes(192 * 1024, 0x61);
+        dm.write_data(trunc_id, 0, &trunc_v1, CompressionMode::Auto)
+            .unwrap();
+        let trunc_v2 = patterned_bytes(16 * 1024, 0x62);
+        dm.write_data_truncated(trunc_id, &trunc_v2, CompressionMode::Auto)
+            .unwrap();
+        assert_eq!(dm.read_inode(trunc_id).unwrap().flags & INODE_FLAG_SEEKABLE_64K, 0);
+        assert_eq!(dm.read_data(trunc_id).unwrap(), trunc_v2);
+
+        //    (b) CompressionMode::Never partial write stays non-seekable & decompresses.
+        let never_id = dm.create_file(root, "never_guard.bin").unwrap();
+        let mut never_expected = patterned_bytes(160 * 1024, 0x71);
+        dm.write_data(never_id, 0, &never_expected, CompressionMode::Always)
+            .unwrap();
+        let never_patch = patterned_bytes(4096, 0x72);
+        dm.write_data(never_id, 0, &never_patch, CompressionMode::Never)
+            .unwrap();
+        never_expected[..4096].copy_from_slice(&never_patch);
+        let never_ino = dm.read_inode(never_id).unwrap();
+        assert_eq!(never_ino.flags & INODE_FLAG_SEEKABLE_64K, 0);
+        assert_eq!(never_ino.compressed_size, 0);
+        assert_eq!(dm.read_data(never_id).unwrap(), never_expected);
+
+        //    (c) Filtered compressed file stays non-seekable.
+        let filt_id = dm.create_file(root, "filter_guard.bin").unwrap();
+        let mut filt_expected = patterned_bytes(160 * 1024, 0x81);
+        let filt_cfg = FilterConfig {
+            typesize: 4,
+            delta: true,
+            ..FilterConfig::none()
+        };
+        dm.write_data_with_filters(filt_id, 0, &filt_expected, CompressionMode::Always, filt_cfg)
+            .unwrap();
+        let filt_patch = patterned_bytes(4096, 0x82);
+        dm.write_data_with_filters(filt_id, 0, &filt_patch, CompressionMode::Auto, filt_cfg)
+            .unwrap();
+        filt_expected[..4096].copy_from_slice(&filt_patch);
+        let filt_ino = dm.read_inode(filt_id).unwrap();
+        assert_eq!(filt_ino.flags & INODE_FLAG_SEEKABLE_64K, 0);
+        assert_eq!(dm.read_data(filt_id).unwrap(), filt_expected);
+
+        assert!(dm.verify_integrity().unwrap().is_clean);
+        drop(dm);
+
+        // Reopen and verify persistence / WAL recovery.
+        let dm_reopen =
+            DiskManager::open_with_options(&img.0, 32 * MB, None, journaled, storage_mode)
+                .unwrap();
+        assert!(dm_reopen.verify_integrity().unwrap().is_clean);
+        assert_eq!(dm_reopen.read_data(small_id).unwrap(), small_expected);
+        assert_eq!(dm_reopen.read_data(large_id).unwrap(), large_expected);
+        assert_eq!(dm_reopen.read_data(trunc_id).unwrap(), trunc_v2);
+        assert_eq!(dm_reopen.read_data(never_id).unwrap(), never_expected);
+        assert_eq!(dm_reopen.read_data(filt_id).unwrap(), filt_expected);
+    }
+}

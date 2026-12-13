@@ -12,7 +12,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 const MAX_GLOBAL_DECOMPRESSORS: usize = 32;
@@ -250,6 +250,10 @@ struct DictRegistryState {
 #[derive(Default)]
 pub struct ZstdDictRegistry {
     inner: std::sync::RwLock<DictRegistryState>,
+    /// Lock-free mirror of `default_dict_id` (`0` = none, since Zstd dict IDs are non-zero).
+    default_dict_id_fast: AtomicU32,
+    /// Lock-free mirror of `raw.len()` for 0-lock empty-registry checks.
+    registered_count: AtomicUsize,
 }
 
 impl ZstdDictRegistry {
@@ -278,7 +282,7 @@ impl ZstdDictRegistry {
         let hash = hash_dict_bytes(dict_bytes);
 
         // Fast check under shared lock if this exact `(dict_id, hash)` is already loaded.
-        {
+        if self.registered_count.load(Ordering::Acquire) > 0 {
             let state = self.inner.read().unwrap();
             if let Some((_, existing_hash)) = state.raw.get(&dict_id)
                 && *existing_hash == hash
@@ -306,6 +310,8 @@ impl ZstdDictRegistry {
             .raw
             .insert(dict_id, (Arc::new(dict_bytes.to_vec()), hash));
         state.ddicts.insert(dict_id, Arc::new(ddict));
+        self.registered_count
+            .store(state.raw.len(), Ordering::Release);
         Ok(dict_id)
     }
 
@@ -321,16 +327,23 @@ impl ZstdDictRegistry {
             ));
         }
         state.default_dict_id = dict_id;
+        self.default_dict_id_fast
+            .store(dict_id.unwrap_or(0), Ordering::Release);
         Ok(())
     }
 
     /// Returns the currently active default compression dictionary ID, if any.
+    #[inline]
     pub fn default_dict_id(&self) -> Option<u32> {
-        self.inner.read().unwrap().default_dict_id
+        let id = self.default_dict_id_fast.load(Ordering::Acquire);
+        (id != 0).then_some(id)
     }
 
     /// Returns a pooled `CDict` for the active default dictionary at `level` (or `None`).
     pub fn default_cdict(&self, level: i32) -> Option<Arc<zstd::zstd_safe::CDict<'static>>> {
+        if self.default_dict_id_fast.load(Ordering::Acquire) == 0 {
+            return None;
+        }
         let level = if level <= 0 { 3 } else { level };
         let raw = {
             let state = self.inner.read().unwrap();
@@ -354,12 +367,20 @@ impl ZstdDictRegistry {
     }
 
     /// Looks up the `DDict` for `dict_id`.
+    #[inline]
     pub fn get_ddict(&self, dict_id: u32) -> Option<Arc<zstd::zstd_safe::DDict<'static>>> {
+        if self.registered_count.load(Ordering::Acquire) == 0 {
+            return None;
+        }
         self.inner.read().unwrap().ddicts.get(&dict_id).cloned()
     }
 
     /// Looks up the raw dictionary bytes for `dict_id` (used for streaming decoder fallback).
+    #[inline]
     pub fn get_raw(&self, dict_id: u32) -> Option<Arc<Vec<u8>>> {
+        if self.registered_count.load(Ordering::Acquire) == 0 {
+            return None;
+        }
         self.inner
             .read()
             .unwrap()
@@ -369,7 +390,11 @@ impl ZstdDictRegistry {
     }
 
     /// Looks up both the raw dictionary bytes and content hash for `dict_id`.
+    #[inline]
     pub fn get_raw_with_hash(&self, dict_id: u32) -> Option<(Arc<Vec<u8>>, [u8; 32])> {
+        if self.registered_count.load(Ordering::Acquire) == 0 {
+            return None;
+        }
         self.inner
             .read()
             .unwrap()
@@ -386,7 +411,10 @@ impl ZstdDictRegistry {
         state.cdicts.retain(|&(id, _), _| id != dict_id);
         if state.default_dict_id == Some(dict_id) {
             state.default_dict_id = None;
+            self.default_dict_id_fast.store(0, Ordering::Release);
         }
+        self.registered_count
+            .store(state.raw.len(), Ordering::Release);
         existed
     }
 
@@ -397,15 +425,21 @@ impl ZstdDictRegistry {
         state.ddicts.clear();
         state.cdicts.clear();
         state.default_dict_id = None;
+        self.default_dict_id_fast.store(0, Ordering::Release);
+        self.registered_count.store(0, Ordering::Release);
     }
 
     /// Returns `true` if at least one dictionary is registered.
+    #[inline]
     pub fn has_any(&self) -> bool {
-        !self.inner.read().unwrap().raw.is_empty()
+        self.registered_count.load(Ordering::Acquire) > 0
     }
 
     /// Returns a sorted list of all registered `dict_id`s.
     pub fn registered_ids(&self) -> Vec<u32> {
+        if self.registered_count.load(Ordering::Acquire) == 0 {
+            return Vec::new();
+        }
         let mut ids: Vec<u32> = self.inner.read().unwrap().raw.keys().copied().collect();
         ids.sort_unstable();
         ids
@@ -415,7 +449,7 @@ impl ZstdDictRegistry {
     ///
     /// Snapshots `self` before locking `other` to eliminate cross-registry lock ordering hazards.
     pub fn is_subset_of(&self, other: &ZstdDictRegistry) -> bool {
-        if std::ptr::eq(self, other) {
+        if std::ptr::eq(self, other) || self.registered_count.load(Ordering::Acquire) == 0 {
             return true;
         }
         let snapshot: Vec<(u32, [u8; 32])> = {
@@ -766,7 +800,7 @@ fn worker_pool() -> &'static WorkerPool {
                             }
                         }
                         if task.remaining_workers.fetch_sub(1, Ordering::AcqRel) == 1 {
-                            let _g = shared.done_lock.lock().unwrap_or_else(|e| e.into_inner());
+                            drop(shared.done_lock.lock().unwrap_or_else(|e| e.into_inner()));
                             shared.done_cv.notify_one();
                         }
                     }
@@ -855,14 +889,9 @@ where
                         .unwrap_or_else(|e| e.into_inner());
                 }
             }
-            let mut st = self
-                .pool
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            st.task = 0;
-            st.workers_to_claim = 0;
+            // No re-lock of `state` is needed: `remaining_workers == 0` implies every
+            // active slot was claimed (`workers_to_claim == 0`), and `_dispatch_guard`
+            // prevents another `par_for_index` call until after this guard drops.
         }
     }
 
@@ -871,15 +900,16 @@ where
         st.task = (&task as *const SharedTask) as usize;
         st.workers_to_claim = active_workers;
         st.generation = st.generation.wrapping_add(1);
-        if active_workers >= pool.num_workers {
-            pool.inner.wake_cv.notify_all();
-        } else {
-            for _ in 0..active_workers {
-                pool.inner.wake_cv.notify_one();
-            }
-        }
     }
     let wait_guard = WaitGuard { pool, task: &task };
+    // Notify AFTER dropping `state` mutex so woken workers do not immediately collide on `state`.
+    if active_workers >= pool.num_workers {
+        pool.inner.wake_cv.notify_all();
+    } else {
+        for _ in 0..active_workers {
+            pool.inner.wake_cv.notify_one();
+        }
+    }
 
     // Calling thread participates immediately while workers wake up.
     loop {
@@ -900,6 +930,56 @@ where
     drop(wait_guard);
     if task.panicked.load(Ordering::Acquire) {
         panic!("worker panicked during parallel chunk execution");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_p06_zstd_dict_registry_lock_free_fast_paths() {
+        let reg = ZstdDictRegistry::new();
+        assert!(!reg.has_any());
+        assert_eq!(reg.default_dict_id(), None);
+        assert!(reg.default_cdict(3).is_none());
+        assert!(reg.get_ddict(1).is_none());
+        assert!(reg.get_raw(1).is_none());
+        assert!(reg.get_raw_with_hash(1).is_none());
+        assert!(reg.registered_ids().is_empty());
+
+        let samples: Vec<Vec<u8>> = (0..32)
+            .map(|i| format!("oifs-dict-sample-record-{i:04}-payload-alpha-beta").into_bytes())
+            .collect();
+        let dict = train_dictionary(&samples, 1024).expect("train dict");
+        let id = reg.register(&dict).expect("register dict");
+
+        assert!(reg.has_any());
+        assert_eq!(reg.registered_ids(), vec![id]);
+        assert!(reg.get_ddict(id).is_some());
+        assert!(reg.get_raw(id).is_some());
+        assert!(reg.get_raw_with_hash(id).is_some());
+        assert_eq!(reg.default_dict_id(), None);
+        assert!(reg.default_cdict(3).is_none());
+
+        reg.set_default(Some(id)).expect("set default");
+        assert_eq!(reg.default_dict_id(), Some(id));
+        assert!(reg.default_cdict(0).is_some());
+        assert!(reg.default_cdict(3).is_some());
+
+        assert!(reg.unregister(id));
+        assert!(!reg.has_any());
+        assert_eq!(reg.default_dict_id(), None);
+        assert!(reg.default_cdict(3).is_none());
+        assert!(reg.get_ddict(id).is_none());
+
+        let id2 = reg.register(&dict).expect("re-register");
+        reg.set_default(Some(id2)).expect("re-set default");
+        assert_eq!(reg.default_dict_id(), Some(id2));
+        reg.clear();
+        assert!(!reg.has_any());
+        assert_eq!(reg.default_dict_id(), None);
+        assert!(reg.default_cdict(3).is_none());
     }
 }
 

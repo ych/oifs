@@ -831,3 +831,204 @@ fn test_unaligned_parallel_seekable_read_and_multiframe_pooled_zstd() {
         );
     }
 }
+
+#[test]
+#[ignore = "Manual performance benchmark (run with --release -- --ignored --nocapture)"]
+fn bench_v1_9_0_p01_p02_p05_p06_p07() {
+    use oifs::bitmap::BitmapRef;
+    use oifs::fuse::{FUSE_READ, FuseInHeader, FuseReadIn, OifsFuseFs, inode_to_nodeid};
+    use oifs::nfs::{
+        NFS_PROGRAM, NFS_VERSION_3, NFSPROC3_READ, NfsFileHandle, RPC_AUTH_SYS, RPC_MSG_CALL,
+        RPC_VERSION_2, write_rpc_record,
+    };
+    use oifs::zstd_pool::ZstdDictRegistry;
+    use std::io::{IoSlice, Write};
+    use std::time::Instant;
+
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("bench_p01.img");
+    let dm = Arc::new(DiskManager::open(&img, 32 * 1024 * 1024).unwrap());
+    let root = dm.superblock().root_inode;
+    let payload: Vec<u8> = (0..(1024 * 1024)).map(|i| (i % 251) as u8).collect();
+    let ino = dm
+        .create_file_with_data(root, "blob.bin", &payload, CompressionMode::Never)
+        .unwrap();
+
+    // 1. P-01 FUSE READ frame dispatch (64 KiB & 1 MiB)
+    let fuse_fs = OifsFuseFs::from_arc(dm.clone(), FuseMountOptions::default());
+    let nodeid = inode_to_nodeid(ino).unwrap();
+    for (label, sz, iters) in [("fuse_read_64k", 64 * 1024u32, 2000usize), ("fuse_read_1m", 1024 * 1024u32, 500)] {
+        let ri = FuseReadIn {
+            fh: 0,
+            offset: 0,
+            size: sz,
+            ..FuseReadIn::default()
+        };
+        let req = FuseInHeader::build_frame(FUSE_READ, 1, nodeid, &ri.to_bytes());
+        for _ in 0..20 {
+            std::hint::black_box(fuse_fs.dispatch_frame(&req));
+        }
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            let r = fuse_fs.dispatch_frame(&req);
+            std::hint::black_box(r);
+        }
+        let dt = t0.elapsed().as_secs_f64();
+        let gbps = (sz as f64 * iters as f64) / dt / (1024.0 * 1024.0 * 1024.0);
+        println!("{label}: {:.2} us/op ({gbps:.2} GiB/s)", dt * 1e6 / iters as f64);
+    }
+
+    // 2. P-01 NFS READ RPC dispatch (64 KiB & 1 MiB)
+    let nfs_fs = OifsNfsFs::from_arc(dm, NfsMountOptions::default());
+    let fh = NfsFileHandle::new(nfs_fs.fs_generation(), ino).to_bytes();
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let mut cred = XdrWriter::with_capacity(32);
+    cred.write_u32(0);
+    cred.write_string("localhost");
+    cred.write_u32(uid);
+    cred.write_u32(gid);
+    cred.write_u32(0);
+    let cred_bytes = cred.into_bytes();
+    for (label, sz, iters) in [("nfs_read_64k", 64 * 1024u32, 2000usize), ("nfs_read_1m", 1024 * 1024u32, 500)] {
+        let mut call = XdrWriter::with_capacity(128);
+        call.write_u32(42);
+        call.write_u32(RPC_MSG_CALL);
+        call.write_u32(RPC_VERSION_2);
+        call.write_u32(NFS_PROGRAM);
+        call.write_u32(NFS_VERSION_3);
+        call.write_u32(NFSPROC3_READ);
+        call.write_u32(RPC_AUTH_SYS);
+        call.write_opaque(&cred_bytes);
+        call.write_u32(0);
+        call.write_u32(0);
+        call.write_opaque(&fh);
+        call.write_u64(0);
+        call.write_u32(sz);
+        let req = call.into_bytes();
+        for _ in 0..20 {
+            std::hint::black_box(nfs_fs.dispatch_rpc(&req));
+        }
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            let r = nfs_fs.dispatch_rpc(&req);
+            std::hint::black_box(r);
+        }
+        let dt = t0.elapsed().as_secs_f64();
+        let gbps = (sz as f64 * iters as f64) / dt / (1024.0 * 1024.0 * 1024.0);
+        println!("{label}: {:.2} us/op ({gbps:.2} GiB/s)", dt * 1e6 / iters as f64);
+    }
+
+    // 3. P-02 write_rpc_record sink
+    struct SinkWriter(usize);
+    impl Write for SinkWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> std::io::Result<usize> {
+            let mut n = 0;
+            for b in bufs {
+                n += b.len();
+            }
+            self.0 += n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let rec_payload = vec![0x5Au8; 64 * 1024];
+    let mut sink = SinkWriter(0);
+    let t0 = Instant::now();
+    for _ in 0..20_000usize {
+        write_rpc_record(&mut sink, &rec_payload).unwrap();
+    }
+    println!(
+        "write_rpc_record_64k: {:.3} us/op (bytes={})",
+        t0.elapsed().as_secs_f64() * 1e6 / 20_000.0,
+        sink.0
+    );
+
+    // 4. P-05 fragmented 128 KiB bitmap (1M bits) contiguous range scan
+    let mut bm_data = vec![0xAAu8; 128 * 1024];
+    bm_data[128 * 1024 - 16..].fill(0x00); // 128 contiguous free bits at tail, 0..1M-128 alternating
+    bm_data[1024..1040].fill(0x00); // 128 contiguous free bits near bit 8192 for wrap test
+    let bm = BitmapRef::new(&bm_data);
+    let total_bits = bm_data.len() * 8;
+    let t0 = Instant::now();
+    let mut acc = 0usize;
+    for _ in 0..2000usize {
+        acc += bm.find_contiguous_free_bounded(500_000, 128, total_bits).unwrap();
+    }
+    println!(
+        "bitmap_1m_contiguous_128: {:.2} us/op (acc={acc})",
+        t0.elapsed().as_secs_f64() * 1e6 / 2000.0
+    );
+
+    // 5. P-06 ZstdDictRegistry::default_cdict empty bypass
+    let reg = ZstdDictRegistry::new();
+    let t0 = Instant::now();
+    let mut hits = 0usize;
+    for _ in 0..1_000_000usize {
+        if std::hint::black_box(&reg).default_cdict(3).is_none() {
+            hits += 1;
+        }
+    }
+    println!(
+        "default_cdict_empty_bypass: {:.2} ns/op (hits={hits})",
+        t0.elapsed().as_nanos() as f64 / 1_000_000.0
+    );
+}
+
+#[test]
+#[ignore = "Manual performance benchmark (run with --release -- --ignored --nocapture)"]
+fn bench_p08_compressed_header_rewrite_seekable_upgrade() {
+    use oifs::inode::INODE_FLAG_SEEKABLE_64K;
+    use std::time::Instant;
+
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("bench_p08_upgrade.img");
+    let dm = DiskManager::open(&img, 32 * 1024 * 1024).unwrap();
+    let root = dm.superblock().root_inode;
+
+    let mut expected: Vec<u8> = b"OIFS-P08-COMPRESSIBLE-BLOCK-"
+        .iter()
+        .copied()
+        .cycle()
+        .take(4 * 1024 * 1024)
+        .collect();
+    let id = dm
+        .create_file_with_data(root, "sqlite_like.db", &expected, CompressionMode::Auto)
+        .unwrap();
+    assert_eq!(dm.read_inode(id).unwrap().flags & INODE_FLAG_SEEKABLE_64K, 0);
+
+    let patch0 = vec![0x42u8; 4096];
+    let t_upgrade = Instant::now();
+    dm.write_data(id, 0, &patch0, CompressionMode::Auto)
+        .unwrap();
+    let upgrade_ms = t_upgrade.elapsed().as_secs_f64() * 1e3;
+    expected[..4096].copy_from_slice(&patch0);
+    assert_ne!(dm.read_inode(id).unwrap().flags & INODE_FLAG_SEEKABLE_64K, 0);
+
+    let t_steady = Instant::now();
+    let iters = 50usize;
+    for i in 0..iters {
+        let off = if i.is_multiple_of(2) {
+            0
+        } else {
+            ((i * 131_072) % (expected.len() - 4096)) as u64
+        };
+        let fill = ((i as u8).wrapping_add(1)).wrapping_mul(17);
+        let page = vec![fill; 4096];
+        dm.write_data(id, off, &page, CompressionMode::Auto)
+            .unwrap();
+        let o = off as usize;
+        expected[o..o + 4096].copy_from_slice(&page);
+    }
+    let steady_us = t_steady.elapsed().as_secs_f64() * 1e6 / iters as f64;
+    assert_eq!(dm.read_data(id).unwrap(), expected);
+
+    println!(
+        "p08_4mib_upgrade_write1={upgrade_ms:.3} ms | steady_4k_avg={steady_us:.2} us/op ({iters} writes)"
+    );
+}

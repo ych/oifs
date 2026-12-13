@@ -1879,3 +1879,151 @@ fn test_f01_fuse_offset_zero_partial_write_preserves_tail_encrypted_and_compress
         fs.release(entry.nodeid, open.fh).unwrap();
     }
 }
+
+#[test]
+fn test_p01_fuse_dispatch_read_frame_raw_sparse_compressed_encrypted_and_errors() {
+    let dir = tempdir().unwrap();
+
+    // 1. Plain image: raw, sparse hole, compressed, directory, unlinked handle
+    {
+        let dm = Arc::new(
+            DiskManager::open(dir.path().join("p01_fuse_plain.img"), 16 * 1024 * 1024).unwrap(),
+        );
+        let root = dm.superblock().root_inode;
+
+        let raw_ino = dm.create_file(root, "raw.bin").unwrap();
+        let raw_data: Vec<u8> = (0..10_000).map(|i| (i % 239) as u8).collect();
+        dm.write_data(raw_ino, 0, &raw_data, CompressionMode::Never)
+            .unwrap();
+
+        let sparse_ino = dm.create_file(root, "sparse.bin").unwrap();
+        dm.write_data(sparse_ino, 16384, b"FUSE_SPARSE_END", CompressionMode::Never)
+            .unwrap();
+
+        let comp_ino = dm.create_file(root, "comp.bin").unwrap();
+        let comp_data: Vec<u8> = b"FUSE-COMP-FRAME-".iter().copied().cycle().take(8192).collect();
+        dm.write_data(comp_ino, 0, &comp_data, CompressionMode::Always)
+            .unwrap();
+
+        let subdir_ino = dm.create_directory(root, "dir").unwrap();
+        let unlinked_ino = dm.create_file(root, "temp.bin").unwrap();
+        dm.write_data(unlinked_ino, 0, b"temp", CompressionMode::Never)
+            .unwrap();
+
+        let fs = OifsFuseFs::from_arc(dm.clone(), FuseMountOptions::default());
+
+        let do_read = |uid_gen: u64, ino: u64, offset: u64, size: u32| -> (FuseOutHeader, Vec<u8>) {
+            let ri = FuseReadIn {
+                fh: 0,
+                offset,
+                size,
+                ..FuseReadIn::default()
+            };
+            let nodeid = inode_to_nodeid(ino).unwrap();
+            let req = FuseInHeader::build_frame(FUSE_READ, uid_gen, nodeid, &ri.to_bytes());
+            let resp = fs.dispatch_frame(&req);
+            let (hdr, body) = parse_reply(&resp);
+            assert_eq!(hdr.unique, uid_gen);
+            (hdr, body.to_vec())
+        };
+
+        // Raw mid-slice + past-EOF
+        let (hdr, body) = do_read(10, raw_ino, 777, 2048);
+        assert_eq!(hdr.error, 0);
+        assert_eq!(body, &raw_data[777..777 + 2048]);
+
+        let (hdr, body) = do_read(11, raw_ino, 9950, 1024);
+        assert_eq!(hdr.error, 0);
+        assert_eq!(body, &raw_data[9950..]);
+
+        let (hdr, body) = do_read(12, raw_ino, 20_000, 1024);
+        assert_eq!(hdr.error, 0);
+        assert!(body.is_empty());
+
+        // Sparse
+        let (hdr, body) = do_read(13, sparse_ino, 12288, 8192);
+        assert_eq!(hdr.error, 0);
+        assert_eq!(body.len(), 4096 + b"FUSE_SPARSE_END".len());
+        assert!(body[..4096].iter().all(|&b| b == 0));
+        assert_eq!(&body[4096..], b"FUSE_SPARSE_END");
+
+        // Compressed
+        let (hdr, body) = do_read(14, comp_ino, 256, 3000);
+        assert_eq!(hdr.error, 0);
+        assert_eq!(body, &comp_data[256..3256]);
+
+        // Directory -> -EISDIR
+        let (hdr, _) = do_read(15, subdir_ino, 0, 64);
+        assert_eq!(hdr.error, -libc::EISDIR);
+
+        // Unlinked -> -ESTALE
+        dm.delete_file(root, "temp.bin").unwrap();
+        let (hdr, _) = do_read(16, unlinked_ino, 0, 64);
+        assert_eq!(hdr.error, -libc::ESTALE);
+    }
+
+    // 2. Encrypted image: non-seekable and seekable 64K
+    {
+        let dm = Arc::new(
+            DiskManager::open_with_options(
+                dir.path().join("p01_fuse_enc.img"),
+                16 * 1024 * 1024,
+                Some("p01-fuse-pw"),
+                false,
+                StorageMode::Mmap,
+            )
+            .unwrap(),
+        );
+        let root = dm.superblock().root_inode;
+        let enc_ino = dm.create_file(root, "enc.bin").unwrap();
+        let enc_plain = b"fuse-encrypted-logical-tail";
+        dm.write_data(enc_ino, 0, enc_plain, CompressionMode::Never)
+            .unwrap();
+
+        let seek_ino = dm.create_file(root, "seek.bin").unwrap();
+        let seek_plain: Vec<u8> = (0..(72 * 1024)).map(|i| ((i * 19) % 253) as u8).collect();
+        dm.write_data(
+            seek_ino,
+            0,
+            &seek_plain,
+            CompressionMode::Seekable {
+                chunk_size: 65536,
+                level: 1,
+            },
+        )
+        .unwrap();
+
+        let fs = OifsFuseFs::from_arc(dm, FuseMountOptions::default());
+        let ri = FuseReadIn {
+            fh: 0,
+            offset: 0,
+            size: 4096,
+            ..FuseReadIn::default()
+        };
+        let resp = fs.dispatch_frame(&FuseInHeader::build_frame(
+            FUSE_READ,
+            20,
+            inode_to_nodeid(enc_ino).unwrap(),
+            &ri.to_bytes(),
+        ));
+        let (hdr, body) = parse_reply(&resp);
+        assert_eq!(hdr.error, 0);
+        assert_eq!(body, enc_plain);
+
+        let ri2 = FuseReadIn {
+            fh: 0,
+            offset: 64000,
+            size: 4096,
+            ..FuseReadIn::default()
+        };
+        let resp2 = fs.dispatch_frame(&FuseInHeader::build_frame(
+            FUSE_READ,
+            21,
+            inode_to_nodeid(seek_ino).unwrap(),
+            &ri2.to_bytes(),
+        ));
+        let (hdr2, body2) = parse_reply(&resp2);
+        assert_eq!(hdr2.error, 0);
+        assert_eq!(body2, &seek_plain[64000..64000 + 4096]);
+    }
+}

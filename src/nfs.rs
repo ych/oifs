@@ -18,7 +18,7 @@
 //!   normalization, macOS Finder metadata storm filtering, and strict `--read-only`
 //!   immutable mounts (`NFS3ERR_ROFS`).
 
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::Path;
@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use crate::BLOCK_SIZE;
 use crate::directory::DirectoryEntry;
-use crate::disk::{CompressionMode, DiskManager, DiskManagerError};
+use crate::disk::{AllocatedReadError, CompressionMode, DiskManager, DiskManagerError};
 use crate::fuse::{is_macos_metadata_filename, normalize_filename_nfc};
 use crate::inode::{FileType, Inode};
 
@@ -419,6 +419,9 @@ pub fn read_rpc_record<R: Read>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// Writes one ONC RPC reply payload wrapped in a single last-fragment record-marking frame.
+///
+/// Uses vectored I/O (`write_vectored`) so the 4-byte TCP record marker and the reply payload
+/// are coalesced into a single kernel write / TCP segment under `TCP_NODELAY`.
 pub fn write_rpc_record<W: Write>(writer: &mut W, payload: &[u8]) -> io::Result<()> {
     if payload.len() > NFS_MAX_FRAME_LEN {
         return Err(io::Error::new(
@@ -426,9 +429,37 @@ pub fn write_rpc_record<W: Write>(writer: &mut W, payload: &[u8]) -> io::Result<
             "ONC RPC reply exceeds NFS_MAX_FRAME_LEN",
         ));
     }
-    let header = 0x8000_0000u32 | (payload.len() as u32);
-    writer.write_all(&header.to_be_bytes())?;
-    writer.write_all(payload)?;
+    let header = (0x8000_0000u32 | (payload.len() as u32)).to_be_bytes();
+    let mut hdr_off = 0usize;
+    let mut pay_off = 0usize;
+    while hdr_off < header.len() {
+        let bufs = [
+            IoSlice::new(&header[hdr_off..]),
+            IoSlice::new(&payload[pay_off..]),
+        ];
+        match writer.write_vectored(&bufs) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole ONC RPC record",
+                ));
+            }
+            Ok(n) => {
+                let hdr_rem = header.len() - hdr_off;
+                if n < hdr_rem {
+                    hdr_off += n;
+                } else {
+                    hdr_off = header.len();
+                    pay_off = pay_off.saturating_add(n - hdr_rem).min(payload.len());
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    if pay_off < payload.len() {
+        writer.write_all(&payload[pay_off..])?;
+    }
     writer.flush()
 }
 
@@ -560,8 +591,9 @@ fn encode_nfs3_error_reply(xid: u32, proc_num: u32, status: u32) -> Vec<u8> {
     }
 }
 
-fn begin_accepted_reply(xid: u32, accept_stat: u32) -> XdrWriter {
-    let mut w = XdrWriter::with_capacity(128);
+#[inline]
+fn begin_accepted_reply_with_capacity(xid: u32, accept_stat: u32, cap: usize) -> XdrWriter {
+    let mut w = XdrWriter::with_capacity(cap);
     w.write_u32(xid);
     w.write_u32(RPC_MSG_REPLY);
     w.write_u32(RPC_REPLY_MSG_ACCEPTED);
@@ -570,6 +602,11 @@ fn begin_accepted_reply(xid: u32, accept_stat: u32) -> XdrWriter {
     w.write_u32(0);
     w.write_u32(accept_stat);
     w
+}
+
+#[inline]
+fn begin_accepted_reply(xid: u32, accept_stat: u32) -> XdrWriter {
+    begin_accepted_reply_with_capacity(xid, accept_stat, 128)
 }
 
 fn encode_rpc_mismatch_reply(xid: u32) -> Vec<u8> {
@@ -1435,10 +1472,10 @@ impl OifsNfsFs {
     }
 
     fn nfs_read(&self, xid: u32, r: &mut XdrReader<'_>) -> Vec<u8> {
-        let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
         let inode_id = match self.decode_handle(r) {
             Ok(id) => id,
             Err(status) => {
+                let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
                 w.write_u32(status);
                 w.write_bool(false);
                 return w.into_bytes();
@@ -1448,51 +1485,63 @@ impl OifsNfsFs {
             return begin_accepted_reply(xid, RPC_ACCEPT_GARBAGE_ARGS).into_bytes();
         };
 
-        let inode = match self.dm.read_allocated_inode(inode_id) {
-            Ok(ino) => ino,
-            Err(DiskManagerError::Io(ref e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                w.write_u32(NFS3ERR_STALE);
-                w.write_bool(false);
-                return w.into_bytes();
+        let capped = count.min(NFS_MAX_IO_SIZE) as usize;
+        let mut meta_pos = 0usize;
+        let err_reply = |status: u32, post_inode: Option<&Inode>| -> Vec<u8> {
+            let mut w = begin_accepted_reply(xid, RPC_ACCEPT_SUCCESS);
+            w.write_u32(status);
+            self.write_post_op_attr(&mut w, inode_id, post_inode);
+            w.into_bytes()
+        };
+
+        let (inode, mut out, n) = match self.dm.read_allocated_at_append(
+            inode_id,
+            offset,
+            capped,
+            |inode, to_read| {
+                let mut rw = begin_accepted_reply_with_capacity(
+                    xid,
+                    RPC_ACCEPT_SUCCESS,
+                    132 + to_read,
+                );
+                rw.write_u32(NFS3_OK);
+                self.write_post_op_attr(&mut rw, inode_id, Some(inode));
+                meta_pos = rw.len();
+                rw.write_u32(0); // count placeholder
+                rw.write_u32(0); // eof placeholder
+                rw.write_u32(0); // opaque len placeholder
+                rw.into_bytes()
+            },
+        ) {
+            Ok(res) => res,
+            Err(AllocatedReadError::LookupFailed(DiskManagerError::Io(ref e)))
+                if e.kind() == std::io::ErrorKind::NotFound =>
+            {
+                return err_reply(NFS3ERR_STALE, None);
             }
-            Err(e) => {
-                w.write_u32(disk_error_to_nfs3(&e));
-                w.write_bool(false);
-                return w.into_bytes();
+            Err(AllocatedReadError::LookupFailed(e)) => {
+                return err_reply(disk_error_to_nfs3(&e), None);
+            }
+            Err(AllocatedReadError::NotFile(inode)) => {
+                return err_reply(NFS3ERR_ISDIR, Some(&inode));
+            }
+            Err(AllocatedReadError::ReadFailed { inode, error }) => {
+                return err_reply(disk_error_to_nfs3(&error), Some(&inode));
             }
         };
-        if inode.mode == FileType::Directory {
-            w.write_u32(NFS3ERR_ISDIR);
-            self.write_post_op_attr(&mut w, inode_id, Some(&inode));
-            return w.into_bytes();
-        }
 
         let file_size = logical_file_size(&inode);
-        let capped = (count.min(NFS_MAX_IO_SIZE)) as usize;
         let available = file_size.saturating_sub(offset).min(capped as u64) as usize;
-        let mut buf = vec![0u8; available];
-
-        let n = if available == 0 {
-            0
-        } else {
-            match self.dm.read_at(inode_id, offset, &mut buf) {
-                Ok(n) => n,
-                Err(e) => {
-                    w.write_u32(disk_error_to_nfs3(&e));
-                    self.write_post_op_attr(&mut w, inode_id, Some(&inode));
-                    return w.into_bytes();
-                }
-            }
-        };
-        buf.truncate(n);
         let eof = n < available || offset.saturating_add(n as u64) >= file_size;
-
-        w.write_u32(NFS3_OK);
-        self.write_post_op_attr(&mut w, inode_id, Some(&inode));
-        w.write_u32(n as u32);
-        w.write_bool(eof);
-        w.write_opaque(&buf);
-        w.into_bytes()
+        let n_u32 = n as u32;
+        out[meta_pos..meta_pos + 4].copy_from_slice(&n_u32.to_be_bytes());
+        out[meta_pos + 4..meta_pos + 8].copy_from_slice(&u32::from(eof).to_be_bytes());
+        out[meta_pos + 8..meta_pos + 12].copy_from_slice(&n_u32.to_be_bytes());
+        let pad = (4 - (n & 3)) & 3;
+        if pad > 0 {
+            out.resize(out.len() + pad, 0);
+        }
+        out
     }
 
     fn nfs_write(&self, xid: u32, r: &mut XdrReader<'_>) -> Vec<u8> {

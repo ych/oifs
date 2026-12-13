@@ -1500,3 +1500,263 @@ fn test_f01_nfs_offset_zero_partial_write_preserves_tail_encrypted_and_compresse
         server.stop();
     }
 }
+
+#[test]
+fn test_p02_write_rpc_record_coalesces_header_and_handles_partial_vectored() {
+    use std::io::{IoSlice, Write};
+
+    struct MockVectoredWriter {
+        buf: Vec<u8>,
+        max_step: usize,
+        inject_eintr: bool,
+        step_idx: usize,
+        vectored_calls: usize,
+        scalar_calls: usize,
+        flushes: usize,
+    }
+
+    impl MockVectoredWriter {
+        fn new(max_step: usize, inject_eintr: bool) -> Self {
+            Self {
+                buf: Vec::new(),
+                max_step,
+                inject_eintr,
+                step_idx: 0,
+                vectored_calls: 0,
+                scalar_calls: 0,
+                flushes: 0,
+            }
+        }
+    }
+
+    impl Write for MockVectoredWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.scalar_calls += 1;
+            self.step_idx += 1;
+            if self.inject_eintr && self.step_idx.is_multiple_of(3) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "mock eintr",
+                ));
+            }
+            let take = buf.len().min(self.max_step);
+            self.buf.extend_from_slice(&buf[..take]);
+            Ok(take)
+        }
+
+        fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> std::io::Result<usize> {
+            self.vectored_calls += 1;
+            self.step_idx += 1;
+            if self.inject_eintr && self.step_idx % 2 == 1 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "mock eintr",
+                ));
+            }
+            let mut remaining = self.max_step;
+            let mut total = 0usize;
+            for slice in bufs {
+                if remaining == 0 {
+                    break;
+                }
+                let take = slice.len().min(remaining);
+                self.buf.extend_from_slice(&slice[..take]);
+                total += take;
+                remaining -= take;
+            }
+            Ok(total)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+
+    let payload: Vec<u8> = (0..1300).map(|i| ((i * 37) % 251) as u8).collect();
+    let mut expected = Vec::with_capacity(4 + payload.len());
+    expected.extend_from_slice(&(0x8000_0000u32 | (payload.len() as u32)).to_be_bytes());
+    expected.extend_from_slice(&payload);
+
+    // 1. Fast path: entire record coalesced into a single `write_vectored` call + flush.
+    let mut single = MockVectoredWriter::new(usize::MAX, false);
+    write_rpc_record(&mut single, &payload).expect("single vectored write");
+    assert_eq!(single.vectored_calls, 1);
+    assert_eq!(single.scalar_calls, 0);
+    assert_eq!(single.flushes, 1);
+    assert_eq!(single.buf, expected);
+
+    // 2. Partial vectored stepping (1, 2, 4, 5 bytes) with EINTR retries.
+    for step in [1usize, 2, 4, 5] {
+        let mut partial = MockVectoredWriter::new(step, true);
+        write_rpc_record(&mut partial, &payload).expect("partial vectored write");
+        assert_eq!(partial.flushes, 1);
+        assert_eq!(partial.buf, expected, "mismatch for max_step={step}");
+    }
+
+    // 3. Empty payload edge case (header-only 4-byte record).
+    let mut empty_w = MockVectoredWriter::new(usize::MAX, false);
+    write_rpc_record(&mut empty_w, &[]).expect("empty payload record");
+    assert_eq!(empty_w.vectored_calls, 1);
+    assert_eq!(empty_w.scalar_calls, 0);
+    assert_eq!(empty_w.buf, (0x8000_0000u32).to_be_bytes());
+}
+
+#[test]
+fn test_p01_nfs_read_raw_sparse_compressed_encrypted_seekable_and_errors() {
+    fn parse_rpc_body(reply: &[u8], expected_xid: u32) -> &[u8] {
+        let mut r = XdrReader::new(reply);
+        assert_eq!(r.read_u32(), Some(expected_xid));
+        assert_eq!(r.read_u32(), Some(RPC_MSG_REPLY));
+        assert_eq!(r.read_u32(), Some(RPC_REPLY_MSG_ACCEPTED));
+        let _verf_flavor = r.read_u32().unwrap();
+        let _verf_body = r.read_opaque(400).unwrap();
+        assert_eq!(r.read_u32(), Some(RPC_ACCEPT_SUCCESS));
+        &reply[r.position()..]
+    }
+
+    fn dispatch_nfs_read(fs: &OifsNfsFs, xid: u32, fh: &[u8], offset: u64, count: u32) -> Vec<u8> {
+        let mut args = XdrWriter::new();
+        args.write_opaque(fh);
+        args.write_u64(offset);
+        args.write_u32(count);
+        let call = build_rpc_call(xid, NFS_PROGRAM, NFS_VERSION_3, NFSPROC3_READ, &args.into_bytes());
+        let reply = fs.dispatch_rpc(&call);
+        parse_rpc_body(&reply, xid).to_vec()
+    }
+
+    let dir = tempdir().unwrap();
+
+    // Plain image: raw, sparse hole, compressed, directory, unlinked stale handle.
+    {
+        let dm = Arc::new(
+            DiskManager::open(dir.path().join("p01_plain.img"), 16 * 1024 * 1024).unwrap(),
+        );
+        let root = dm.superblock().root_inode;
+
+        let raw_ino = dm.create_file(root, "raw.bin").unwrap();
+        let raw_data: Vec<u8> = (0..7000).map(|i| (i % 241) as u8).collect();
+        dm.write_data(raw_ino, 0, &raw_data, CompressionMode::Never)
+            .unwrap();
+
+        let sparse_ino = dm.create_file(root, "sparse.bin").unwrap();
+        dm.write_data(sparse_ino, 16384, b"SPARSE_TAIL", CompressionMode::Never)
+            .unwrap();
+
+        let comp_ino = dm.create_file(root, "comp.bin").unwrap();
+        let comp_data: Vec<u8> = b"OIFS-NFS-COMP-".iter().copied().cycle().take(9000).collect();
+        dm.write_data(comp_ino, 0, &comp_data, CompressionMode::Always)
+            .unwrap();
+
+        let subdir_ino = dm.create_directory(root, "sub").unwrap();
+        let doomed_ino = dm.create_file(root, "doomed.bin").unwrap();
+        dm.write_data(doomed_ino, 0, b"bye", CompressionMode::Never)
+            .unwrap();
+
+        let fs = OifsNfsFs::from_arc(dm.clone(), NfsMountOptions::default());
+        let fh_for = |ino| NfsFileHandle::new(fs.fs_generation(), ino).to_bytes();
+
+        // Raw mid-slice + short tail (eof=true) + non-aligned count (padding check)
+        let body = dispatch_nfs_read(&fs, 1, &fh_for(raw_ino), 123, 2501);
+        let mut r = XdrReader::new(&body);
+        assert_eq!(r.read_u32(), Some(NFS3_OK));
+        assert!(skip_post_op_attr(&mut r));
+        assert_eq!(r.read_u32(), Some(2501));
+        assert_eq!(r.read_bool(), Some(false));
+        assert_eq!(r.read_opaque(4096).unwrap(), &raw_data[123..123 + 2501]);
+
+        let tail_body = dispatch_nfs_read(&fs, 2, &fh_for(raw_ino), 6900, 4096);
+        let mut tr = XdrReader::new(&tail_body);
+        assert_eq!(tr.read_u32(), Some(NFS3_OK));
+        assert!(skip_post_op_attr(&mut tr));
+        assert_eq!(tr.read_u32(), Some(100));
+        assert_eq!(tr.read_bool(), Some(true));
+        assert_eq!(tr.read_opaque(4096).unwrap(), &raw_data[6900..]);
+
+        // Sparse hole + tail
+        let sp_body = dispatch_nfs_read(&fs, 3, &fh_for(sparse_ino), 12288, 8192);
+        let mut sr = XdrReader::new(&sp_body);
+        assert_eq!(sr.read_u32(), Some(NFS3_OK));
+        assert!(skip_post_op_attr(&mut sr));
+        let sp_cnt = sr.read_u32().unwrap();
+        assert_eq!(sp_cnt as usize, 4096 + b"SPARSE_TAIL".len());
+        assert_eq!(sr.read_bool(), Some(true));
+        let sp_got = sr.read_opaque(8192).unwrap();
+        assert!(sp_got[..4096].iter().all(|&b| b == 0));
+        assert_eq!(&sp_got[4096..], b"SPARSE_TAIL");
+
+        // Compressed
+        let cmp_body = dispatch_nfs_read(&fs, 4, &fh_for(comp_ino), 500, 3333);
+        let mut cr = XdrReader::new(&cmp_body);
+        assert_eq!(cr.read_u32(), Some(NFS3_OK));
+        assert!(skip_post_op_attr(&mut cr));
+        assert_eq!(cr.read_u32(), Some(3333));
+        assert_eq!(cr.read_bool(), Some(false));
+        assert_eq!(cr.read_opaque(4096).unwrap(), &comp_data[500..500 + 3333]);
+
+        // Directory -> NFS3ERR_ISDIR with post_op_attr
+        let dir_body = dispatch_nfs_read(&fs, 5, &fh_for(subdir_ino), 0, 64);
+        let mut dr = XdrReader::new(&dir_body);
+        assert_eq!(dr.read_u32(), Some(NFS3ERR_ISDIR));
+        assert!(skip_post_op_attr(&mut dr));
+
+        // Unlinked file -> NFS3ERR_STALE
+        let doomed_fh = fh_for(doomed_ino);
+        dm.delete_file(root, "doomed.bin").unwrap();
+        let stale_body = dispatch_nfs_read(&fs, 6, &doomed_fh, 0, 64);
+        let mut str_r = XdrReader::new(&stale_body);
+        assert_eq!(str_r.read_u32(), Some(NFS3ERR_STALE));
+        assert!(!skip_post_op_attr(&mut str_r));
+    }
+
+    // Encrypted image: non-seekable (no +16 AEAD tag leak) and seekable 64K
+    {
+        let dm = Arc::new(
+            DiskManager::open_with_options(
+                dir.path().join("p01_enc.img"),
+                16 * 1024 * 1024,
+                Some("p01-nfs-pw"),
+                false,
+                StorageMode::Mmap,
+            )
+            .unwrap(),
+        );
+        let root = dm.superblock().root_inode;
+        let enc_ino = dm.create_file(root, "enc.bin").unwrap();
+        let enc_plain = b"secret-nfs-p01-payload-123";
+        dm.write_data(enc_ino, 0, enc_plain, CompressionMode::Never)
+            .unwrap();
+
+        let seek_ino = dm.create_file(root, "seek_enc.bin").unwrap();
+        let seek_plain: Vec<u8> = (0..(70 * 1024)).map(|i| ((i * 17) % 251) as u8).collect();
+        dm.write_data(
+            seek_ino,
+            0,
+            &seek_plain,
+            CompressionMode::Seekable {
+                chunk_size: 65536,
+                level: 1,
+            },
+        )
+        .unwrap();
+
+        let fs = OifsNfsFs::from_arc(dm, NfsMountOptions::default());
+        let fh_for = |ino| NfsFileHandle::new(fs.fs_generation(), ino).to_bytes();
+
+        let enc_body = dispatch_nfs_read(&fs, 7, &fh_for(enc_ino), 0, 4096);
+        let mut er = XdrReader::new(&enc_body);
+        assert_eq!(er.read_u32(), Some(NFS3_OK));
+        assert!(skip_post_op_attr(&mut er));
+        assert_eq!(er.read_u32(), Some(enc_plain.len() as u32));
+        assert_eq!(er.read_bool(), Some(true));
+        assert_eq!(er.read_opaque(4096).unwrap(), enc_plain);
+
+        let seek_body = dispatch_nfs_read(&fs, 8, &fh_for(seek_ino), 65000, 4096);
+        let mut skr = XdrReader::new(&seek_body);
+        assert_eq!(skr.read_u32(), Some(NFS3_OK));
+        assert!(skip_post_op_attr(&mut skr));
+        assert_eq!(skr.read_u32(), Some(4096));
+        assert_eq!(skr.read_bool(), Some(false));
+        assert_eq!(skr.read_opaque(4096).unwrap(), &seek_plain[65000..65000 + 4096]);
+    }
+}

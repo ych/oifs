@@ -343,15 +343,18 @@ impl<'a, S: AsRawFd> ShutdownAwareStream<'a, S> {
             }
         }
     }
-}
 
-impl<S: Read + AsRawFd> Read for ShutdownAwareStream<'_, S> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    #[inline]
+    fn io_loop<T>(
+        &mut self,
+        poll_events: libc::c_short,
+        mut op: impl FnMut(&mut S) -> io::Result<T>,
+    ) -> io::Result<T> {
         loop {
-            match self.inner.read(buf) {
-                Ok(n) => return Ok(n),
+            match op(self.inner) {
+                Ok(val) => return Ok(val),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    self.poll_ready(libc::POLLIN)?;
+                    self.poll_ready(poll_events)?;
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                     if self.shutdown.load(Ordering::Acquire) {
@@ -364,48 +367,26 @@ impl<S: Read + AsRawFd> Read for ShutdownAwareStream<'_, S> {
                 Err(e) => return Err(e),
             }
         }
+    }
+}
+
+impl<S: Read + AsRawFd> Read for ShutdownAwareStream<'_, S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.io_loop(libc::POLLIN, |inner| inner.read(buf))
     }
 }
 
 impl<S: Write + AsRawFd> Write for ShutdownAwareStream<'_, S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        loop {
-            match self.inner.write(buf) {
-                Ok(n) => return Ok(n),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    self.poll_ready(libc::POLLOUT)?;
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                    if self.shutdown.load(Ordering::Acquire) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::ConnectionAborted,
-                            "server shutting down",
-                        ));
-                    }
-                }
-                Err(e) => return Err(e),
-            }
-        }
+        self.io_loop(libc::POLLOUT, |inner| inner.write(buf))
+    }
+
+    fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        self.io_loop(libc::POLLOUT, |inner| inner.write_vectored(bufs))
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        loop {
-            match self.inner.flush() {
-                Ok(()) => return Ok(()),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    self.poll_ready(libc::POLLOUT)?;
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                    if self.shutdown.load(Ordering::Acquire) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::ConnectionAborted,
-                            "server shutting down",
-                        ));
-                    }
-                }
-                Err(e) => return Err(e),
-            }
-        }
+        self.io_loop(libc::POLLOUT, Write::flush)
     }
 }
 

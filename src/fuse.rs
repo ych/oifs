@@ -3061,6 +3061,30 @@ impl OifsFuseState {
         Ok((entry, open_out))
     }
 
+    #[inline]
+    fn resolve_read_inode_id(&self, nodeid: u64, fh: u64) -> Result<u64, i32> {
+        if fh != 0 {
+            let handle = self.handles.get(fh).ok_or(-libc::EBADF)?;
+            if handle.is_dir {
+                return Err(-libc::EISDIR);
+            }
+            Ok(handle.inode_id)
+        } else {
+            nodeid_to_inode(nodeid).ok_or(-libc::ENOENT)
+        }
+    }
+
+    #[inline]
+    fn map_allocated_read_err(err: crate::disk::AllocatedReadError) -> i32 {
+        match err {
+            crate::disk::AllocatedReadError::LookupFailed(e) => disk_error_to_stale_errno(&e),
+            crate::disk::AllocatedReadError::NotFile(_) => -libc::EISDIR,
+            crate::disk::AllocatedReadError::ReadFailed { error, .. } => {
+                disk_error_to_errno(&error)
+            }
+        }
+    }
+
     pub fn read(
         &self,
         dm: &DiskManager,
@@ -3069,33 +3093,52 @@ impl OifsFuseState {
         offset: u64,
         size: u32,
     ) -> Result<Vec<u8>, i32> {
-        let inode_id = if fh != 0 {
-            let handle = self.handles.get(fh).ok_or(-libc::EBADF)?;
-            if handle.is_dir {
-                return Err(-libc::EISDIR);
-            }
-            handle.inode_id
-        } else {
-            nodeid_to_inode(nodeid).ok_or(-libc::ENOENT)?
+        let inode_id = self.resolve_read_inode_id(nodeid, fh)?;
+        let max_len = (size as usize).min(FUSE_MAX_FRAME_LEN);
+        let (_, out, _) = dm
+            .read_allocated_at_append(inode_id, offset, max_len, |_, to_read| {
+                Vec::with_capacity(to_read)
+            })
+            .map_err(Self::map_allocated_read_err)?;
+        Ok(out)
+    }
+
+    /// Reads directly into a framed `FuseOutHeader` reply buffer under a single read lock,
+    /// skipping redundant zero-fill and the intermediate payload copy.
+    pub(crate) fn read_frame(
+        &self,
+        dm: &DiskManager,
+        unique: u64,
+        nodeid: u64,
+        fh: u64,
+        offset: u64,
+        size: u32,
+    ) -> Vec<u8> {
+        let inode_id = match self.resolve_read_inode_id(nodeid, fh) {
+            Ok(id) => id,
+            Err(e) => return FuseOutHeader::error_frame(unique, e),
         };
-        let inode = dm
-            .read_allocated_inode(inode_id)
-            .map_err(|e| disk_error_to_stale_errno(&e))?;
-        if inode.mode == FileType::Directory {
-            return Err(-libc::EISDIR);
+        let max_len = (size as usize).min(FUSE_MAX_FRAME_LEN);
+        match dm.read_allocated_at_append(inode_id, offset, max_len, |_, to_read| {
+            let cap = FUSE_OUT_HEADER_SIZE.saturating_add(to_read);
+            let mut buf = Vec::with_capacity(cap);
+            buf.resize(FUSE_OUT_HEADER_SIZE, 0);
+            buf
+        }) {
+            Ok((_, mut out, _)) => {
+                let Some(total) = u32::try_from(out.len()).ok() else {
+                    return FuseOutHeader::error_frame(unique, -libc::EOVERFLOW);
+                };
+                let hdr = FuseOutHeader {
+                    len: total,
+                    error: 0,
+                    unique,
+                };
+                out[..FUSE_OUT_HEADER_SIZE].copy_from_slice(&hdr.to_bytes());
+                out
+            }
+            Err(e) => FuseOutHeader::error_frame(unique, Self::map_allocated_read_err(e)),
         }
-        let logical_size = logical_file_size(&inode);
-        if offset >= logical_size || size == 0 {
-            return Ok(Vec::new());
-        }
-        let available = usize::try_from(logical_size - offset).unwrap_or(usize::MAX);
-        let to_read = (size as usize).min(available).min(FUSE_MAX_FRAME_LEN);
-        let mut buf = vec![0u8; to_read];
-        let n = dm
-            .read_at(inode_id, offset, &mut buf)
-            .map_err(|e| disk_error_to_errno(&e))?;
-        buf.truncate(n);
-        Ok(buf)
     }
 
     pub fn write(
@@ -3645,10 +3688,7 @@ impl OifsFuseState {
                 let Some(read_in) = FuseReadIn::parse(payload) else {
                     return FuseOutHeader::error_frame(unique, -libc::EINVAL);
                 };
-                match self.read(dm, hdr.nodeid, read_in.fh, read_in.offset, read_in.size) {
-                    Ok(data) => FuseOutHeader::ok_frame(unique, &data),
-                    Err(e) => FuseOutHeader::error_frame(unique, e),
-                }
+                self.read_frame(dm, unique, hdr.nodeid, read_in.fh, read_in.offset, read_in.size)
             }
             FuseOpcode::Write => {
                 let Some(write_in) = FuseWriteIn::parse(payload) else {

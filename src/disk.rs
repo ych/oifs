@@ -129,6 +129,23 @@ impl From<crate::inode_format::InodeFormatError> for DiskManagerError {
     }
 }
 
+/// Error returned by [`DiskManager::read_allocated_at_append`], preserving the decoded
+/// [`Inode`] when a file check or read fails so NFSv3 callers can include `post_op_attr`.
+#[derive(Debug)]
+pub(crate) enum AllocatedReadError {
+    LookupFailed(DiskManagerError),
+    NotFile(Box<Inode>),
+    ReadFailed {
+        inode: Box<Inode>,
+        error: DiskManagerError,
+    },
+}
+
+enum ReadAtDst<'a> {
+    Slice(&'a mut [u8]),
+    AppendVec(&'a mut Vec<u8>),
+}
+
 /// Compression mode for write operations
 ///
 /// Controls when files should be compressed using zstd.
@@ -6520,10 +6537,187 @@ impl DiskManager {
             return Ok(Vec::new());
         }
         let available = usize::try_from(logical_size - file_offset).unwrap_or(usize::MAX);
-        let mut buf = Self::try_alloc_zeroed_vec(max_len.min(available))?;
-        let n = Self::read_at_with_guard(&guard, inode_id, &inode, file_offset, &mut buf)?;
-        buf.truncate(n);
+        let to_read = max_len.min(available);
+        let mut buf = Self::try_alloc_vec_with_capacity(to_read)?;
+        Self::append_read_at_with_guard(&guard, inode_id, &inode, file_offset, to_read, &mut buf)?;
         Ok(buf)
+    }
+
+    /// Single-lock allocated-inode lookup + positional read appended directly into a caller-
+    /// prepared reply buffer (`prepare_dst(&inode, to_read)`).
+    ///
+    /// Used by FUSE and NFSv3 `READ` to avoid double lock acquisition, redundant inode decoding,
+    /// whole-buffer zero pre-initialization on raw `Mmap` / decoded-blob hits, and an intermediate
+    /// payload copy.
+    pub(crate) fn read_allocated_at_append<F>(
+        &self,
+        inode_id: u64,
+        file_offset: u64,
+        max_len: usize,
+        prepare_dst: F,
+    ) -> Result<(Inode, Vec<u8>, usize), AllocatedReadError>
+    where
+        F: FnOnce(&Inode, usize) -> Vec<u8>,
+    {
+        let guard = self.inner.read().unwrap();
+        let inode = Self::read_allocated_inode_internal(&guard, inode_id)
+            .map_err(AllocatedReadError::LookupFailed)?;
+        if inode.mode != crate::inode::FileType::File {
+            return Err(AllocatedReadError::NotFile(Box::new(inode)));
+        }
+        let logical_size = inode.logical_size();
+        let to_read = if file_offset >= logical_size || max_len == 0 {
+            0
+        } else {
+            usize::try_from(logical_size - file_offset)
+                .unwrap_or(usize::MAX)
+                .min(max_len)
+        };
+        let mut out = prepare_dst(&inode, to_read);
+        match Self::append_read_at_with_guard(&guard, inode_id, &inode, file_offset, to_read, &mut out)
+        {
+            Ok(n) => Ok((inode, out, n)),
+            Err(error) => Err(AllocatedReadError::ReadFailed {
+                inode: Box::new(inode),
+                error,
+            }),
+        }
+    }
+
+    #[inline]
+    fn append_clamped_blob_slice(
+        blob: &[u8],
+        file_offset: u64,
+        out: &mut Vec<u8>,
+        max_bytes: usize,
+    ) -> usize {
+        let Ok(start) = usize::try_from(file_offset) else {
+            return 0;
+        };
+        if start >= blob.len() {
+            return 0;
+        }
+        let end = start.saturating_add(max_bytes).min(blob.len());
+        let actual = end - start;
+        out.extend_from_slice(&blob[start..end]);
+        actual
+    }
+
+    fn append_read_at_with_guard(
+        guard: &DiskManagerInner,
+        inode_id: u64,
+        inode: &Inode,
+        file_offset: u64,
+        to_read: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<usize, DiskManagerError> {
+        if to_read == 0 {
+            return Ok(0);
+        }
+        if guard.superblock.encrypted && !inode.encrypted {
+            return Err(DiskManagerError::DecryptionFailed);
+        }
+        out.try_reserve(to_read).map_err(|_| {
+            DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::OutOfMemory,
+                format!("Failed to reserve {to_read} bytes"),
+            ))
+        })?;
+
+        if inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K != 0 {
+            let prefix = out.len();
+            out.resize(prefix + to_read, 0);
+            return match Self::read_at_chunked_64k(
+                guard,
+                inode_id,
+                inode,
+                file_offset,
+                &mut out[prefix..],
+            ) {
+                Ok(n) => {
+                    out.truncate(prefix + n);
+                    Ok(n)
+                }
+                Err(e) => {
+                    out.truncate(prefix);
+                    Err(e)
+                }
+            };
+        }
+
+        if Self::inode_is_transformed_stream(inode) {
+            if (inode.size as usize) <= DecodedBlobCache::MAX_ENTRY_BYTES {
+                let blob = match guard.decoded_blob_cache.get(inode_id, inode) {
+                    Some(arc_blob) => arc_blob,
+                    None => {
+                        let decoded = Arc::new(Self::read_data_internal(guard, inode_id, inode)?);
+                        guard
+                            .decoded_blob_cache
+                            .insert(inode_id, inode, Arc::clone(&decoded));
+                        decoded
+                    }
+                };
+                return Ok(Self::append_clamped_blob_slice(
+                    &blob,
+                    file_offset,
+                    out,
+                    to_read,
+                ));
+            }
+            let full_data = Self::read_data_internal(guard, inode_id, inode)?;
+            return Ok(Self::append_clamped_blob_slice(
+                &full_data,
+                file_offset,
+                out,
+                to_read,
+            ));
+        }
+
+        if guard.io_engine.effective() == IoBackend::Mmap && guard.backing.as_mmap_slice().is_some()
+        {
+            return Self::read_at_raw_blocks(
+                guard,
+                inode,
+                file_offset,
+                to_read,
+                ReadAtDst::AppendVec(out),
+                None,
+            );
+        }
+
+        let prefix = out.len();
+        out.resize(prefix + to_read, 0);
+        let mut extents = ExtentList::new();
+        match Self::read_at_raw_blocks(
+            guard,
+            inode,
+            file_offset,
+            to_read,
+            ReadAtDst::Slice(&mut out[prefix..]),
+            Some(&mut extents),
+        ) {
+            Ok(n) => {
+                if !extents.is_empty()
+                    && let Err(e) = guard.io_engine.read_backing(
+                        &guard.file,
+                        &guard.backing,
+                        &mut [ReadTarget {
+                            buf: &mut out[prefix..],
+                            extents: extents.as_slice(),
+                        }],
+                    )
+                {
+                    out.truncate(prefix);
+                    return Err(e.into());
+                }
+                out.truncate(prefix + n);
+                Ok(n)
+            }
+            Err(e) => {
+                out.truncate(prefix);
+                Err(e)
+            }
+        }
     }
 
     /// Performs many positional reads under a single read lock and, for raw files, a
@@ -6696,9 +6890,29 @@ impl DiskManager {
 
         // Fast path for raw uncompressed files: Batch indirect leaf resolution & coalesced
         // contiguous mmap extent copy
+        Self::read_at_raw_blocks(
+            guard,
+            inode,
+            file_offset,
+            to_read_total,
+            ReadAtDst::Slice(buf),
+            extents,
+        )
+    }
+
+    fn read_at_raw_blocks(
+        guard: &DiskManagerInner,
+        inode: &Inode,
+        file_offset: u64,
+        to_read_total: usize,
+        dst: ReadAtDst<'_>,
+        extents: Option<&mut ExtentList>,
+    ) -> Result<usize, DiskManagerError> {
+        debug_assert!(extents.is_none() || matches!(dst, ReadAtDst::Slice(_)));
+
         struct ReadAtSink<'a> {
             guard: &'a DiskManagerInner,
-            buf: &'a mut [u8],
+            dst: ReadAtDst<'a>,
             extents: Option<&'a mut ExtentList>,
             to_read_total: usize,
             end_offset: u64,
@@ -6713,8 +6927,30 @@ impl DiskManager {
                 if let Some((run_src, run_dst, run_len)) = self.pending_mmap_run.take()
                     && let Some(mmap) = self.guard.backing.as_mmap_slice()
                 {
-                    self.buf[run_dst..run_dst + run_len]
-                        .copy_from_slice(&mmap[run_src..run_src + run_len]);
+                    match &mut self.dst {
+                        ReadAtDst::Slice(buf) => {
+                            buf[run_dst..run_dst + run_len]
+                                .copy_from_slice(&mmap[run_src..run_src + run_len]);
+                        }
+                        ReadAtDst::AppendVec(out) => {
+                            out.extend_from_slice(&mmap[run_src..run_src + run_len]);
+                        }
+                    }
+                }
+            }
+
+            #[inline]
+            fn fill_zeros(&mut self, len: usize) {
+                if len == 0 {
+                    return;
+                }
+                match &mut self.dst {
+                    ReadAtDst::Slice(buf) => {
+                        buf[self.bytes_read..self.bytes_read + len].fill(0);
+                    }
+                    ReadAtDst::AppendVec(out) => {
+                        out.resize(out.len() + len, 0);
+                    }
                 }
             }
 
@@ -6757,7 +6993,7 @@ impl DiskManager {
                     },
                     None => {
                         self.flush_mmap_run();
-                        self.buf[self.bytes_read..self.bytes_read + chunk_len].fill(0);
+                        self.fill_zeros(chunk_len);
                     }
                 }
                 self.bytes_read += chunk_len;
@@ -6767,9 +7003,9 @@ impl DiskManager {
             #[inline]
             fn emit_hole_until(&mut self, limit_blk: usize) {
                 let hole_end = (limit_blk as u64 * BLOCK_SIZE as u64).min(self.end_offset);
-                let hole_len = (hole_end - self.curr_offset) as usize;
+                let hole_len = hole_end.saturating_sub(self.curr_offset) as usize;
                 self.flush_mmap_run();
-                self.buf[self.bytes_read..self.bytes_read + hole_len].fill(0);
+                self.fill_zeros(hole_len);
                 self.bytes_read += hole_len;
                 self.curr_offset = hole_end;
             }
@@ -6789,7 +7025,7 @@ impl DiskManager {
 
         let mut sink = ReadAtSink {
             guard,
-            buf,
+            dst,
             extents,
             to_read_total,
             end_offset: file_offset + to_read_total as u64,
@@ -6900,10 +7136,9 @@ impl DiskManager {
 
             // Beyond maximum addressable blocks: zero-fill remainder
             sink.flush_mmap_run();
-            let rem_start = sink.bytes_read;
-            let rem_end = sink.to_read_total;
-            sink.buf[rem_start..rem_end].fill(0);
-            sink.bytes_read = rem_end;
+            let rem_len = sink.to_read_total.saturating_sub(sink.bytes_read);
+            sink.fill_zeros(rem_len);
+            sink.bytes_read = sink.to_read_total;
             break;
         }
 
@@ -7606,6 +7841,12 @@ impl DiskManager {
             // 64 KiB context-bound AEAD chunks, turning O(N^2) whole-file decrypt+splice+re-encrypt
             // updates into O(1) per-chunk COW updates while preserving trailing bytes.
             let logical_old_size = inode.logical_size();
+            let fast_append = may_append_zstd_frame(
+                &inode,
+                file_offset,
+                &filter_config,
+                guard.encryption_key.as_ref(),
+            );
             let encrypted_partial_upgrade = !explicit_seekable
                 && !truncate_to_write_end
                 && !data.is_empty()
@@ -7615,8 +7856,26 @@ impl DiskManager {
                     >= SuperBlock::FORMAT_VERSION_FIXED_INODE
                 && !filter_config.is_active()
                 && inode.filter_typesize == 0;
+            // Minimum logical file size (128 KiB = 2 Seekable-64K chunks) before a non-append
+            // partial write on a stream-compressed Format-v2+ non-filtered file transparently
+            // upgrades to Seekable 64K (unless caller explicitly requested `CompressionMode::Never`).
+            const COMPRESSED_PARTIAL_UPGRADE_MIN_BYTES: u64 =
+                2 * crate::inode::CHUNK_SIZE_64K as u64;
+            let compressed_partial_upgrade = !explicit_seekable
+                && !encrypted_partial_upgrade
+                && !truncate_to_write_end
+                && !data.is_empty()
+                && !fast_append
+                && compression_mode != CompressionMode::Never
+                && (file_offset > 0 || (data.len() as u64) < logical_old_size)
+                && inode.compressed_size > 0
+                && logical_old_size >= COMPRESSED_PARTIAL_UPGRADE_MIN_BYTES
+                && guard.superblock.inode_record_version_for(inode_id)
+                    >= SuperBlock::FORMAT_VERSION_FIXED_INODE
+                && !filter_config.is_active()
+                && inode.filter_typesize == 0;
 
-            if explicit_seekable || encrypted_partial_upgrade {
+            if explicit_seekable || encrypted_partial_upgrade || compressed_partial_upgrade {
                 if data.is_empty() {
                     return Ok(());
                 }
@@ -7649,13 +7908,6 @@ impl DiskManager {
                     && (truncate_to_write_end
                         || logical_old_size == 0
                         || data.len() as u64 >= logical_old_size);
-
-                let fast_append = may_append_zstd_frame(
-                    &inode,
-                    file_offset,
-                    &filter_config,
-                    guard.encryption_key.as_ref(),
-                );
 
                 // A transformed payload is rebuilt from the file's decoded content,
                 // so that content has to be read before the plan is computed.

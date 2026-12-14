@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-15
+
+### Added
+- **D1 Master Epoch Fencing, Block 0 Feature Flags & Per-OFD File Locking (`959f3a1`)**:
+  - Added Block 0 `[128..192)` `FeatureFlagsHeader` (`OIFX`, CRC32C, ext4/ZFS `compat`/`ro_compat`/`incompat` precedence, 28-byte keyed BLAKE2b MAC on encrypted images, all-zero legacy fallback) and `[192..256)` `MasterFencingSlot` (`OFEN`, monotonic `master_epoch`, `updated_at_ms`, 8-byte random `owner_id`, CRC32C + keyed BLAKE2b MAC) strictly inside Sector 0 (`<= 512`).
+  - Added WAL v2 (`WAL2`, 28-byte header with CRC32C-covered `master_epoch`) and `JournalRing::recover_with_min_epoch` filtering stale zombie frames (`0 < epoch < min_epoch`) while retaining legacy `WALT` compatibility.
+  - Switched whole-image locking to per-OFD locks (`F_OFD_SETLK` with `EINVAL` `F_SETLK` fallback on Linux; `flock(LOCK_EX/LOCK_SH | LOCK_NB)` on macOS/BSD) so same-process `open`+`close` of another FD never silently releases an active writer/reader lock.
+  - Added runtime `DiskManager` fencing latch (`fenced_out`, `DiskManagerError::StaleMasterEpoch` / `IncompatibleFeatures`, `verify_master_fencing`, safe zombie `Drop` skipping WAL/backing flushes), IPC `MasterInfo`/`Fenced` RPC epoch checks & auth-token-verified `.master` Drop cleanup, FUSE `-ESTALE`/`-ENOTSUP`, NFS `NFS3ERR_STALE`/`NFS3ERR_NOTSUPP`, and CLI `oifs info` `master_epoch` + `feature_flags` reporting.
+- **Runtime Metrics Histograms, Cross-Layer Tail-Latency Attribution & DST Fault Injection (`ade8339`, `c04eaea`)**:
+  - Added lock-free 64-bucket log2 latency histograms, cache/storage/WAL metrics snapshots, Prometheus text exporter (`DiskManager::metrics_snapshot`, `metrics_prometheus`, CLI `oifs metrics`, FFI/C++ APIs, MCP `status` `metrics`), and cross-layer tail-latency attribution across lock wait, page/inode/chunk cache, WAL, backing I/O, and IPC RTT.
+  - Added deterministic fault-injection & simulation framework (`storage::crash_sim`, `FaultInjector`, `tests/dst_fault_injection_test.rs`) for testing torn/failing I/O and crash-recovery invariants.
+- **POSIX Extended Attributes (`xattr`, Inode v4) & `SEEK_DATA` / `SEEK_HOLE` (`ade8339`)**:
+  - Added on-disk Inode v4 CRC32C xattr block pointer (`src/xattr.rs`, `src/inode_format.rs`) supporting plaintext and AEAD-encrypted extended attributes with CRUD APIs across Rust (`get_xattr`/`set_xattr`/`remove_xattr`/`list_xattrs`), FUSE, C FFI, Modern C++ (`oifs.hpp`), CLI (`oifs xattr`), and MCP (`stat_path` `xattrs`), preserved across defrag, resize/vacuum, transfer, and WAL recovery.
+  - Added sparse-aware `SEEK_DATA` / `SEEK_HOLE` across direct, indirect, seekable-64K, compressed, and session paths, plus FUSE `FUSE_LSEEK` support.
+- **Kani Formal Verification Suite Expanded to 165 Harnesses (+9 since v1.9.1)**:
+  - Added `proof_seek_data_hole_posix_invariants`, `proof_inode_v4_xattr_crc32c_detects_any_single_bit_flip`, `proof_xattr_plain_payload_len_bound_check`, `proof_xattr_set_request_semantics`, `proof_latency_bucket_bounds_and_monotonicity`, `proof_latency_quantiles_monotonic_and_bounded`, `proof_fault_injector_schedule_exact_and_bounded`, `proof_block0_extension_regions_non_overlapping_and_roundtrip`, and `proof_fenced_wal_frame_epoch_filter_and_roundtrip` (`165` total `#[kani::proof]` harnesses in `src/`).
+
+### Fixed
+- Propagated `StorageMode::FileIo` indirect-block read errors cleanly instead of silently swallowing I/O failures (`c04eaea`).
+- Preserved `DiskManagerError::NotEncrypted` precedence on downgraded unencrypted headers when credentials are supplied (`959f3a1`).
+
+### Documentation
+- Updated `README.md`, `README_zh.md`, `docs/index.html`, `docs/formal_verification/README.md`, `docs/llms-full.txt`, `docs/mcp-tools.schema.json`, `server.json`, `.well-known/*`, `docs/.well-known/*`, `CHANGELOG.md`, and `include/oifs.h` for `v1.10.0` and 165 Kani proofs.
+
 ## [1.9.1] - 2026-12-13
 
 ### Security & Fixed

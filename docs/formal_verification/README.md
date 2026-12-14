@@ -10,7 +10,7 @@ OIFS employs a multi-tiered formal verification and model checking methodology:
 | :--- | :--- | :--- | :--- |
 | **Language** | **RustBelt Type Semantics (Coq)** | Data-Race Freedom under Safe Rust and `RwLock` | Proven by Rust language type system |
 | **Concurrency** | **Shuttle Bounded Model Checking (DPOR)** | Randomized thread interleavings, No Torn Reads, `OpenMode` race mutual exclusion | Active (`tests/shuttle_concurrency_test.rs`) |
-| **Symbolic SMT** | **AWS Kani Rust Verifier (CBMC/CaDiCaL)** | Exhaustive symbolic verification (**156 proofs**) across extent allocation, bit isolation, inode v3 CRC32C, Auto-Grow/Vacuum resize, WriteBatch chunking, range coalescing, slice clamping, transfer/splice gates, FileIo cache/sync/bitmap strategies, Keyslots, LSM-Lite KV (`Bloom`/`SST`/`WAL`), NFSv3/FUSE protocols, and 128B cache padding | Active (`cargo kani --lib -j 8 --output-format=terse`) |
+| **Symbolic SMT** | **AWS Kani Rust Verifier (CBMC/CaDiCaL)** | Exhaustive symbolic verification (**165 proofs**) across extent allocation, bit isolation, inode v3/v4 CRC32C, Auto-Grow/Vacuum resize, WriteBatch chunking, range coalescing, slice clamping, transfer/splice gates, FileIo cache/sync/bitmap strategies, Keyslots, LSM-Lite KV (`Bloom`/`SST`/`WAL`), xattr, `SEEK_DATA`/`SEEK_HOLE`, latency histograms, DST fault injector, Block 0 extensions, WAL epoch fencing, NFSv3/FUSE protocols, and 128B cache padding | Active (`cargo kani --lib -j 8 --output-format=terse`) |
 | **Protocol** | **TLA+ Specification & TLC Model Checker** | Linearizability and atomic commit of Copy-on-Write (COW) extent pointer swapping | Active (`OifsCowProtection.tla`) |
 
 ---

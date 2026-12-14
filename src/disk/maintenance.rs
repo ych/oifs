@@ -46,9 +46,7 @@ impl DiskManager {
     /// safe to call again after an interrupted migration.
     pub fn migrate(&self) -> Result<MigrationStats, DiskManagerError> {
         let mut guard = self.inner.write().unwrap();
-        if guard.read_only {
-            return Err(DiskManagerError::ReadOnly);
-        }
+        guard.ensure_writable()?;
         let from_version = guard.superblock.inode_record_version();
         if !guard.superblock.is_legacy_inode_format() {
             return Ok(MigrationStats {
@@ -123,6 +121,7 @@ impl DiskManager {
     /// Write the in-memory superblock (and `KeyslotTable` header MAC when present) within Block 0
     /// Sector 0 (`<= 512` bytes), committing in-memory MAC updates only after the write succeeds.
     pub(super) fn persist_superblock(guard: &mut DiskManagerInner) -> Result<(), DiskManagerError> {
+        guard.ensure_writable()?;
         let mut next_sb = guard.superblock;
         let mut next_keyslots = guard.keyslots.clone();
         if next_sb.encrypted
@@ -139,10 +138,11 @@ impl DiskManager {
                 table.recompute_mac(key, &next_sb);
             }
         }
-        let blk0 = Self::build_block0_bytes(&next_sb, next_keyslots.as_ref())?;
+        let (blk0, next_fencing_raw) =
+            Self::build_block0_bytes_from_guard(guard, &next_sb, next_keyslots.as_ref())?;
         // Keep `persist_superblock` strictly within Sector 0 (`<= 512` bytes) so `grow`,
         // `shrink`, and `migrate` remain atomic against 512-byte torn-sector power loss:
-        // - SuperBlock lives in `[0..256)` (`KEYSLOT_BLOCK_OFFSET`).
+        // - SuperBlock lives in `[0..126)` and Block 0 extensions live in `[128..256)`.
         // - KeyslotTable header + `table_mac` lives in `[256..304)` (`KEYSLOT_BLOCK_OFFSET + KEYSLOT_HEADER_LEN`).
         // - Unchanged TLV keyslot payloads & zero padding in `[304..4096)` are never rewritten here
         //   (full zero-padded 4 KiB Block 0 rewrites happen in `commit_keyslot_update` on slot mutation).
@@ -154,6 +154,7 @@ impl DiskManager {
         debug_assert!(write_len <= 512);
         guard.backing.write_all_at(0, &blk0[..write_len])?;
         guard.superblock = next_sb;
+        guard.fencing_slot_raw = next_fencing_raw;
         guard.keyslots = next_keyslots;
         Ok(())
     }
@@ -801,9 +802,7 @@ impl DiskManager {
         inner: &Arc<InnerLock>,
     ) -> Result<DefragStats, DiskManagerError> {
         let mut guard = inner.write().unwrap();
-        if guard.read_only {
-            return Err(DiskManagerError::ReadOnly);
-        }
+        guard.ensure_writable()?;
         let stats_before = Self::analyze_fragmentation_internal(&guard)?;
 
         // Exact zero-fragmentation short-circuit when all allocated blocks occupy

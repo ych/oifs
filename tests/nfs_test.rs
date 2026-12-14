@@ -1134,6 +1134,7 @@ fn test_nfs_fsstat_reports_accurate_inode_counts_across_modes() {
 
         drop(stream);
         server.stop();
+        drop(server);
         drop(dm);
 
         // Read-only mount preserves accurate `ffiles` while advertising `afiles == 0`.

@@ -2657,6 +2657,8 @@ fn disk_error_to_stale_errno(err: &DiskManagerError) -> i32 {
 pub fn disk_error_to_errno(err: &DiskManagerError) -> i32 {
     match err {
         DiskManagerError::ReadOnly => -libc::EROFS,
+        DiskManagerError::StaleMasterEpoch { .. } => -libc::ESTALE,
+        DiskManagerError::IncompatibleFeatures { .. } => -libc::ENOTSUP,
         DiskManagerError::Allocator(AllocatorError::NoSpace) => -libc::ENOSPC,
         DiskManagerError::Allocator(AllocatorError::Io(e)) | DiskManagerError::Io(e) => {
             use std::io::ErrorKind;

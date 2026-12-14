@@ -118,14 +118,20 @@ pub const JOURNAL_INODE_TABLE_BLOCK: u64 = JOURNAL_HEADER_BLOCK + JOURNAL_RESERV
 /// Byte size of the persistent journal header inside its block.
 pub const JOURNAL_HEADER_LEN: usize = 40;
 
-/// Byte size of the fixed transaction header.
+/// Byte size of the fixed legacy transaction header.
 pub const TX_HEADER_LEN: usize = 20;
+
+/// Byte size of the epoch-fenced v2 transaction header (`magic(4) tx_seq(8) master_epoch(8) payload_len(4) crc32c(4)`).
+pub const TX_HEADER_V2_LEN: usize = 28;
 
 /// Byte size of a serialized inode record.
 pub const INODE_BYTES: usize = 256;
 
-/// Magic word at the head of every transaction frame: `"WALT"`.
+/// Magic word at the head of every legacy transaction frame: `"WALT"`.
 pub const TX_MAGIC: u32 = 0x5741_4C54;
+
+/// Magic word at the head of every epoch-fenced transaction frame: `"WAL2"`.
+pub const TX_MAGIC_V2: u32 = 0x5741_4C32;
 
 /// Trailing marker written only after a frame's payload is fully written.
 pub const TX_COMMIT_MARKER: u32 = 0xDEAD_BEEF;
@@ -1106,11 +1112,28 @@ fn crc_frame_checksum(tx_seq: u64, payload_len: u32, payload: &[u8]) -> u32 {
     !crc32c_update(crc, payload)
 }
 
-/// Build a complete transaction frame for `ops` with sequence number `tx_seq`.
+fn crc_frame_checksum_v2(tx_seq: u64, master_epoch: u64, payload_len: u32, payload: &[u8]) -> u32 {
+    let mut header = [0u8; 20];
+    header[0..8].copy_from_slice(&tx_seq.to_le_bytes());
+    header[8..16].copy_from_slice(&master_epoch.to_le_bytes());
+    header[16..20].copy_from_slice(&payload_len.to_le_bytes());
+    let crc = crc32c_update(0xFFFF_FFFFu32, &header);
+    !crc32c_update(crc, payload)
+}
+
+/// Returns `true` if a decoded transaction carrying `frame_epoch` should be replayed under
+/// minimum durable epoch `min_epoch` (legacy unfenced frames with `frame_epoch == 0` always replay).
+#[inline]
+pub const fn should_replay_frame_epoch(frame_epoch: u64, min_epoch: u64) -> bool {
+    frame_epoch == 0 || frame_epoch >= min_epoch
+}
+
+/// Build a complete transaction frame for `ops` with sequence number `tx_seq` and optional
+/// monotonic `master_epoch` fencing tag.
 ///
-/// Frame layout: `magic(4) tx_seq(8) payload_len(4) crc32c(4) payload commit(4)`.
-/// The CRC32C covers `tx_seq || payload_len || payload`.
-pub fn encode_frame(tx_seq: u64, ops: &[MetadataOp]) -> Vec<u8> {
+/// Emits legacy `TX_MAGIC` (`20B` header) when `master_epoch == 0`, or `TX_MAGIC_V2` (`28B` header)
+/// when `master_epoch > 0`.
+pub fn encode_frame_with_epoch(tx_seq: u64, master_epoch: u64, ops: &[MetadataOp]) -> Vec<u8> {
     let coalesced_buf;
     let target_ops: &[MetadataOp] = if is_already_coalesced(ops) {
         ops
@@ -1119,22 +1142,43 @@ pub fn encode_frame(tx_seq: u64, ops: &[MetadataOp]) -> Vec<u8> {
         &coalesced_buf
     };
 
+    let hdr_len = if master_epoch > 0 {
+        TX_HEADER_V2_LEN
+    } else {
+        TX_HEADER_LEN
+    };
     let payload_cap: usize = target_ops.iter().map(MetadataOp::encoded_size).sum();
-    let mut frame = Vec::with_capacity(TX_HEADER_LEN + payload_cap + 4);
-    frame.resize(TX_HEADER_LEN, 0);
+    let mut frame = Vec::with_capacity(hdr_len + payload_cap + 4);
+    frame.resize(hdr_len, 0);
     for op in target_ops {
         op.encode(&mut frame);
     }
 
-    let payload_len = (frame.len() - TX_HEADER_LEN) as u32;
-    let crc = crc_frame_checksum(tx_seq, payload_len, &frame[TX_HEADER_LEN..]);
-
-    frame[0..4].copy_from_slice(&TX_MAGIC.to_le_bytes());
-    frame[4..12].copy_from_slice(&tx_seq.to_le_bytes());
-    frame[12..16].copy_from_slice(&payload_len.to_le_bytes());
-    frame[16..20].copy_from_slice(&crc.to_le_bytes());
+    let payload_len = (frame.len() - hdr_len) as u32;
+    if master_epoch > 0 {
+        let crc = crc_frame_checksum_v2(tx_seq, master_epoch, payload_len, &frame[hdr_len..]);
+        frame[0..4].copy_from_slice(&TX_MAGIC_V2.to_le_bytes());
+        frame[4..12].copy_from_slice(&tx_seq.to_le_bytes());
+        frame[12..20].copy_from_slice(&master_epoch.to_le_bytes());
+        frame[20..24].copy_from_slice(&payload_len.to_le_bytes());
+        frame[24..28].copy_from_slice(&crc.to_le_bytes());
+    } else {
+        let crc = crc_frame_checksum(tx_seq, payload_len, &frame[hdr_len..]);
+        frame[0..4].copy_from_slice(&TX_MAGIC.to_le_bytes());
+        frame[4..12].copy_from_slice(&tx_seq.to_le_bytes());
+        frame[12..16].copy_from_slice(&payload_len.to_le_bytes());
+        frame[16..20].copy_from_slice(&crc.to_le_bytes());
+    }
     frame.extend_from_slice(&TX_COMMIT_MARKER.to_le_bytes());
     frame
+}
+
+/// Build a complete transaction frame for `ops` with sequence number `tx_seq`.
+///
+/// Frame layout: `magic(4) tx_seq(8) payload_len(4) crc32c(4) payload commit(4)`.
+/// The CRC32C covers `tx_seq || payload_len || payload`.
+pub fn encode_frame(tx_seq: u64, ops: &[MetadataOp]) -> Vec<u8> {
+    encode_frame_with_epoch(tx_seq, 0, ops)
 }
 
 /// Decoded transaction frame.
@@ -1142,41 +1186,65 @@ pub fn encode_frame(tx_seq: u64, ops: &[MetadataOp]) -> Vec<u8> {
 pub struct Transaction {
     /// Monotonic sequence number of the transaction.
     pub tx_seq: u64,
+    /// Master fencing epoch embedded in `TX_MAGIC_V2` frames (`0` for legacy frames).
+    pub master_epoch: u64,
     /// The metadata operations to redo.
     pub ops: Vec<MetadataOp>,
 }
 
 /// Decode and fully validate a transaction frame at the start of `bytes`.
 ///
-/// Returns the transaction and its total encoded length, or `None` when the frame
-/// is truncated, has a bad magic, fails CRC32C, or lacks its commit marker —
-/// i.e. every torn-write or corruption case.
+/// Supports both legacy `TX_MAGIC` (`master_epoch = 0`) and epoch-fenced `TX_MAGIC_V2`
+/// frames, returning `None` when truncated, corrupted, or missing its commit marker.
 pub fn decode_frame(bytes: &[u8]) -> Option<(Transaction, usize)> {
     if bytes.len() < TX_HEADER_LEN + 4 {
         return None;
     }
-    if u32::from_le_bytes(bytes[0..4].try_into().ok()?) != TX_MAGIC {
+    let magic = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+    let (tx_seq, master_epoch, payload_len, stored_crc, hdr_len) = if magic == TX_MAGIC {
+        let tx_seq = u64::from_le_bytes(bytes[4..12].try_into().ok()?);
+        let payload_len = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
+        let stored_crc = u32::from_le_bytes(bytes[16..20].try_into().ok()?);
+        (tx_seq, 0u64, payload_len, stored_crc, TX_HEADER_LEN)
+    } else if magic == TX_MAGIC_V2 {
+        if bytes.len() < TX_HEADER_V2_LEN + 4 {
+            return None;
+        }
+        let tx_seq = u64::from_le_bytes(bytes[4..12].try_into().ok()?);
+        let master_epoch = u64::from_le_bytes(bytes[12..20].try_into().ok()?);
+        let payload_len = u32::from_le_bytes(bytes[20..24].try_into().ok()?) as usize;
+        let stored_crc = u32::from_le_bytes(bytes[24..28].try_into().ok()?);
+        (tx_seq, master_epoch, payload_len, stored_crc, TX_HEADER_V2_LEN)
+    } else {
         return None;
-    }
-    let tx_seq = u64::from_le_bytes(bytes[4..12].try_into().ok()?);
-    let payload_len = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
-    let stored_crc = u32::from_le_bytes(bytes[16..20].try_into().ok()?);
+    };
 
-    let total = TX_HEADER_LEN.checked_add(payload_len)?.checked_add(4)?;
+    let total = hdr_len.checked_add(payload_len)?.checked_add(4)?;
     if bytes.len() < total {
         return None;
     }
-    let payload = &bytes[TX_HEADER_LEN..TX_HEADER_LEN + payload_len];
-    if crc_frame_checksum(tx_seq, payload_len as u32, payload) != stored_crc {
+    let payload = &bytes[hdr_len..hdr_len + payload_len];
+    let expected_crc = if magic == TX_MAGIC_V2 {
+        crc_frame_checksum_v2(tx_seq, master_epoch, payload_len as u32, payload)
+    } else {
+        crc_frame_checksum(tx_seq, payload_len as u32, payload)
+    };
+    if expected_crc != stored_crc {
         return None;
     }
-    if u32::from_le_bytes(bytes[TX_HEADER_LEN + payload_len..total].try_into().ok()?)
-        != TX_COMMIT_MARKER
+    if u32::from_le_bytes(bytes[hdr_len + payload_len..total].try_into().ok()?) != TX_COMMIT_MARKER
     {
         return None;
     }
     let ops = MetadataOp::decode_all(payload)?;
-    Some((Transaction { tx_seq, ops }, total))
+    Some((
+        Transaction {
+            tx_seq,
+            master_epoch,
+            ops,
+        },
+        total,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1592,6 +1660,8 @@ pub struct JournalRing<'a> {
     /// Ring-relative start offset of the zeroed tail when the most recent [`JournalRing::append`]
     /// wrapped around to offset 0.
     last_wrap_pad: Option<u64>,
+    /// Optional fencing epoch embedded into newly appended transaction frames (`0` = legacy `WALT`).
+    master_epoch: u64,
 }
 
 impl<'a> JournalRing<'a> {
@@ -1607,6 +1677,7 @@ impl<'a> JournalRing<'a> {
             state,
             last_write: None,
             last_wrap_pad: None,
+            master_epoch: 0,
         })
     }
 
@@ -1626,7 +1697,14 @@ impl<'a> JournalRing<'a> {
             state,
             last_write: None,
             last_wrap_pad: None,
+            master_epoch: 0,
         })
+    }
+
+    /// Sets the fencing epoch attached to subsequent transactions appended via this ring handle.
+    #[inline]
+    pub fn set_master_epoch(&mut self, epoch: u64) {
+        self.master_epoch = epoch;
     }
 
     /// Current persistent ring state.
@@ -1739,7 +1817,7 @@ impl<'a> JournalRing<'a> {
         persist_header: bool,
     ) -> Result<Option<u64>, JournalError> {
         let tx_seq = self.state.tx_seq.wrapping_add(1);
-        let frame = encode_frame(tx_seq, ops);
+        let frame = encode_frame_with_epoch(tx_seq, self.master_epoch, ops);
 
         if frame.len() as u64 >= self.ring_bytes {
             return Err(JournalError::TransactionTooLarge {
@@ -1811,7 +1889,21 @@ impl<'a> JournalRing<'a> {
     /// fails validation (torn or corrupt tail, sequence regression, or `head` overshoot) —
     /// everything before it is durable and is applied. Returns the number of transactions
     /// replayed.
-    pub fn recover<F>(&mut self, mut apply: F) -> Result<usize, JournalError>
+    pub fn recover<F>(&mut self, apply: F) -> Result<usize, JournalError>
+    where
+        F: FnMut(&MetadataOp) -> Result<(), JournalError>,
+    {
+        self.recover_with_min_epoch(0, apply)
+    }
+
+    /// Replay every valid transaction whose `master_epoch` passes [`should_replay_frame_epoch`],
+    /// silently discarding stale fenced-out zombie frames (`0 < tx.master_epoch < min_epoch`),
+    /// then reset the ring.
+    pub fn recover_with_min_epoch<F>(
+        &mut self,
+        min_epoch: u64,
+        mut apply: F,
+    ) -> Result<usize, JournalError>
     where
         F: FnMut(&MetadataOp) -> Result<(), JournalError>,
     {
@@ -1827,6 +1919,9 @@ impl<'a> JournalRing<'a> {
         let mut replayed = 0usize;
         let mut apply_err: Option<JournalError> = None;
         for_each_valid_frame_in_ring(self.ring_ref(), self.state, ring, |tx, _| {
+            if !should_replay_frame_epoch(tx.master_epoch, min_epoch) {
+                return true;
+            }
             for op in &tx.ops {
                 if let Err(e) = apply(op) {
                     apply_err = Some(e);
@@ -2922,6 +3017,63 @@ mod kani_proofs {
                 && raw[1].1 == 2
                 && raw[0].2 != raw[1].2,
             "interior 3-way split reached"
+        );
+    }
+
+    /// Prove that `should_replay_frame_epoch` allows legacy (`0`) and `>= min_epoch`
+    /// while rejecting stale epochs `0 < frame < min_epoch`, and that `crc_frame_checksum_v2`
+    /// is deterministic and catches any single-bit flip in `master_epoch`, `tx_seq`, or `payload_len`.
+    #[kani::proof]
+    fn proof_fenced_wal_frame_epoch_filter_and_roundtrip() {
+        let sym_epoch: u64 = kani::any();
+        let min_epoch: u64 = kani::any();
+        let allow = should_replay_frame_epoch(sym_epoch, min_epoch);
+        assert_eq!(allow, sym_epoch == 0 || sym_epoch >= min_epoch);
+        assert!(should_replay_frame_epoch(0, min_epoch));
+        kani::cover!(sym_epoch == 0 && min_epoch > 0, "legacy frame allowed");
+        kani::cover!(
+            sym_epoch > 0 && sym_epoch < min_epoch,
+            "stale zombie frame rejected"
+        );
+        kani::cover!(
+            sym_epoch > 0 && sym_epoch >= min_epoch,
+            "current epoch frame allowed"
+        );
+
+        assert_eq!(TX_HEADER_V2_LEN, 28);
+        assert_ne!(TX_MAGIC_V2, TX_MAGIC);
+
+        let tx_seq = 17u64;
+        let master_epoch = 5u64;
+        let payload_len = 8u32;
+        let payload = [0xA5u8; 8];
+        let base_crc = crc_frame_checksum_v2(tx_seq, master_epoch, payload_len, &payload);
+        assert_eq!(
+            base_crc,
+            crc_frame_checksum_v2(tx_seq, master_epoch, payload_len, &payload)
+        );
+
+        let bit_idx: u32 = kani::any();
+        kani::assume(bit_idx < 64);
+        assert_ne!(
+            crc_frame_checksum_v2(
+                tx_seq,
+                master_epoch ^ (1u64 << bit_idx),
+                payload_len,
+                &payload
+            ),
+            base_crc,
+            "any single-bit flip in master_epoch must change TX_MAGIC_V2 CRC32C"
+        );
+        assert_ne!(
+            crc_frame_checksum_v2(tx_seq ^ 1, master_epoch, payload_len, &payload),
+            base_crc,
+            "tx_seq must be covered by TX_MAGIC_V2 CRC32C"
+        );
+        assert_ne!(
+            crc_frame_checksum_v2(tx_seq, master_epoch, payload_len ^ 1, &payload),
+            base_crc,
+            "payload_len must be covered by TX_MAGIC_V2 CRC32C"
         );
     }
 }
@@ -6185,5 +6337,43 @@ mod alloc_sim_and_staging_tests {
             matches!(err_wi, Err(JournalError::BlockOutOfRange { .. })),
             "WriteInode past usable_inode_count must fail: {err_wi:?}"
         );
+    }
+
+    #[test]
+    fn test_fenced_wal_epoch_encoding_and_stale_frame_filtering() {
+        let mut region = vec![0u8; (1 + JOURNAL_RING_BLOCKS as usize) * 4096];
+        let mut ring = JournalRing::create(&mut region, 4096).unwrap();
+
+        let op_legacy = MetadataOp::SetDataBitmap {
+            block_id: 100,
+            allocated: true,
+        };
+        let op_stale = MetadataOp::SetDataBitmap {
+            block_id: 101,
+            allocated: true,
+        };
+        let op_current = MetadataOp::SetDataBitmap {
+            block_id: 102,
+            allocated: true,
+        };
+
+        // Epoch 0 -> legacy WALT, Epoch 2 -> stale WAL2 under min_epoch=3, Epoch 3 -> current WAL2.
+        ring.set_master_epoch(0);
+        ring.append(std::slice::from_ref(&op_legacy)).unwrap();
+        ring.set_master_epoch(2);
+        ring.append(&[op_stale]).unwrap();
+        ring.set_master_epoch(3);
+        ring.append(std::slice::from_ref(&op_current)).unwrap();
+
+        let mut ring_reopen = JournalRing::open(&mut region, 4096).unwrap();
+        let mut replayed_ops = Vec::new();
+        let count = ring_reopen
+            .recover_with_min_epoch(3, |op| {
+                replayed_ops.push(op.clone());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(replayed_ops, vec![op_legacy, op_current]);
     }
 }

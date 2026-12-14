@@ -981,14 +981,9 @@ fn test_journaled_write_compressed_matches_legacy_content() {
     assert_eq!(jdata, payload, "and both must match the input");
 
     // Persisted sizes should agree too.
-    let jino = oifs::DiskManager::open(&jimg.path, 0)
-        .expect("reopen j")
-        .read_inode(
-            oifs::DiskManager::open(&jimg.path, 0)
-                .expect("reopen j")
-                .superblock()
-                .root_inode,
-        );
+    let dm = oifs::DiskManager::open(&jimg.path, 0).expect("reopen j");
+    let root = dm.superblock().root_inode;
+    let jino = dm.read_inode(root);
     let _ = jino;
 }
 

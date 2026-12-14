@@ -1363,10 +1363,10 @@ fn test_w1_legacy_v1_write_frozen_journaled_image_never_mutates_disk() {
         dm.flush().unwrap();
     }
 
-    // Genuine pre-keyslot legacy v1 journaled image (version=1, zero header_mac, zero keyslots).
+    // Genuine pre-keyslot legacy v1 journaled image (version=1, zero header_mac, zero [128..4096)).
     patch_raw_image(&img, 81, &[ENCRYPTION_SCHEME_LEGACY]);
     patch_raw_image(&img, 94, &[0u8; 32]);
-    patch_raw_image(&img, 256, &[0u8; oifs::BLOCK_SIZE - 256]);
+    patch_raw_image(&img, 128, &[0u8; oifs::BLOCK_SIZE - 128]);
 
     // 1. Clean journal: write-frozen mount succeeds read-only and performs ZERO writes on open or drop.
     let before_clean = std::fs::read(&img).unwrap();

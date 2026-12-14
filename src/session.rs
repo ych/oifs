@@ -738,6 +738,7 @@ impl OifsSession {
                         Err(e) => return Err(e.into()),
                     };
 
+                    let _ = listener.publish_master_epoch(dm.master_epoch());
                     let dm_arc = Arc::new(dm);
                     // Bound the event queue so a Master session whose caller
                     // never drains `take_event_receiver()` does not accumulate events
@@ -795,6 +796,7 @@ impl OifsSession {
                             return Err(SessionError::Remote(msg));
                         }
                     }
+                    let _ = client.refresh_master_epoch();
                     return Ok(OifsSession::Remote {
                         client: Arc::new(std::sync::RwLock::new(Arc::new(client))),
                         image_path: path_ref.to_path_buf(),
@@ -808,6 +810,32 @@ impl OifsSession {
             }
         }
         unreachable!("open_with_mode_retry loop always returns on final iteration")
+    }
+
+    /// Returns the active monotonic Block 0 `master_epoch` held by this session.
+    pub fn master_epoch(&self) -> u64 {
+        match self {
+            OifsSession::Direct { dm, .. } => dm.master_epoch(),
+            OifsSession::Remote {
+                client,
+                dm_fallback,
+                has_fallback,
+                ..
+            } => {
+                if has_fallback.load(std::sync::atomic::Ordering::Acquire) {
+                    let local_dm = crate::lock_unpoisoned(dm_fallback)
+                        .as_ref()
+                        .map(|(dm, _)| dm.clone());
+                    if let Some(dm) = local_dm {
+                        return dm.master_epoch();
+                    }
+                }
+                client
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .master_epoch()
+            }
+        }
     }
 
     /// Returns `true` if this session is the Master (Direct mode), `false` if Client (Remote mode)
@@ -923,15 +951,27 @@ impl OifsSession {
 
                 // 2. Retry loop for high-concurrency master handovers
                 let mut current_client = client.read().unwrap_or_else(|e| e.into_inner()).clone();
+                let mut inner_req = req;
                 for attempt in 0..5 {
-                    // The request is borrowed, so a `WriteData`
-                    // payload is not cloned for every attempt.
+                    let expected_epoch = current_client.master_epoch();
+                    let rpc_req = if inner_req.is_mutating() && expected_epoch > 0 {
+                        IpcRequest::Fenced {
+                            expected_epoch,
+                            inner: Box::new(inner_req),
+                        }
+                    } else {
+                        inner_req
+                    };
                     let rtt_t0 = metrics.0.start_timer();
-                    let send_res = current_client.send(&req);
+                    let send_res = current_client.send(&rpc_req);
                     metrics.0.record_ipc_rtt(rtt_t0);
                     match send_res {
                         Ok(data) => return Ok(data),
                         Err(io_err) if Self::is_connection_error(&io_err) => {
+                            inner_req = match rpc_req {
+                                IpcRequest::Fenced { inner, .. } => *inner,
+                                plain => plain,
+                            };
                             if attempt == 4 {
                                 return Err(SessionError::Remote(io_err.to_string()));
                             }
@@ -967,7 +1007,7 @@ impl OifsSession {
                                         }
                                     };
                                     has_fallback.store(true, std::sync::atomic::Ordering::Release);
-                                    return IpcServer::handle_request(&active_dm, req)
+                                    return IpcServer::handle_request(&active_dm, inner_req)
                                         .map_err(SessionError::DiskManager);
                                 }
                                 OifsSession::Remote {
@@ -984,13 +1024,32 @@ impl OifsSession {
                                 }
                             }
                         }
-                        Err(other) => return Err(SessionError::Remote(other.to_string())),
+                        Err(other) => {
+                            let msg = other.to_string();
+                            if let Some((expected, found)) = Self::parse_stale_epoch_error(&msg) {
+                                return Err(SessionError::DiskManager(
+                                    DiskManagerError::StaleMasterEpoch { expected, found },
+                                ));
+                            }
+                            return Err(SessionError::Remote(msg));
+                        }
                     }
                 }
 
                 Err(SessionError::Remote("Max retry attempts exceeded".into()))
             }
         }
+    }
+
+    fn parse_stale_epoch_error(msg: &str) -> Option<(u64, u64)> {
+        let idx = msg.find("Stale master epoch: expected ")?;
+        let rest = &msg[idx + "Stale master epoch: expected ".len()..];
+        let (exp_str, found_part) = rest.split_once(", found ")?;
+        let found_str = found_part
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .filter(|s| !s.is_empty())?;
+        Some((exp_str.parse().ok()?, found_str.parse().ok()?))
     }
 
     fn is_connection_error(err: &std::io::Error) -> bool {

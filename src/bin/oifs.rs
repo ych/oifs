@@ -1686,6 +1686,16 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 OifsSession::Direct { dm: inner_dm, .. } => inner_dm.keyslots(),
                 OifsSession::Remote { .. } => Vec::new(),
             };
+            let (master_epoch, feature_flags) = match &dm {
+                OifsSession::Direct { dm: inner_dm, .. } => {
+                    let ff = inner_dm.feature_flags();
+                    (
+                        inner_dm.master_epoch(),
+                        (ff.compat_flags, ff.ro_compat_flags, ff.incompat_flags),
+                    )
+                }
+                OifsSession::Remote { .. } => (dm.master_epoch(), (0, 0, 0)),
+            };
             let metrics_snap = if *metrics {
                 Some(dm.metrics_snapshot()?)
             } else {
@@ -1708,6 +1718,12 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     "keyslots": keyslots,
                     "journaled": journaled,
                     "read_only": cli.read_only,
+                    "master_epoch": master_epoch,
+                    "feature_flags": {
+                        "compat": feature_flags.0,
+                        "ro_compat": feature_flags.1,
+                        "incompat": feature_flags.2,
+                    },
                 });
                 if let Some(m) = metrics_snap {
                     obj["metrics"] = serde_json::to_value(m)?;
@@ -1725,6 +1741,11 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 println!("Keyslots:       {}", keyslots.len());
                 println!("Journaled:      {}", journaled);
                 println!("Read-Only:      {}", cli.read_only);
+                println!("Master Epoch:   {}", master_epoch);
+                println!(
+                    "Feature Flags:  compat=0x{:016x} ro_compat=0x{:016x} incompat=0x{:016x}",
+                    feature_flags.0, feature_flags.1, feature_flags.2
+                );
                 if let Some(m) = metrics_snap {
                     println!("--- Runtime Metrics ---");
                     println!("Metrics Enabled: {}", m.enabled);

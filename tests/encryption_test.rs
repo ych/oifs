@@ -902,6 +902,7 @@ fn test_superblock_header_mac_blocks_version_downgrade_and_tampering() {
                 patch_image_bytes(&p_legacy_v1, 65, &legacy_salt);
                 patch_image_bytes(&p_legacy_v1, 81, &[ENCRYPTION_SCHEME_LEGACY]);
                 patch_image_bytes(&p_legacy_v1, 94, &[0u8; 32]);
+                patch_image_bytes(&p_legacy_v1, 128, &[0u8; 128]);
 
                 let frozen = DiskManager::open_with_options(&p_legacy_v1, 0, Some(pw), false, mode)
                     .expect("genuine pre-keyslot pre-MAC v1 mount stays readable for migration");
@@ -1140,16 +1141,21 @@ fn test_e1_multi_slot_recovery_and_xwing_kem_extension() {
     }
 
     // Unlock via secondary password, raw recovery key (RW & RO), and X-Wing KEM (RW & RO)
-    for dm in [
-        DiskManager::open_with_options(&img, 0, Some(pw2), true, StorageMode::FileIo).unwrap(),
-        DiskManager::open_with_recovery_key(&img, &rec_key, StorageMode::FileIo, false).unwrap(),
-        DiskManager::open_with_recovery_key(&img, &rec_key, StorageMode::Mmap, true).unwrap(),
-        DiskManager::open_with_kem(&img, &xwing, StorageMode::FileIo, false).unwrap(),
-        DiskManager::open_with_kem(&img, &xwing, StorageMode::Mmap, true).unwrap(),
-    ] {
+    let verify_vault = |dm: DiskManager| {
         let fid = dm.resolve_path("vault.txt").unwrap();
         assert_eq!(dm.read_data(fid).unwrap(), b"multi-slot vault secret");
-    }
+    };
+    verify_vault(
+        DiskManager::open_with_options(&img, 0, Some(pw2), true, StorageMode::FileIo).unwrap(),
+    );
+    verify_vault(
+        DiskManager::open_with_recovery_key(&img, &rec_key, StorageMode::FileIo, false).unwrap(),
+    );
+    verify_vault(
+        DiskManager::open_with_recovery_key(&img, &rec_key, StorageMode::Mmap, true).unwrap(),
+    );
+    verify_vault(DiskManager::open_with_kem(&img, &xwing, StorageMode::FileIo, false).unwrap());
+    verify_vault(DiskManager::open_with_kem(&img, &xwing, StorageMode::Mmap, true).unwrap());
 
     // Tamper 1 bit in X-Wing KEM ciphertext -> decapsulation yields wrong SS -> DecryptionFailed
     let p_bad_kem = temp_dir.path().join("e1_bad_kem.img");
@@ -1376,6 +1382,7 @@ fn test_e1_keyslots_survive_grow_relayout_vacuum_defrag_and_legacy_upgrade() {
         sb.header_mac = compute_superblock_mac(&legacy_key, &sb);
         let mac_bytes = sb.header_mac;
         raw[94..126].copy_from_slice(&mac_bytes);
+        raw[128..256].fill(0);
         fs::write(&legacy_v2, &raw).unwrap();
     }
     {

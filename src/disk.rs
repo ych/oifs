@@ -55,6 +55,18 @@ pub enum DiskManagerError {
         /// 32-bit Zstd dictionary identifier missing from the registry
         dict_id: u32,
     },
+    /// Active mount was fenced out because Block 0's monotonic master epoch advanced on disk
+    StaleMasterEpoch {
+        /// Epoch owned by this handle when it became master/writer
+        expected: u64,
+        /// Newer epoch observed on disk (or `0` if corrupted/cleared)
+        found: u64,
+    },
+    /// Image carries unknown `incompat_flags` in Block 0 `[128..192)` and cannot be mounted safely
+    IncompatibleFeatures {
+        /// Unknown `incompat_flags` bitmask rejected by this binary
+        unknown_incompat: u64,
+    },
 }
 
 impl std::fmt::Display for DiskManagerError {
@@ -85,6 +97,18 @@ impl std::fmt::Display for DiskManagerError {
                 write!(
                     f,
                     "Missing Zstd dictionary id {dict_id}; register the matching dictionary before reading"
+                )
+            }
+            Self::StaleMasterEpoch { expected, found } => {
+                write!(
+                    f,
+                    "Stale master epoch: expected {expected}, found {found}"
+                )
+            }
+            Self::IncompatibleFeatures { unknown_incompat } => {
+                write!(
+                    f,
+                    "Unsupported incompatible filesystem feature flags: 0x{unknown_incompat:016x}"
                 )
             }
         }
@@ -408,6 +432,18 @@ pub(crate) struct DiskManagerInner {
     pub(crate) auto_grow: AutoGrowConfig,
     /// Built-in runtime latency & counter observability state
     pub(crate) metrics: Arc<crate::metrics::DiskMetrics>,
+    /// Block 0 `[128..192)` feature compatibility header
+    pub(crate) feature_flags: crate::superblock::FeatureFlagsHeader,
+    /// Whether Block 0 originally carried an initialized `[128..192)` feature flags header
+    pub(crate) has_feature_flags_header: bool,
+    /// Active monotonic fencing token claimed by this mount in Block 0 `[192..256)`
+    pub(crate) fencing_slot: Option<crate::superblock::MasterFencingSlot>,
+    /// Exact serialized 64-byte fencing slot image for O(1) slice comparison
+    pub(crate) fencing_slot_raw: [u8; crate::superblock::MASTER_FENCING_LEN],
+    /// Latched `true` once a newer epoch (or external Block 0 overwrite) fences this writer out
+    pub(crate) fenced_out: std::sync::atomic::AtomicBool,
+    /// Last newer epoch observed on disk after `fenced_out` latched
+    pub(crate) observed_fencing_epoch: std::sync::atomic::AtomicU64,
 }
 
 impl DiskManagerInner {
@@ -796,12 +832,17 @@ impl DiskManagerInner {
     }
 
     #[inline]
+    pub(crate) fn master_epoch(&self) -> u64 {
+        self.fencing_slot.map_or(0, |s| s.master_epoch)
+    }
+
+    #[inline]
     pub(crate) fn ensure_writable(&self) -> Result<(), DiskManagerError> {
         if self.read_only {
-            Err(DiskManagerError::ReadOnly)
-        } else {
-            Ok(())
+            return Err(DiskManagerError::ReadOnly);
         }
+        DiskManager::verify_master_fencing_locked(self)?;
+        Ok(())
     }
 
     pub(crate) fn take_pending_async_ranges(&self) -> Vec<(usize, usize)> {
@@ -918,6 +959,18 @@ struct LoadedSuperblock {
     keyslots: Option<crate::keyslot::KeyslotTable>,
     encryption_key: Option<crate::encryption::EncryptionKey>,
     password_verifier: Option<zeroize::Zeroizing<[u8; 32]>>,
+    feature_flags: crate::superblock::FeatureFlagsHeader,
+    has_feature_flags_header: bool,
+    fencing_slot: Option<crate::superblock::MasterFencingSlot>,
+    fencing_slot_raw: [u8; crate::superblock::MASTER_FENCING_LEN],
+    force_read_only: bool,
+}
+
+struct Block0MountExt {
+    feature_flags: crate::superblock::FeatureFlagsHeader,
+    has_feature_flags_header: bool,
+    fencing_slot: Option<crate::superblock::MasterFencingSlot>,
+    fencing_slot_raw: [u8; crate::superblock::MASTER_FENCING_LEN],
 }
 
 enum UnlockCredential<'a> {
@@ -946,8 +999,12 @@ pub(super) struct JournalTxSync<'a> {
 
 impl Drop for DiskManagerInner {
     fn drop(&mut self) {
-        let (flush_journal, flush_backing) =
-            Self::should_sync_on_drop(self.read_only, self.superblock.has_journal_layout());
+        let fenced = self.fenced_out.load(std::sync::atomic::Ordering::Acquire)
+            || (!self.read_only && DiskManager::verify_master_fencing_locked(self).is_err());
+        let (flush_journal, flush_backing) = Self::should_sync_on_drop(
+            self.read_only || fenced,
+            self.superblock.has_journal_layout(),
+        );
         // The journal region goes out first: on shutdown the log describing pending
         // metadata must not lag behind the metadata itself.
         if flush_journal {
@@ -1850,13 +1907,31 @@ impl DiskManager {
             keyslots,
             encryption_key,
             password_verifier,
+            feature_flags,
+            has_feature_flags_header,
+            mut fencing_slot,
+            mut fencing_slot_raw,
+            force_read_only,
         } = Self::load_and_authenticate_superblock_with_cred(&backing, cred)?;
         backing.configure_regions(&superblock)?;
+        let prev_epoch = fencing_slot.map_or(0, |s| s.master_epoch);
         let write_frozen = Self::prepare_existing_mount_auth_and_journal(
             &mut backing,
             &superblock,
             encryption_key.as_ref(),
+            force_read_only,
+            prev_epoch,
         )?;
+        if !write_frozen {
+            let (promoted_slot, promoted_raw) = Self::promote_master_fencing_on_mount(
+                &mut backing,
+                &superblock,
+                encryption_key.as_ref(),
+                fencing_slot,
+            )?;
+            fencing_slot = Some(promoted_slot);
+            fencing_slot_raw = promoted_raw;
+        }
         let dm = Self::assemble_disk_manager(
             path,
             file,
@@ -1867,6 +1942,12 @@ impl DiskManager {
             password_verifier,
             mode,
             write_frozen,
+            Block0MountExt {
+                feature_flags,
+                has_feature_flags_header,
+                fencing_slot,
+                fencing_slot_raw,
+            },
         );
         if !write_frozen {
             let mut guard = dm.inner.write().unwrap();
@@ -1909,6 +1990,32 @@ impl DiskManager {
         superblock
             .validate(backing.len())
             .map_err(DiskManagerError::CorruptedSuperblock)?;
+
+        if !superblock.encrypted && !matches!(cred, UnlockCredential::None) {
+            return Err(DiskManagerError::NotEncrypted);
+        }
+
+        let decoded_ff = crate::superblock::FeatureFlagsHeader::decode_from_block0(
+            &sb_buf,
+            superblock.encrypted,
+        )
+        .map_err(DiskManagerError::CorruptedSuperblock)?;
+        let decoded_fence = crate::superblock::MasterFencingSlot::decode_from_block0(
+            &sb_buf,
+            superblock.encrypted,
+        )
+        .map_err(DiskManagerError::CorruptedSuperblock)?;
+        let mut ff_raw = [0u8; crate::superblock::FEATURE_FLAGS_LEN];
+        ff_raw.copy_from_slice(
+            &sb_buf[crate::superblock::FEATURE_FLAGS_OFFSET
+                ..crate::superblock::FEATURE_FLAGS_OFFSET + crate::superblock::FEATURE_FLAGS_LEN],
+        );
+        let mut fencing_slot_raw = [0u8; crate::superblock::MASTER_FENCING_LEN];
+        fencing_slot_raw.copy_from_slice(
+            &sb_buf[crate::superblock::MASTER_FENCING_OFFSET
+                ..crate::superblock::MASTER_FENCING_OFFSET
+                    + crate::superblock::MASTER_FENCING_LEN],
+        );
 
         let keyslots = crate::keyslot::KeyslotTable::decode_from_block0(&sb_buf)
             .map_err(DiskManagerError::CorruptedSuperblock)?;
@@ -1972,11 +2079,47 @@ impl DiskManager {
             }
             (None, None)
         };
+
+        if let Some(ref key) = encryption_key {
+            if decoded_ff.is_some()
+                && !crate::superblock::FeatureFlagsHeader::verify_mac(&ff_raw, &superblock, key)
+            {
+                return Err(DiskManagerError::DecryptionFailed);
+            }
+            if decoded_fence.is_some()
+                && !crate::superblock::MasterFencingSlot::verify_mac(
+                    &fencing_slot_raw,
+                    &superblock,
+                    key,
+                )
+            {
+                return Err(DiskManagerError::DecryptionFailed);
+            }
+        }
+
+        let (feature_flags, has_feature_flags_header) = match decoded_ff {
+            Some((ff, _)) => (ff, true),
+            None => (crate::superblock::FeatureFlagsHeader::new(0, 0, 0), false),
+        };
+        let force_read_only = match feature_flags.classify_mount_compatibility() {
+            crate::superblock::FeatureCompatDecision::ReadWrite => false,
+            crate::superblock::FeatureCompatDecision::ForceReadOnly { .. } => true,
+            crate::superblock::FeatureCompatDecision::Incompatible { unknown_incompat } => {
+                return Err(DiskManagerError::IncompatibleFeatures { unknown_incompat });
+            }
+        };
+        let fencing_slot = decoded_fence.map(|(slot, _)| slot);
+
         Ok(LoadedSuperblock {
             superblock,
             keyslots,
             encryption_key,
             password_verifier,
+            feature_flags,
+            has_feature_flags_header,
+            fencing_slot,
+            fencing_slot_raw,
+            force_read_only,
         })
     }
 
@@ -1991,6 +2134,7 @@ impl DiskManager {
         password_verifier: Option<zeroize::Zeroizing<[u8; 32]>>,
         storage_mode: StorageMode,
         read_only: bool,
+        ext: Block0MountExt,
     ) -> Self {
         let backing_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let free_block_hint = superblock.data_block_start;
@@ -2027,6 +2171,12 @@ impl DiskManager {
             zstd_dicts: Arc::new(crate::zstd_pool::ZstdDictRegistry::new()),
             auto_grow: AutoGrowConfig::disabled(),
             metrics: Arc::clone(&metrics),
+            feature_flags: ext.feature_flags,
+            has_feature_flags_header: ext.has_feature_flags_header,
+            fencing_slot: ext.fencing_slot,
+            fencing_slot_raw: ext.fencing_slot_raw,
+            fenced_out: std::sync::atomic::AtomicBool::new(false),
+            observed_fencing_epoch: std::sync::atomic::AtomicU64::new(0),
         };
 
         let inner = Arc::new(crate::sync::SendRwLock::with_metrics(
@@ -2078,6 +2228,11 @@ impl DiskManager {
             keyslots,
             encryption_key,
             password_verifier,
+            feature_flags,
+            has_feature_flags_header,
+            fencing_slot,
+            fencing_slot_raw,
+            force_read_only: _,
         } = Self::load_and_authenticate_superblock_with_cred(&backing, cred)?;
 
         // Load read-only bitmap & journal mirrors for `StorageMode::FileIo` (no-op for `MmapReadOnly`).
@@ -2108,7 +2263,89 @@ impl DiskManager {
             password_verifier,
             mode,
             true,
+            Block0MountExt {
+                feature_flags,
+                has_feature_flags_header,
+                fencing_slot,
+                fencing_slot_raw,
+            },
         ))
+    }
+
+    /// Returns the Block 0 `[128..192)` feature compatibility header decoded for this mount.
+    pub fn feature_flags(&self) -> crate::superblock::FeatureFlagsHeader {
+        self.inner.read().unwrap().feature_flags
+    }
+
+    /// Returns the active monotonic writer fencing epoch claimed by this mount (`0` for
+    /// legacy images mounted read-only before any fencing slot was initialized).
+    pub fn master_epoch(&self) -> u64 {
+        self.inner.read().unwrap().master_epoch()
+    }
+
+    /// Returns `true` if this handle has observed a newer `master_epoch` on disk and is fenced.
+    pub fn is_fenced(&self) -> bool {
+        let guard = self.inner.read().unwrap();
+        if guard.fenced_out.load(std::sync::atomic::Ordering::Acquire) {
+            return true;
+        }
+        if guard.read_only || guard.fencing_slot.is_none() {
+            return false;
+        }
+        Self::verify_master_fencing_locked(&guard).is_err()
+    }
+
+    /// Verifies that this handle's `[192..256)` fencing slot still matches Block 0 on disk.
+    ///
+    /// Returns the verified active epoch (`0` when unfenced/legacy read-only), or
+    /// [`DiskManagerError::StaleMasterEpoch`] if another writer took over.
+    pub fn verify_master_fencing(&self) -> Result<u64, DiskManagerError> {
+        let guard = self.inner.read().unwrap();
+        Self::verify_master_fencing_locked(&guard)
+    }
+
+    pub(crate) fn verify_master_fencing_locked(
+        guard: &DiskManagerInner,
+    ) -> Result<u64, DiskManagerError> {
+        use std::sync::atomic::Ordering;
+        if guard.fenced_out.load(Ordering::Acquire) {
+            return Err(DiskManagerError::StaleMasterEpoch {
+                expected: guard.master_epoch(),
+                found: guard.observed_fencing_epoch.load(Ordering::Acquire),
+            });
+        }
+        let Some(expected_slot) = guard.fencing_slot else {
+            return Ok(0);
+        };
+        let mut raw = [0u8; crate::superblock::MASTER_FENCING_LEN];
+        let off = crate::superblock::MASTER_FENCING_OFFSET;
+        let len = crate::superblock::MASTER_FENCING_LEN;
+        if let Some(mmap) = guard.backing.as_mmap_slice() {
+            if off + len > mmap.len() {
+                return Err(DiskManagerError::CorruptedSuperblock(
+                    "Mapped image smaller than Block 0 fencing slot",
+                ));
+            }
+            raw.copy_from_slice(&mmap[off..off + len]);
+        } else {
+            crate::storage::read_exact_at_direct(&guard.file, off as u64, &mut raw)?;
+        }
+        if raw == guard.fencing_slot_raw {
+            return Ok(expected_slot.master_epoch);
+        }
+        let found = crate::superblock::MasterFencingSlot::decode_from_slice(
+            &raw,
+            guard.superblock.encrypted,
+        )
+        .ok()
+        .flatten()
+        .map_or(0, |(slot, _)| slot.master_epoch);
+        guard.observed_fencing_epoch.store(found, Ordering::Release);
+        guard.fenced_out.store(true, Ordering::Release);
+        Err(DiskManagerError::StaleMasterEpoch {
+            expected: expected_slot.master_epoch,
+            found,
+        })
     }
 
     /// Returns `true` when this [`DiskManager`] was mounted in read-only mode.
@@ -2133,13 +2370,16 @@ impl DiskManager {
     }
 
     /// Authenticates pre-MAC mounts before any journal write and prevents mutating
-    /// write-frozen legacy `v1` encrypted images during mount recovery.
+    /// write-frozen images (legacy `v1` encrypted or unknown `ro_compat_flags`) during recovery.
     fn prepare_existing_mount_auth_and_journal(
         backing: &mut ImageBacking,
         superblock: &SuperBlock,
         encryption_key: Option<&crate::encryption::EncryptionKey>,
+        force_read_only: bool,
+        min_valid_epoch: u64,
     ) -> Result<bool, DiskManagerError> {
-        let write_frozen = Self::is_legacy_v1_encryption_write_frozen(superblock);
+        let write_frozen =
+            force_read_only || Self::is_legacy_v1_encryption_write_frozen(superblock);
         if let Some(key) = encryption_key {
             Self::verify_legacy_pre_mac_root_dir(backing, superblock, key)?;
         }
@@ -2150,13 +2390,62 @@ impl DiskManager {
             return Ok(true);
         }
         if superblock.has_journal_layout() {
-            Self::recover_journal(backing, superblock)?;
+            Self::recover_journal(backing, superblock, min_valid_epoch)?;
             backing.flush()?;
             if let Some(key) = encryption_key {
                 Self::verify_legacy_pre_mac_root_dir(backing, superblock, key)?;
             }
         }
         Ok(false)
+    }
+
+    #[inline]
+    fn unix_now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64)
+    }
+
+    #[inline]
+    fn generate_fencing_owner_id() -> [u8; 8] {
+        let mut owner = [0u8; 8];
+        chacha20poly1305::aead::rand_core::RngCore::fill_bytes(
+            &mut chacha20poly1305::aead::OsRng,
+            &mut owner,
+        );
+        owner
+    }
+
+    /// Atomically advances and persists Block 0 `[192..256)` (`MasterFencingSlot`) before
+    /// publishing a read-write `DiskManager` handle.
+    fn promote_master_fencing_on_mount(
+        backing: &mut ImageBacking,
+        sb: &SuperBlock,
+        encryption_key: Option<&crate::encryption::EncryptionKey>,
+        prev_slot: Option<crate::superblock::MasterFencingSlot>,
+    ) -> Result<
+        (
+            crate::superblock::MasterFencingSlot,
+            [u8; crate::superblock::MASTER_FENCING_LEN],
+        ),
+        DiskManagerError,
+    > {
+        let prev_epoch = prev_slot.map_or(0, |s| s.master_epoch);
+        let next_epoch = prev_epoch.checked_add(1).ok_or(
+            DiskManagerError::CorruptedSuperblock("Master fencing epoch overflow"),
+        )?;
+        let slot = crate::superblock::MasterFencingSlot::new(
+            next_epoch,
+            Self::unix_now_ms(),
+            Self::generate_fencing_owner_id(),
+        );
+        let raw = slot.encode_into_slice(sb, encryption_key);
+        backing.write_all_at(crate::superblock::MASTER_FENCING_OFFSET as u64, &raw)?;
+        backing.flush_range(
+            crate::superblock::MASTER_FENCING_OFFSET,
+            crate::superblock::MASTER_FENCING_LEN,
+        )?;
+        Ok((slot, raw))
     }
 
     /// Verifies `SuperBlock::header_mac` at mount time whenever `v3` or a non-zero `header_mac`
@@ -2435,23 +2724,80 @@ impl DiskManager {
         out
     }
 
-    pub(crate) fn build_block0_bytes(
+    pub(crate) fn build_block0_bytes_with_ext(
         sb: &SuperBlock,
+        feature_flags: Option<&crate::superblock::FeatureFlagsHeader>,
+        fencing_slot: Option<&crate::superblock::MasterFencingSlot>,
         keyslots: Option<&crate::keyslot::KeyslotTable>,
-    ) -> Result<[u8; BLOCK_SIZE], DiskManagerError> {
+        encryption_key: Option<&crate::encryption::EncryptionKey>,
+    ) -> Result<
+        (
+            [u8; BLOCK_SIZE],
+            [u8; crate::superblock::MASTER_FENCING_LEN],
+        ),
+        DiskManagerError,
+    > {
         let serialized = bincode::serialize(sb)?;
-        if serialized.len() > crate::keyslot::KEYSLOT_BLOCK_OFFSET {
+        if serialized.len() > crate::superblock::FEATURE_FLAGS_OFFSET {
             return Err(DiskManagerError::Serialization(Box::new(
                 bincode::ErrorKind::SizeLimit,
             )));
         }
         let mut blk0 = [0u8; BLOCK_SIZE];
         blk0[..serialized.len()].copy_from_slice(&serialized);
+        if let Some(ff) = feature_flags {
+            let encoded_ff = ff.encode_into_slice(sb, encryption_key);
+            blk0[crate::superblock::FEATURE_FLAGS_OFFSET
+                ..crate::superblock::FEATURE_FLAGS_OFFSET
+                    + crate::superblock::FEATURE_FLAGS_LEN]
+                .copy_from_slice(&encoded_ff);
+        }
+        let mut fencing_raw = [0u8; crate::superblock::MASTER_FENCING_LEN];
+        if let Some(slot) = fencing_slot {
+            fencing_raw = slot.encode_into_slice(sb, encryption_key);
+            blk0[crate::superblock::MASTER_FENCING_OFFSET
+                ..crate::superblock::MASTER_FENCING_OFFSET
+                    + crate::superblock::MASTER_FENCING_LEN]
+                .copy_from_slice(&fencing_raw);
+        }
         if let Some(table) = keyslots {
             let region = table.encode_into_region()?;
             blk0[crate::keyslot::KEYSLOT_BLOCK_OFFSET..].copy_from_slice(&region);
         }
-        Ok(blk0)
+        Ok((blk0, fencing_raw))
+    }
+
+    pub(crate) fn build_block0_bytes_from_guard(
+        guard: &DiskManagerInner,
+        next_sb: &SuperBlock,
+        next_keyslots: Option<&crate::keyslot::KeyslotTable>,
+    ) -> Result<
+        (
+            [u8; BLOCK_SIZE],
+            [u8; crate::superblock::MASTER_FENCING_LEN],
+        ),
+        DiskManagerError,
+    > {
+        let ff_opt = if guard.has_feature_flags_header {
+            Some(&guard.feature_flags)
+        } else {
+            None
+        };
+        Self::build_block0_bytes_with_ext(
+            next_sb,
+            ff_opt,
+            guard.fencing_slot.as_ref(),
+            next_keyslots,
+            guard.encryption_key.as_ref(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn build_block0_bytes(
+        sb: &SuperBlock,
+        keyslots: Option<&crate::keyslot::KeyslotTable>,
+    ) -> Result<[u8; BLOCK_SIZE], DiskManagerError> {
+        Self::build_block0_bytes_with_ext(sb, None, None, keyslots, None).map(|(b, _)| b)
     }
 
     /// Verifies `password` against an already-opened [`DiskManager`] handle (used to enforce
@@ -2583,6 +2929,11 @@ impl DiskManager {
         let superblock: SuperBlock;
         let mut keyslots: Option<crate::keyslot::KeyslotTable>;
         let encryption_key: Option<crate::encryption::EncryptionKey>;
+        let feature_flags: crate::superblock::FeatureFlagsHeader;
+        let has_feature_flags_header: bool;
+        let mut fencing_slot: Option<crate::superblock::MasterFencingSlot>;
+        let mut fencing_slot_raw: [u8; crate::superblock::MASTER_FENCING_LEN];
+        let force_read_only: bool;
 
         if is_new {
             let block_count = total_size / BLOCK_SIZE as u64;
@@ -2645,15 +2996,37 @@ impl DiskManager {
                     table.recompute_mac(key, &sb);
                 }
             }
-            let blk0 = Self::build_block0_bytes(&sb, keyslots.as_ref())?;
+            let init_ff = crate::superblock::FeatureFlagsHeader::new(0, 0, 0);
+            let init_slot = crate::superblock::MasterFencingSlot::new(
+                1,
+                Self::unix_now_ms(),
+                Self::generate_fencing_owner_id(),
+            );
+            let (blk0, init_slot_raw) = Self::build_block0_bytes_with_ext(
+                &sb,
+                Some(&init_ff),
+                Some(&init_slot),
+                keyslots.as_ref(),
+                encryption_key.as_ref(),
+            )?;
             backing.write_all_at(0, &blk0)?;
             superblock = sb;
+            feature_flags = init_ff;
+            has_feature_flags_header = true;
+            fencing_slot = Some(init_slot);
+            fencing_slot_raw = init_slot_raw;
+            force_read_only = false;
         } else {
             let loaded = Self::load_and_authenticate_superblock(&backing, password, existing_key)?;
             superblock = loaded.superblock;
             keyslots = loaded.keyslots;
             encryption_key = loaded.encryption_key;
             password_verifier = loaded.password_verifier;
+            feature_flags = loaded.feature_flags;
+            has_feature_flags_header = loaded.has_feature_flags_header;
+            fencing_slot = loaded.fencing_slot;
+            fencing_slot_raw = loaded.fencing_slot_raw;
+            force_read_only = loaded.force_read_only;
         }
 
         // Load in-memory bitmap & journal mirrors for `StorageMode::FileIo` (no-op for `Mmap`).
@@ -2666,11 +3039,25 @@ impl DiskManager {
             Self::format_journal(&mut backing, &superblock)?;
             false
         } else {
-            Self::prepare_existing_mount_auth_and_journal(
+            let prev_epoch = fencing_slot.map_or(0, |s| s.master_epoch);
+            let frozen = Self::prepare_existing_mount_auth_and_journal(
                 &mut backing,
                 &superblock,
                 encryption_key.as_ref(),
-            )?
+                force_read_only,
+                prev_epoch,
+            )?;
+            if !frozen {
+                let (promoted_slot, promoted_raw) = Self::promote_master_fencing_on_mount(
+                    &mut backing,
+                    &superblock,
+                    encryption_key.as_ref(),
+                    fencing_slot,
+                )?;
+                fencing_slot = Some(promoted_slot);
+                fencing_slot_raw = promoted_raw;
+            }
+            frozen
         };
 
         let dm = Self::assemble_disk_manager(
@@ -2683,6 +3070,12 @@ impl DiskManager {
             password_verifier,
             storage_mode,
             write_frozen,
+            Block0MountExt {
+                feature_flags,
+                has_feature_flags_header,
+                fencing_slot,
+                fencing_slot_raw,
+            },
         );
 
         if is_new {
@@ -2737,23 +3130,95 @@ impl DiskManager {
         lock_type: libc::c_short,
     ) -> Result<(), DiskManagerError> {
         use std::os::unix::io::AsRawFd;
-        // SAFETY: `flock` is a plain C struct; all-zero is a valid initial value.
-        let mut lock = unsafe { std::mem::zeroed::<libc::flock>() };
-        lock.l_type = lock_type;
-        lock.l_whence = libc::SEEK_SET as _;
-        lock.l_start = 0;
-        lock.l_len = 0; // Whole file
-        loop {
-            // SAFETY: the descriptor is owned by `file` and `lock` outlives the call.
-            let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) };
-            if rc != -1 {
-                return Ok(());
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: `flock` is a plain C struct; all-zero is a valid initial value and `l_pid`
+            // must be 0 for `F_OFD_SETLK`.
+            let mut lock = unsafe { std::mem::zeroed::<libc::flock>() };
+            lock.l_type = lock_type;
+            lock.l_whence = libc::SEEK_SET as _;
+            lock.l_start = 0;
+            lock.l_len = 0;
+            lock.l_pid = 0;
+            loop {
+                let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &lock) };
+                if rc != -1 {
+                    return Ok(());
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if err.raw_os_error() == Some(libc::EINVAL) {
+                    break;
+                }
+                return Err(DiskManagerError::Locking(err));
             }
-            let err = std::io::Error::last_os_error();
-            if err.kind() == std::io::ErrorKind::Interrupted {
-                continue;
+            loop {
+                let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) };
+                if rc != -1 {
+                    return Ok(());
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(DiskManagerError::Locking(err));
             }
-            return Err(DiskManagerError::Locking(err));
+        }
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            // Open-file-description lock via `flock(2)`: bound to the kernel file description rather
+            // than `(pid, inode)`, so an unrelated same-process open/close never releases our lock.
+            let base_op = if lock_type == libc::F_RDLCK as libc::c_short {
+                libc::LOCK_SH
+            } else {
+                libc::LOCK_EX
+            };
+            let op = base_op | libc::LOCK_NB;
+            loop {
+                let rc = unsafe { libc::flock(file.as_raw_fd(), op) };
+                if rc != -1 {
+                    return Ok(());
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(DiskManagerError::Locking(err));
+            }
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        )))]
+        {
+            let mut lock = unsafe { std::mem::zeroed::<libc::flock>() };
+            lock.l_type = lock_type;
+            lock.l_whence = libc::SEEK_SET as _;
+            lock.l_start = 0;
+            lock.l_len = 0;
+            loop {
+                let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) };
+                if rc != -1 {
+                    return Ok(());
+                }
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(DiskManagerError::Locking(err));
+            }
         }
     }
 
@@ -2922,9 +3387,7 @@ impl DiskManager {
             DiskManagerError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))
         })?;
         let mut guard = self.inner.write().unwrap();
-        if guard.read_only {
-            return Err(DiskManagerError::ReadOnly);
-        }
+        guard.ensure_writable()?;
         if !guard.superblock.encrypted {
             return Err(DiskManagerError::NotEncrypted);
         }
@@ -2973,10 +3436,12 @@ impl DiskManager {
             next_sb.header_mac = crate::encryption::compute_superblock_mac(key, &next_sb);
         }
         next_table.recompute_mac(key, &next_sb);
-        let blk0 = Self::build_block0_bytes(&next_sb, Some(&next_table))?;
+        let (blk0, next_fencing_raw) =
+            Self::build_block0_bytes_from_guard(guard, &next_sb, Some(&next_table))?;
         guard.backing.write_all_at(0, &blk0)?;
         guard.backing.flush_range(0, BLOCK_SIZE)?;
         guard.superblock = next_sb;
+        guard.fencing_slot_raw = next_fencing_raw;
         guard.keyslots = Some(next_table);
         guard.password_verifier = next_verifier;
         Ok(())
@@ -2991,9 +3456,7 @@ impl DiskManager {
         ) -> Result<u16, crate::encryption::EncryptionError>,
     {
         let mut guard = self.inner.write().unwrap();
-        if guard.read_only {
-            return Err(DiskManagerError::ReadOnly);
-        }
+        guard.ensure_writable()?;
         if !guard.superblock.encrypted {
             return Err(DiskManagerError::NotEncrypted);
         }
@@ -3096,6 +3559,7 @@ impl DiskManager {
     fn recover_journal(
         backing: &mut ImageBacking,
         sb: &SuperBlock,
+        min_valid_epoch: u64,
     ) -> Result<usize, DiskManagerError> {
         if !sb.has_journal_layout() {
             return Ok(0);
@@ -3109,7 +3573,7 @@ impl DiskManager {
             let mut ring = crate::journal::JournalRing::open(&mut snapshot, bs)
                 .map_err(DiskManagerError::Journal)?;
             let n = ring
-                .recover(|op| {
+                .recover_with_min_epoch(min_valid_epoch, |op| {
                     ops.push(op.clone());
                     Ok(())
                 })
@@ -3156,9 +3620,7 @@ impl DiskManager {
     pub fn write_inode(&self, inode_id: u64, inode: &Inode) -> Result<(), DiskManagerError> {
         let res = {
             let mut guard = self.inner.write().unwrap();
-            if guard.read_only {
-                return Err(DiskManagerError::ReadOnly);
-            }
+            guard.ensure_writable()?;
             Self::write_inode_internal(&mut guard, inode_id, inode)?;
             let range = guard.inode_byte_range(inode_id);
             guard.sync_mutation_ranges(&[range])
@@ -3180,6 +3642,10 @@ impl DiskManager {
     fn drain_pending_async_ranges(&self) {
         let _sync_guard = crate::lock_unpoisoned(&self.sync_mutex);
         let guard = self.inner.read().unwrap();
+        if guard.read_only || Self::verify_master_fencing_locked(&guard).is_err() {
+            guard.clear_pending_async_ranges();
+            return;
+        }
         let batch = guard.take_pending_async_ranges();
         guard.flush_async_batch(&batch);
     }
@@ -4086,6 +4552,8 @@ impl DiskManager {
         if !sb.has_journal_layout() {
             return Ok(());
         }
+        guard.ensure_writable()?;
+        let epoch = guard.master_epoch();
         let bs = sb.block_size as u64;
         let strict_barrier =
             guard.durability_mode() == DurabilityMode::Strict && !is_strict_sync_deferred();
@@ -4098,6 +4566,7 @@ impl DiskManager {
                 let mut region = guard.backing.journal_region_mut(&sb)?;
                 let append_opt = {
                     let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
+                    ring.set_master_epoch(epoch);
                     ring.try_append_staged_without_overwrite(ops)?
                         .map(|(_, st)| (ring.last_write(), ring.last_wrap_pad(), st))
                 };
@@ -4121,6 +4590,7 @@ impl DiskManager {
                     let mut region = guard.backing.journal_region_mut(&sb)?;
                     let (written, wrap_pad, staged_state) = {
                         let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
+                        ring.set_master_epoch(epoch);
                         let (_, st) = ring.append_staged(ops)?;
                         (ring.last_write(), ring.last_wrap_pad(), st)
                     };
@@ -4208,12 +4678,14 @@ impl DiskManager {
         ops: &[crate::journal::MetadataOp],
         allow_overwrite: bool,
     ) -> Result<bool, DiskManagerError> {
+        let epoch = guard.master_epoch();
         let mut region = guard.backing.journal_region_mut(sb)?;
         let hdr_len = crate::journal::JOURNAL_HEADER_LEN.min(region.len());
         let mut prev_hdr = [0u8; crate::journal::JOURNAL_HEADER_LEN];
         prev_hdr[..hdr_len].copy_from_slice(&region[..hdr_len]);
         let appended = {
             let mut ring = crate::journal::JournalRing::open(&mut region, bs)?;
+            ring.set_master_epoch(epoch);
             if allow_overwrite {
                 ring.append(ops)?;
                 Some((ring.last_write(), ring.last_wrap_pad()))
@@ -4565,9 +5037,7 @@ impl DiskManager {
     /// Returns the number of transactions discarded.
     pub fn checkpoint_journal_now(&self) -> Result<usize, DiskManagerError> {
         let mut guard = self.inner.write().unwrap();
-        if guard.read_only {
-            return Err(DiskManagerError::ReadOnly);
-        }
+        guard.ensure_writable()?;
         let sb = guard.superblock;
         if !sb.has_journal_layout() {
             return Ok(0);
@@ -5086,6 +5556,7 @@ impl DiskManager {
 
         // --- STAGE 3: Exclusive Lock Allocation & Single-Commit Persistence ---
         let mut guard = self.inner.write().unwrap();
+        guard.ensure_writable()?;
 
         if guard.superblock.has_journal_layout() {
             let res = Self::create_file_with_data_journaled(
@@ -5599,9 +6070,7 @@ impl DiskManager {
 
         for attempt in 0..2 {
             let mut guard = self.inner.write().unwrap();
-            if guard.read_only {
-                return Err(DiskManagerError::ReadOnly);
-            }
+            guard.ensure_writable()?;
             let parent_inode = Self::read_allocated_inode_internal(&guard, parent_inode_id)?;
             if parent_inode.mode != crate::inode::FileType::Directory {
                 return Err(DiskManagerError::Io(std::io::Error::other(
@@ -8118,6 +8587,7 @@ impl DiskManager {
         // --- STAGE 3: Exclusive Lock Acquisition & Commit ---
         // Acquire exclusive write lock ONLY for block allocation and metadata commit.
         let mut guard = self.inner.write().unwrap();
+        guard.ensure_writable()?;
         if !guard.is_inode_allocated(inode_id) {
             return Err(DiskManagerError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -9002,6 +9472,7 @@ impl DiskManager {
         // preventing writers from interleaving while allowing concurrent readers to continue.
         let journal_snapshot_before_flush = {
             let guard = self.inner.read().unwrap();
+            Self::verify_master_fencing_locked(&guard)?;
             let sb = guard.superblock;
             let snap_opt = if sb.has_journal_layout() {
                 let bs = sb.block_size as u64;
@@ -9034,6 +9505,7 @@ impl DiskManager {
         // transactions can be retired (unless concurrent appends wrapped past `tx_seq`).
         if let Some((head, tx_seq)) = journal_snapshot_before_flush {
             let mut guard = self.inner.write().unwrap();
+            guard.ensure_writable()?;
             let sb = guard.superblock;
             if sb.has_journal_layout() {
                 let bs = sb.block_size as u64;
@@ -9071,6 +9543,7 @@ impl DiskManager {
         }
         let _sync_guard = crate::lock_unpoisoned(&self.sync_mutex);
         let guard = self.inner.read().unwrap();
+        Self::verify_master_fencing_locked(&guard)?;
         guard.clear_pending_async_ranges();
         // WAL first, then the rest of the image, so a sync point never lets the
         // image reach disk ahead of the log describing it.
@@ -9677,9 +10150,7 @@ impl DiskManager {
 
         for attempt in 0..2 {
             let mut guard = self.inner.write().unwrap();
-            if guard.read_only {
-                return Err(DiskManagerError::ReadOnly);
-            }
+            guard.ensure_writable()?;
             let res = Self::rename_internal(
                 &mut guard,
                 old_parent_inode_id,
@@ -10185,9 +10656,9 @@ impl DiskManager {
         let t0 = self.metrics.start_timer();
         let res = {
             let mut guard = self.inner.write().unwrap();
-            if guard.read_only {
+            if let Err(e) = guard.ensure_writable() {
                 self.metrics.record_metadata(t0);
-                return Err(DiskManagerError::ReadOnly);
+                return Err(e);
             }
             Self::truncate_internal(&mut guard, inode_id, new_size)
         };
@@ -10983,9 +11454,7 @@ impl DiskManager {
     /// Allocates a contiguous run of `count` free data blocks.
     pub fn allocate_contiguous_blocks(&self, count: usize) -> Result<u64, DiskManagerError> {
         let mut guard = self.inner.write().unwrap();
-        if guard.read_only {
-            return Err(DiskManagerError::ReadOnly);
-        }
+        guard.ensure_writable()?;
         Self::allocate_contiguous_blocks_internal(&mut guard, count)
     }
 
@@ -10996,9 +11465,7 @@ impl DiskManager {
         count: usize,
     ) -> Result<(), DiskManagerError> {
         let mut guard = self.inner.write().unwrap();
-        if guard.read_only {
-            return Err(DiskManagerError::ReadOnly);
-        }
+        guard.ensure_writable()?;
         Self::free_contiguous_blocks_internal(&mut guard, start_blk, count)
     }
 
@@ -11007,9 +11474,7 @@ impl DiskManager {
         inode_id: u64,
         new_size: u64,
     ) -> Result<(), DiskManagerError> {
-        if guard.read_only {
-            return Err(DiskManagerError::ReadOnly);
-        }
+        guard.ensure_writable()?;
         let mut inode = Self::read_allocated_inode_internal(guard, inode_id)?;
         if inode.mode != crate::inode::FileType::File {
             return Err(DiskManagerError::Io(std::io::Error::other(

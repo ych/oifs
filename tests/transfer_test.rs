@@ -1283,6 +1283,7 @@ fn test_splice_seekable_64k_collapse_filter_guard_stream_and_encrypted_fallback(
 
     // 5. Read-only protection on source with PunchHole / CollapseRange.
     src.flush().expect("flush src");
+    drop(src);
     let src_ro = DiskManager::open_read_only(&src_img).expect("open src ro");
     let ro_trim = src_ro.splice_range_to(
         src_ino,
@@ -1296,9 +1297,9 @@ fn test_splice_seekable_64k_collapse_filter_guard_stream_and_encrypted_fallback(
         },
     );
     assert!(matches!(ro_trim, Err(DiskManagerError::ReadOnly)));
+    assert!(src_ro.verify_integrity().unwrap().is_clean);
     drop(src_ro);
 
-    assert!(src.verify_integrity().unwrap().is_clean);
     assert!(dst.verify_integrity().unwrap().is_clean);
     assert!(enc.verify_integrity().unwrap().is_clean);
 }

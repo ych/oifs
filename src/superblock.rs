@@ -668,6 +668,308 @@ impl SuperBlock {
     }
 }
 
+/// Byte offset inside Block 0 for the 64-byte [`FeatureFlagsHeader`] slot (`[128..192)`).
+pub const FEATURE_FLAGS_OFFSET: usize = 128;
+/// Fixed byte size of [`FeatureFlagsHeader`] on disk.
+pub const FEATURE_FLAGS_LEN: usize = 64;
+/// ASCII magic bytes identifying an initialized [`FeatureFlagsHeader`] (`"OIFX"`).
+pub const FEATURE_FLAGS_MAGIC: [u8; 4] = *b"OIFX";
+/// Current [`FeatureFlagsHeader`] wire format version.
+pub const FEATURE_FLAGS_VERSION: u16 = 1;
+/// Bitmask of `compat_flags` understood by this binary.
+pub const SUPPORTED_COMPAT_FLAGS: u64 = 0;
+/// Bitmask of `ro_compat_flags` understood by this binary.
+pub const SUPPORTED_RO_COMPAT_FLAGS: u64 = 0;
+/// Bitmask of `incompat_flags` understood by this binary.
+pub const SUPPORTED_INCOMPAT_FLAGS: u64 = 0;
+
+/// Byte offset inside Block 0 for the 64-byte [`MasterFencingSlot`] (`[192..256)`).
+pub const MASTER_FENCING_OFFSET: usize = 192;
+/// Fixed byte size of [`MasterFencingSlot`] on disk.
+pub const MASTER_FENCING_LEN: usize = 64;
+/// ASCII magic bytes identifying an initialized [`MasterFencingSlot`] (`"OFEN"`).
+pub const MASTER_FENCING_MAGIC: [u8; 4] = *b"OFEN";
+/// Current [`MasterFencingSlot`] wire format version.
+pub const MASTER_FENCING_VERSION: u16 = 1;
+
+const FEATURE_FLAGS_MAC_DOMAIN: &[u8] = b"OIFS-FEATURE-FLAGS-MAC-V1";
+const MASTER_FENCING_MAC_DOMAIN: &[u8] = b"OIFS-MASTER-FENCING-MAC-V1";
+
+/// Mount compatibility outcome evaluated from [`FeatureFlagsHeader`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeatureCompatDecision {
+    /// All declared flags are supported for full read-write mounting.
+    ReadWrite,
+    /// Unknown `ro_compat_flags` bits present: mount must downgrade to read-only.
+    ForceReadOnly { unknown_ro_compat: u64 },
+    /// Unknown `incompat_flags` bits present: fail-closed reject mount.
+    Incompatible { unknown_incompat: u64 },
+}
+
+/// 64-byte Block 0 `[128..192)` extension header encoding ext4/ZFS-style feature flag sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FeatureFlagsHeader {
+    pub ext_version: u16,
+    pub compat_flags: u64,
+    pub ro_compat_flags: u64,
+    pub incompat_flags: u64,
+}
+
+impl FeatureFlagsHeader {
+    /// Creates a v1 [`FeatureFlagsHeader`] with explicit feature bitmasks.
+    #[inline]
+    pub const fn new(compat_flags: u64, ro_compat_flags: u64, incompat_flags: u64) -> Self {
+        Self {
+            ext_version: FEATURE_FLAGS_VERSION,
+            compat_flags,
+            ro_compat_flags,
+            incompat_flags,
+        }
+    }
+
+    /// Evaluates mount compatibility (`incompat` > `ro_compat` > `compat`).
+    #[inline]
+    pub const fn classify_mount_compatibility(&self) -> FeatureCompatDecision {
+        let unknown_incompat = self.incompat_flags & !SUPPORTED_INCOMPAT_FLAGS;
+        if unknown_incompat != 0 {
+            return FeatureCompatDecision::Incompatible { unknown_incompat };
+        }
+        let unknown_ro_compat = self.ro_compat_flags & !SUPPORTED_RO_COMPAT_FLAGS;
+        if unknown_ro_compat != 0 {
+            return FeatureCompatDecision::ForceReadOnly { unknown_ro_compat };
+        }
+        FeatureCompatDecision::ReadWrite
+    }
+
+    /// Serializes this header into its fixed 64-byte little-endian on-disk slot.
+    pub fn encode_into_slice(
+        &self,
+        sb: &SuperBlock,
+        key: Option<&crate::encryption::EncryptionKey>,
+    ) -> [u8; FEATURE_FLAGS_LEN] {
+        let mut out = [0u8; FEATURE_FLAGS_LEN];
+        out[0..4].copy_from_slice(&FEATURE_FLAGS_MAGIC);
+        out[4..6].copy_from_slice(&self.ext_version.to_le_bytes());
+        out[6..8].copy_from_slice(&0u16.to_le_bytes());
+        out[8..16].copy_from_slice(&self.compat_flags.to_le_bytes());
+        out[16..24].copy_from_slice(&self.ro_compat_flags.to_le_bytes());
+        out[24..32].copy_from_slice(&self.incompat_flags.to_le_bytes());
+        let crc = crate::journal::crc32c(&out[..32]);
+        out[32..36].copy_from_slice(&crc.to_le_bytes());
+        if sb.encrypted
+            && let Some(k) = key
+        {
+            let payload_36: &[u8; 36] = out[..36].try_into().expect("36-byte header prefix");
+            let mac = crate::encryption::compute_block0_ext_mac(
+                FEATURE_FLAGS_MAC_DOMAIN,
+                k,
+                sb,
+                payload_36,
+            );
+            out[36..64].copy_from_slice(&mac);
+        }
+        out
+    }
+
+    /// Decodes a 64-byte [`FeatureFlagsHeader`] slot, returning `Ok(None)` for all-zero legacy slots.
+    pub fn decode_from_slice(
+        raw: &[u8; FEATURE_FLAGS_LEN],
+        encrypted: bool,
+    ) -> Result<Option<(Self, [u8; 28])>, &'static str> {
+        if raw.iter().all(|&b| b == 0) {
+            return Ok(None);
+        }
+        if raw[0..4] != FEATURE_FLAGS_MAGIC {
+            return Err("Invalid feature flags header magic");
+        }
+        let ext_version = u16::from_le_bytes([raw[4], raw[5]]);
+        if ext_version != FEATURE_FLAGS_VERSION {
+            return Err("Unsupported feature flags header version");
+        }
+        if u16::from_le_bytes([raw[6], raw[7]]) != 0 {
+            return Err("Non-zero reserved field in feature flags header");
+        }
+        let stored_crc = u32::from_le_bytes([raw[32], raw[33], raw[34], raw[35]]);
+        if crate::journal::crc32c(&raw[..32]) != stored_crc {
+            return Err("Feature flags header CRC32C mismatch");
+        }
+        let mut mac = [0u8; 28];
+        mac.copy_from_slice(&raw[36..64]);
+        if encrypted {
+            if mac == [0u8; 28] {
+                return Err("Encrypted feature flags header requires authentication MAC");
+            }
+        } else if mac != [0u8; 28] {
+            return Err("Unencrypted feature flags header has non-zero MAC");
+        }
+        let header = Self {
+            ext_version,
+            compat_flags: u64::from_le_bytes(raw[8..16].try_into().unwrap()),
+            ro_compat_flags: u64::from_le_bytes(raw[16..24].try_into().unwrap()),
+            incompat_flags: u64::from_le_bytes(raw[24..32].try_into().unwrap()),
+        };
+        Ok(Some((header, mac)))
+    }
+
+    /// Decodes [`FeatureFlagsHeader`] from a full Block 0 buffer (`>= 4096` bytes).
+    pub fn decode_from_block0(
+        block0: &[u8],
+        encrypted: bool,
+    ) -> Result<Option<(Self, [u8; 28])>, &'static str> {
+        if block0.len() < FEATURE_FLAGS_OFFSET + FEATURE_FLAGS_LEN {
+            return Err("Block 0 buffer too small for feature flags header");
+        }
+        let raw: &[u8; FEATURE_FLAGS_LEN] = block0
+            [FEATURE_FLAGS_OFFSET..FEATURE_FLAGS_OFFSET + FEATURE_FLAGS_LEN]
+            .try_into()
+            .expect("64-byte slice");
+        Self::decode_from_slice(raw, encrypted)
+    }
+
+    /// Verifies the 28-byte keyed MAC inside an encoded [`FeatureFlagsHeader`] slot.
+    pub fn verify_mac(
+        raw: &[u8; FEATURE_FLAGS_LEN],
+        sb: &SuperBlock,
+        key: &crate::encryption::EncryptionKey,
+    ) -> bool {
+        let payload_36: &[u8; 36] = raw[..36].try_into().expect("36-byte header prefix");
+        let stored_mac: &[u8; 28] = raw[36..64].try_into().expect("28-byte MAC tail");
+        crate::encryption::verify_block0_ext_mac(
+            FEATURE_FLAGS_MAC_DOMAIN,
+            key,
+            sb,
+            payload_36,
+            stored_mac,
+        )
+    }
+}
+
+/// 64-byte Block 0 `[192..256)` slot recording the active monotonic writer fencing token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MasterFencingSlot {
+    pub slot_version: u16,
+    pub master_epoch: u64,
+    pub updated_at_ms: u64,
+    pub owner_id: [u8; 8],
+}
+
+impl MasterFencingSlot {
+    /// Creates a v1 [`MasterFencingSlot`].
+    #[inline]
+    pub const fn new(master_epoch: u64, updated_at_ms: u64, owner_id: [u8; 8]) -> Self {
+        Self {
+            slot_version: MASTER_FENCING_VERSION,
+            master_epoch,
+            updated_at_ms,
+            owner_id,
+        }
+    }
+
+    /// Serializes this fencing slot into its fixed 64-byte little-endian wire encoding.
+    pub fn encode_into_slice(
+        &self,
+        sb: &SuperBlock,
+        key: Option<&crate::encryption::EncryptionKey>,
+    ) -> [u8; MASTER_FENCING_LEN] {
+        let mut out = [0u8; MASTER_FENCING_LEN];
+        out[0..4].copy_from_slice(&MASTER_FENCING_MAGIC);
+        out[4..6].copy_from_slice(&self.slot_version.to_le_bytes());
+        out[6..8].copy_from_slice(&0u16.to_le_bytes());
+        out[8..16].copy_from_slice(&self.master_epoch.to_le_bytes());
+        out[16..24].copy_from_slice(&self.updated_at_ms.to_le_bytes());
+        out[24..32].copy_from_slice(&self.owner_id);
+        let crc = crate::journal::crc32c(&out[..32]);
+        out[32..36].copy_from_slice(&crc.to_le_bytes());
+        if sb.encrypted
+            && let Some(k) = key
+        {
+            let payload_36: &[u8; 36] = out[..36].try_into().expect("36-byte fencing prefix");
+            let mac = crate::encryption::compute_block0_ext_mac(
+                MASTER_FENCING_MAC_DOMAIN,
+                k,
+                sb,
+                payload_36,
+            );
+            out[36..64].copy_from_slice(&mac);
+        }
+        out
+    }
+
+    /// Decodes a 64-byte [`MasterFencingSlot`], returning `Ok(None)` for all-zero legacy slots.
+    pub fn decode_from_slice(
+        raw: &[u8; MASTER_FENCING_LEN],
+        encrypted: bool,
+    ) -> Result<Option<(Self, [u8; 28])>, &'static str> {
+        if raw.iter().all(|&b| b == 0) {
+            return Ok(None);
+        }
+        if raw[0..4] != MASTER_FENCING_MAGIC {
+            return Err("Invalid master fencing slot magic");
+        }
+        let slot_version = u16::from_le_bytes([raw[4], raw[5]]);
+        if slot_version != MASTER_FENCING_VERSION {
+            return Err("Unsupported master fencing slot version");
+        }
+        if u16::from_le_bytes([raw[6], raw[7]]) != 0 {
+            return Err("Non-zero reserved field in master fencing slot");
+        }
+        let stored_crc = u32::from_le_bytes([raw[32], raw[33], raw[34], raw[35]]);
+        if crate::journal::crc32c(&raw[..32]) != stored_crc {
+            return Err("Master fencing slot CRC32C mismatch");
+        }
+        let mut mac = [0u8; 28];
+        mac.copy_from_slice(&raw[36..64]);
+        if encrypted {
+            if mac == [0u8; 28] {
+                return Err("Encrypted master fencing slot requires authentication MAC");
+            }
+        } else if mac != [0u8; 28] {
+            return Err("Unencrypted master fencing slot has non-zero MAC");
+        }
+        let mut owner_id = [0u8; 8];
+        owner_id.copy_from_slice(&raw[24..32]);
+        let slot = Self {
+            slot_version,
+            master_epoch: u64::from_le_bytes(raw[8..16].try_into().unwrap()),
+            updated_at_ms: u64::from_le_bytes(raw[16..24].try_into().unwrap()),
+            owner_id,
+        };
+        Ok(Some((slot, mac)))
+    }
+
+    /// Decodes [`MasterFencingSlot`] from a full Block 0 buffer (`>= 4096` bytes).
+    pub fn decode_from_block0(
+        block0: &[u8],
+        encrypted: bool,
+    ) -> Result<Option<(Self, [u8; 28])>, &'static str> {
+        if block0.len() < MASTER_FENCING_OFFSET + MASTER_FENCING_LEN {
+            return Err("Block 0 buffer too small for master fencing slot");
+        }
+        let raw: &[u8; MASTER_FENCING_LEN] = block0
+            [MASTER_FENCING_OFFSET..MASTER_FENCING_OFFSET + MASTER_FENCING_LEN]
+            .try_into()
+            .expect("64-byte slice");
+        Self::decode_from_slice(raw, encrypted)
+    }
+
+    /// Verifies the 28-byte keyed MAC inside an encoded [`MasterFencingSlot`].
+    pub fn verify_mac(
+        raw: &[u8; MASTER_FENCING_LEN],
+        sb: &SuperBlock,
+        key: &crate::encryption::EncryptionKey,
+    ) -> bool {
+        let payload_36: &[u8; 36] = raw[..36].try_into().expect("36-byte fencing prefix");
+        let stored_mac: &[u8; 28] = raw[36..64].try_into().expect("28-byte MAC tail");
+        crate::encryption::verify_block0_ext_mac(
+            MASTER_FENCING_MAC_DOMAIN,
+            key,
+            sb,
+            payload_36,
+            stored_mac,
+        )
+    }
+}
+
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;
@@ -964,6 +1266,93 @@ mod kani_proofs {
         flip_blk.block_count = kani::any();
         kani::assume(flip_blk.block_count != base.block_count);
         assert_ne!(flip_blk.header_mac_canonical_bytes(), base_bytes);
+    }
+
+    /// Prove that `[128..192)` (`FeatureFlagsHeader`) and `[192..256)` (`MasterFencingSlot`)
+    /// stay strictly disjoint from `SuperBlock` (`[0..126)`) and `KeyslotTable` (`[256..4096)`),
+    /// lie inside Sector 0 (`<= 512`), roundtrip unencrypted CRC32C headers cleanly, catch
+    /// single-bit flips across all `[0..36)` bytes, and obey `incompat > ro_compat > compat` mount precedence.
+    #[kani::proof]
+    fn proof_block0_extension_regions_non_overlapping_and_roundtrip() {
+        // 1. Disjointness & Sector 0 atomicity bound
+        let sb_max_end = 126usize;
+        let ff_end = FEATURE_FLAGS_OFFSET + FEATURE_FLAGS_LEN;
+        let fence_end = MASTER_FENCING_OFFSET + MASTER_FENCING_LEN;
+        assert!(sb_max_end <= FEATURE_FLAGS_OFFSET);
+        assert!(ff_end <= MASTER_FENCING_OFFSET);
+        assert!(fence_end <= crate::keyslot::KEYSLOT_BLOCK_OFFSET);
+        assert!(fence_end <= 512);
+
+        // 2. Legacy all-zero slices decode cleanly as `Ok(None)`
+        let zero_ff = [0u8; FEATURE_FLAGS_LEN];
+        let zero_fence = [0u8; MASTER_FENCING_LEN];
+        assert!(matches!(
+            FeatureFlagsHeader::decode_from_slice(&zero_ff, false),
+            Ok(None)
+        ));
+        assert!(matches!(
+            MasterFencingSlot::decode_from_slice(&zero_fence, false),
+            Ok(None)
+        ));
+
+        // 3. Full symbolic precedence over `compat` / `ro_compat` / `incompat`
+        let compat: u64 = kani::any();
+        let ro_compat: u64 = kani::any();
+        let incompat: u64 = kani::any();
+        let sym_ff = FeatureFlagsHeader::new(compat, ro_compat, incompat);
+        let decision = sym_ff.classify_mount_compatibility();
+        if incompat != 0 {
+            assert_eq!(
+                decision,
+                FeatureCompatDecision::Incompatible {
+                    unknown_incompat: incompat
+                }
+            );
+        } else if ro_compat != 0 {
+            assert_eq!(
+                decision,
+                FeatureCompatDecision::ForceReadOnly {
+                    unknown_ro_compat: ro_compat
+                }
+            );
+        } else {
+            assert_eq!(decision, FeatureCompatDecision::ReadWrite);
+        }
+
+        // 4. Concrete-base encode/decode roundtrip + symbolic single-bit flip rejection
+        //    (matches `src/inode_format.rs` so CBMC constant-folds base CRC32C).
+        let sb = SuperBlock::new(2560);
+        let ff = FeatureFlagsHeader::new(
+            0x0102_0304_0506_0708,
+            0x1122_3344_5566_7788,
+            0x99AA_BBCC_DDEE_FF01,
+        );
+        let ff_bytes = ff.encode_into_slice(&sb, None);
+        let decoded_ff = FeatureFlagsHeader::decode_from_slice(&ff_bytes, false)
+            .expect("valid ff")
+            .expect("non-zero ff");
+        assert_eq!(decoded_ff.0, ff);
+
+        let ff_flip_idx: usize = kani::any();
+        let ff_flip_bit: u8 = kani::any();
+        kani::assume(ff_flip_idx < 36 && ff_flip_bit < 8);
+        let mut bad_ff = ff_bytes;
+        bad_ff[ff_flip_idx] ^= 1u8 << ff_flip_bit;
+        assert!(FeatureFlagsHeader::decode_from_slice(&bad_ff, false).is_err());
+
+        let slot = MasterFencingSlot::new(42, 1_700_000_000_000, [1, 2, 3, 4, 5, 6, 7, 8]);
+        let slot_bytes = slot.encode_into_slice(&sb, None);
+        let decoded_slot = MasterFencingSlot::decode_from_slice(&slot_bytes, false)
+            .expect("valid slot")
+            .expect("non-zero slot");
+        assert_eq!(decoded_slot.0, slot);
+
+        let s_flip_idx: usize = kani::any();
+        let s_flip_bit: u8 = kani::any();
+        kani::assume(s_flip_idx < 36 && s_flip_bit < 8);
+        let mut bad_slot = slot_bytes;
+        bad_slot[s_flip_idx] ^= 1u8 << s_flip_bit;
+        assert!(MasterFencingSlot::decode_from_slice(&bad_slot, false).is_err());
     }
 }
 
@@ -1284,5 +1673,52 @@ mod tests {
         // 3. Valid 40,000-block v3 superblock passes.
         let valid_v3 = SuperBlock::new_v3(40_000, false);
         assert!(valid_v3.validate(40_000 * crate::BLOCK_SIZE).is_ok());
+    }
+
+    #[test]
+    fn test_block0_feature_flags_and_fencing_slot_mac_and_legacy() {
+        let mut sb = SuperBlock::new(2560);
+        sb.encrypted = true;
+        sb.encryption_version = crate::encryption::ENCRYPTION_SCHEME_AES256_GCM_V3;
+        let key = crate::encryption::generate_random_key();
+        sb.header_mac = crate::encryption::compute_superblock_mac(&key, &sb);
+
+        let ff = FeatureFlagsHeader::new(1 << 2, 1 << 5, 0);
+        assert_eq!(
+            ff.classify_mount_compatibility(),
+            FeatureCompatDecision::ForceReadOnly {
+                unknown_ro_compat: 1 << 5
+            }
+        );
+        let ff_incompat = FeatureFlagsHeader::new(1, 1, 1 << 1);
+        assert_eq!(
+            ff_incompat.classify_mount_compatibility(),
+            FeatureCompatDecision::Incompatible {
+                unknown_incompat: 1 << 1
+            }
+        );
+
+        let raw_ff = ff.encode_into_slice(&sb, Some(&key));
+        let (dec_ff, _) = FeatureFlagsHeader::decode_from_slice(&raw_ff, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(dec_ff, ff);
+        assert!(FeatureFlagsHeader::verify_mac(&raw_ff, &sb, &key));
+        let mut tampered_ff = raw_ff;
+        tampered_ff[50] ^= 0x01;
+        assert!(!FeatureFlagsHeader::verify_mac(&tampered_ff, &sb, &key));
+
+        let slot = MasterFencingSlot::new(7, 1_700_000_000_000, [1, 2, 3, 4, 5, 6, 7, 8]);
+        let raw_slot = slot.encode_into_slice(&sb, Some(&key));
+        let (dec_slot, _) = MasterFencingSlot::decode_from_slice(&raw_slot, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(dec_slot, slot);
+        assert!(MasterFencingSlot::verify_mac(&raw_slot, &sb, &key));
+
+        let other_key = crate::encryption::generate_random_key();
+        assert!(!MasterFencingSlot::verify_mac(&raw_slot, &sb, &other_key));
+        assert!(MasterFencingSlot::decode_from_slice(&[0u8; 64], true).unwrap().is_none());
+        assert!(FeatureFlagsHeader::decode_from_slice(&[0u8; 64], false).unwrap().is_none());
     }
 }

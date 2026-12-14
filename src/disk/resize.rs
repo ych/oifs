@@ -762,9 +762,7 @@ impl DiskManager {
         }
         let target_blocks = new_size_bytes.div_ceil(BLOCK_SIZE as u64);
         let mut guard = self.inner.write().unwrap();
-        if guard.read_only {
-            return Err(DiskManagerError::ReadOnly);
-        }
+        guard.ensure_writable()?;
 
         let sb = guard.superblock;
         let bytes_before = sb.block_count * sb.block_size as u64;
@@ -886,9 +884,7 @@ impl DiskManager {
             return Err(DiskManagerError::ReadOnly);
         }
         let mut guard = self.inner.write().unwrap();
-        if guard.read_only {
-            return Err(DiskManagerError::ReadOnly);
-        }
+        guard.ensure_writable()?;
 
         let sb = guard.superblock;
         let bytes_before = sb.block_count * sb.block_size as u64;
@@ -1023,9 +1019,10 @@ impl DiskManager {
         };
 
         let mut guard = self.inner.write().unwrap();
-        if guard.read_only || !guard.auto_grow.enabled {
+        if !guard.auto_grow.enabled {
             return Ok(());
         }
+        guard.ensure_writable()?;
         match Self::apply_auto_grow_locked(&mut guard, needed_data_blocks, needed_inodes, false) {
             // Preemptive estimates use raw uncompressed sizes; if they hit `max_size_bytes`, let
             // the actual compressed/compact write run and report `NoSpace` only if it still fails.
@@ -1048,9 +1045,10 @@ impl DiskManager {
             return Ok(false);
         }
         let mut guard = self.inner.write().unwrap();
-        if guard.read_only || !guard.auto_grow.enabled {
+        if !guard.auto_grow.enabled {
             return Ok(false);
         }
+        guard.ensure_writable()?;
         Self::apply_auto_grow_locked(&mut guard, extra_data_blocks.max(1), extra_inodes, true)
     }
 
@@ -1390,8 +1388,9 @@ impl DiskManager {
             )?;
         }
 
-        // 6. Write SuperBlock (plus Keyslot table when present) at offset 0 and sync before swap.
-        let sb_blk = DiskManager::build_block0_bytes(&new_sb, new_keyslots.as_ref())?;
+        // 6. Write SuperBlock (plus Block 0 extensions and Keyslot table when present) at offset 0 and sync before swap.
+        let (sb_blk, next_fencing_raw) =
+            DiskManager::build_block0_bytes_from_guard(guard, &new_sb, new_keyslots.as_ref())?;
         file_write_all_at(&tmp_file, 0, &sb_blk)?;
         crate::retry_eintr(|| tmp_file.sync_all())?;
 
@@ -1414,6 +1413,7 @@ impl DiskManager {
         guard.file = tmp_file;
         guard.backing = new_backing;
         guard.superblock = new_sb;
+        guard.fencing_slot_raw = next_fencing_raw;
         guard.keyslots = new_keyslots;
         guard.free_block_hint = next_target;
         guard.free_inode_hint = 0;

@@ -613,6 +613,33 @@ pub(crate) fn file_read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> io
     file.read_exact_at(buf, offset)
 }
 
+/// Direct positional read bypassing `FileIo` caches and `crash_sim` read faults (used for live
+/// Block 0 fencing verification without disturbing fault-injection read schedules).
+#[cfg(unix)]
+#[inline]
+pub(crate) fn read_exact_at_direct(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let mut cur_off = offset;
+    let mut rem = buf;
+    while !rem.is_empty() {
+        match file.read_at(rem, cur_off) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "unexpected EOF during direct positional read",
+                ));
+            }
+            Ok(n) => {
+                cur_off += n as u64;
+                rem = &mut rem[n..];
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn file_read_exact_blocks_at(
     file: &File,
@@ -739,6 +766,32 @@ pub(crate) fn file_read_exact_at(
                 "unexpected EOF during positional read",
             ));
         }
+        offset += n as u64;
+        buf = &mut buf[n..];
+    }
+    Ok(())
+}
+
+/// Direct positional read bypassing `FileIo` caches and `crash_sim` read faults.
+#[cfg(windows)]
+pub(crate) fn read_exact_at_direct(
+    file: &File,
+    mut offset: u64,
+    mut buf: &mut [u8],
+) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        let n = match file.seek_read(buf, offset) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "unexpected EOF during direct positional read",
+                ));
+            }
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
         offset += n as u64;
         buf = &mut buf[n..];
     }

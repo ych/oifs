@@ -1571,9 +1571,7 @@ impl DiskManager {
             let stage2_res = {
                 let src_fd = src_file.as_raw_fd();
                 let mut dst_guard = dst.inner.write().unwrap();
-                if dst_guard.read_only {
-                    return Err(DiskManagerError::ReadOnly);
-                }
+                dst_guard.ensure_writable()?;
                 if !should_use_raw_fast_path(
                     src_encrypted,
                     dst_guard.superblock.encrypted || dst_guard.encryption_key.is_some(),
@@ -2573,9 +2571,7 @@ impl DiskManager {
 
                 let step_outcome = {
                     let mut dst_guard = dst.inner.write().unwrap();
-                    if dst_guard.read_only {
-                        return Err(DiskManagerError::ReadOnly);
-                    }
+                    dst_guard.ensure_writable()?;
                     if !dst_guard.is_inode_allocated(dst_inode_id) {
                         return Err(DiskManagerError::Io(std::io::Error::new(
                             std::io::ErrorKind::NotFound,
@@ -3126,9 +3122,7 @@ impl DiskManager {
             let mut fallback_params: Option<(CompressionMode, crate::filters::FilterConfig)> = None;
             let freed_spans = {
                 let mut guard = self.inner.write().unwrap();
-                if guard.read_only {
-                    return Err(DiskManagerError::ReadOnly);
-                }
+                guard.ensure_writable()?;
                 if !guard.is_inode_allocated(src_inode_id) {
                     return Err(DiskManagerError::Io(std::io::Error::new(
                         std::io::ErrorKind::NotFound,
@@ -3293,9 +3287,7 @@ impl DiskManager {
         // lock so concurrent appends/writes can never create a cross-lock TOCTOU mismatch.
         let fallback_info: (Inode, bool, bool) = {
             let mut guard = self.inner.write().unwrap();
-            if guard.read_only {
-                return Err(DiskManagerError::ReadOnly);
-            }
+            guard.ensure_writable()?;
             if !guard.is_inode_allocated(src_inode_id) {
                 return Err(DiskManagerError::Io(std::io::Error::new(
                     std::io::ErrorKind::NotFound,

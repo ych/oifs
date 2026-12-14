@@ -1459,6 +1459,7 @@ impl DiskManager {
 
         // --- STAGE 3: Exclusive Lock Acquisition & Commit ---
         let mut guard = self.inner.write().unwrap();
+        guard.ensure_writable()?;
         if !guard.is_inode_allocated(inode_id) {
             return Err(DiskManagerError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,

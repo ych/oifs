@@ -2810,6 +2810,7 @@ static void test_clone_transfer_splice_and_get_or_open(const std::string& data_d
         std::vector<uint8_t> got = g2.read_file("session_file.txt");
         OIFS_CHECK(std::string(got.begin(), got.end()) == via_session);
     }
+    OIFS_CHECK(oifs::FileSystem::unregister_session(src_img));
     {
         oifs::FileSystem ge1 = oifs::FileSystem::get_or_open_with_password(
             enc_img, 16ULL * 1024 * 1024, "session_enc_pwd");
@@ -2823,6 +2824,7 @@ static void test_clone_transfer_splice_and_get_or_open(const std::string& data_d
         std::vector<uint8_t> dec = ge2.read_file("enc_payload.bin");
         OIFS_CHECK(std::string(dec.begin(), dec.end()) == sec_msg);
     }
+    OIFS_CHECK(oifs::FileSystem::unregister_session(enc_img));
 
     // 2a. Whole-image CoW clone
     {
@@ -3130,6 +3132,7 @@ static void test_autogrow_resize_vacuum_batch_and_zstd_dict(const std::string& i
         ro_rejected = true;
     }
     OIFS_CHECK(ro_rejected);
+    ro.close();
 
     // 6. M8: Detached WriteBatch survives parent FileSystem close without handle_token_ race
     // and reports actual FFI error via oifs_last_error(nullptr, ...).
@@ -3141,7 +3144,8 @@ static void test_autogrow_resize_vacuum_batch_and_zstd_dict(const std::string& i
         detached.create_file_with_data("detached_m8.txt", oifs::ByteView(detached_payload));
         auto created = detached.commit();
         OIFS_CHECK(created.created_inodes.size() == 1);
-
+    }
+    {
         oifs::FileSystem err_fs = oifs::FileSystem::open(img_path, 0);
         oifs::WriteBatch fail_wb = err_fs.begin_write_batch();
         err_fs.close();

@@ -723,6 +723,8 @@ impl Default for NfsMountOptions {
 fn disk_error_to_nfs3(err: &DiskManagerError) -> u32 {
     match err {
         DiskManagerError::ReadOnly => NFS3ERR_ROFS,
+        DiskManagerError::StaleMasterEpoch { .. } => NFS3ERR_STALE,
+        DiskManagerError::IncompatibleFeatures { .. } => NFS3ERR_NOTSUPP,
         DiskManagerError::Allocator(_) => NFS3ERR_NOSPC,
         DiskManagerError::PasswordRequired
         | DiskManagerError::DecryptionFailed

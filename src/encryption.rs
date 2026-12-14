@@ -1260,6 +1260,45 @@ pub fn verify_superblock_mac(key: &EncryptionKey, sb: &crate::superblock::SuperB
     ct_eq_slice(&expected, &sb.header_mac)
 }
 
+/// Computes a domain-separated 28-byte keyed BLAKE2b MAC for a 64-byte Block 0 extension header
+/// (`FeatureFlagsHeader` or `MasterFencingSlot`), binding `payload_36` to the container's static
+/// `SuperBlock` identity. Guaranteed non-zero so `[0u8; 28]` unambiguously marks unauthenticated headers.
+pub(crate) fn compute_block0_ext_mac(
+    domain: &[u8],
+    key: &EncryptionKey,
+    sb: &crate::superblock::SuperBlock,
+    payload_36: &[u8; 36],
+) -> [u8; 28] {
+    let mut hasher = Blake2b512::new();
+    hasher.update(domain);
+    hasher.update(key.superblock_mac_key());
+    hasher.update(sb.header_mac_canonical_bytes());
+    hasher.update(payload_36);
+    let mut digest = hasher.finalize_reset();
+    let mut out = [0u8; 28];
+    out.copy_from_slice(&digest[..28]);
+    digest.zeroize();
+    if out == [0u8; 28] {
+        out[0] = 1;
+    }
+    out
+}
+
+/// Verifies a 28-byte keyed Block 0 extension MAC in constant time.
+pub(crate) fn verify_block0_ext_mac(
+    domain: &[u8],
+    key: &EncryptionKey,
+    sb: &crate::superblock::SuperBlock,
+    payload_36: &[u8; 36],
+    stored_mac: &[u8; 28],
+) -> bool {
+    if *stored_mac == [0u8; 28] {
+        return false;
+    }
+    let expected = compute_block0_ext_mac(domain, key, sb, payload_36);
+    ct_eq_slice(&expected, stored_mac)
+}
+
 /// Unlocks the image's [`EncryptionKey`] from raw Block 0 bytes and decoded [`SuperBlock`].
 ///
 /// Automatically uses the `KEK -> DEK` Keyslot table when present in Block 0 `[256..4096)`,

@@ -62,6 +62,9 @@ pub struct MasterInfo {
     /// processes that may read the image directory can obtain it.
     #[serde(default)]
     pub auth_token: String,
+    /// Monotonic Block 0 `master_epoch` held by the active Master publishing this rendezvous file.
+    #[serde(default)]
+    pub master_epoch: u64,
 }
 
 impl std::fmt::Debug for MasterInfo {
@@ -166,6 +169,7 @@ pub enum IpcListener {
     },
     Tcp {
         listener: TcpListener,
+        local_addr: String,
         master_file_path: PathBuf,
         /// The session secret published to legitimate peers.
         auth_secret: [u8; AUTH_SECRET_LEN],
@@ -173,6 +177,16 @@ pub enum IpcListener {
         #[doc(hidden)]
         cleanup_on_drop: bool,
     },
+}
+
+fn safe_remove_master_file_if_owned(master_path: &Path, expected_secret: &[u8; AUTH_SECRET_LEN]) {
+    let Ok(info) = read_master_info(master_path) else {
+        return;
+    };
+    let expected_hex = hex_encode(expected_secret);
+    if ct_eq(info.auth_token.as_bytes(), expected_hex.as_bytes()) {
+        safe_remove_owned_file(master_path);
+    }
 }
 
 impl Drop for IpcListener {
@@ -189,10 +203,11 @@ impl Drop for IpcListener {
             }
             IpcListener::Tcp {
                 master_file_path,
+                auth_secret,
                 cleanup_on_drop,
                 ..
             } if *cleanup_on_drop => {
-                safe_remove_owned_file(master_file_path);
+                safe_remove_master_file_if_owned(master_file_path, auth_secret);
             }
             _ => {}
         }
@@ -844,6 +859,13 @@ pub enum IpcRequest {
         inode_id: u64,
         new_size: u64,
     },
+    /// Query the Master's current durable `master_epoch` fencing token.
+    GetMasterEpoch,
+    /// Fenced mutation wrapper verifying `expected_epoch == master.verify_master_fencing()`.
+    Fenced {
+        expected_epoch: u64,
+        inner: Box<IpcRequest>,
+    },
 }
 
 impl IpcRequest {
@@ -872,6 +894,24 @@ impl IpcRequest {
             IpcRequest::VerifyIntegrity => "VerifyIntegrity",
             IpcRequest::Migrate => "Migrate",
             IpcRequest::GetBlockCopy { .. } => "GetBlockCopy",
+            IpcRequest::GetMasterEpoch => "GetMasterEpoch",
+            IpcRequest::Fenced { inner, .. } => inner.name(),
+        }
+    }
+
+    /// Returns `true` when this RPC mutates filesystem state and should carry a fencing token.
+    #[inline]
+    pub fn is_mutating(&self) -> bool {
+        match self {
+            IpcRequest::CreateFile { .. }
+            | IpcRequest::CreateDirectory { .. }
+            | IpcRequest::WriteData { .. }
+            | IpcRequest::DeleteFile { .. }
+            | IpcRequest::Truncate { .. }
+            | IpcRequest::Defragment { .. }
+            | IpcRequest::Migrate => true,
+            IpcRequest::Fenced { inner, .. } => inner.is_mutating(),
+            _ => false,
         }
     }
 }
@@ -908,6 +948,8 @@ pub enum IpcResponseData {
     AuthVerify {
         server_mac: [u8; AUTH_MAC_LEN],
     },
+    /// Active monotonic Block 0 `master_epoch` reported by the Master.
+    MasterEpoch(u64),
 }
 
 /// Top-level response frame
@@ -1455,12 +1497,14 @@ pub fn bind_or_connect<P: AsRef<Path>>(
             }
             let listener = TcpListener::bind(bind_target)?;
             let local_addr = listener.local_addr()?;
+            let local_addr_str = local_addr.to_string();
             let auth_secret = generate_auth_secret();
 
             let info = MasterInfo {
-                addr: local_addr.to_string(),
+                addr: local_addr_str.clone(),
                 pid: std::process::id(),
                 auth_token: hex_encode(&auth_secret),
+                master_epoch: 0,
             };
             let json = serde_json::to_string(&info)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
@@ -1516,6 +1560,7 @@ pub fn bind_or_connect<P: AsRef<Path>>(
                     restrict_permissions(&master_path, 0o600);
                     Ok(MasterOrClient::Master(IpcListener::Tcp {
                         listener,
+                        local_addr: local_addr_str,
                         master_file_path: master_path,
                         auth_secret,
                         cleanup_on_drop: true,
@@ -1549,6 +1594,8 @@ pub struct IpcServer {
     /// Additional files removed on shutdown (the session secret of a local
     /// master).
     extra_cleanup_paths: Vec<PathBuf>,
+    /// Expected `auth_secret` for verifying TCP `.master` ownership before cleanup.
+    master_file_auth_secret: Option<[u8; AUTH_SECRET_LEN]>,
     shutdown_signal: Arc<AtomicBool>,
     peer_counter: Arc<AtomicUsize>,
     active_peers: Arc<AtomicUsize>,
@@ -1561,7 +1608,66 @@ pub struct IpcServer {
 pub const MAX_PENDING_SESSION_EVENTS: usize = 1024;
 
 impl IpcListener {
-    fn take_server_ownership(&mut self) -> (PathBuf, Vec<PathBuf>, [u8; AUTH_SECRET_LEN]) {
+    /// Atomically updates the TCP `.image.master` rendezvous file with this Master's
+    /// promoted `master_epoch` after Block 0 promotion completes. No-op for `Unix`.
+    pub fn publish_master_epoch(&self, master_epoch: u64) -> io::Result<()> {
+        let IpcListener::Tcp {
+            local_addr,
+            master_file_path,
+            auth_secret,
+            ..
+        } = self
+        else {
+            return Ok(());
+        };
+        let info = MasterInfo {
+            addr: local_addr.clone(),
+            pid: std::process::id(),
+            auth_token: hex_encode(auth_secret),
+            master_epoch,
+        };
+        let json = serde_json::to_string(&info)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut rng_bytes = [0u8; 8];
+        fill_random_bytes(&mut rng_bytes);
+        let rand_hex = u64::from_le_bytes(rng_bytes);
+        let tmp_path = master_file_path.with_extension(format!(
+            "master.tmp.{}.{rand_hex:016x}",
+            std::process::id(),
+        ));
+        let mut tmp_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp_path)?;
+        if let Err(e) = (|| -> io::Result<()> {
+            tmp_file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            tmp_file.write_all(json.as_bytes())?;
+            tmp_file.flush()?;
+            Ok(())
+        })() {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+        drop(tmp_file);
+        if let Err(e) = fs::rename(&tmp_path, master_file_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn take_server_ownership(
+        &mut self,
+    ) -> (
+        PathBuf,
+        Vec<PathBuf>,
+        [u8; AUTH_SECRET_LEN],
+        Option<[u8; AUTH_SECRET_LEN]>,
+    ) {
         match self {
             IpcListener::Unix {
                 socket_path,
@@ -1571,7 +1677,7 @@ impl IpcListener {
                 ..
             } => {
                 *cleanup_on_drop = false;
-                (socket_path.clone(), vec![token_path.clone()], *auth_secret)
+                (socket_path.clone(), vec![token_path.clone()], *auth_secret, None)
             }
             IpcListener::Tcp {
                 master_file_path,
@@ -1580,7 +1686,12 @@ impl IpcListener {
                 ..
             } => {
                 *cleanup_on_drop = false;
-                (master_file_path.clone(), Vec::new(), *auth_secret)
+                (
+                    master_file_path.clone(),
+                    Vec::new(),
+                    *auth_secret,
+                    Some(*auth_secret),
+                )
             }
         }
     }
@@ -1634,7 +1745,8 @@ impl IpcServer {
         let active_peers_clone = active_peers.clone();
 
         // Ownership of cleanup transfers from `IpcListener::Drop` to `IpcServer::Drop`.
-        let (cleanup_path, extra_cleanup_paths, auth_secret) = listener.take_server_ownership();
+        let (cleanup_path, extra_cleanup_paths, auth_secret, master_file_auth_secret) =
+            listener.take_server_ownership();
 
         let server_thread = thread::spawn(move || {
             let mut client_threads: Vec<JoinHandle<()>> = Vec::new();
@@ -1690,6 +1802,7 @@ impl IpcServer {
         Self {
             cleanup_path,
             extra_cleanup_paths,
+            master_file_auth_secret,
             shutdown_signal,
             peer_counter,
             active_peers,
@@ -2140,6 +2253,34 @@ impl IpcServer {
             IpcRequest::GetBlockCopy { block_id } => {
                 Ok(IpcResponseData::BlockCopy(dm.get_block_copy(block_id)))
             }
+            IpcRequest::GetMasterEpoch => {
+                Ok(IpcResponseData::MasterEpoch(dm.master_epoch()))
+            }
+            IpcRequest::Fenced {
+                expected_epoch,
+                inner,
+            } => {
+                if matches!(
+                    &*inner,
+                    IpcRequest::Fenced { .. }
+                        | IpcRequest::Ping
+                        | IpcRequest::AuthChallenge { .. }
+                        | IpcRequest::AuthResponse { .. }
+                ) {
+                    return Err(DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Invalid nested fenced IPC request",
+                    )));
+                }
+                let live_epoch = dm.verify_master_fencing()?;
+                if expected_epoch != live_epoch {
+                    return Err(DiskManagerError::StaleMasterEpoch {
+                        expected: expected_epoch,
+                        found: live_epoch,
+                    });
+                }
+                Self::handle_request(dm, *inner)
+            }
         }
     }
 }
@@ -2152,7 +2293,11 @@ impl Drop for IpcServer {
         if let Some(thread) = self.server_thread.take() {
             let _ = thread.join();
         }
-        let _ = fs::remove_file(&self.cleanup_path);
+        if let Some(ref secret) = self.master_file_auth_secret {
+            safe_remove_master_file_if_owned(&self.cleanup_path, secret);
+        } else {
+            let _ = fs::remove_file(&self.cleanup_path);
+        }
         for path in &self.extra_cleanup_paths {
             let _ = fs::remove_file(path);
         }
@@ -2266,11 +2411,17 @@ pub struct IpcClient {
     pool_cv: Condvar,
     transport: ClientTransport,
     target_path: PathBuf,
+    master_epoch: std::sync::atomic::AtomicU64,
 }
 
 impl IpcClient {
     /// Creates a new IpcClient seeded with an initial connected [`IpcStream`].
     pub fn new(stream: IpcStream, target_path: PathBuf) -> Self {
+        Self::new_with_epoch(stream, target_path, 0)
+    }
+
+    /// Creates a new IpcClient seeded with an initial connected [`IpcStream`] and `master_epoch`.
+    pub fn new_with_epoch(stream: IpcStream, target_path: PathBuf, master_epoch: u64) -> Self {
         configure_client_stream_timeouts(&stream, IPC_FRAME_IO_TIMEOUT);
         let transport = match &stream {
             IpcStream::Unix(_) => ClientTransport::Unix,
@@ -2289,6 +2440,27 @@ impl IpcClient {
             pool_cv: Condvar::new(),
             transport,
             target_path,
+            master_epoch: std::sync::atomic::AtomicU64::new(master_epoch),
+        }
+    }
+
+    /// Returns the cached `master_epoch` observed from the Master.
+    #[inline]
+    pub fn master_epoch(&self) -> u64 {
+        self.master_epoch.load(Ordering::Acquire)
+    }
+
+    /// Queries the authenticated Master for its live `master_epoch` and updates the cached token.
+    pub fn refresh_master_epoch(&self) -> Result<u64, io::Error> {
+        match self.send(&IpcRequest::GetMasterEpoch)? {
+            IpcResponseData::MasterEpoch(epoch) => {
+                self.master_epoch.store(epoch, Ordering::Release);
+                Ok(epoch)
+            }
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Unexpected response to GetMasterEpoch: {other:?}"),
+            )),
         }
     }
 
@@ -2793,6 +2965,7 @@ mod repro_tests {
             addr: "127.0.0.1:9000".to_string(),
             pid: 42,
             auth_token: "deadbeefcafebabe".to_string(),
+            master_epoch: 0,
         };
         let dbg_info = format!("{info:?}");
         assert!(

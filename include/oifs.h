@@ -831,6 +831,9 @@ typedef struct {
     OIFSLatencyStats metadata;
     OIFSLatencyStats lookup;
     OIFSLatencyStats flush;
+    OIFSLatencyStats lock_wait;
+    OIFSLatencyStats storage_sync;
+    OIFSLatencyStats ipc_rtt;
     uint64_t bytes_read;
     uint64_t bytes_written;
     uint64_t wal_commits;

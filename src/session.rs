@@ -77,6 +77,10 @@ impl From<std::io::Error> for SessionError {
 /// - Automatically handles seamless failover/reconnection if Master exits.
 type FallbackMasterSlot = Arc<Mutex<Option<(Arc<DiskManager>, Option<Arc<IpcServer>>)>>>;
 
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct RemoteIpcMetrics(Arc<crate::metrics::DiskMetrics>);
+
 #[derive(Clone)]
 pub enum OifsSession {
     /// Direct mode with direct disk access (Standalone, or Master with background IPC server)
@@ -99,6 +103,7 @@ pub enum OifsSession {
         dm_fallback: FallbackMasterSlot,
         /// Lock-free fast-path flag set once `dm_fallback` has been populated.
         has_fallback: Arc<std::sync::atomic::AtomicBool>,
+        metrics: RemoteIpcMetrics,
     },
 }
 
@@ -797,6 +802,7 @@ impl OifsSession {
                         password: password.map(|s| zeroize::Zeroizing::new(s.to_string())),
                         dm_fallback: Arc::new(Mutex::new(None)),
                         has_fallback: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        metrics: RemoteIpcMetrics(Arc::new(crate::metrics::DiskMetrics::new())),
                     });
                 }
             }
@@ -901,6 +907,7 @@ impl OifsSession {
                 password,
                 dm_fallback,
                 has_fallback,
+                metrics,
             } => {
                 // 1. Lock-free check on steady-state Remote RPCs: only acquire
                 // `dm_fallback` if this session previously failed over to a local Master.
@@ -919,7 +926,10 @@ impl OifsSession {
                 for attempt in 0..5 {
                     // The request is borrowed, so a `WriteData`
                     // payload is not cloned for every attempt.
-                    match current_client.send(&req) {
+                    let rtt_t0 = metrics.0.start_timer();
+                    let send_res = current_client.send(&req);
+                    metrics.0.record_ipc_rtt(rtt_t0);
+                    match send_res {
                         Ok(data) => return Ok(data),
                         Err(io_err) if Self::is_connection_error(&io_err) => {
                             if attempt == 4 {
@@ -1391,20 +1401,74 @@ impl OifsSession {
         Ok(self.require_direct("vacuum")?.vacuum(options)?)
     }
 
-    /// Returns a runtime observability metrics snapshot (`Direct` mode).
+    /// Returns a runtime observability metrics snapshot (`Direct`, or Proxy `ipc_rtt` in `Remote`).
     pub fn metrics_snapshot(&self) -> Result<crate::metrics::OifsMetricsSnapshot, SessionError> {
-        Ok(self.require_direct("metrics")?.metrics_snapshot())
+        match self {
+            OifsSession::Direct { dm, .. } => Ok(dm.metrics_snapshot()),
+            OifsSession::Remote {
+                dm_fallback,
+                has_fallback,
+                metrics,
+                ..
+            } => {
+                if has_fallback.load(std::sync::atomic::Ordering::Acquire)
+                    && let Some((dm, _)) = crate::lock_unpoisoned(dm_fallback).as_ref()
+                {
+                    let mut snap = dm.metrics_snapshot();
+                    snap.ipc_rtt = metrics.0.ipc_rtt.snapshot();
+                    return Ok(snap);
+                }
+                Ok(metrics.0.base_snapshot(
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                ))
+            }
+        }
     }
 
-    /// Resets runtime observability counters and histograms (`Direct` mode).
+    /// Resets runtime observability counters and histograms.
     pub fn reset_metrics(&self) -> Result<(), SessionError> {
-        self.require_direct("metrics")?.reset_metrics();
+        match self {
+            OifsSession::Direct { dm, .. } => dm.reset_metrics(),
+            OifsSession::Remote {
+                dm_fallback,
+                has_fallback,
+                metrics,
+                ..
+            } => {
+                metrics.0.reset();
+                if has_fallback.load(std::sync::atomic::Ordering::Acquire)
+                    && let Some((dm, _)) = crate::lock_unpoisoned(dm_fallback).as_ref()
+                {
+                    dm.reset_metrics();
+                }
+            }
+        }
         Ok(())
     }
 
-    /// Enables or disables runtime metrics recording (`Direct` mode).
+    /// Enables or disables runtime metrics recording.
     pub fn set_metrics_enabled(&self, enabled: bool) -> Result<(), SessionError> {
-        self.require_direct("metrics")?.set_metrics_enabled(enabled);
+        match self {
+            OifsSession::Direct { dm, .. } => dm.set_metrics_enabled(enabled),
+            OifsSession::Remote {
+                dm_fallback,
+                has_fallback,
+                metrics,
+                ..
+            } => {
+                metrics.0.set_enabled(enabled);
+                if has_fallback.load(std::sync::atomic::Ordering::Acquire)
+                    && let Some((dm, _)) = crate::lock_unpoisoned(dm_fallback).as_ref()
+                {
+                    dm.set_metrics_enabled(enabled);
+                }
+            }
+        }
         Ok(())
     }
 

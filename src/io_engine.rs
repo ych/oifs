@@ -718,13 +718,12 @@ fn read_mmap(mmap: &[u8], targets: &mut [ReadTarget<'_>]) {
 }
 
 fn read_pread(file: &File, targets: &mut [ReadTarget<'_>]) -> io::Result<()> {
-    use std::os::unix::fs::FileExt;
     for t in targets.iter_mut() {
         for e in t.extents {
-            // read_exact_at retries on EINTR and on short reads.
-            file.read_exact_at(
-                &mut t.buf[e.buf_offset..e.buf_offset + e.len],
+            crate::storage::file_read_exact_at(
+                file,
                 e.disk_offset,
+                &mut t.buf[e.buf_offset..e.buf_offset + e.len],
             )?;
         }
     }

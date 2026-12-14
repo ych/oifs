@@ -143,6 +143,9 @@ pub struct OifsMetricsSnapshot {
     pub metadata: LatencyStats,
     pub lookup: LatencyStats,
     pub flush: LatencyStats,
+    pub lock_wait: LatencyStats,
+    pub storage_sync: LatencyStats,
+    pub ipc_rtt: LatencyStats,
     pub bytes_read: u64,
     pub bytes_written: u64,
     pub wal_commits: u64,
@@ -199,6 +202,9 @@ impl OifsMetricsSnapshot {
             ("metadata", &self.metadata),
             ("lookup", &self.lookup),
             ("flush", &self.flush),
+            ("lock_wait", &self.lock_wait),
+            ("storage_sync", &self.storage_sync),
+            ("ipc_rtt", &self.ipc_rtt),
         ];
         for (op, s) in ops {
             let _ = writeln!(
@@ -382,6 +388,9 @@ pub(crate) struct DiskMetrics {
     pub(crate) metadata: LatencyHistogram,
     pub(crate) lookup: LatencyHistogram,
     pub(crate) flush: LatencyHistogram,
+    pub(crate) lock_wait: LatencyHistogram,
+    pub(crate) storage_sync: LatencyHistogram,
+    pub(crate) ipc_rtt: LatencyHistogram,
     bytes_read: CachePadded<AtomicU64>,
     bytes_written: CachePadded<AtomicU64>,
     wal_commits: CachePadded<AtomicU64>,
@@ -403,6 +412,9 @@ impl DiskMetrics {
             metadata: LatencyHistogram::new(),
             lookup: LatencyHistogram::new(),
             flush: LatencyHistogram::new(),
+            lock_wait: LatencyHistogram::new(),
+            storage_sync: LatencyHistogram::new(),
+            ipc_rtt: LatencyHistogram::new(),
             bytes_read: CachePadded::new(AtomicU64::new(0)),
             bytes_written: CachePadded::new(AtomicU64::new(0)),
             wal_commits: CachePadded::new(AtomicU64::new(0)),
@@ -477,6 +489,27 @@ impl DiskMetrics {
     }
 
     #[inline]
+    pub(crate) fn record_lock_wait(&self, start: Option<Instant>) {
+        if let Some(t0) = start {
+            self.lock_wait.record(Self::elapsed_ns(t0));
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_storage_sync(&self, start: Option<Instant>) {
+        if let Some(t0) = start {
+            self.storage_sync.record(Self::elapsed_ns(t0));
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_ipc_rtt(&self, start: Option<Instant>) {
+        if let Some(t0) = start {
+            self.ipc_rtt.record(Self::elapsed_ns(t0));
+        }
+    }
+
+    #[inline]
     pub(crate) fn inc_wal_commit(&self) {
         if self.is_enabled() {
             self.wal_commits.fetch_add(1, Ordering::Relaxed);
@@ -506,6 +539,9 @@ impl DiskMetrics {
             metadata: self.metadata.snapshot(),
             lookup: self.lookup.snapshot(),
             flush: self.flush.snapshot(),
+            lock_wait: self.lock_wait.snapshot(),
+            storage_sync: self.storage_sync.snapshot(),
+            ipc_rtt: self.ipc_rtt.snapshot(),
             bytes_read: self.bytes_read.load(Ordering::Relaxed),
             bytes_written: self.bytes_written.load(Ordering::Relaxed),
             wal_commits: self.wal_commits.load(Ordering::Relaxed),
@@ -525,6 +561,9 @@ impl DiskMetrics {
         self.metadata.reset();
         self.lookup.reset();
         self.flush.reset();
+        self.lock_wait.reset();
+        self.storage_sync.reset();
+        self.ipc_rtt.reset();
         self.bytes_read.store(0, Ordering::Relaxed);
         self.bytes_written.store(0, Ordering::Relaxed);
         self.wal_commits.store(0, Ordering::Relaxed);
@@ -570,12 +609,71 @@ mod tests {
             enabled: true,
             bytes_read: 4096,
             inode_cache: c,
+            lock_wait: LatencyStats {
+                count: 1,
+                sum_ns: 2_000,
+                mean_ns: 2_000,
+                p50_ns: 2_000,
+                p95_ns: 2_000,
+                p99_ns: 2_000,
+                max_ns: 2_000,
+            },
+            storage_sync: LatencyStats {
+                count: 1,
+                sum_ns: 3_000,
+                mean_ns: 3_000,
+                p50_ns: 3_000,
+                p95_ns: 3_000,
+                p99_ns: 3_000,
+                max_ns: 3_000,
+            },
+            ipc_rtt: LatencyStats {
+                count: 1,
+                sum_ns: 4_000,
+                mean_ns: 4_000,
+                p50_ns: 4_000,
+                p95_ns: 4_000,
+                p99_ns: 4_000,
+                max_ns: 4_000,
+            },
             ..Default::default()
         };
         let prom = snap.to_prometheus_text();
         assert!(prom.contains("oifs_bytes_read_total 4096"));
         assert!(prom.contains("oifs_cache_hits_total{cache=\"inode\"} 3"));
         assert!(prom.contains("oifs_op_latency_ns{op=\"read\",quantile=\"0.99\"}"));
+        assert!(prom.contains("oifs_op_latency_ns{op=\"lock_wait\",quantile=\"0.99\"}"));
+        assert!(prom.contains("oifs_op_latency_ns{op=\"storage_sync\",quantile=\"0.99\"}"));
+        assert!(prom.contains("oifs_op_latency_ns{op=\"ipc_rtt\",quantile=\"0.99\"}"));
+
+        let dm = DiskMetrics::new();
+        let t0 = dm.start_timer();
+        dm.record_lock_wait(t0);
+        dm.record_storage_sync(t0);
+        dm.record_ipc_rtt(t0);
+        let s1 = dm.base_snapshot(
+            CacheMetrics::default(),
+            CacheMetrics::default(),
+            CacheMetrics::default(),
+            CacheMetrics::default(),
+            CacheMetrics::default(),
+            CacheMetrics::default(),
+        );
+        assert_eq!(s1.lock_wait.count, 1);
+        assert_eq!(s1.storage_sync.count, 1);
+        assert_eq!(s1.ipc_rtt.count, 1);
+        dm.reset();
+        let s2 = dm.base_snapshot(
+            CacheMetrics::default(),
+            CacheMetrics::default(),
+            CacheMetrics::default(),
+            CacheMetrics::default(),
+            CacheMetrics::default(),
+            CacheMetrics::default(),
+        );
+        assert_eq!(s2.lock_wait.count, 0);
+        assert_eq!(s2.storage_sync.count, 0);
+        assert_eq!(s2.ipc_rtt.count, 0);
     }
 }
 

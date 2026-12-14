@@ -294,6 +294,312 @@ pub mod crash_sim {
         }
         push_for_file(file, FileIoTraceEvent::SetLen { new_len });
     }
+
+    static FAULT_INJECT_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FaultOp {
+        Read { offset: u64, len: usize },
+        Write { offset: u64, len: usize },
+        Sync,
+        SetLen { new_len: u64 },
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FaultTarget {
+        AnyWriteOrSync,
+        WriteOnly,
+        SyncOnly,
+        ReadOnly,
+        SetLenOnly,
+        AnyOp,
+    }
+
+    impl FaultTarget {
+        #[inline]
+        pub const fn matches(self, op: FaultOp) -> bool {
+            match self {
+                Self::AnyWriteOrSync => matches!(
+                    op,
+                    FaultOp::Write { .. } | FaultOp::Sync | FaultOp::SetLen { .. }
+                ),
+                Self::WriteOnly => matches!(op, FaultOp::Write { .. }),
+                Self::SyncOnly => matches!(op, FaultOp::Sync),
+                Self::ReadOnly => matches!(op, FaultOp::Read { .. }),
+                Self::SetLenOnly => matches!(op, FaultOp::SetLen { .. }),
+                Self::AnyOp => true,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FaultErrorKind {
+        IoError,
+        NoSpace,
+        TornWrite { keep_bytes: usize },
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FaultSchedule {
+        FailNth(usize),
+        FailFrom(usize),
+    }
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct FaultStats {
+        pub ops_seen: usize,
+        pub faults_injected: usize,
+    }
+
+    pub(crate) struct FaultRuleState {
+        target: FaultTarget,
+        schedule: FaultSchedule,
+        kind: FaultErrorKind,
+        stats: FaultStats,
+    }
+
+    impl FaultRuleState {
+        #[inline]
+        pub(crate) const fn new(
+            target: FaultTarget,
+            schedule: FaultSchedule,
+            kind: FaultErrorKind,
+        ) -> Self {
+            Self {
+                target,
+                schedule,
+                kind,
+                stats: FaultStats {
+                    ops_seen: 0,
+                    faults_injected: 0,
+                },
+            }
+        }
+
+        #[inline]
+        pub(crate) fn step(&mut self, op: FaultOp) -> Option<FaultErrorKind> {
+            if !self.target.matches(op) {
+                return None;
+            }
+            self.stats.ops_seen = self.stats.ops_seen.saturating_add(1);
+            let triggered = match self.schedule {
+                FaultSchedule::FailNth(n) => n > 0 && self.stats.ops_seen == n,
+                FaultSchedule::FailFrom(start_n) => start_n > 0 && self.stats.ops_seen >= start_n,
+            };
+            if triggered {
+                self.stats.faults_injected = self.stats.faults_injected.saturating_add(1);
+                Some(self.kind)
+            } else {
+                None
+            }
+        }
+
+        #[inline]
+        pub(crate) const fn stats(&self) -> FaultStats {
+            self.stats
+        }
+    }
+
+    struct FaultInjectorState {
+        target_id: Option<(u64, u64)>,
+        rule: FaultRuleState,
+        last_stats: FaultStats,
+    }
+
+    std::thread_local! {
+        static FAULT_INJECTOR: RefCell<Option<FaultInjectorState>> = const { RefCell::new(None) };
+        static LAST_FAULT_STATS: RefCell<FaultStats> = const { RefCell::new(FaultStats { ops_seen: 0, faults_injected: 0 }) };
+    }
+
+    /// RAII guard activating deterministic per-thread I/O fault injection until dropped.
+    pub struct FaultInjectorGuard;
+
+    impl Drop for FaultInjectorGuard {
+        fn drop(&mut self) {
+            let dropped = FAULT_INJECTOR.with(|cell| cell.borrow_mut().take());
+            if let Some(st) = dropped {
+                LAST_FAULT_STATS.with(|s| *s.borrow_mut() = st.rule.stats());
+                FAULT_INJECT_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+
+    fn install_fault_injector(
+        path: &Path,
+        target: FaultTarget,
+        schedule: FaultSchedule,
+        kind: FaultErrorKind,
+    ) -> io::Result<FaultInjectorGuard> {
+        let target_id = if path.exists() {
+            file_identity_from_meta(&std::fs::metadata(path)?)
+        } else {
+            None
+        };
+        let rule = FaultRuleState::new(target, schedule, kind);
+        let initial_stats = rule.stats();
+        let prev = FAULT_INJECTOR.with(|cell| {
+            cell.borrow_mut().replace(FaultInjectorState {
+                target_id,
+                rule,
+                last_stats: initial_stats,
+            })
+        });
+        if prev.is_none() {
+            FAULT_INJECT_ACTIVE.fetch_add(1, Ordering::AcqRel);
+        }
+        LAST_FAULT_STATS.with(|s| *s.borrow_mut() = initial_stats);
+        Ok(FaultInjectorGuard)
+    }
+
+    /// Injects a single deterministic fault on the 1-indexed `n`-th matching `FileIo` op.
+    pub fn fail_nth(
+        path: &Path,
+        target: FaultTarget,
+        n: usize,
+        kind: FaultErrorKind,
+    ) -> io::Result<FaultInjectorGuard> {
+        install_fault_injector(path, target, FaultSchedule::FailNth(n), kind)
+    }
+
+    /// Injects faults starting at the 1-indexed `start_n`-th matching `FileIo` op and every
+    /// subsequent matching op until the returned guard is dropped.
+    pub fn fail_from(
+        path: &Path,
+        target: FaultTarget,
+        start_n: usize,
+        kind: FaultErrorKind,
+    ) -> io::Result<FaultInjectorGuard> {
+        install_fault_injector(path, target, FaultSchedule::FailFrom(start_n), kind)
+    }
+
+    /// Returns statistics for the currently active (or most recently dropped) fault injector.
+    pub fn fault_stats() -> FaultStats {
+        FAULT_INJECTOR.with(|cell| {
+            if let Some(ref st) = *cell.borrow() {
+                st.rule.stats()
+            } else {
+                LAST_FAULT_STATS.with(|s| *s.borrow())
+            }
+        })
+    }
+
+    #[inline]
+    pub(crate) fn make_fault_io_error(kind: FaultErrorKind) -> io::Error {
+        match kind {
+            FaultErrorKind::IoError => io::Error::other("crash_sim: injected I/O error"),
+            FaultErrorKind::NoSpace => {
+                #[cfg(unix)]
+                {
+                    io::Error::from_raw_os_error(libc::ENOSPC)
+                }
+                #[cfg(not(unix))]
+                {
+                    io::Error::new(io::ErrorKind::StorageFull, "crash_sim: injected ENOSPC")
+                }
+            }
+            FaultErrorKind::TornWrite { .. } => io::Error::other("crash_sim: injected torn write"),
+        }
+    }
+
+    fn eval_fault_for_file(file: &File, op: FaultOp) -> Option<FaultErrorKind> {
+        FAULT_INJECTOR.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let st = guard.as_mut()?;
+            if let Some(expected_id) = st.target_id {
+                let Ok(meta) = file.metadata() else {
+                    return None;
+                };
+                if file_identity_from_meta(&meta) != Some(expected_id) {
+                    return None;
+                }
+            }
+            let res = st.rule.step(op);
+            st.last_stats = st.rule.stats();
+            LAST_FAULT_STATS.with(|s| *s.borrow_mut() = st.last_stats);
+            res
+        })
+    }
+
+    #[inline]
+    pub(crate) fn check_write_fault(
+        file: &File,
+        offset: u64,
+        len: usize,
+    ) -> Option<FaultErrorKind> {
+        if FAULT_INJECT_ACTIVE.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        eval_fault_for_file(file, FaultOp::Write { offset, len })
+    }
+
+    #[inline]
+    pub(crate) fn check_read_fault(file: &File, offset: u64, len: usize) -> io::Result<()> {
+        if FAULT_INJECT_ACTIVE.load(Ordering::Relaxed) == 0 {
+            return Ok(());
+        }
+        if let Some(kind) = eval_fault_for_file(file, FaultOp::Read { offset, len }) {
+            return Err(make_fault_io_error(kind));
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn check_sync_fault(file: &File) -> io::Result<()> {
+        if FAULT_INJECT_ACTIVE.load(Ordering::Relaxed) == 0 {
+            return Ok(());
+        }
+        if let Some(kind) = eval_fault_for_file(file, FaultOp::Sync) {
+            return Err(make_fault_io_error(kind));
+        }
+        Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn check_set_len_fault(file: &File, new_len: u64) -> io::Result<()> {
+        if FAULT_INJECT_ACTIVE.load(Ordering::Relaxed) == 0 {
+            return Ok(());
+        }
+        if let Some(kind) = eval_fault_for_file(file, FaultOp::SetLen { new_len }) {
+            return Err(make_fault_io_error(kind));
+        }
+        Ok(())
+    }
+
+    /// Deterministic `SplitMix64` PRNG for reproducible DST fault & workload simulation.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct DetRng(u64);
+
+    impl DetRng {
+        #[inline]
+        pub const fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        #[inline]
+        pub fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        #[inline]
+        pub fn gen_range(&mut self, upper: usize) -> usize {
+            if upper <= 1 {
+                return 0;
+            }
+            (self.next_u64() % (upper as u64)) as usize
+        }
+
+        #[inline]
+        pub fn gen_bool(&mut self, num: u64, den: u64) -> bool {
+            if den == 0 {
+                return false;
+            }
+            (self.next_u64() % den) < num
+        }
+    }
 }
 
 /// Static zero block used to zero freshly allocated blocks via `pwrite` without heap allocation.
@@ -303,6 +609,7 @@ static ZERO_BLOCK: [u8; BLOCK_SIZE] = [0u8; BLOCK_SIZE];
 #[inline]
 pub(crate) fn file_read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
     use std::os::unix::fs::FileExt;
+    crash_sim::check_read_fault(file, offset, buf.len())?;
     file.read_exact_at(buf, offset)
 }
 
@@ -314,6 +621,8 @@ fn file_read_exact_blocks_at(
 ) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
     const MAX_IOV: usize = 32;
+    let total_bytes = pages.len().saturating_mul(BLOCK_SIZE);
+    crash_sim::check_read_fault(file, offset, total_bytes)?;
     let fd = file.as_raw_fd();
     let total_pages = pages.len();
     let mut page_base = 0usize;
@@ -399,6 +708,16 @@ pub(crate) fn alloc_zeroed_arc_block() -> Arc<[u8; BLOCK_SIZE]> {
 #[inline]
 pub(crate) fn file_write_all_at(file: &File, offset: u64, buf: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::FileExt;
+    if let Some(kind) = crash_sim::check_write_fault(file, offset, buf.len()) {
+        if let crash_sim::FaultErrorKind::TornWrite { keep_bytes } = kind {
+            let keep = keep_bytes.min(buf.len());
+            if keep > 0 {
+                file.write_all_at(&buf[..keep], offset)?;
+                crash_sim::record_write(file, offset, &buf[..keep]);
+            }
+        }
+        return Err(crash_sim::make_fault_io_error(kind));
+    }
     file.write_all_at(buf, offset)?;
     crash_sim::record_write(file, offset, buf);
     Ok(())
@@ -411,6 +730,7 @@ pub(crate) fn file_read_exact_at(
     mut buf: &mut [u8],
 ) -> io::Result<()> {
     use std::os::windows::fs::FileExt;
+    crash_sim::check_read_fault(file, offset, buf.len())?;
     while !buf.is_empty() {
         let n = file.seek_read(buf, offset)?;
         if n == 0 {
@@ -428,6 +748,29 @@ pub(crate) fn file_read_exact_at(
 #[cfg(windows)]
 pub(crate) fn file_write_all_at(file: &File, mut offset: u64, mut buf: &[u8]) -> io::Result<()> {
     use std::os::windows::fs::FileExt;
+    if let Some(kind) = crash_sim::check_write_fault(file, offset, buf.len()) {
+        if let crash_sim::FaultErrorKind::TornWrite { keep_bytes } = kind {
+            let keep = keep_bytes.min(buf.len());
+            if keep > 0 {
+                let orig_offset = offset;
+                let mut part = &buf[..keep];
+                let orig_part = part;
+                while !part.is_empty() {
+                    let n = file.seek_write(part, offset)?;
+                    if n == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "failed to write torn-write prefix",
+                        ));
+                    }
+                    offset += n as u64;
+                    part = &part[n..];
+                }
+                crash_sim::record_write(file, orig_offset, orig_part);
+            }
+        }
+        return Err(crash_sim::make_fault_io_error(kind));
+    }
     let orig_offset = offset;
     let orig_buf = buf;
     while !buf.is_empty() {
@@ -1127,6 +1470,7 @@ pub(crate) struct FileBacking {
     data_off: u64,
     block_cache: MetadataBlockCache,
     data_cache: DataPageCache,
+    metrics: Option<Arc<crate::metrics::DiskMetrics>>,
 }
 
 impl FileBacking {
@@ -1158,6 +1502,7 @@ impl FileBacking {
             data_off: 0,
             block_cache: MetadataBlockCache::new(),
             data_cache: DataPageCache::new(DataPageCache::default_capacity_bytes()),
+            metrics: None,
         }
     }
 
@@ -1811,10 +2156,39 @@ pub(crate) const fn select_file_io_range_sync(
     FileIoRangeSyncStrategy::FullSyncData
 }
 
+/// Thin read-write memory-map wrapper carrying optional runtime metrics for `storage_sync` timing.
+pub(crate) struct TrackedMmap {
+    mmap: MmapMut,
+    metrics: Option<Arc<crate::metrics::DiskMetrics>>,
+}
+
+impl TrackedMmap {
+    #[inline]
+    fn new(mmap: MmapMut, metrics: Option<Arc<crate::metrics::DiskMetrics>>) -> Self {
+        Self { mmap, metrics }
+    }
+}
+
+impl Deref for TrackedMmap {
+    type Target = MmapMut;
+
+    #[inline]
+    fn deref(&self) -> &MmapMut {
+        &self.mmap
+    }
+}
+
+impl DerefMut for TrackedMmap {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut MmapMut {
+        &mut self.mmap
+    }
+}
+
 /// Unified container backing supporting zero-copy read-write `Mmap`, `PROT_READ`
 /// `MmapReadOnly`, or pure `pread`/`pwrite` `FileIo`.
 pub(crate) enum ImageBacking {
-    Mmap(MmapMut),
+    Mmap(TrackedMmap),
     MmapReadOnly(Mmap),
     File(Box<FileBacking>),
 }
@@ -1862,7 +2236,7 @@ impl ImageBacking {
             StorageMode::Mmap => {
                 // SAFETY: caller holds exclusive advisory lock on `file` and validates geometry.
                 let mmap = unsafe { MmapOptions::new().map_mut(file)? };
-                Ok(Self::Mmap(mmap))
+                Ok(Self::Mmap(TrackedMmap::new(mmap, None)))
             }
             StorageMode::FileIo => {
                 let len = usize::try_from(file.metadata()?.len()).map_err(|_| {
@@ -1871,6 +2245,24 @@ impl ImageBacking {
                 let cloned = file.try_clone()?;
                 Ok(Self::File(Box::new(FileBacking::new(cloned, len))))
             }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_metrics(&mut self, metrics: Arc<crate::metrics::DiskMetrics>) {
+        match self {
+            Self::Mmap(m) => m.metrics = Some(metrics),
+            Self::File(fb) => fb.metrics = Some(metrics),
+            Self::MmapReadOnly(_) => {}
+        }
+    }
+
+    #[inline]
+    fn metrics_clone(&self) -> Option<Arc<crate::metrics::DiskMetrics>> {
+        match self {
+            Self::Mmap(m) => m.metrics.clone(),
+            Self::File(fb) => fb.metrics.clone(),
+            Self::MmapReadOnly(_) => None,
         }
     }
 
@@ -2433,12 +2825,13 @@ impl ImageBacking {
         }
     }
 
-    /// Reads an 8-byte little-endian `u64` slot from a pointer block (cached under `FileIo`).
+    /// Reads an 8-byte little-endian `u64` slot from a pointer block (cached under `FileIo`),
+    /// propagating any underlying I/O error.
     #[inline]
-    pub(crate) fn read_block_ptr(&self, block_id: u64, entry_idx: usize) -> u64 {
+    pub(crate) fn try_read_block_ptr(&self, block_id: u64, entry_idx: usize) -> io::Result<u64> {
         let off = entry_idx * 8;
         if off + 8 > BLOCK_SIZE {
-            return 0;
+            return Ok(0);
         }
         if let Some(m) = self.as_mmap_slice() {
             let Some(start) = usize::try_from(block_id)
@@ -2446,25 +2839,30 @@ impl ImageBacking {
                 .and_then(|b| b.checked_mul(BLOCK_SIZE))
                 .and_then(|b| b.checked_add(off))
             else {
-                return 0;
+                return Ok(0);
             };
             if start + 8 > m.len() {
-                return 0;
+                return Ok(0);
             }
-            return u64::from_le_bytes(m[start..start + 8].try_into().unwrap());
+            return Ok(u64::from_le_bytes(m[start..start + 8].try_into().unwrap()));
         }
         match self {
             Self::File(fb) => {
                 if let Some(val) = fb.block_cache.read_u64_le(block_id, off) {
-                    return val;
+                    return Ok(val);
                 }
                 self.with_block(block_id, |slice| {
                     u64::from_le_bytes(slice[off..off + 8].try_into().unwrap())
                 })
-                .unwrap_or(0)
             }
             Self::Mmap(_) | Self::MmapReadOnly(_) => unreachable!(),
         }
+    }
+
+    /// Reads an 8-byte little-endian `u64` slot from a pointer block (cached under `FileIo`).
+    #[inline]
+    pub(crate) fn read_block_ptr(&self, block_id: u64, entry_idx: usize) -> u64 {
+        self.try_read_block_ptr(block_id, entry_idx).unwrap_or(0)
     }
 
     /// Writes an 8-byte little-endian `u64` slot into a pointer block without whole-block RMW.
@@ -3488,10 +3886,22 @@ impl ImageBacking {
         #[cfg(test)]
         record_storage_trace(StorageTraceEvent::Flush);
         match self {
-            Self::Mmap(m) => crate::retry_eintr(|| m.flush()),
+            Self::Mmap(m) => {
+                let t0 = m.metrics.as_ref().and_then(|mt| mt.start_timer());
+                let res = crate::retry_eintr(|| m.mmap.flush());
+                if let Some(mt) = &m.metrics {
+                    mt.record_storage_sync(t0);
+                }
+                res
+            }
             Self::MmapReadOnly(_) => Ok(()),
             Self::File(f) => {
+                crash_sim::check_sync_fault(&f.file)?;
+                let t0 = f.metrics.as_ref().and_then(|mt| mt.start_timer());
                 crate::retry_eintr(|| f.file.sync_data())?;
+                if let Some(mt) = &f.metrics {
+                    mt.record_storage_sync(t0);
+                }
                 f.synced_len.store(f.len as u64, Ordering::Release);
                 f.needs_full_sync.store(false, Ordering::Release);
                 crash_sim::record_sync(&f.file);
@@ -3521,11 +3931,12 @@ impl ImageBacking {
         let new_usize = usize::try_from(new_len).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "image size overflows usize")
         })?;
+        let metrics = self.metrics_clone();
         match self {
             Self::Mmap(_) => {
                 // SAFETY: caller holds exclusive write lock and extended `file` to `new_len`.
                 let mmap = unsafe { MmapOptions::new().map_mut(file)? };
-                *self = Self::Mmap(mmap);
+                *self = Self::Mmap(TrackedMmap::new(mmap, metrics));
                 Ok(())
             }
             Self::MmapReadOnly(_) => Err(Self::read_only_error()),
@@ -3554,30 +3965,38 @@ impl ImageBacking {
         let new_usize = usize::try_from(new_len).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "image size overflows usize")
         })?;
+        let prev_metrics = self.metrics_clone();
         match self {
             Self::Mmap(m) => {
                 let old_len = m.len();
                 let cloned = file.try_clone()?;
-                let placeholder = Box::new(FileBacking::new(cloned, old_len));
+                let mut placeholder = Box::new(FileBacking::new(cloned, old_len));
+                placeholder.metrics = prev_metrics.clone();
                 *self = Self::File(placeholder);
                 let step = || -> io::Result<MmapMut> {
+                    crash_sim::check_set_len_fault(file, new_len)?;
                     file.set_len(new_len)?;
                     crash_sim::record_set_len(file, new_len);
+                    crash_sim::check_sync_fault(file)?;
+                    let t0 = prev_metrics.as_ref().and_then(|mt| mt.start_timer());
                     file.sync_data()?;
+                    if let Some(mt) = &prev_metrics {
+                        mt.record_storage_sync(t0);
+                    }
                     crash_sim::record_sync(file);
                     // SAFETY: caller holds exclusive write lock on `file` and resized to `new_len`.
                     unsafe { MmapOptions::new().map_mut(file) }
                 };
                 match step() {
                     Ok(mmap) => {
-                        *self = Self::Mmap(mmap);
+                        *self = Self::Mmap(TrackedMmap::new(mmap, prev_metrics));
                         Ok(())
                     }
                     Err(e) => {
                         // Attempt to restore `Mmap` over whatever valid length `file` currently has.
                         // SAFETY: caller holds exclusive write lock on `file`.
                         if let Ok(restored) = unsafe { MmapOptions::new().map_mut(file) } {
-                            *self = Self::Mmap(restored);
+                            *self = Self::Mmap(TrackedMmap::new(restored, prev_metrics));
                         } else if let Self::File(fb) = self {
                             fb.len = file
                                 .metadata()
@@ -3600,10 +4019,16 @@ impl ImageBacking {
                     fb.data_cache
                         .invalidate_block_range(new_blocks, old_blocks.saturating_sub(1));
                 }
+                crash_sim::check_set_len_fault(file, new_len)?;
                 file.set_len(new_len)?;
                 fb.len = new_usize;
                 crash_sim::record_set_len(file, new_len);
+                crash_sim::check_sync_fault(file)?;
+                let t0 = fb.metrics.as_ref().and_then(|mt| mt.start_timer());
                 file.sync_data()?;
+                if let Some(mt) = &fb.metrics {
+                    mt.record_storage_sync(t0);
+                }
                 fb.synced_len.store(new_len, Ordering::Release);
                 fb.needs_full_sync.store(false, Ordering::Release);
                 crash_sim::record_sync(file);
@@ -3621,7 +4046,14 @@ impl ImageBacking {
         #[cfg(test)]
         record_storage_trace(StorageTraceEvent::FlushRange { offset, len });
         match self {
-            Self::Mmap(m) => crate::retry_eintr(|| m.flush_range(offset, len)),
+            Self::Mmap(m) => {
+                let t0 = m.metrics.as_ref().and_then(|mt| mt.start_timer());
+                let res = crate::retry_eintr(|| m.mmap.flush_range(offset, len));
+                if let Some(mt) = &m.metrics {
+                    mt.record_storage_sync(t0);
+                }
+                res
+            }
             Self::MmapReadOnly(_) => Ok(()),
             Self::File(f) => {
                 let strategy = select_file_io_range_sync(
@@ -3636,7 +4068,12 @@ impl ImageBacking {
                 match strategy {
                     FileIoRangeSyncStrategy::Noop => Ok(()),
                     FileIoRangeSyncStrategy::FullSyncData => {
+                        crash_sim::check_sync_fault(&f.file)?;
+                        let t0 = f.metrics.as_ref().and_then(|mt| mt.start_timer());
                         crate::retry_eintr(|| f.file.sync_data())?;
+                        if let Some(mt) = &f.metrics {
+                            mt.record_storage_sync(t0);
+                        }
                         f.synced_len.store(f.len as u64, Ordering::Release);
                         f.needs_full_sync.store(false, Ordering::Release);
                         crash_sim::record_sync(&f.file);
@@ -4824,5 +5261,81 @@ mod verification {
             read_only && mode == StorageMode::FileIo && !allowed,
             "Read-only FileIo write rejected"
         );
+    }
+
+    /// Formally prove that `crash_sim::FaultRuleState` triggers deterministically and
+    /// monotonically according to `FaultTarget` and `FaultSchedule`:
+    /// 1. Non-matching operations never advance `ops_seen` or trigger a fault.
+    /// 2. `FailNth(n)` triggers at most once, strictly on the `n`-th matching op (`n >= 1`),
+    ///    and never triggers for `n == 0`.
+    /// 3. `FailFrom(n)` triggers on every matching op `>= n` (`n >= 1`) and never before `n`.
+    /// 4. `faults_injected <= ops_seen` is strictly preserved at every step.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn proof_fault_injector_schedule_exact_and_bounded() {
+        let target = match kani::any::<u8>() % 6 {
+            0 => crash_sim::FaultTarget::AnyWriteOrSync,
+            1 => crash_sim::FaultTarget::WriteOnly,
+            2 => crash_sim::FaultTarget::SyncOnly,
+            3 => crash_sim::FaultTarget::ReadOnly,
+            4 => crash_sim::FaultTarget::SetLenOnly,
+            _ => crash_sim::FaultTarget::AnyOp,
+        };
+        let n: usize = kani::any();
+        kani::assume(n <= 4);
+        let is_from: bool = kani::any();
+        let schedule = if is_from {
+            crash_sim::FaultSchedule::FailFrom(n)
+        } else {
+            crash_sim::FaultSchedule::FailNth(n)
+        };
+        let kind = match kani::any::<u8>() % 3 {
+            0 => crash_sim::FaultErrorKind::IoError,
+            1 => crash_sim::FaultErrorKind::NoSpace,
+            _ => crash_sim::FaultErrorKind::TornWrite { keep_bytes: 512 },
+        };
+
+        let mut state = crash_sim::FaultRuleState::new(target, schedule, kind);
+        let mut expected_matched = 0usize;
+        let mut expected_faults = 0usize;
+
+        for _ in 0..4 {
+            let op = match kani::any::<u8>() % 4 {
+                0 => crash_sim::FaultOp::Read {
+                    offset: 0,
+                    len: 4096,
+                },
+                1 => crash_sim::FaultOp::Write {
+                    offset: 0,
+                    len: 4096,
+                },
+                2 => crash_sim::FaultOp::Sync,
+                _ => crash_sim::FaultOp::SetLen { new_len: 4096 },
+            };
+            let prev_stats = state.stats();
+            let matched = target.matches(op);
+            let res = state.step(op);
+            let post_stats = state.stats();
+
+            if !matched {
+                assert!(res.is_none());
+                assert_eq!(post_stats, prev_stats);
+            } else {
+                expected_matched += 1;
+                assert_eq!(post_stats.ops_seen, expected_matched);
+                let should_trigger = match schedule {
+                    crash_sim::FaultSchedule::FailNth(k) => k > 0 && expected_matched == k,
+                    crash_sim::FaultSchedule::FailFrom(k) => k > 0 && expected_matched >= k,
+                };
+                if should_trigger {
+                    expected_faults += 1;
+                    assert_eq!(res, Some(kind));
+                } else {
+                    assert!(res.is_none());
+                }
+            }
+            assert_eq!(post_stats.faults_injected, expected_faults);
+            assert!(post_stats.faults_injected <= post_stats.ops_seen);
+        }
     }
 }

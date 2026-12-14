@@ -1984,7 +1984,7 @@ impl DiskManager {
     fn assemble_disk_manager(
         path: &Path,
         file: File,
-        backing: ImageBacking,
+        mut backing: ImageBacking,
         superblock: SuperBlock,
         keyslots: Option<crate::keyslot::KeyslotTable>,
         encryption_key: Option<crate::encryption::EncryptionKey>,
@@ -2003,6 +2003,7 @@ impl DiskManager {
             },
         };
         let metrics = Arc::new(crate::metrics::DiskMetrics::new());
+        backing.set_metrics(Arc::clone(&metrics));
         let inner = DiskManagerInner {
             file,
             backing_path,
@@ -2028,7 +2029,10 @@ impl DiskManager {
             metrics: Arc::clone(&metrics),
         };
 
-        let inner = Arc::new(crate::sync::SendRwLock::new(CachePadded(inner)));
+        let inner = Arc::new(crate::sync::SendRwLock::with_metrics(
+            CachePadded(inner),
+            Arc::clone(&metrics),
+        ));
         Self {
             inner: inner.clone(),
             sync_mutex: Arc::new(Mutex::new(())),
@@ -5957,7 +5961,7 @@ impl DiskManager {
         data_start: u64,
         data_end: u64,
         mut emit: impl FnMut(u64, usize, usize),
-    ) {
+    ) -> Result<(), DiskManagerError> {
         let mut read = 0;
         let mut blk_idx = 0;
 
@@ -5992,29 +5996,22 @@ impl DiskManager {
                 }
                 let start_entry = blk_idx - 10;
                 let num_entries = ((10 + 512) - blk_idx).min(512 - start_entry);
-                if backing
-                    .with_block(sib_id, |sib_slice| {
-                        let ptr_chunks =
-                            &sib_slice[start_entry * 8..(start_entry + num_entries) * 8];
-                        for chunk in ptr_chunks.as_chunks::<8>().0 {
-                            if read >= physical_size {
-                                break;
-                            }
-                            let to_read_curr =
-                                std::cmp::min((physical_size - read) as usize, BLOCK_SIZE);
-                            let blk = u64::from_le_bytes(*chunk);
-                            if blk != 0 && blk >= data_start && blk < data_end {
-                                emit(blk, read as usize, to_read_curr);
-                            }
-                            read += to_read_curr as u64;
-                            blk_idx += 1;
+                backing.with_block(sib_id, |sib_slice| {
+                    let ptr_chunks = &sib_slice[start_entry * 8..(start_entry + num_entries) * 8];
+                    for chunk in ptr_chunks.as_chunks::<8>().0 {
+                        if read >= physical_size {
+                            break;
                         }
-                    })
-                    .is_err()
-                {
-                    read += to_read as u64;
-                    blk_idx += 1;
-                }
+                        let to_read_curr =
+                            std::cmp::min((physical_size - read) as usize, BLOCK_SIZE);
+                        let blk = u64::from_le_bytes(*chunk);
+                        if blk != 0 && blk >= data_start && blk < data_end {
+                            emit(blk, read as usize, to_read_curr);
+                        }
+                        read += to_read_curr as u64;
+                        blk_idx += 1;
+                    }
+                })?;
                 continue;
             }
 
@@ -6033,7 +6030,7 @@ impl DiskManager {
                 let s_idx = idx / 512;
                 let d_idx = idx % 512;
 
-                let sib_id = backing.read_block_ptr(dib_id, s_idx);
+                let sib_id = backing.try_read_block_ptr(dib_id, s_idx)?;
                 if sib_id == 0 || sib_id < data_start || sib_id >= data_end {
                     let skip_blocks = 512 - d_idx;
                     let skip_bytes =
@@ -6044,28 +6041,22 @@ impl DiskManager {
                 }
 
                 let num_entries = 512 - d_idx;
-                if backing
-                    .with_block(sib_id, |sib_slice| {
-                        let ptr_chunks = &sib_slice[d_idx * 8..(d_idx + num_entries) * 8];
-                        for chunk in ptr_chunks.as_chunks::<8>().0 {
-                            if read >= physical_size {
-                                break;
-                            }
-                            let to_read_curr =
-                                std::cmp::min((physical_size - read) as usize, BLOCK_SIZE);
-                            let blk = u64::from_le_bytes(*chunk);
-                            if blk != 0 && blk >= data_start && blk < data_end {
-                                emit(blk, read as usize, to_read_curr);
-                            }
-                            read += to_read_curr as u64;
-                            blk_idx += 1;
+                backing.with_block(sib_id, |sib_slice| {
+                    let ptr_chunks = &sib_slice[d_idx * 8..(d_idx + num_entries) * 8];
+                    for chunk in ptr_chunks.as_chunks::<8>().0 {
+                        if read >= physical_size {
+                            break;
                         }
-                    })
-                    .is_err()
-                {
-                    read += to_read as u64;
-                    blk_idx += 1;
-                }
+                        let to_read_curr =
+                            std::cmp::min((physical_size - read) as usize, BLOCK_SIZE);
+                        let blk = u64::from_le_bytes(*chunk);
+                        if blk != 0 && blk >= data_start && blk < data_end {
+                            emit(blk, read as usize, to_read_curr);
+                        }
+                        read += to_read_curr as u64;
+                        blk_idx += 1;
+                    }
+                })?;
                 continue;
             }
 
@@ -6087,7 +6078,7 @@ impl DiskManager {
                 let d_idx = rem_idx / 512;
                 let s_idx = rem_idx % 512;
 
-                let dib_id = backing.read_block_ptr(tib_id, t_idx);
+                let dib_id = backing.try_read_block_ptr(tib_id, t_idx)?;
                 if dib_id == 0 || dib_id < data_start || dib_id >= data_end {
                     let skip_blocks = (512 * 512) - rem_idx;
                     let skip_bytes =
@@ -6097,7 +6088,7 @@ impl DiskManager {
                     continue;
                 }
 
-                let sib_id = backing.read_block_ptr(dib_id, d_idx);
+                let sib_id = backing.try_read_block_ptr(dib_id, d_idx)?;
                 if sib_id == 0 || sib_id < data_start || sib_id >= data_end {
                     let skip_blocks = 512 - s_idx;
                     let skip_bytes =
@@ -6108,35 +6099,30 @@ impl DiskManager {
                 }
 
                 let num_entries = 512 - s_idx;
-                if backing
-                    .with_block(sib_id, |sib_slice| {
-                        let ptr_chunks = &sib_slice[s_idx * 8..(s_idx + num_entries) * 8];
-                        for chunk in ptr_chunks.as_chunks::<8>().0 {
-                            if read >= physical_size {
-                                break;
-                            }
-                            let to_read_curr =
-                                std::cmp::min((physical_size - read) as usize, BLOCK_SIZE);
-                            let blk = u64::from_le_bytes(*chunk);
-                            // A pointer that does not address the data area is
-                            // ignored instead of exposing metadata as file content.
-                            if blk != 0 && blk >= data_start && blk < data_end {
-                                emit(blk, read as usize, to_read_curr);
-                            }
-                            read += to_read_curr as u64;
-                            blk_idx += 1;
+                backing.with_block(sib_id, |sib_slice| {
+                    let ptr_chunks = &sib_slice[s_idx * 8..(s_idx + num_entries) * 8];
+                    for chunk in ptr_chunks.as_chunks::<8>().0 {
+                        if read >= physical_size {
+                            break;
                         }
-                    })
-                    .is_err()
-                {
-                    read += to_read as u64;
-                    blk_idx += 1;
-                }
+                        let to_read_curr =
+                            std::cmp::min((physical_size - read) as usize, BLOCK_SIZE);
+                        let blk = u64::from_le_bytes(*chunk);
+                        // A pointer that does not address the data area is
+                        // ignored instead of exposing metadata as file content.
+                        if blk != 0 && blk >= data_start && blk < data_end {
+                            emit(blk, read as usize, to_read_curr);
+                        }
+                        read += to_read_curr as u64;
+                        blk_idx += 1;
+                    }
+                })?;
                 continue;
             }
 
             break;
         }
+        Ok(())
     }
 
     /// Hard cap (2 GiB) on single-call whole-file materialization (`read_data` and
@@ -6358,7 +6344,7 @@ impl DiskManager {
                     }
                     expected_off = off + len;
                 },
-            );
+            )?;
 
             if is_contiguous
                 && expected_off == phys_len
@@ -6418,7 +6404,7 @@ impl DiskManager {
                         }
                     }
                 },
-            );
+            )?;
             if hole_free && expected_dst == phys_len {
                 let mut buf = Self::try_alloc_vec_with_capacity(phys_len)?;
                 for (run_src, _, run_len) in runs {
@@ -6455,7 +6441,7 @@ impl DiskManager {
                         extents.push(blk * BLOCK_SIZE as u64, off, len);
                     }
                 },
-            );
+            )?;
             guard.io_engine.read_backing(
                 &guard.file,
                 &guard.backing,
@@ -6533,50 +6519,56 @@ impl DiskManager {
     }
 
     #[inline]
-    fn resolve_raw_block_id(guard: &DiskManagerInner, inode: &Inode, blk_idx: usize) -> u64 {
+    fn resolve_raw_block_id(
+        guard: &DiskManagerInner,
+        inode: &Inode,
+        blk_idx: usize,
+    ) -> Result<u64, DiskManagerError> {
         const SINGLE_LIMIT: usize = 10 + 512;
         const DOUBLE_LIMIT: usize = SINGLE_LIMIT + 512 * 512;
         const TRIPLE_LIMIT: usize = DOUBLE_LIMIT + 512 * 512 * 512;
         if blk_idx < 10 {
-            return inode.blocks[blk_idx];
+            return Ok(inode.blocks[blk_idx]);
         }
         if blk_idx < SINGLE_LIMIT {
             let sib_id = inode.blocks[10];
             if !guard.is_data_block(sib_id) {
-                return 0;
+                return Ok(0);
             }
-            return guard.backing.read_block_ptr(sib_id, blk_idx - 10);
+            return Ok(guard.backing.try_read_block_ptr(sib_id, blk_idx - 10)?);
         }
         if blk_idx < DOUBLE_LIMIT {
             let dib_id = inode.blocks[11];
             if !guard.is_data_block(dib_id) {
-                return 0;
+                return Ok(0);
             }
             let rel = blk_idx - SINGLE_LIMIT;
-            let sib_id = guard.backing.read_block_ptr(dib_id, rel / 512);
+            let sib_id = guard.backing.try_read_block_ptr(dib_id, rel / 512)?;
             if !guard.is_data_block(sib_id) {
-                return 0;
+                return Ok(0);
             }
-            return guard.backing.read_block_ptr(sib_id, rel % 512);
+            return Ok(guard.backing.try_read_block_ptr(sib_id, rel % 512)?);
         }
         if blk_idx < TRIPLE_LIMIT {
             let tib_id = inode.triple_indirect;
             if !guard.is_data_block(tib_id) {
-                return 0;
+                return Ok(0);
             }
             let rel = blk_idx - DOUBLE_LIMIT;
-            let dib_id = guard.backing.read_block_ptr(tib_id, rel / (512 * 512));
+            let dib_id = guard
+                .backing
+                .try_read_block_ptr(tib_id, rel / (512 * 512))?;
             if !guard.is_data_block(dib_id) {
-                return 0;
+                return Ok(0);
             }
             let rem = rel % (512 * 512);
-            let sib_id = guard.backing.read_block_ptr(dib_id, rem / 512);
+            let sib_id = guard.backing.try_read_block_ptr(dib_id, rem / 512)?;
             if !guard.is_data_block(sib_id) {
-                return 0;
+                return Ok(0);
             }
-            return guard.backing.read_block_ptr(sib_id, rem % 512);
+            return Ok(guard.backing.try_read_block_ptr(sib_id, rem % 512)?);
         }
-        0
+        Ok(0)
     }
 
     #[inline]
@@ -7183,15 +7175,12 @@ impl DiskManager {
             // 2. Single indirect blocks (10..522) - Batch leaf slice resolution
             if blk_idx < SINGLE_LIMIT {
                 let sib_id = inode.blocks[10];
-                if !guard.is_data_block(sib_id)
-                    || guard
-                        .backing
-                        .with_block(sib_id, |sib_slice| {
-                            sink.emit_sib_entries(sib_slice, blk_idx - 10);
-                        })
-                        .is_err()
-                {
+                if !guard.is_data_block(sib_id) {
                     sink.emit_hole_until(SINGLE_LIMIT);
+                } else {
+                    guard.backing.with_block(sib_id, |sib_slice| {
+                        sink.emit_sib_entries(sib_slice, blk_idx - 10);
+                    })?;
                 }
                 continue;
             }
@@ -7199,36 +7188,31 @@ impl DiskManager {
             // 3. Double indirect blocks (522..262666) - Batch dib + sib resolution
             if blk_idx < DOUBLE_LIMIT {
                 let dib_id = inode.blocks[11];
-                if !guard.is_data_block(dib_id)
-                    || guard
-                        .backing
-                        .with_block(dib_id, |dib_slice| {
-                            while sink.bytes_read < sink.to_read_total {
-                                let cur_blk = (sink.curr_offset / BLOCK_SIZE as u64) as usize;
-                                if cur_blk >= DOUBLE_LIMIT {
-                                    break;
-                                }
-                                let rel = cur_blk - SINGLE_LIMIT;
-                                let s_idx = rel / 512;
-                                let d_idx = rel % 512;
-                                let sib_id = u64::from_le_bytes(
-                                    dib_slice[s_idx * 8..s_idx * 8 + 8].try_into().unwrap(),
-                                );
-                                if !guard.is_data_block(sib_id)
-                                    || guard
-                                        .backing
-                                        .with_block(sib_id, |sib_slice| {
-                                            sink.emit_sib_entries(sib_slice, d_idx);
-                                        })
-                                        .is_err()
-                                {
-                                    sink.emit_hole_until(cur_blk + (512 - d_idx));
-                                }
-                            }
-                        })
-                        .is_err()
-                {
+                if !guard.is_data_block(dib_id) {
                     sink.emit_hole_until(DOUBLE_LIMIT);
+                } else {
+                    guard.backing.with_block(dib_id, |dib_slice| -> Result<(), DiskManagerError> {
+                        while sink.bytes_read < sink.to_read_total {
+                            let cur_blk = (sink.curr_offset / BLOCK_SIZE as u64) as usize;
+                            if cur_blk >= DOUBLE_LIMIT {
+                                break;
+                            }
+                            let rel = cur_blk - SINGLE_LIMIT;
+                            let s_idx = rel / 512;
+                            let d_idx = rel % 512;
+                            let sib_id = u64::from_le_bytes(
+                                dib_slice[s_idx * 8..s_idx * 8 + 8].try_into().unwrap(),
+                            );
+                            if !guard.is_data_block(sib_id) {
+                                sink.emit_hole_until(cur_blk + (512 - d_idx));
+                            } else {
+                                guard.backing.with_block(sib_id, |sib_slice| {
+                                    sink.emit_sib_entries(sib_slice, d_idx);
+                                })?;
+                            }
+                        }
+                        Ok(())
+                    })??;
                 }
                 continue;
             }
@@ -7242,18 +7226,15 @@ impl DiskManager {
                     let rem_idx = rel % (512 * 512);
                     let d_idx = rem_idx / 512;
                     let s_idx = rem_idx % 512;
-                    let dib_id = guard.backing.read_block_ptr(tib_id, t_idx);
+                    let dib_id = guard.backing.try_read_block_ptr(tib_id, t_idx)?;
                     if guard.is_data_block(dib_id) {
-                        let sib_id = guard.backing.read_block_ptr(dib_id, d_idx);
-                        if !guard.is_data_block(sib_id)
-                            || guard
-                                .backing
-                                .with_block(sib_id, |sib_slice| {
-                                    sink.emit_sib_entries(sib_slice, s_idx);
-                                })
-                                .is_err()
-                        {
+                        let sib_id = guard.backing.try_read_block_ptr(dib_id, d_idx)?;
+                        if !guard.is_data_block(sib_id) {
                             sink.emit_hole_until(blk_idx + (512 - s_idx));
+                        } else {
+                            guard.backing.with_block(sib_id, |sib_slice| {
+                                sink.emit_sib_entries(sib_slice, s_idx);
+                            })?;
                         }
                     } else {
                         sink.emit_hole_until(blk_idx + ((512 * 512) - rem_idx));
@@ -12008,13 +11989,13 @@ impl<'s, 'a> FileReadHandle<'s, 'a> {
         let last_byte = file_offset + (len - 1) as u64;
         let last_blk_idx = (last_byte / BLOCK_SIZE as u64) as usize;
 
-        let first_phys = DiskManager::resolve_raw_block_id(guard, &self.inode, first_blk_idx);
+        let first_phys = DiskManager::resolve_raw_block_id(guard, &self.inode, first_blk_idx)?;
         if !guard.is_data_block(first_phys) {
             return Ok(None);
         }
         for b_idx in (first_blk_idx + 1)..=last_blk_idx {
             let expected = first_phys + (b_idx - first_blk_idx) as u64;
-            let actual = DiskManager::resolve_raw_block_id(guard, &self.inode, b_idx);
+            let actual = DiskManager::resolve_raw_block_id(guard, &self.inode, b_idx)?;
             if actual != expected || !guard.is_data_block(actual) {
                 return Ok(None);
             }
@@ -12065,7 +12046,7 @@ impl<'s, 'a> FileReadHandle<'s, 'a> {
         else {
             return Ok(None);
         };
-        let phys_blk = DiskManager::resolve_raw_block_id(guard, &self.inode, blk_idx);
+        let phys_blk = DiskManager::resolve_raw_block_id(guard, &self.inode, blk_idx)?;
         if !guard.is_data_block(phys_blk) {
             return Ok(None);
         }
@@ -12103,7 +12084,7 @@ impl<'s, 'a> FileReadHandle<'s, 'a> {
             if in_blk_off + to_read <= BLOCK_SIZE {
                 let guard = &self.session.guard;
                 let blk_idx = (file_offset / BLOCK_SIZE as u64) as usize;
-                let phys_blk = DiskManager::resolve_raw_block_id(guard, &self.inode, blk_idx);
+                let phys_blk = DiskManager::resolve_raw_block_id(guard, &self.inode, blk_idx)?;
                 if guard.is_data_block(phys_blk) {
                     if let Some(mmap) = guard.backing.as_mmap_slice() {
                         if let Some(src) = usize::try_from(phys_blk)

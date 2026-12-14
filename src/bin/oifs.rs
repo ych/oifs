@@ -1740,6 +1740,21 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         "Write Latency:   count={} p50={}ns p95={}ns p99={}ns",
                         m.write.count, m.write.p50_ns, m.write.p95_ns, m.write.p99_ns
                     );
+                    println!(
+                        "Lock Wait:       count={} p50={}ns p95={}ns p99={}ns",
+                        m.lock_wait.count, m.lock_wait.p50_ns, m.lock_wait.p95_ns, m.lock_wait.p99_ns
+                    );
+                    println!(
+                        "Storage Sync:    count={} p50={}ns p95={}ns p99={}ns",
+                        m.storage_sync.count,
+                        m.storage_sync.p50_ns,
+                        m.storage_sync.p95_ns,
+                        m.storage_sync.p99_ns
+                    );
+                    println!(
+                        "IPC RTT:         count={} p50={}ns p95={}ns p99={}ns",
+                        m.ipc_rtt.count, m.ipc_rtt.p50_ns, m.ipc_rtt.p95_ns, m.ipc_rtt.p99_ns
+                    );
                 }
             }
             Ok(())

@@ -1162,9 +1162,13 @@ impl DiskManager {
             })?;
 
         // Crash-safety: extend backing file + sync BEFORE persisting larger SuperBlock.
+        crate::storage::crash_sim::check_set_len_fault(&guard.file, new_bytes)?;
         guard.file.set_len(new_bytes)?;
         crate::storage::crash_sim::record_set_len(&guard.file, new_bytes);
+        crate::storage::crash_sim::check_sync_fault(&guard.file)?;
+        let sync_t0 = guard.metrics.start_timer();
         crate::retry_eintr(|| guard.file.sync_data())?;
+        guard.metrics.record_storage_sync(sync_t0);
         crate::storage::crash_sim::record_sync(&guard.file);
         guard.backing.remap_after_grow(&guard.file, new_bytes)?;
 
@@ -1394,6 +1398,7 @@ impl DiskManager {
         // 7. Open new backing and perform atomic filesystem swap.
         let storage_mode = guard.backing.mode();
         let mut new_backing = ImageBacking::open(&tmp_file, storage_mode)?;
+        new_backing.set_metrics(Arc::clone(&guard.metrics));
         new_backing.configure_regions(&new_sb)?;
 
         std::fs::rename(&tmp_path, &guard.backing_path)?;

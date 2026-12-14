@@ -761,6 +761,7 @@ impl DiskManager {
         }
 
         guard.file = tmp_file;
+        new_backing.set_metrics(Arc::clone(&guard.metrics));
         guard.backing = new_backing;
         guard.superblock = new_sb;
         guard.keyslots = new_keyslots;

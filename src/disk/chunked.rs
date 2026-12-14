@@ -78,6 +78,17 @@ impl DiskManager {
         crate::inode::ChunkEntry(Self::resolve_logical_block_id(backing, inode, chunk_idx))
     }
 
+    #[inline]
+    pub(crate) fn try_resolve_logical_chunk_entry(
+        guard: &DiskManagerInner,
+        inode: &Inode,
+        chunk_idx: usize,
+    ) -> Result<crate::inode::ChunkEntry, DiskManagerError> {
+        Ok(crate::inode::ChunkEntry(Self::resolve_raw_block_id(
+            guard, inode, chunk_idx,
+        )?))
+    }
+
     /// Writes a contiguous chunk payload into `blocks_needed` blocks starting at `start_blk`,
     /// zeroing any trailing slack bytes in the final block.
     ///
@@ -476,7 +487,7 @@ impl DiskManager {
         if guard.superblock.encrypted && !inode.encrypted {
             return Err(DiskManagerError::DecryptionFailed);
         }
-        let entry = Self::resolve_logical_chunk_entry(&guard.backing, inode, chunk_idx);
+        let entry = Self::try_resolve_logical_chunk_entry(guard, inode, chunk_idx)?;
         if entry.is_empty() {
             dst.fill(0);
             return Ok(());
@@ -935,7 +946,7 @@ impl DiskManager {
             }
 
             // Sub-chunk slice: serve from bounded 8-slot `ChunkReadCache`.
-            let raw_entry = Self::resolve_logical_chunk_entry(&guard.backing, inode, chunk_idx).0;
+            let raw_entry = Self::try_resolve_logical_chunk_entry(guard, inode, chunk_idx)?.0;
             if raw_entry == 0 {
                 buf[bytes_read..bytes_read + chunk_to_copy].fill(0);
                 bytes_read += chunk_to_copy;
@@ -973,7 +984,7 @@ impl DiskManager {
                         for k in 0..prefetch_count {
                             let c_idx = chunk_idx + k;
                             let c_entry =
-                                Self::resolve_logical_chunk_entry(&guard.backing, inode, c_idx).0;
+                                Self::try_resolve_logical_chunk_entry(guard, inode, c_idx)?.0;
                             if c_entry == 0 {
                                 break;
                             }

@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, LockResult, Mutex, PoisonError, TryLockError, TryLockResult};
+use std::sync::{Arc, Condvar, LockResult, Mutex, PoisonError, TryLockError, TryLockResult};
 use std::time::{Duration, Instant};
 
 const WRITER_ACTIVE: usize = 1 << (usize::BITS - 1);
@@ -22,6 +22,7 @@ pub(crate) struct SendRwLock<T> {
     wait_lock: Mutex<usize>,
     readers_cv: Condvar,
     writers_cv: Condvar,
+    wait_metrics: Option<Arc<crate::metrics::DiskMetrics>>,
     data: UnsafeCell<T>,
 }
 
@@ -57,6 +58,7 @@ unsafe impl<T: Sync> Sync for SendRwLockWriteGuard<'_, T> {}
 impl<T> SendRwLock<T> {
     /// Creates a new unlocked `SendRwLock`.
     #[inline]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const fn new(data: T) -> Self {
         Self {
             state: AtomicUsize::new(0),
@@ -64,6 +66,22 @@ impl<T> SendRwLock<T> {
             wait_lock: Mutex::new(0),
             readers_cv: Condvar::new(),
             writers_cv: Condvar::new(),
+            wait_metrics: None,
+            data: UnsafeCell::new(data),
+        }
+    }
+
+    /// Creates a new unlocked `SendRwLock` that attributes contended slow-path
+    /// wait durations into `metrics.lock_wait` with zero uncontended overhead.
+    #[inline]
+    pub(crate) fn with_metrics(data: T, metrics: Arc<crate::metrics::DiskMetrics>) -> Self {
+        Self {
+            state: AtomicUsize::new(0),
+            poisoned: AtomicBool::new(false),
+            wait_lock: Mutex::new(0),
+            readers_cv: Condvar::new(),
+            writers_cv: Condvar::new(),
+            wait_metrics: Some(metrics),
             data: UnsafeCell::new(data),
         }
     }
@@ -115,6 +133,7 @@ impl<T> SendRwLock<T> {
 
     #[cold]
     fn read_slow(&self) -> LockResult<SendRwLockReadGuard<'_, T>> {
+        let t0 = self.wait_metrics.as_ref().and_then(|m| m.start_timer());
         let mut waiters = crate::lock_unpoisoned(&self.wait_lock);
         loop {
             let s = self.state.load(Ordering::Acquire);
@@ -127,6 +146,9 @@ impl<T> SendRwLock<T> {
                     .compare_exchange(s, s + 1, Ordering::Acquire, Ordering::Relaxed)
                     .is_ok()
                 {
+                    if let Some(m) = &self.wait_metrics {
+                        m.record_lock_wait(t0);
+                    }
                     return self.wrap_read();
                 }
                 continue;
@@ -180,6 +202,7 @@ impl<T> SendRwLock<T> {
 
     #[cold]
     fn write_slow(&self) -> LockResult<SendRwLockWriteGuard<'_, T>> {
+        let t0 = self.wait_metrics.as_ref().and_then(|m| m.start_timer());
         let mut waiters = crate::lock_unpoisoned(&self.wait_lock);
         *waiters = waiters.checked_add(1).expect("writer queue overflow");
         self.state.fetch_or(WRITER_WAITING, Ordering::AcqRel);
@@ -197,6 +220,9 @@ impl<T> SendRwLock<T> {
                     .is_ok()
                 {
                     *waiters -= 1;
+                    if let Some(m) = &self.wait_metrics {
+                        m.record_lock_wait(t0);
+                    }
                     return self.wrap_write();
                 }
                 continue;

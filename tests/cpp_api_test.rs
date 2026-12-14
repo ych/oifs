@@ -3512,11 +3512,22 @@ static void test_metrics_seek_and_xattrs(const std::string& img_path) {
     auto got = fs.read_file("sparse.bin");
     OIFS_CHECK(got.size() == 20480);
 
-    // 1. Runtime Observability Metrics (#10)
+    // 1. Runtime Observability Metrics (#10 + D6 cross-layer breakdown)
+    fs.flush();
     OIFSMetricsSnapshot m = fs.metrics();
     OIFS_CHECK(m.enabled == 1);
     OIFS_CHECK(m.write.count >= 2);
     OIFS_CHECK(m.read.count >= 1);
+    OIFS_CHECK(m.storage_sync.count >= 1);
+    OIFS_CHECK(m.lock_wait.p50_ns <= m.lock_wait.p95_ns);
+    OIFS_CHECK(m.lock_wait.p95_ns <= m.lock_wait.p99_ns);
+    OIFS_CHECK(m.lock_wait.p99_ns <= m.lock_wait.max_ns);
+    OIFS_CHECK(m.storage_sync.p50_ns <= m.storage_sync.p95_ns);
+    OIFS_CHECK(m.storage_sync.p95_ns <= m.storage_sync.p99_ns);
+    OIFS_CHECK(m.storage_sync.p99_ns <= m.storage_sync.max_ns);
+    OIFS_CHECK(m.ipc_rtt.p50_ns <= m.ipc_rtt.p95_ns);
+    OIFS_CHECK(m.ipc_rtt.p95_ns <= m.ipc_rtt.p99_ns);
+    OIFS_CHECK(m.ipc_rtt.p99_ns <= m.ipc_rtt.max_ns);
     OIFS_CHECK(m.bytes_written >= 8192);
     OIFS_CHECK(m.bytes_read >= 20480);
     OIFS_CHECK(m.read.p50_ns <= m.read.p95_ns);

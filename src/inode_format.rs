@@ -38,8 +38,11 @@
 //! [158..166] u64    triple_indirect
 //! [166]      u8     record_version        (see below)
 //! [167..171] u32    flags                 (extended inode flags, e.g. seekable 64K)
-//! [171..175] u32    crc32c                (CRC32C over bytes `[0..171)` when `record_version == 3`)
-//! [175..256] zero padding
+//! [171..175] u32    crc32c                (CRC32C over bytes `[0..171)` when `record_version == 3`,
+//!                                          `[0..171)` + `[175..191)` when `record_version == 5`)
+//! [175..183] zero padding
+//! [183..191] u64    generation            (persistent CAS counter, `record_version == 5`)
+//! [191..256] zero padding
 //!
 //! # Versioning
 //!

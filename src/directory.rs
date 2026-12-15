@@ -399,6 +399,64 @@ pub fn for_each_valid_inode_in_block(slice: &[u8], mut f: impl FnMut(u64)) {
     }
 }
 
+/// Maximum payload bytes per 4 KiB directory block when `FEATURE_INCOMPAT_METADATA_CRC` is enabled.
+/// The trailing 8 bytes `[4088..4096)` store the `ODIR` + CRC32C trailer.
+pub const DIR_BLOCK_DATA_LIMIT_CRC: usize = 4088;
+/// Byte offset of the 8-byte directory block trailer (`[4088..4096)`).
+pub const DIR_TRAILER_OFFSET: usize = DIR_BLOCK_DATA_LIMIT_CRC;
+/// Byte length of the directory block trailer (`magic[4] + crc32c[4]`).
+pub const DIR_TRAILER_LEN: usize = 8;
+/// ASCII magic tag identifying a checksummed directory block (`"ODIR"`).
+pub const DIR_BLOCK_MAGIC: [u8; 4] = *b"ODIR";
+
+/// Seals the `ODIR` + CRC32C trailer at the end of a directory block.
+#[inline]
+pub fn seal_dir_block(block: &mut [u8]) {
+    crate::inode::seal_block_trailer(block, DIR_BLOCK_MAGIC);
+}
+
+/// Verifies the `ODIR` + CRC32C trailer at the end of a directory block.
+#[inline]
+pub fn verify_dir_block(block: &[u8]) -> bool {
+    crate::inode::verify_block_trailer(block, DIR_BLOCK_MAGIC)
+}
+
+/// Pure zero-heap helper behind [`dir_block_payload_slice`].
+#[inline]
+pub(crate) fn dir_block_payload_slice_raw(block: &[u8], metadata_crc: bool) -> Option<&[u8]> {
+    if !metadata_crc {
+        return Some(block);
+    }
+    if block.len() < DIR_TRAILER_LEN || !verify_dir_block(block) {
+        return None;
+    }
+    Some(&block[..block.len() - DIR_TRAILER_LEN])
+}
+
+/// Returns the valid directory-entry byte window of a directory block, verifying its `ODIR`
+/// trailer when `metadata_crc` is enabled.
+#[inline]
+pub fn dir_block_payload_slice(block: &[u8], metadata_crc: bool) -> std::io::Result<&[u8]> {
+    dir_block_payload_slice_raw(block, metadata_crc).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Directory block CRC32C checksum mismatch",
+        )
+    })
+}
+
+/// Returns the canonical 8-byte trailer of a fresh all-zero 4 KiB directory block.
+pub fn sealed_empty_dir_trailer() -> [u8; DIR_TRAILER_LEN] {
+    static TRAILER: std::sync::OnceLock<[u8; DIR_TRAILER_LEN]> = std::sync::OnceLock::new();
+    *TRAILER.get_or_init(|| {
+        let mut blk = [0u8; crate::BLOCK_SIZE];
+        seal_dir_block(&mut blk);
+        blk[DIR_TRAILER_OFFSET..crate::BLOCK_SIZE]
+            .try_into()
+            .expect("8-byte dir trailer")
+    })
+}
+
 /// Maximum physical blocks an individual directory can span.
 /// 65,536 blocks * 4KB = 256 MB directory table (supports millions of files).
 pub const MAX_DIR_BLOCKS: usize = 65536;
@@ -1129,5 +1187,40 @@ mod kani_proofs {
             }
         }
         assert_eq!(lookup(fast_slot, map_p1, map_p2, c1), 0);
+    }
+
+    /// Proves that `ODIR` directory-block trailer sealing isolates directory payload bytes from
+    /// the `[len-8..len)` trailer, rejects all-zero blocks, cross-magic `OIND` trailers, and
+    /// detects every single-bit flip across the entire block.
+    #[kani::proof]
+    #[kani::unwind(61)]
+    fn proof_dir_block_trailer_isolation_and_bitflip() {
+        let zeros = [0u8; 64];
+        assert!(!verify_dir_block(&zeros));
+        assert!(dir_block_payload_slice_raw(&zeros, true).is_none());
+
+        let mut blk = [0u8; 64];
+        let name = *b"file";
+        let inode: u64 = 77;
+        let hash: u64 = 0x1122_3344_5566_7788;
+        blk[0..8].copy_from_slice(&inode.to_le_bytes());
+        blk[8..16].copy_from_slice(&hash.to_le_bytes());
+        blk[16..18].copy_from_slice(&4u16.to_le_bytes());
+        blk[18..22].copy_from_slice(&name);
+        seal_dir_block(&mut blk);
+
+        let payload = dir_block_payload_slice_raw(&blk, true).expect("valid dir trailer");
+        assert_eq!(payload.len(), 56);
+        assert_eq!(find_entry_in_block_with_hash(payload, "file", hash), Some(inode));
+        assert_eq!(find_insert_offset_in_block(payload), 22);
+        assert!(!crate::inode::verify_indirect_block(&blk));
+
+        let flip_byte: usize = kani::any();
+        let flip_bit: u8 = kani::any();
+        kani::assume(flip_byte < 64 && flip_bit < 8);
+        let mut bad = blk;
+        bad[flip_byte] ^= 1u8 << flip_bit;
+        assert!(!verify_dir_block(&bad));
+        assert!(dir_block_payload_slice_raw(&bad, true).is_none());
     }
 }

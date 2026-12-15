@@ -1,6 +1,7 @@
 pub mod allocator;
 pub mod auto_defrag;
 pub mod bitmap;
+pub mod columnar;
 pub mod directory;
 pub mod disk;
 pub mod encryption;
@@ -24,17 +25,24 @@ pub mod xattr;
 pub mod zstd_pool;
 
 pub use auto_defrag::{AutoDefragConfig, AutoDefragStats};
+pub use columnar::{
+    COLUMNAR_MAGIC, ColumnChunkMeta, ColumnData, ColumnEncoding, ColumnQueryResult, ColumnReader,
+    ColumnSlice, ColumnSpec, ColumnType, ColumnWriteStats, ColumnWriter, ColumnarError,
+    ColumnarFooter, ColumnarHeader, DEFAULT_ROW_GROUP_ROWS, RowPredicate, ScalarPred, ScalarValue,
+    ZoneMap,
+};
 pub use disk::{
     AutoGrowConfig, BatchCommitResult, BatchOp, CloneMethod, CreateOrOpenOutcome, DiskManager,
     DiskManagerError, DurabilityMode, FileReadHandle, LogicalRun, OifsAsyncTask, PinnedReadSlice,
     ReadRequest, ReadSession, ReflinkFallback, RenameOutcome, ResizeMethod, ResizeStats,
-    SeekWhence, SpliceOptions, SplicePartition, SpliceStats, SpliceTrimMode, TransferMethod,
-    TransferOptions, TransferStats, VacuumOptions, VacuumStats, WriteBatch, can_splice_fast_path,
-    canonical_file_id, classify_reflink_errno, clear_unsupported_reflink_cache,
-    coalesce_logical_runs, combine_transfer_tier, is_reflink_device_pair_unsupported,
-    mark_reflink_device_pair_unsupported, plan_splice_partition, punch_host_file_blocks,
-    punch_table_slot, push_logical_block_run, rebase_chunk_entry, seek_sparse_offset,
-    shift_table_collapse, should_use_raw_fast_path, slot_reads_as_zero, transfer_byte_range,
+    ScrubIssue, ScrubIssueKind, ScrubReport, SeekWhence, SpliceOptions, SplicePartition,
+    SpliceStats, SpliceTrimMode, TransferMethod, TransferOptions, TransferStats, VacuumOptions,
+    VacuumStats, WriteBatch, can_splice_fast_path, canonical_file_id, classify_reflink_errno,
+    clear_unsupported_reflink_cache, coalesce_logical_runs, combine_transfer_tier,
+    is_reflink_device_pair_unsupported, mark_reflink_device_pair_unsupported, plan_splice_partition,
+    punch_host_file_blocks, punch_table_slot, push_logical_block_run, rebase_chunk_entry,
+    seek_sparse_offset, shift_table_collapse, should_use_raw_fast_path, slot_reads_as_zero,
+    transfer_byte_range,
 };
 pub use encryption::EncryptionCipher;
 pub use filters::{FilterConfig, FilterPipeline, FilterType};

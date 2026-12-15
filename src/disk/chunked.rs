@@ -53,7 +53,7 @@ impl DiskManager {
         }
         let est_blks = {
             let p = data.len().div_ceil(BLOCK_SIZE) as u64;
-            p + p.div_ceil(512) + 8
+            p + p.div_ceil(511) + 8
         };
         self.ensure_capacity_for(est_blks, 0)?;
         for attempt in 0..2 {
@@ -171,9 +171,10 @@ impl DiskManager {
         mut ops: Option<&mut Vec<crate::journal::MetadataOp>>,
     ) -> Result<(), DiskManagerError> {
         use crate::inode::BlockPath;
+        let ptrs = guard.backing.ptrs_per_block();
 
         if raw_val == 0 {
-            match BlockPath::from_logical(chunk_idx) {
+            match BlockPath::from_logical_with_ptrs(chunk_idx, ptrs) {
                 Some(BlockPath::Direct(i)) => {
                     inode.blocks[i] = 0;
                 }
@@ -193,7 +194,7 @@ impl DiskManager {
                 Some(BlockPath::Double(a, b)) => {
                     let dib = inode.blocks[11];
                     if guard.is_data_block(dib) {
-                        let sib = guard.backing.read_block_ptr(dib, a);
+                        let sib = guard.backing.try_read_block_ptr(dib, a)?;
                         if guard.is_data_block(sib) {
                             guard.backing.write_block_ptr(sib, b, 0)?;
                             if let Some(ref mut o) = ops {
@@ -209,9 +210,9 @@ impl DiskManager {
                 Some(BlockPath::Triple(a, b, c)) => {
                     let tib = inode.triple_indirect;
                     if guard.is_data_block(tib) {
-                        let dib = guard.backing.read_block_ptr(tib, a);
+                        let dib = guard.backing.try_read_block_ptr(tib, a)?;
                         if guard.is_data_block(dib) {
-                            let sib = guard.backing.read_block_ptr(dib, b);
+                            let sib = guard.backing.try_read_block_ptr(dib, b)?;
                             if guard.is_data_block(sib) {
                                 guard.backing.write_block_ptr(sib, c, 0)?;
                                 if let Some(ref mut o) = ops {
@@ -236,7 +237,7 @@ impl DiskManager {
             ops: &mut Option<&mut Vec<crate::journal::MetadataOp>>,
         ) -> Result<u64, DiskManagerError> {
             if *slot == 0 {
-                let blk = DiskManager::alloc_and_zero_block(guard)?;
+                let blk = DiskManager::alloc_indirect_block(guard)?;
                 *slot = blk;
                 if let Some(o) = ops {
                     o.push(crate::journal::MetadataOp::SetDataBitmap {
@@ -267,7 +268,7 @@ impl DiskManager {
                     parent_id
                 ))));
             }
-            let mut child = guard.backing.read_block_ptr(parent_id, entry_idx);
+            let mut child = guard.backing.try_read_block_ptr(parent_id, entry_idx)?;
             if child != 0 && !guard.is_data_block(child) {
                 return Err(DiskManagerError::Io(std::io::Error::other(format!(
                     "Indirect child {} is outside the data area",
@@ -275,7 +276,7 @@ impl DiskManager {
                 ))));
             }
             if child == 0 {
-                child = DiskManager::alloc_and_zero_block(guard)?;
+                child = DiskManager::alloc_indirect_block(guard)?;
                 if let Err(err) = guard.backing.write_block_ptr(parent_id, entry_idx, child) {
                     let _ = DiskManager::free_contiguous_blocks_internal(guard, child, 1);
                     return Err(err.into());
@@ -295,7 +296,7 @@ impl DiskManager {
             Ok(child)
         }
 
-        match BlockPath::from_logical(chunk_idx) {
+        match BlockPath::from_logical_with_ptrs(chunk_idx, ptrs) {
             Some(BlockPath::Direct(i)) => {
                 inode.blocks[i] = raw_val;
                 Ok(())
@@ -1134,7 +1135,8 @@ impl DiskManager {
             ))
         })?;
         let max_seekable_bytes =
-            (crate::inode::MAX_LOGICAL_BLOCKS as u64).saturating_mul(crate::inode::CHUNK_SIZE_64K as u64);
+            (crate::inode::BlockPath::max_logical_blocks(guard.backing.ptrs_per_block()) as u64)
+                .saturating_mul(crate::inode::CHUNK_SIZE_64K as u64);
         if end_u64 > max_seekable_bytes {
             return Err(DiskManagerError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -1566,7 +1568,7 @@ impl DiskManager {
         let mut inode = Self::read_inode_internal(guard, inode_id)?;
         let was_seekable = (inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K) != 0;
         let old_non_seekable_blocks = if !was_seekable {
-            Self::collect_inode_blocks(&guard.backing, &inode)
+            Self::collect_inode_blocks(&guard.backing, &guard.superblock, &inode)
         } else {
             Vec::new()
         };
@@ -1667,6 +1669,11 @@ impl DiskManager {
                 sim.free_contiguous(&guard.backing, blk, 1)?;
                 crate::journal::push_data_bitmap_op(&mut journal_ops, blk, 1, false);
             }
+            crate::journal::seal_sim_indirect_blocks(
+                &guard.backing,
+                &mut sim,
+                &mut journal_ops,
+            )?;
 
             // 6. Recalculate inode compressed size & metadata
             let total_physical_bytes =
@@ -1738,14 +1745,15 @@ impl DiskManager {
             let mut missing_triple_dibs = std::collections::BTreeSet::new();
             let mut missing_triple_sibs = std::collections::BTreeSet::new();
 
+            let ptrs = guard.backing.ptrs_per_block();
             let phase1_res: Result<Vec<u64>, DiskManagerError> = (|| {
                 use crate::inode::BlockPath;
                 for prepared in prepared_chunks {
-                    let old_entry = Self::resolve_logical_chunk_entry(
-                        &guard.backing,
+                    let old_entry = Self::try_resolve_logical_chunk_entry(
+                        guard,
                         &inode,
                         prepared.chunk_idx,
-                    );
+                    )?;
                     let (old_bytes, old_start, old_cnt) = if !old_entry.is_empty() {
                         (
                             old_entry.compressed_len() as i64,
@@ -1789,7 +1797,7 @@ impl DiskManager {
                     );
 
                     if new_entry != old_entry && !new_entry.is_empty() {
-                        match BlockPath::from_logical(prepared.chunk_idx) {
+                        match BlockPath::from_logical_with_ptrs(prepared.chunk_idx, ptrs) {
                             Some(BlockPath::Direct(_)) => {}
                             Some(BlockPath::Single(_)) => {
                                 if inode.blocks[10] == 0 {
@@ -1810,7 +1818,7 @@ impl DiskManager {
                                         "Indirect root outside data area",
                                     )));
                                 } else {
-                                    let sib = guard.backing.read_block_ptr(dib, a);
+                                    let sib = guard.backing.try_read_block_ptr(dib, a)?;
                                     if sib == 0 {
                                         missing_double_sibs.insert(a);
                                     } else if !guard.is_data_block(sib) {
@@ -1831,7 +1839,7 @@ impl DiskManager {
                                         "Indirect root outside data area",
                                     )));
                                 } else {
-                                    let dib = guard.backing.read_block_ptr(tib, a);
+                                    let dib = guard.backing.try_read_block_ptr(tib, a)?;
                                     if dib == 0 {
                                         missing_triple_dibs.insert(a);
                                         missing_triple_sibs.insert((a, b));
@@ -1840,7 +1848,7 @@ impl DiskManager {
                                             "Indirect child outside data area",
                                         )));
                                     } else {
-                                        let sib = guard.backing.read_block_ptr(dib, b);
+                                        let sib = guard.backing.try_read_block_ptr(dib, b)?;
                                         if sib == 0 {
                                             missing_triple_sibs.insert((a, b));
                                         } else if !guard.is_data_block(sib) {
@@ -1885,7 +1893,7 @@ impl DiskManager {
                     + missing_triple_sibs.len();
                 let mut prealloc_indirects = Vec::with_capacity(needed_indirects);
                 for _ in 0..needed_indirects {
-                    match Self::alloc_and_zero_block(guard) {
+                    match Self::alloc_indirect_block(guard) {
                         Ok(blk) => prealloc_indirects.push(blk),
                         Err(e) => {
                             for blk in prealloc_indirects {
@@ -1932,7 +1940,7 @@ impl DiskManager {
             for st in &staged_writes {
                 if st.new_entry != st.old_entry {
                     use crate::inode::BlockPath;
-                    match BlockPath::from_logical(st.chunk_idx).unwrap() {
+                    match BlockPath::from_logical_with_ptrs(st.chunk_idx, ptrs).unwrap() {
                         BlockPath::Direct(i) => {
                             inode.blocks[i] = st.new_entry.0;
                         }
@@ -1951,7 +1959,7 @@ impl DiskManager {
                                 next_indirect_idx += 1;
                             }
                             let dib = inode.blocks[11];
-                            let mut sib = guard.backing.read_block_ptr(dib, a);
+                            let mut sib = guard.backing.try_read_block_ptr(dib, a)?;
                             if sib == 0 {
                                 sib = prealloc_indirects[next_indirect_idx];
                                 next_indirect_idx += 1;
@@ -1967,14 +1975,14 @@ impl DiskManager {
                                 next_indirect_idx += 1;
                             }
                             let tib = inode.triple_indirect;
-                            let mut dib = guard.backing.read_block_ptr(tib, a);
+                            let mut dib = guard.backing.try_read_block_ptr(tib, a)?;
                             if dib == 0 {
                                 dib = prealloc_indirects[next_indirect_idx];
                                 next_indirect_idx += 1;
                                 guard.backing.write_block_ptr(tib, a, dib)?;
                                 touched_indirect_blocks.insert(tib);
                             }
-                            let mut sib = guard.backing.read_block_ptr(dib, b);
+                            let mut sib = guard.backing.try_read_block_ptr(dib, b)?;
                             if sib == 0 {
                                 sib = prealloc_indirects[next_indirect_idx];
                                 next_indirect_idx += 1;
@@ -2132,6 +2140,11 @@ impl DiskManager {
                                 old_cnt as u32,
                                 false,
                             );
+                            crate::journal::seal_sim_indirect_blocks(
+                                &guard.backing,
+                                &mut sim,
+                                &mut journal_ops,
+                            )?;
                             inode.compressed_size =
                                 inode.compressed_size.saturating_add_signed(comp_delta);
                             inode.size = new_size;
@@ -2259,14 +2272,15 @@ impl DiskManager {
         }
 
         // Case B: Shrinking (new_size < inode.size)
+        let ptrs = guard.backing.ptrs_per_block();
+        let max_logical = crate::inode::BlockPath::max_logical_blocks(ptrs) as u64;
         let old_chunks = inode
             .size
             .div_ceil(crate::inode::CHUNK_SIZE_64K as u64)
-            .min(crate::inode::MAX_LOGICAL_BLOCKS as u64) as usize;
+            .min(max_logical) as usize;
         let new_chunks = new_size
             .div_ceil(crate::inode::CHUNK_SIZE_64K as u64)
-            .min(crate::inode::MAX_LOGICAL_BLOCKS as u64) as usize;
-        let ptrs = crate::inode::PTRS_PER_BLOCK;
+            .min(max_logical) as usize;
         let single_end = crate::inode::DIRECT_BLOCKS + ptrs;
         let double_end = single_end + ptrs * ptrs;
 
@@ -2280,11 +2294,14 @@ impl DiskManager {
             let mut payload_ranges: Vec<(usize, usize)> = Vec::new();
             let mut compressed_size_delta: i64 = 0;
 
-            let read_sim_ptr = |parent: u64, slot: usize, sim: &crate::journal::AllocSim| -> u64 {
+            let read_sim_ptr = |parent: u64,
+                                slot: usize,
+                                sim: &crate::journal::AllocSim|
+             -> Result<u64, DiskManagerError> {
                 if let Some(&v) = sim.pointers.get(&(parent, slot)) {
-                    v
+                    Ok(v)
                 } else {
-                    guard.backing.read_block_ptr(parent, slot)
+                    Ok(guard.backing.try_read_block_ptr(parent, slot)?)
                 }
             };
 
@@ -2292,7 +2309,7 @@ impl DiskManager {
             // truncating malformed or huge sparse sizes stays bounded by populated blocks.
             let mut c_idx = new_chunks;
             while c_idx < old_chunks {
-                match crate::inode::BlockPath::from_logical(c_idx) {
+                match crate::inode::BlockPath::from_logical_with_ptrs(c_idx, ptrs) {
                     Some(crate::inode::BlockPath::Single(_))
                         if !guard.is_data_block(inode.blocks[10]) =>
                     {
@@ -2305,7 +2322,7 @@ impl DiskManager {
                             c_idx = double_end;
                             continue;
                         }
-                        let sib = read_sim_ptr(dib, a, &sim);
+                        let sib = read_sim_ptr(dib, a, &sim)?;
                         if !guard.is_data_block(sib) {
                             c_idx = single_end + (a + 1) * ptrs;
                             continue;
@@ -2316,12 +2333,12 @@ impl DiskManager {
                         if !guard.is_data_block(tib) {
                             break;
                         }
-                        let dib = read_sim_ptr(tib, a, &sim);
+                        let dib = read_sim_ptr(tib, a, &sim)?;
                         if !guard.is_data_block(dib) {
                             c_idx = double_end + (a + 1) * ptrs * ptrs;
                             continue;
                         }
-                        let sib = read_sim_ptr(dib, b, &sim);
+                        let sib = read_sim_ptr(dib, b, &sim)?;
                         if !guard.is_data_block(sib) {
                             c_idx = double_end + a * ptrs * ptrs + (b + 1) * ptrs;
                             continue;
@@ -2368,14 +2385,17 @@ impl DiskManager {
 
             // 1b. Prune and free any indirect pointer blocks beyond new_chunks
             let mut freed_indirect_blocks = Vec::new();
+            let mut mutated_indirects: crate::FxHashSet<u64> = crate::FxHashSet::default();
             {
                 let mut ops_opt = Some(&mut journal_ops);
+                let mut touched_opt = Some(&mut mutated_indirects);
                 Self::prune_unused_indirect_blocks(
                     guard,
                     &mut inode,
                     new_chunks,
                     &mut freed_indirect_blocks,
                     &mut ops_opt,
+                    &mut touched_opt,
                 )?;
             }
             for blk in freed_indirect_blocks {
@@ -2487,6 +2507,14 @@ impl DiskManager {
                 inode.modified_at = now;
             }
 
+            mutated_indirects.extend(sim.touched_indirects.drain());
+            crate::journal::seal_indirect_blocks_in_ops(
+                &guard.backing,
+                mutated_indirects,
+                &sim.fresh_set,
+                &mut journal_ops,
+            )?;
+
             let post_image = Self::build_inode_post_image(guard, inode_id, &inode)?;
             journal_ops.push(crate::journal::MetadataOp::WriteInode {
                 inode_id,
@@ -2530,7 +2558,7 @@ impl DiskManager {
         // 1. Free all chunks beyond new_chunks, skipping unallocated indirect subtrees.
         let mut c_idx = new_chunks;
         while c_idx < old_chunks {
-            match crate::inode::BlockPath::from_logical(c_idx) {
+            match crate::inode::BlockPath::from_logical_with_ptrs(c_idx, ptrs) {
                 Some(crate::inode::BlockPath::Single(_))
                     if !guard.is_data_block(inode.blocks[10]) =>
                 {
@@ -2543,7 +2571,7 @@ impl DiskManager {
                         c_idx = double_end;
                         continue;
                     }
-                    let sib = guard.backing.read_block_ptr(dib, a);
+                    let sib = guard.backing.try_read_block_ptr(dib, a)?;
                     if !guard.is_data_block(sib) {
                         c_idx = single_end + (a + 1) * ptrs;
                         continue;
@@ -2554,12 +2582,12 @@ impl DiskManager {
                     if !guard.is_data_block(tib) {
                         break;
                     }
-                    let dib = guard.backing.read_block_ptr(tib, a);
+                    let dib = guard.backing.try_read_block_ptr(tib, a)?;
                     if !guard.is_data_block(dib) {
                         c_idx = double_end + (a + 1) * ptrs * ptrs;
                         continue;
                     }
-                    let sib = guard.backing.read_block_ptr(dib, b);
+                    let sib = guard.backing.try_read_block_ptr(dib, b)?;
                     if !guard.is_data_block(sib) {
                         c_idx = double_end + a * ptrs * ptrs + (b + 1) * ptrs;
                         continue;
@@ -2569,7 +2597,7 @@ impl DiskManager {
                 _ => {}
             }
 
-            let entry = Self::resolve_logical_chunk_entry(&guard.backing, &inode, c_idx);
+            let entry = Self::try_resolve_logical_chunk_entry(guard, &inode, c_idx)?;
             if !entry.is_empty() {
                 let start = entry.start_block() as u64;
                 let count = entry.block_count() as usize;
@@ -2597,18 +2625,17 @@ impl DiskManager {
 
         // 1b. Prune and free any indirect pointer blocks beyond new_chunks
         if track_ranges {
-            if new_chunks > 10 && guard.is_data_block(inode.blocks[10]) {
+            if new_chunks > crate::inode::DIRECT_BLOCKS && guard.is_data_block(inode.blocks[10]) {
                 mutated_ranges.push(guard.block_byte_range(inode.blocks[10]));
             }
-            if new_chunks > 522 && guard.is_data_block(inode.blocks[11]) {
+            if new_chunks > single_end && guard.is_data_block(inode.blocks[11]) {
                 mutated_ranges.push(guard.block_byte_range(inode.blocks[11]));
             }
-            let max_double = 10 + 512 + 512 * 512;
-            if new_chunks > max_double && guard.is_data_block(inode.triple_indirect) {
+            if new_chunks > double_end && guard.is_data_block(inode.triple_indirect) {
                 let tib = inode.triple_indirect;
                 mutated_ranges.push(guard.block_byte_range(tib));
-                let t_idx = (new_chunks - max_double - 1) / (512 * 512);
-                let boundary_dib = guard.backing.read_block_ptr(tib, t_idx);
+                let t_idx = (new_chunks - double_end - 1) / (ptrs * ptrs);
+                let boundary_dib = guard.backing.try_read_block_ptr(tib, t_idx)?;
                 if guard.is_data_block(boundary_dib) {
                     mutated_ranges.push(guard.block_byte_range(boundary_dib));
                 }
@@ -2617,12 +2644,14 @@ impl DiskManager {
         let mut freed_indirect_blocks = Vec::new();
         {
             let mut ops_opt = None;
+            let mut touched_opt = None;
             Self::prune_unused_indirect_blocks(
                 guard,
                 &mut inode,
                 new_chunks,
                 &mut freed_indirect_blocks,
                 &mut ops_opt,
+                &mut touched_opt,
             )?;
         }
         for blk in freed_indirect_blocks {
@@ -2734,7 +2763,8 @@ impl DiskManager {
         ranges: &mut Vec<(usize, usize)>,
     ) {
         use crate::inode::BlockPath;
-        match BlockPath::from_logical(chunk_idx) {
+        let ptrs = guard.backing.ptrs_per_block();
+        match BlockPath::from_logical_with_ptrs(chunk_idx, ptrs) {
             Some(BlockPath::Direct(_)) | None => {}
             Some(BlockPath::Single(_)) => {
                 if guard.is_data_block(inode.blocks[10]) {
@@ -2745,7 +2775,7 @@ impl DiskManager {
                 let dib = inode.blocks[11];
                 if guard.is_data_block(dib) {
                     ranges.push(guard.block_byte_range(dib));
-                    let sib = guard.backing.read_block_ptr(dib, a);
+                    let sib = guard.backing.try_read_block_ptr(dib, a).unwrap_or(0);
                     if guard.is_data_block(sib) {
                         ranges.push(guard.block_byte_range(sib));
                     }
@@ -2755,10 +2785,10 @@ impl DiskManager {
                 let tib = inode.triple_indirect;
                 if guard.is_data_block(tib) {
                     ranges.push(guard.block_byte_range(tib));
-                    let dib = guard.backing.read_block_ptr(tib, a);
+                    let dib = guard.backing.try_read_block_ptr(tib, a).unwrap_or(0);
                     if guard.is_data_block(dib) {
                         ranges.push(guard.block_byte_range(dib));
-                        let sib = guard.backing.read_block_ptr(dib, b);
+                        let sib = guard.backing.try_read_block_ptr(dib, b).unwrap_or(0);
                         if guard.is_data_block(sib) {
                             ranges.push(guard.block_byte_range(sib));
                         }

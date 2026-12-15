@@ -299,14 +299,23 @@ fn test_cli_rm_recursive_deep_nesting_and_ls_recursive_resists_cycle() {
         dm.flush().unwrap();
     }
     {
-        use std::io::{Seek, SeekFrom, Write};
+        use std::io::{Read, Seek, SeekFrom, Write};
         let mut f = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(image)
             .unwrap();
+        let mut blk = [0u8; 4096];
         f.seek(SeekFrom::Start(loop_blk * 4096)).unwrap();
-        f.write_all(&loop_id.to_le_bytes()).unwrap();
+        f.read_exact(&mut blk).unwrap();
+        blk[..8].copy_from_slice(&loop_id.to_le_bytes());
+        if &blk[oifs::directory::DIR_TRAILER_OFFSET..oifs::directory::DIR_TRAILER_OFFSET + 4]
+            == oifs::directory::DIR_BLOCK_MAGIC.as_slice()
+        {
+            oifs::directory::seal_dir_block(&mut blk);
+        }
+        f.seek(SeekFrom::Start(loop_blk * 4096)).unwrap();
+        f.write_all(&blk).unwrap();
     }
 
     let out = run(&["--image", image, "ls", "-r"]);

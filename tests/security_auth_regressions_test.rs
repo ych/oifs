@@ -153,6 +153,19 @@ fn test_encrypted_filename_e_prefix_is_encrypted_and_tampered_entries_rejected()
         raw[dir_a_tok0_off + tamper_off] = tampered_byte;
         // Replay dir_b's valid ciphertext into dir_a's slot 1 (same length, wrong parent_inode AAD).
         raw[dir_a_tok1_off..dir_a_tok1_off + tok_len].copy_from_slice(&dir_b_tok_bytes);
+        // Re-seal any modified 4 KiB directory block's unkeyed `ODIR` CRC32C trailer so the test
+        // exercises AEAD-SIV / parent-inode AAD authentication against an unkeyed storage attacker.
+        for tok_off in [dir_a_tok0_off, dir_a_tok1_off] {
+            let blk_start = (tok_off / oifs::BLOCK_SIZE) * oifs::BLOCK_SIZE;
+            let blk_end = blk_start + oifs::BLOCK_SIZE;
+            if blk_end <= raw.len()
+                && &raw[blk_start + oifs::directory::DIR_TRAILER_OFFSET
+                    ..blk_start + oifs::directory::DIR_TRAILER_OFFSET + 4]
+                    == oifs::directory::DIR_BLOCK_MAGIC.as_slice()
+            {
+                oifs::directory::seal_dir_block(&mut raw[blk_start..blk_end]);
+            }
+        }
         std::fs::write(&img, &raw).unwrap();
 
         // Reopen image: list_dir(dir_a) must return ONLY the 1 valid remaining entry (neither tampered nor replayed!),

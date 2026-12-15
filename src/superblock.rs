@@ -680,8 +680,11 @@ pub const FEATURE_FLAGS_VERSION: u16 = 1;
 pub const SUPPORTED_COMPAT_FLAGS: u64 = 0;
 /// Bitmask of `ro_compat_flags` understood by this binary.
 pub const SUPPORTED_RO_COMPAT_FLAGS: u64 = 0;
+/// `incompat_flags` bit enabling CRC32C trailers (`[4088..4096)`) on indirect pointer blocks
+/// (511 pointers + `OIND` trailer) and directory blocks (4088B data + `ODIR` trailer).
+pub const FEATURE_INCOMPAT_METADATA_CRC: u64 = 1 << 0;
 /// Bitmask of `incompat_flags` understood by this binary.
-pub const SUPPORTED_INCOMPAT_FLAGS: u64 = 0;
+pub const SUPPORTED_INCOMPAT_FLAGS: u64 = FEATURE_INCOMPAT_METADATA_CRC;
 
 /// Byte offset inside Block 0 for the 64-byte [`MasterFencingSlot`] (`[192..256)`).
 pub const MASTER_FENCING_OFFSET: usize = 192;
@@ -725,6 +728,12 @@ impl FeatureFlagsHeader {
             ro_compat_flags,
             incompat_flags,
         }
+    }
+
+    /// Returns `true` when `FEATURE_INCOMPAT_METADATA_CRC` is active on this container.
+    #[inline]
+    pub const fn has_metadata_crc(&self) -> bool {
+        (self.incompat_flags & FEATURE_INCOMPAT_METADATA_CRC) != 0
     }
 
     /// Evaluates mount compatibility (`incompat` > `ro_compat` > `compat`).
@@ -1301,23 +1310,30 @@ mod kani_proofs {
         let incompat: u64 = kani::any();
         let sym_ff = FeatureFlagsHeader::new(compat, ro_compat, incompat);
         let decision = sym_ff.classify_mount_compatibility();
-        if incompat != 0 {
+        let expected_unknown_incompat = incompat & !SUPPORTED_INCOMPAT_FLAGS;
+        let expected_unknown_ro = ro_compat & !SUPPORTED_RO_COMPAT_FLAGS;
+        if expected_unknown_incompat != 0 {
             assert_eq!(
                 decision,
                 FeatureCompatDecision::Incompatible {
-                    unknown_incompat: incompat
+                    unknown_incompat: expected_unknown_incompat
                 }
             );
-        } else if ro_compat != 0 {
+        } else if expected_unknown_ro != 0 {
             assert_eq!(
                 decision,
                 FeatureCompatDecision::ForceReadOnly {
-                    unknown_ro_compat: ro_compat
+                    unknown_ro_compat: expected_unknown_ro
                 }
             );
         } else {
             assert_eq!(decision, FeatureCompatDecision::ReadWrite);
         }
+        assert_eq!(
+            FeatureFlagsHeader::new(0, 0, FEATURE_INCOMPAT_METADATA_CRC)
+                .classify_mount_compatibility(),
+            FeatureCompatDecision::ReadWrite
+        );
 
         // 4. Concrete-base encode/decode roundtrip + symbolic single-bit flip rejection
         //    (matches `src/inode_format.rs` so CBMC constant-folds base CRC32C).

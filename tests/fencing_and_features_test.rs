@@ -12,8 +12,8 @@ use oifs::keyslot::Argon2Params;
 use oifs::session::{OifsSession, SessionError};
 use oifs::storage::StorageMode;
 use oifs::superblock::{
-    FEATURE_FLAGS_LEN, FEATURE_FLAGS_OFFSET, FeatureFlagsHeader, MASTER_FENCING_LEN,
-    MASTER_FENCING_OFFSET, MasterFencingSlot, SuperBlock,
+    FEATURE_FLAGS_LEN, FEATURE_FLAGS_OFFSET, FEATURE_INCOMPAT_METADATA_CRC, FeatureFlagsHeader,
+    MASTER_FENCING_LEN, MASTER_FENCING_OFFSET, MasterFencingSlot, SuperBlock,
 };
 use tempfile::tempdir;
 
@@ -87,7 +87,10 @@ fn test_block0_feature_flags_compat_ro_compat_incompat_plain_and_encrypted() {
             } else {
                 DiskManager::open_with_options(&img, 4 * MB, None, false, mode).unwrap()
             };
-            assert_eq!(dm.feature_flags(), FeatureFlagsHeader::new(0, 0, 0));
+            assert_eq!(
+                dm.feature_flags(),
+                FeatureFlagsHeader::new(0, 0, FEATURE_INCOMPAT_METADATA_CRC)
+            );
             assert_eq!(dm.master_epoch(), 1);
             let root = dm.superblock().root_inode;
             let fid = dm
@@ -98,7 +101,7 @@ fn test_block0_feature_flags_compat_ro_compat_incompat_plain_and_encrypted() {
         };
 
         // 1. Unknown `compat_flags` mounts read-write cleanly and increments `master_epoch`.
-        write_feature_flags_on_disk(&img, pwd, 1 << 7, 0, 0);
+        write_feature_flags_on_disk(&img, pwd, 1 << 7, 0, FEATURE_INCOMPAT_METADATA_CRC);
         {
             let dm = if let Some(pw) = pwd {
                 DiskManager::open_with_options_and_argon2(
@@ -125,7 +128,7 @@ fn test_block0_feature_flags_compat_ro_compat_incompat_plain_and_encrypted() {
         }
 
         // 2. Unknown `ro_compat_flags` downgrades open automatically to strict read-only (0 disk writes).
-        write_feature_flags_on_disk(&img, pwd, 1 << 7, 1 << 3, 0);
+        write_feature_flags_on_disk(&img, pwd, 1 << 7, 1 << 3, FEATURE_INCOMPAT_METADATA_CRC);
         let before_ro_compat = fs::read(&img).unwrap();
         {
             let dm = if let Some(pw) = pwd {
@@ -158,7 +161,13 @@ fn test_block0_feature_flags_compat_ro_compat_incompat_plain_and_encrypted() {
         );
 
         // 3. Unknown `incompat_flags` fails closed on both RW and RO mounts.
-        write_feature_flags_on_disk(&img, pwd, 0, 0, 1 << 4);
+        write_feature_flags_on_disk(
+            &img,
+            pwd,
+            0,
+            0,
+            FEATURE_INCOMPAT_METADATA_CRC | (1 << 4),
+        );
         let rw_err = if let Some(pw) = pwd {
             DiskManager::open_with_options_and_argon2(
                 &img,
@@ -193,7 +202,7 @@ fn test_block0_feature_flags_compat_ro_compat_incompat_plain_and_encrypted() {
         ));
 
         // 4. Tampering with `[128..192)` header fails cleanly (CRC32C or MAC).
-        write_feature_flags_on_disk(&img, pwd, 1 << 2, 0, 0);
+        write_feature_flags_on_disk(&img, pwd, 1 << 2, 0, FEATURE_INCOMPAT_METADATA_CRC);
         {
             let f = OpenOptions::new().read(true).write(true).open(&img).unwrap();
             let mut blk0 = [0u8; 4096];
@@ -238,7 +247,7 @@ fn test_block0_extensions_preserved_across_grow_shrink_migrate_defrag_and_passwd
             .unwrap();
         dm.flush().unwrap();
     }
-    write_feature_flags_on_disk(&plain_img, None, 0xCAFE, 0, 0);
+    write_feature_flags_on_disk(&plain_img, None, 0xCAFE, 0, FEATURE_INCOMPAT_METADATA_CRC);
     {
         let dm = DiskManager::open_file_io_journaled(&plain_img, 0).unwrap();
         assert_eq!(dm.master_epoch(), 2);
@@ -291,7 +300,7 @@ fn test_block0_extensions_preserved_across_grow_shrink_migrate_defrag_and_passwd
         dm.create_file_with_data(root, "sec.txt", b"secret-payload", CompressionMode::Auto)
             .unwrap();
     }
-    write_feature_flags_on_disk(&enc_img, Some("OldPw#1"), 0xBEEF, 0, 0);
+    write_feature_flags_on_disk(&enc_img, Some("OldPw#1"), 0xBEEF, 0, FEATURE_INCOMPAT_METADATA_CRC);
     {
         let dm = DiskManager::open_with_options_and_argon2(
             &enc_img,

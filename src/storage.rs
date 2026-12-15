@@ -952,16 +952,35 @@ impl<const NUM_SHARDS: usize, const INITIAL_REF: bool>
 
     /// Reads an 8-byte little-endian `u64` directly under the leaf shard read lock without
     /// cloning the `Arc`, eliminating atomic refcount contention on hot indirect pointer blocks.
+    #[cfg_attr(not(test), allow(dead_code))]
     #[inline]
     fn read_u64_le(&self, block_id: u64, off: usize) -> Option<u64> {
+        self.read_u64_le_checked(block_id, off, false)
+            .and_then(Result::ok)
+    }
+
+    /// Lockless cached `u64` slot read that optionally verifies the block's `OIND` CRC32C trailer
+    /// while still holding only the leaf shard read lock.
+    #[inline]
+    fn read_u64_le_checked(
+        &self,
+        block_id: u64,
+        off: usize,
+        verify_crc: bool,
+    ) -> Option<Result<u64, ()>> {
         if self.count.load(Ordering::Relaxed) == 0 {
             return None;
         }
         let idx = Self::shard_idx(block_id);
         let shard = self.shards[idx].read().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = Self::get_hit_entry(&shard, block_id) {
+            if verify_crc && !crate::inode::verify_indirect_block(&entry.data[..]) {
+                return Some(Err(()));
+            }
             self.counters[idx].record_hit();
-            Some(u64::from_le_bytes(entry.data[off..off + 8].try_into().unwrap()))
+            Some(Ok(u64::from_le_bytes(
+                entry.data[off..off + 8].try_into().unwrap(),
+            )))
         } else {
             None
         }
@@ -1524,6 +1543,7 @@ pub(crate) struct FileBacking {
     block_cache: MetadataBlockCache,
     data_cache: DataPageCache,
     metrics: Option<Arc<crate::metrics::DiskMetrics>>,
+    metadata_crc: bool,
 }
 
 impl FileBacking {
@@ -1556,6 +1576,7 @@ impl FileBacking {
             block_cache: MetadataBlockCache::new(),
             data_cache: DataPageCache::new(DataPageCache::default_capacity_bytes()),
             metrics: None,
+            metadata_crc: false,
         }
     }
 
@@ -2213,12 +2234,17 @@ pub(crate) const fn select_file_io_range_sync(
 pub(crate) struct TrackedMmap {
     mmap: MmapMut,
     metrics: Option<Arc<crate::metrics::DiskMetrics>>,
+    metadata_crc: bool,
 }
 
 impl TrackedMmap {
     #[inline]
     fn new(mmap: MmapMut, metrics: Option<Arc<crate::metrics::DiskMetrics>>) -> Self {
-        Self { mmap, metrics }
+        Self {
+            mmap,
+            metrics,
+            metadata_crc: false,
+        }
     }
 }
 
@@ -2238,11 +2264,36 @@ impl DerefMut for TrackedMmap {
     }
 }
 
+/// Thin read-only memory-map wrapper carrying the `metadata_crc` layout mode flag.
+pub(crate) struct TrackedReadOnlyMmap {
+    mmap: Mmap,
+    metadata_crc: bool,
+}
+
+impl TrackedReadOnlyMmap {
+    #[inline]
+    fn new(mmap: Mmap) -> Self {
+        Self {
+            mmap,
+            metadata_crc: false,
+        }
+    }
+}
+
+impl Deref for TrackedReadOnlyMmap {
+    type Target = Mmap;
+
+    #[inline]
+    fn deref(&self) -> &Mmap {
+        &self.mmap
+    }
+}
+
 /// Unified container backing supporting zero-copy read-write `Mmap`, `PROT_READ`
 /// `MmapReadOnly`, or pure `pread`/`pwrite` `FileIo`.
 pub(crate) enum ImageBacking {
     Mmap(TrackedMmap),
-    MmapReadOnly(Mmap),
+    MmapReadOnly(TrackedReadOnlyMmap),
     File(Box<FileBacking>),
 }
 
@@ -2329,7 +2380,7 @@ impl ImageBacking {
             StorageMode::Mmap => {
                 // SAFETY: caller holds shared advisory lock (`F_RDLCK`) on `file` and validates geometry.
                 let mmap = unsafe { MmapOptions::new().map(file)? };
-                Ok(Self::MmapReadOnly(mmap))
+                Ok(Self::MmapReadOnly(TrackedReadOnlyMmap::new(mmap)))
             }
             StorageMode::FileIo => {
                 let len = usize::try_from(file.metadata()?.len()).map_err(|_| {
@@ -2340,6 +2391,42 @@ impl ImageBacking {
                     cloned, len,
                 ))))
             }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_metadata_crc(&mut self, enabled: bool) {
+        match self {
+            Self::Mmap(m) => m.metadata_crc = enabled,
+            Self::MmapReadOnly(m) => m.metadata_crc = enabled,
+            Self::File(fb) => fb.metadata_crc = enabled,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn metadata_crc(&self) -> bool {
+        match self {
+            Self::Mmap(m) => m.metadata_crc,
+            Self::MmapReadOnly(m) => m.metadata_crc,
+            Self::File(fb) => fb.metadata_crc,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn ptrs_per_block(&self) -> usize {
+        if self.metadata_crc() {
+            crate::inode::PTRS_PER_BLOCK_CRC
+        } else {
+            crate::inode::PTRS_PER_BLOCK
+        }
+    }
+
+    #[inline]
+    pub(crate) fn dir_block_data_limit(&self) -> usize {
+        if self.metadata_crc() {
+            crate::directory::DIR_BLOCK_DATA_LIMIT_CRC
+        } else {
+            BLOCK_SIZE
         }
     }
 
@@ -2498,29 +2585,38 @@ impl ImageBacking {
     }
 
     /// Non-blocking cache-only read of an 8-byte little-endian `u64` slot from a pointer block.
-    /// Returns `None` under `FileIo` if the pointer block is not yet cached in `MetadataBlockCache`.
+    /// Returns `None` under `FileIo` if the pointer block is not yet cached in `MetadataBlockCache`,
+    /// or if `metadata_crc()` is active and verification fails (forcing fallback to checked read).
     #[inline]
     pub(crate) fn try_read_block_ptr_cached_only(
         &self,
         block_id: u64,
         entry_idx: usize,
     ) -> Option<u64> {
-        let off = entry_idx * 8;
-        if off + 8 > BLOCK_SIZE {
+        if entry_idx >= self.ptrs_per_block() {
             return Some(0);
         }
+        let off = entry_idx * 8;
+        let verify_crc = self.metadata_crc();
         if let Some(m) = self.as_mmap_slice() {
-            let start = usize::try_from(block_id)
+            let blk_start = usize::try_from(block_id)
                 .ok()
-                .and_then(|b| b.checked_mul(BLOCK_SIZE))
-                .and_then(|b| b.checked_add(off))?;
-            if start + 8 > m.len() {
+                .and_then(|b| b.checked_mul(BLOCK_SIZE))?;
+            let blk_end = blk_start.checked_add(BLOCK_SIZE)?;
+            if blk_end > m.len() {
                 return Some(0);
             }
+            if verify_crc && !crate::inode::verify_indirect_block(&m[blk_start..blk_end]) {
+                return None;
+            }
+            let start = blk_start + off;
             return Some(u64::from_le_bytes(m[start..start + 8].try_into().unwrap()));
         }
         match self {
-            Self::File(fb) => fb.block_cache.read_u64_le(block_id, off),
+            Self::File(fb) => fb
+                .block_cache
+                .read_u64_le_checked(block_id, off, verify_crc)
+                .and_then(Result::ok),
             Self::Mmap(_) | Self::MmapReadOnly(_) => unreachable!(),
         }
     }
@@ -2878,33 +2974,122 @@ impl ImageBacking {
         }
     }
 
+    /// Borrows a 4 KiB indirect pointer block, verifying its `OIND` CRC32C trailer when
+    /// `metadata_crc()` is enabled, and passes only the valid pointer bytes (`4088` or `4096`).
+    #[inline]
+    pub(crate) fn with_indirect_block<R>(
+        &self,
+        block_id: u64,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> io::Result<R> {
+        let verify_crc = self.metadata_crc();
+        let ptr_bytes = self.ptrs_per_block() * 8;
+        self.with_block(block_id, |slice| {
+            if verify_crc && !crate::inode::verify_indirect_block(slice) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Indirect block {block_id} CRC32C checksum mismatch"),
+                ));
+            }
+            Ok(f(&slice[..ptr_bytes]))
+        })?
+    }
+
+    /// Borrows a 4 KiB directory block, verifying its `ODIR` CRC32C trailer when
+    /// `metadata_crc()` is enabled, and passes only the valid directory entry bytes (`4088` or `4096`).
+    #[inline]
+    pub(crate) fn with_dir_block<R>(
+        &self,
+        block_id: u64,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> io::Result<R> {
+        let verify_crc = self.metadata_crc();
+        let data_limit = self.dir_block_data_limit();
+        self.with_block(block_id, |slice| {
+            if verify_crc && !crate::directory::verify_dir_block(slice) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Directory block {block_id} CRC32C checksum mismatch"),
+                ));
+            }
+            Ok(f(&slice[..data_limit]))
+        })?
+    }
+
+    /// Initializes an empty 4 KiB indirect pointer block (zeroing pointers and sealing `OIND`
+    /// trailer when `metadata_crc()` is active).
+    #[inline]
+    pub(crate) fn init_indirect_block(&mut self, block_id: u64) -> io::Result<()> {
+        let off = block_id
+            .checked_mul(BLOCK_SIZE as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "block offset overflow"))?;
+        if self.metadata_crc() {
+            let mut buf = [0u8; BLOCK_SIZE];
+            crate::inode::seal_indirect_block(&mut buf);
+            self.write_all_at(off, &buf)
+        } else {
+            self.zero_block(block_id)
+        }
+    }
+
+    /// Initializes an empty 4 KiB directory block (zeroing entries and sealing `ODIR`
+    /// trailer when `metadata_crc()` is active).
+    #[inline]
+    pub(crate) fn init_empty_dir_block(&mut self, block_id: u64) -> io::Result<()> {
+        let off = block_id
+            .checked_mul(BLOCK_SIZE as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "block offset overflow"))?;
+        if self.metadata_crc() {
+            let mut buf = [0u8; BLOCK_SIZE];
+            crate::directory::seal_dir_block(&mut buf);
+            self.write_all_at(off, &buf)
+        } else {
+            self.zero_block(block_id)
+        }
+    }
+
     /// Reads an 8-byte little-endian `u64` slot from a pointer block (cached under `FileIo`),
-    /// propagating any underlying I/O error.
+    /// propagating any underlying I/O or CRC error.
     #[inline]
     pub(crate) fn try_read_block_ptr(&self, block_id: u64, entry_idx: usize) -> io::Result<u64> {
-        let off = entry_idx * 8;
-        if off + 8 > BLOCK_SIZE {
+        if entry_idx >= self.ptrs_per_block() {
             return Ok(0);
         }
+        let off = entry_idx * 8;
+        let verify_crc = self.metadata_crc();
         if let Some(m) = self.as_mmap_slice() {
-            let Some(start) = usize::try_from(block_id)
+            let Some(blk_start) = usize::try_from(block_id)
                 .ok()
                 .and_then(|b| b.checked_mul(BLOCK_SIZE))
-                .and_then(|b| b.checked_add(off))
             else {
                 return Ok(0);
             };
-            if start + 8 > m.len() {
+            let Some(blk_end) = blk_start.checked_add(BLOCK_SIZE) else {
+                return Ok(0);
+            };
+            if blk_end > m.len() {
                 return Ok(0);
             }
+            if verify_crc && !crate::inode::verify_indirect_block(&m[blk_start..blk_end]) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Indirect block {block_id} CRC32C checksum mismatch"),
+                ));
+            }
+            let start = blk_start + off;
             return Ok(u64::from_le_bytes(m[start..start + 8].try_into().unwrap()));
         }
         match self {
             Self::File(fb) => {
-                if let Some(val) = fb.block_cache.read_u64_le(block_id, off) {
-                    return Ok(val);
+                if let Some(res) = fb.block_cache.read_u64_le_checked(block_id, off, verify_crc) {
+                    return res.map_err(|()| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("Indirect block {block_id} CRC32C checksum mismatch"),
+                        )
+                    });
                 }
-                self.with_block(block_id, |slice| {
+                self.with_indirect_block(block_id, |slice| {
                     u64::from_le_bytes(slice[off..off + 8].try_into().unwrap())
                 })
             }
@@ -2918,7 +3103,8 @@ impl ImageBacking {
         self.try_read_block_ptr(block_id, entry_idx).unwrap_or(0)
     }
 
-    /// Writes an 8-byte little-endian `u64` slot into a pointer block without whole-block RMW.
+    /// Writes an 8-byte little-endian `u64` slot into a pointer block, verifying & re-sealing
+    /// its `OIND` CRC32C trailer when `metadata_crc()` is active.
     #[inline]
     pub(crate) fn write_block_ptr(
         &mut self,
@@ -2929,14 +3115,28 @@ impl ImageBacking {
         if !storage_op_permitted(self.is_read_only(), StorageOpKind::Write) {
             return Err(Self::read_only_error());
         }
-        let off_in_blk = entry_idx
-            .checked_mul(8)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "pointer offset overflow"))?;
-        if off_in_blk + 8 > BLOCK_SIZE {
+        if entry_idx >= self.ptrs_per_block() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "pointer index out of block bounds",
             ));
+        }
+        let off_in_blk = entry_idx
+            .checked_mul(8)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "pointer offset overflow"))?;
+        let bytes = ptr.to_le_bytes();
+        if self.metadata_crc() {
+            return self.with_block_mut(block_id, |slice| {
+                if !crate::inode::verify_indirect_block(slice) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("Indirect block {block_id} CRC32C checksum mismatch before write"),
+                    ));
+                }
+                slice[off_in_blk..off_in_blk + 8].copy_from_slice(&bytes);
+                crate::inode::seal_indirect_block(slice);
+                Ok(())
+            })?;
         }
         let blk_start = usize::try_from(block_id)
             .ok()
@@ -2949,7 +3149,6 @@ impl ImageBacking {
                 "pointer write past end of image",
             ));
         }
-        let bytes = ptr.to_le_bytes();
         match self {
             Self::Mmap(m) => {
                 m[abs_off..abs_off + 8].copy_from_slice(&bytes);
@@ -3985,11 +4184,14 @@ impl ImageBacking {
             io::Error::new(io::ErrorKind::InvalidInput, "image size overflows usize")
         })?;
         let metrics = self.metrics_clone();
+        let metadata_crc = self.metadata_crc();
         match self {
             Self::Mmap(_) => {
                 // SAFETY: caller holds exclusive write lock and extended `file` to `new_len`.
                 let mmap = unsafe { MmapOptions::new().map_mut(file)? };
-                *self = Self::Mmap(TrackedMmap::new(mmap, metrics));
+                let mut tm = TrackedMmap::new(mmap, metrics);
+                tm.metadata_crc = metadata_crc;
+                *self = Self::Mmap(tm);
                 Ok(())
             }
             Self::MmapReadOnly(_) => Err(Self::read_only_error()),
@@ -4019,12 +4221,14 @@ impl ImageBacking {
             io::Error::new(io::ErrorKind::InvalidInput, "image size overflows usize")
         })?;
         let prev_metrics = self.metrics_clone();
+        let prev_metadata_crc = self.metadata_crc();
         match self {
             Self::Mmap(m) => {
                 let old_len = m.len();
                 let cloned = file.try_clone()?;
                 let mut placeholder = Box::new(FileBacking::new(cloned, old_len));
                 placeholder.metrics = prev_metrics.clone();
+                placeholder.metadata_crc = prev_metadata_crc;
                 *self = Self::File(placeholder);
                 let step = || -> io::Result<MmapMut> {
                     crash_sim::check_set_len_fault(file, new_len)?;
@@ -4042,14 +4246,18 @@ impl ImageBacking {
                 };
                 match step() {
                     Ok(mmap) => {
-                        *self = Self::Mmap(TrackedMmap::new(mmap, prev_metrics));
+                        let mut tm = TrackedMmap::new(mmap, prev_metrics);
+                        tm.metadata_crc = prev_metadata_crc;
+                        *self = Self::Mmap(tm);
                         Ok(())
                     }
                     Err(e) => {
                         // Attempt to restore `Mmap` over whatever valid length `file` currently has.
                         // SAFETY: caller holds exclusive write lock on `file`.
                         if let Ok(restored) = unsafe { MmapOptions::new().map_mut(file) } {
-                            *self = Self::Mmap(TrackedMmap::new(restored, prev_metrics));
+                            let mut tm = TrackedMmap::new(restored, prev_metrics);
+                            tm.metadata_crc = prev_metadata_crc;
+                            *self = Self::Mmap(tm);
                         } else if let Self::File(fb) = self {
                             fb.len = file
                                 .metadata()

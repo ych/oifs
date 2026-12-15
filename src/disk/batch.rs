@@ -967,7 +967,8 @@ impl JournalBatchOverlay {
 
     #[inline]
     fn resolve_block(&self, backing: &ImageBacking, inode: &Inode, blk_idx: usize) -> u64 {
-        DiskManager::walk_block_path_with(inode, blk_idx, |parent, slot| {
+        let ptrs = backing.ptrs_per_block();
+        DiskManager::walk_block_path_with(inode, blk_idx, ptrs, |parent, slot| {
             Some(
                 self.sim
                     .pointers
@@ -990,6 +991,12 @@ impl JournalBatchOverlay {
                 let bytes = backing.with_block(blk, |s| s.to_vec()).map_err(|_| {
                     DiskManagerError::Io(std::io::Error::other("Directory block not found"))
                 })?;
+                if backing.metadata_crc() && !crate::directory::verify_dir_block(&bytes) {
+                    return Err(DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("Directory block {blk} CRC32C checksum mismatch in batch"),
+                    )));
+                }
                 Ok(e.insert(StagedDirBlock::clean(bytes)))
             }
         }
@@ -1001,8 +1008,9 @@ impl JournalBatchOverlay {
         dir_inode: &Inode,
         stored_name: &str,
         stored_hash: u64,
-    ) -> Option<(u64, u64)> {
+    ) -> Result<Option<(u64, u64)>, DiskManagerError> {
         let num_blocks = DiskManager::dir_num_blocks(dir_inode);
+        let data_limit = backing.dir_block_data_limit();
         for blk_idx in 0..num_blocks {
             let phys_blk = self.resolve_block(backing, dir_inode, blk_idx);
             if phys_blk == 0 {
@@ -1010,31 +1018,35 @@ impl JournalBatchOverlay {
             }
             if let Some(staged) = self.dir_blocks.get(&phys_blk) {
                 if let Some(id) = crate::directory::find_entry_in_block_with_hash(
-                    &staged.bytes,
+                    &staged.bytes[..data_limit],
                     stored_name,
                     stored_hash,
                 ) {
-                    return Some((id, phys_blk));
+                    return Ok(Some((id, phys_blk)));
                 }
-            } else if let Ok(Some(id)) = backing.with_block(phys_blk, |s| {
+            } else if let Some(id) = backing.with_dir_block(phys_blk, |s| {
                 crate::directory::find_entry_in_block_with_hash(s, stored_name, stored_hash)
-            }) {
-                return Some((id, phys_blk));
+            })? {
+                return Ok(Some((id, phys_blk)));
             }
         }
-        None
+        Ok(None)
     }
 
     fn collect_inode_blocks_with_sim(&self, backing: &ImageBacking, inode: &Inode) -> Vec<u64> {
         let mut blks = Vec::new();
         let sim = &self.sim;
+        let ptrs_fanout = backing.ptrs_per_block();
         DiskManager::for_each_inode_block_with_reader(
             backing,
             inode,
             |bk, blk_id, max_entries, out| {
-                let n = bk
-                    .with_block(blk_id, |slice| {
-                        let count = max_entries.min(slice.len() / 8);
+                let capped = max_entries.min(ptrs_fanout);
+                let n = if sim.fresh_set.contains(&blk_id) {
+                    0
+                } else {
+                    bk.with_indirect_block(blk_id, |slice| {
+                        let count = capped.min(slice.len() / 8);
                         for (dst, chunk) in out[..count]
                             .iter_mut()
                             .zip(slice[..count * 8].as_chunks::<8>().0)
@@ -1043,8 +1055,9 @@ impl JournalBatchOverlay {
                         }
                         count
                     })
-                    .unwrap_or(0);
-                let count = n.max(if sim.pointers.is_empty() { 0 } else { max_entries });
+                    .unwrap_or(0)
+                };
+                let count = n.max(if sim.pointers.is_empty() { 0 } else { capped });
                 if n < count {
                     out[n..count].fill(0);
                 }
@@ -1057,7 +1070,13 @@ impl JournalBatchOverlay {
                 }
                 count
             },
-            |data_blk| sim.is_data_block(data_blk),
+            |ind_blk| sim.is_data_block(ind_blk),
+            |start, count| {
+                sim.is_data_block(start)
+                    && start
+                        .checked_add(count)
+                        .is_some_and(|e| e == start || sim.is_data_block(e - 1))
+            },
             |blk| blks.push(blk),
         );
         if inode.xattr_block != 0 && sim.is_data_block(inode.xattr_block) {
@@ -1098,15 +1117,40 @@ impl JournalBatchOverlay {
 
         let mut ops = std::mem::take(&mut self.ops);
         let dir_blocks = std::mem::take(&mut self.dir_blocks);
-        for (block_id, blk) in dir_blocks {
+        let metadata_crc = guard.backing.metadata_crc();
+        for (block_id, mut blk) in dir_blocks {
             if blk.dirty_start < blk.dirty_end {
-                ops.push(MetadataOp::WriteBlockSlice {
-                    block_id,
-                    offset: blk.dirty_start as u32,
-                    data: blk.bytes[blk.dirty_start..blk.dirty_end].to_vec(),
-                });
+                if metadata_crc {
+                    crate::directory::seal_dir_block(&mut blk.bytes);
+                    if blk.dirty_end >= crate::directory::DIR_TRAILER_OFFSET {
+                        ops.push(MetadataOp::WriteBlockSlice {
+                            block_id,
+                            offset: blk.dirty_start as u32,
+                            data: blk.bytes[blk.dirty_start..BLOCK_SIZE].to_vec(),
+                        });
+                    } else {
+                        ops.push(MetadataOp::WriteBlockSlice {
+                            block_id,
+                            offset: blk.dirty_start as u32,
+                            data: blk.bytes[blk.dirty_start..blk.dirty_end].to_vec(),
+                        });
+                        ops.push(MetadataOp::WriteBlockSlice {
+                            block_id,
+                            offset: crate::directory::DIR_TRAILER_OFFSET as u32,
+                            data: blk.bytes[crate::directory::DIR_TRAILER_OFFSET..BLOCK_SIZE]
+                                .to_vec(),
+                        });
+                    }
+                } else {
+                    ops.push(MetadataOp::WriteBlockSlice {
+                        block_id,
+                        offset: blk.dirty_start as u32,
+                        data: blk.bytes[blk.dirty_start..blk.dirty_end].to_vec(),
+                    });
+                }
             }
         }
+        crate::journal::seal_sim_indirect_blocks(&guard.backing, &mut self.sim, &mut ops)?;
 
         let updated_inodes = std::mem::take(&mut self.inodes);
         let mut updated_inode_records = Vec::with_capacity(updated_inodes.len());
@@ -1179,9 +1223,9 @@ pub(crate) const fn estimate_standard_create_wal_bytes(payload_len: usize) -> us
     let blks = payload_len.div_ceil(BLOCK_SIZE);
     let bitmap_bytes = blks.div_ceil(8);
     let indirect_blks = blks.saturating_sub(10);
-    let leaf_tables = indirect_blks.div_ceil(512);
-    let extra_roots = if indirect_blks > 512 {
-        1 + indirect_blks.saturating_sub(512).div_ceil(512 * 512)
+    let leaf_tables = indirect_blks.div_ceil(511);
+    let extra_roots = if indirect_blks > 511 {
+        1 + indirect_blks.saturating_sub(511).div_ceil(511 * 511)
     } else {
         0
     };
@@ -1263,7 +1307,7 @@ trait BatchBackend {
         dir_inode: &Inode,
         stored_name: &str,
         stored_hash: u64,
-    ) -> Option<(u64, u64)>;
+    ) -> Result<Option<(u64, u64)>, DiskManagerError>;
     fn collect_inode_blocks(&self, guard: &DiskManagerInner, inode: &Inode) -> Vec<u64>;
     fn remove_dir_entry(
         &mut self,
@@ -1274,7 +1318,11 @@ trait BatchBackend {
     ) -> Result<(), DiskManagerError>;
     fn resolve_dir_block(&self, guard: &DiskManagerInner, inode: &Inode, blk_idx: usize) -> u64;
     fn is_valid_dir_block(&self, guard: &DiskManagerInner, phys_blk: u64) -> bool;
-    fn dir_block_insert_offset(&self, guard: &DiskManagerInner, phys_blk: u64) -> usize;
+    fn dir_block_insert_offset(
+        &self,
+        guard: &DiskManagerInner,
+        phys_blk: u64,
+    ) -> Result<usize, DiskManagerError>;
     fn splice_dir_entry_in_block(
         &mut self,
         guard: &mut DiskManagerInner,
@@ -1366,8 +1414,12 @@ impl BatchBackend for JournalBatchOverlay {
     ) -> Result<u64, DiskManagerError> {
         let dir_blk = self.sim.alloc_block(&guard.backing)?;
         push_data_bitmap_op(&mut self.ops, dir_blk, 1, true);
+        let mut bytes = vec![0u8; BLOCK_SIZE];
+        if guard.backing.metadata_crc() {
+            crate::directory::seal_dir_block(&mut bytes);
+        }
         self.dir_blocks
-            .insert(dir_blk, StagedDirBlock::full_dirty(vec![0u8; BLOCK_SIZE]));
+            .insert(dir_blk, StagedDirBlock::full_dirty(bytes));
         self.est_wal_bytes += BLOCK_SIZE + 32;
         Ok(dir_blk)
     }
@@ -1492,7 +1544,7 @@ impl BatchBackend for JournalBatchOverlay {
         dir_inode: &Inode,
         stored_name: &str,
         stored_hash: u64,
-    ) -> Option<(u64, u64)> {
+    ) -> Result<Option<(u64, u64)>, DiskManagerError> {
         JournalBatchOverlay::locate_entry(self, &guard.backing, dir_inode, stored_name, stored_hash)
     }
 
@@ -1507,9 +1559,10 @@ impl BatchBackend for JournalBatchOverlay {
         stored_name: &str,
         stored_hash: u64,
     ) -> Result<(), DiskManagerError> {
+        let data_limit = guard.backing.dir_block_data_limit();
         let blk = self.load_dir_block_mut(&guard.backing, phys_blk)?;
-        remove_entry_in_block_bytes(&mut blk.bytes, stored_name, stored_hash);
-        let delta = blk.mark_dirty(0, BLOCK_SIZE);
+        remove_entry_in_block_bytes(&mut blk.bytes[..data_limit], stored_name, stored_hash);
+        let delta = blk.mark_dirty(0, data_limit);
         self.est_wal_bytes = self.est_wal_bytes.saturating_add(delta);
         Ok(())
     }
@@ -1522,14 +1575,18 @@ impl BatchBackend for JournalBatchOverlay {
         self.sim.is_data_block(phys_blk)
     }
 
-    fn dir_block_insert_offset(&self, guard: &DiskManagerInner, phys_blk: u64) -> usize {
+    fn dir_block_insert_offset(
+        &self,
+        guard: &DiskManagerInner,
+        phys_blk: u64,
+    ) -> Result<usize, DiskManagerError> {
+        let data_limit = guard.backing.dir_block_data_limit();
         if let Some(staged) = self.dir_blocks.get(&phys_blk) {
-            find_insert_offset_in_block(&staged.bytes)
+            Ok(find_insert_offset_in_block(&staged.bytes[..data_limit]))
         } else {
-            guard
+            Ok(guard
                 .backing
-                .with_block(phys_blk, find_insert_offset_in_block)
-                .unwrap_or(BLOCK_SIZE)
+                .with_dir_block(phys_blk, find_insert_offset_in_block)?)
         }
     }
 
@@ -1540,12 +1597,14 @@ impl BatchBackend for JournalBatchOverlay {
         insert_off: usize,
         entry_bytes: &[u8],
     ) -> Result<(), DiskManagerError> {
+        let data_limit = guard.backing.dir_block_data_limit();
         let blk = self.load_dir_block_mut(&guard.backing, phys_blk)?;
         let end = insert_off + entry_bytes.len();
         blk.bytes[insert_off..end].copy_from_slice(entry_bytes);
-        let dirty_end = if end + 18 <= BLOCK_SIZE {
-            blk.bytes[end..end + 18].fill(0);
-            end + 18
+        let dirty_end = if end < data_limit {
+            let z_end = (end + 18).min(data_limit);
+            blk.bytes[end..z_end].fill(0);
+            z_end
         } else {
             end
         };
@@ -1577,6 +1636,9 @@ impl BatchBackend for JournalBatchOverlay {
         );
         let mut block_image = vec![0u8; BLOCK_SIZE];
         block_image[..entry_bytes.len()].copy_from_slice(entry_bytes);
+        if guard.backing.metadata_crc() {
+            crate::directory::seal_dir_block(&mut block_image);
+        }
         self.dir_blocks
             .insert(phys_blk, StagedDirBlock::full_dirty(block_image));
         self.est_wal_bytes += BLOCK_SIZE + 17;
@@ -1670,10 +1732,7 @@ impl BatchBackend for InPlaceBatchState {
     ) -> Result<u64, DiskManagerError> {
         let dir_blk = DiskManager::allocate_block_unzeroed(guard)?;
         self.touched_data_bm = true;
-        let zero_blk = [0u8; BLOCK_SIZE];
-        guard
-            .backing
-            .write_all_at(dir_blk * BLOCK_SIZE as u64, &zero_blk)?;
+        guard.backing.init_empty_dir_block(dir_blk)?;
         self.record_block_dirty(guard, dir_blk);
         Ok(dir_blk)
     }
@@ -1741,12 +1800,16 @@ impl BatchBackend for InPlaceBatchState {
         dir_inode: &Inode,
         stored_name: &str,
         stored_hash: u64,
-    ) -> Option<(u64, u64)> {
+    ) -> Result<Option<(u64, u64)>, DiskManagerError> {
         DiskManager::locate_entry_in_dir(&guard.backing, dir_inode, stored_name, stored_hash)
     }
 
     fn collect_inode_blocks(&self, guard: &DiskManagerInner, inode: &Inode) -> Vec<u64> {
-        DiskManager::collect_all_inode_blocks_including_xattr(&guard.backing, inode)
+        DiskManager::collect_all_inode_blocks_including_xattr(
+            &guard.backing,
+            &guard.superblock,
+            inode,
+        )
     }
 
     fn remove_dir_entry(
@@ -1756,13 +1819,24 @@ impl BatchBackend for InPlaceBatchState {
         stored_name: &str,
         stored_hash: u64,
     ) -> Result<(), DiskManagerError> {
+        let metadata_crc = guard.backing.metadata_crc();
+        let data_limit = guard.backing.dir_block_data_limit();
         let mut blk_buf = guard
             .backing
             .with_block(phys_blk, |s| s.to_vec())
             .map_err(|_| {
                 DiskManagerError::Io(std::io::Error::other("Directory block not found"))
             })?;
-        remove_entry_in_block_bytes(&mut blk_buf, stored_name, stored_hash);
+        if metadata_crc && !crate::directory::verify_dir_block(&blk_buf) {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Directory block {phys_blk} CRC32C checksum mismatch in batch"),
+            )));
+        }
+        remove_entry_in_block_bytes(&mut blk_buf[..data_limit], stored_name, stored_hash);
+        if metadata_crc {
+            crate::directory::seal_dir_block(&mut blk_buf);
+        }
         guard
             .backing
             .write_all_at(phys_blk * BLOCK_SIZE as u64, &blk_buf)?;
@@ -1778,11 +1852,14 @@ impl BatchBackend for InPlaceBatchState {
         guard.is_data_block(phys_blk)
     }
 
-    fn dir_block_insert_offset(&self, guard: &DiskManagerInner, phys_blk: u64) -> usize {
-        guard
+    fn dir_block_insert_offset(
+        &self,
+        guard: &DiskManagerInner,
+        phys_blk: u64,
+    ) -> Result<usize, DiskManagerError> {
+        Ok(guard
             .backing
-            .with_block(phys_blk, find_insert_offset_in_block)
-            .unwrap_or(BLOCK_SIZE)
+            .with_dir_block(phys_blk, find_insert_offset_in_block)?)
     }
 
     fn splice_dir_entry_in_block(
@@ -1792,16 +1869,28 @@ impl BatchBackend for InPlaceBatchState {
         insert_off: usize,
         entry_bytes: &[u8],
     ) -> Result<(), DiskManagerError> {
+        let metadata_crc = guard.backing.metadata_crc();
+        let data_limit = guard.backing.dir_block_data_limit();
         let mut blk_buf = guard
             .backing
             .with_block(phys_blk, |s| s.to_vec())
             .map_err(|_| {
                 DiskManagerError::Io(std::io::Error::other("Directory block not found"))
             })?;
+        if metadata_crc && !crate::directory::verify_dir_block(&blk_buf) {
+            return Err(DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Directory block {phys_blk} CRC32C checksum mismatch in batch"),
+            )));
+        }
         blk_buf[insert_off..insert_off + entry_bytes.len()].copy_from_slice(entry_bytes);
         let end = insert_off + entry_bytes.len();
-        if end + 18 <= BLOCK_SIZE {
-            blk_buf[end..end + 18].fill(0);
+        if end < data_limit {
+            let z_end = (end + 18).min(data_limit);
+            blk_buf[end..z_end].fill(0);
+        }
+        if metadata_crc {
+            crate::directory::seal_dir_block(&mut blk_buf);
         }
         guard
             .backing
@@ -1821,6 +1910,9 @@ impl BatchBackend for InPlaceBatchState {
         self.touched_data_bm = true;
         let mut blk_img = vec![0u8; BLOCK_SIZE];
         blk_img[..entry_bytes.len()].copy_from_slice(entry_bytes);
+        if guard.backing.metadata_crc() {
+            crate::directory::seal_dir_block(&mut blk_img);
+        }
         guard
             .backing
             .write_all_at(phys_blk * BLOCK_SIZE as u64, &blk_img)?;
@@ -1946,13 +2038,14 @@ fn insert_dir_entry_via_backend<B: BatchBackend>(
     let num_blocks = DiskManager::dir_num_blocks(parent_inode);
 
     let mut slot: Option<(u64, usize)> = None;
+    let data_limit = guard.backing.dir_block_data_limit();
     for blk_idx in 0..num_blocks {
         let phys_blk = backend.resolve_dir_block(guard, parent_inode, blk_idx);
         if !backend.is_valid_dir_block(guard, phys_blk) {
             continue;
         }
-        let insert_off = backend.dir_block_insert_offset(guard, phys_blk);
-        if insert_off + needed_space <= BLOCK_SIZE {
+        let insert_off = backend.dir_block_insert_offset(guard, phys_blk)?;
+        if insert_off + needed_space <= data_limit {
             slot = Some((phys_blk, insert_off));
             break;
         }
@@ -2135,7 +2228,7 @@ fn execute_batch_loop<B: BatchBackend>(
             } => {
                 let mut parent_inode = backend.read_inode(guard, parent_inode_id)?;
                 let (target_id, phys_blk) = backend
-                    .locate_entry(guard, &parent_inode, &stored_name, stored_hash)
+                    .locate_entry(guard, &parent_inode, &stored_name, stored_hash)?
                     .ok_or_else(|| {
                         DiskManagerError::Io(std::io::Error::new(
                             std::io::ErrorKind::NotFound,
@@ -2175,7 +2268,7 @@ fn execute_batch_loop<B: BatchBackend>(
                 };
 
                 let (src_id, src_phys_blk) = backend
-                    .locate_entry(guard, &old_parent, &old_stored, old_hash)
+                    .locate_entry(guard, &old_parent, &old_stored, old_hash)?
                     .ok_or_else(|| {
                         DiskManagerError::Io(std::io::Error::new(
                             std::io::ErrorKind::NotFound,
@@ -2185,7 +2278,7 @@ fn execute_batch_loop<B: BatchBackend>(
 
                 let dst_loc = {
                     let np_ref = new_parent_opt.as_ref().unwrap_or(&old_parent);
-                    backend.locate_entry(guard, np_ref, &new_stored, new_hash)
+                    backend.locate_entry(guard, np_ref, &new_stored, new_hash)?
                 };
                 if let Some((dst_id, _)) = dst_loc
                     && dst_id == src_id

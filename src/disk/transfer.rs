@@ -1161,22 +1161,22 @@ impl DiskManager {
         hi: usize,
         base: usize,
         keep_pred: impl Fn(u64) -> bool,
-    ) -> Vec<(usize, u64)> {
-        guard
-            .backing
-            .with_block(blk_id, |slice| {
-                slice[lo * 8..hi * 8]
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(rel, c)| {
-                        let v = u64::from_le_bytes(*c);
-                        keep_pred(v).then_some((base + lo + rel, v))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+    ) -> Result<Vec<(usize, u64)>, DiskManagerError> {
+        let ptrs = guard.backing.ptrs_per_block();
+        let hi = hi.min(ptrs);
+        let lo = lo.min(hi);
+        Ok(guard.backing.with_indirect_block(blk_id, |slice| {
+            slice[lo * 8..hi * 8]
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .enumerate()
+                .filter_map(|(rel, c)| {
+                    let v = u64::from_le_bytes(*c);
+                    keep_pred(v).then_some((base + lo + rel, v))
+                })
+                .collect()
+        })?)
     }
 
     /// Walks all non-zero logical leaf pointers `(logical_idx, raw_value)` in ascending
@@ -1187,11 +1187,12 @@ impl DiskManager {
         range_start: usize,
         range_end: usize,
         mut visit: impl FnMut(usize, u64),
-    ) {
-        use crate::inode::{DIRECT_BLOCKS, PTRS_PER_BLOCK};
+    ) -> Result<(), DiskManagerError> {
+        use crate::inode::DIRECT_BLOCKS;
 
+        let ptrs = guard.backing.ptrs_per_block();
         if range_start >= range_end {
-            return;
+            return Ok(());
         }
 
         // 1. Direct entries (0..10)
@@ -1205,52 +1206,52 @@ impl DiskManager {
             }
         }
         if range_end <= DIRECT_BLOCKS {
-            return;
+            return Ok(());
         }
 
-        // 2. Single indirect (10..522)
+        // 2. Single indirect (10..10+ptrs)
         let single_base = DIRECT_BLOCKS;
-        let double_base = single_base + PTRS_PER_BLOCK;
+        let double_base = single_base + ptrs;
         if range_start < double_base && range_end > single_base {
             let sib_id = inode.blocks[10];
             if guard.is_data_block(sib_id) {
                 let lo = range_start.saturating_sub(single_base);
-                let hi = (range_end - single_base).min(PTRS_PER_BLOCK);
+                let hi = (range_end - single_base).min(ptrs);
                 for (logical_idx, val) in
                     Self::collect_block_ptrs_in_range(guard, sib_id, lo, hi, single_base, |v| {
                         v != 0
-                    })
+                    })?
                 {
                     visit(logical_idx, val);
                 }
             }
         }
         if range_end <= double_base {
-            return;
+            return Ok(());
         }
 
-        // 3. Double indirect (522..262_666): skips unallocated single-indirect subtrees.
-        let per_dib = PTRS_PER_BLOCK * PTRS_PER_BLOCK;
+        // 3. Double indirect: skips unallocated single-indirect subtrees.
+        let per_dib = ptrs * ptrs;
         let triple_base = double_base + per_dib;
         if range_start < triple_base && range_end > double_base {
             let dib_id = inode.blocks[11];
             if guard.is_data_block(dib_id) {
                 let d_lo = range_start.saturating_sub(double_base);
                 let d_hi = (range_end - double_base).min(per_dib);
-                let a_lo = d_lo / PTRS_PER_BLOCK;
-                let a_hi = d_hi.div_ceil(PTRS_PER_BLOCK).min(PTRS_PER_BLOCK);
+                let a_lo = d_lo / ptrs;
+                let a_hi = d_hi.div_ceil(ptrs).min(ptrs);
                 let sibs =
                     Self::collect_block_ptrs_in_range(guard, dib_id, a_lo, a_hi, 0, |sib| {
                         guard.is_data_block(sib)
-                    });
+                    })?;
                 for (a, sib) in sibs {
-                    let sub_base = double_base + a * PTRS_PER_BLOCK;
+                    let sub_base = double_base + a * ptrs;
                     let b_lo = range_start.saturating_sub(sub_base);
-                    let b_hi = (range_end - sub_base).min(PTRS_PER_BLOCK);
+                    let b_hi = (range_end - sub_base).min(ptrs);
                     for (logical_idx, val) in
                         Self::collect_block_ptrs_in_range(guard, sib, b_lo, b_hi, sub_base, |v| {
                             v != 0
-                        })
+                        })?
                     {
                         visit(logical_idx, val);
                     }
@@ -1258,43 +1259,44 @@ impl DiskManager {
             }
         }
         if range_end <= triple_base {
-            return;
+            return Ok(());
         }
 
-        // 4. Triple indirect (262_666..MAX): skips unallocated double & single subtrees.
+        // 4. Triple indirect: skips unallocated double & single subtrees.
         let tib_id = inode.triple_indirect;
         if guard.is_data_block(tib_id) {
             let t_lo = range_start.saturating_sub(triple_base);
             let t_hi = range_end - triple_base;
-            let a_lo = (t_lo / per_dib).min(PTRS_PER_BLOCK);
-            let a_hi = t_hi.div_ceil(per_dib).min(PTRS_PER_BLOCK);
+            let a_lo = (t_lo / per_dib).min(ptrs);
+            let a_hi = t_hi.div_ceil(per_dib).min(ptrs);
             let dibs = Self::collect_block_ptrs_in_range(guard, tib_id, a_lo, a_hi, 0, |dib| {
                 guard.is_data_block(dib)
-            });
+            })?;
             for (a, dib) in dibs {
                 let dib_base = triple_base + a * per_dib;
                 let d_lo = range_start.saturating_sub(dib_base);
                 let d_hi = (range_end - dib_base).min(per_dib);
-                let b_lo = d_lo / PTRS_PER_BLOCK;
-                let b_hi = d_hi.div_ceil(PTRS_PER_BLOCK).min(PTRS_PER_BLOCK);
+                let b_lo = d_lo / ptrs;
+                let b_hi = d_hi.div_ceil(ptrs).min(ptrs);
                 let sibs =
                     Self::collect_block_ptrs_in_range(guard, dib, b_lo, b_hi, 0, |sib| {
                         guard.is_data_block(sib)
-                    });
+                    })?;
                 for (b, sib) in sibs {
-                    let sib_base = dib_base + b * PTRS_PER_BLOCK;
+                    let sib_base = dib_base + b * ptrs;
                     let c_lo = range_start.saturating_sub(sib_base);
-                    let c_hi = (range_end - sib_base).min(PTRS_PER_BLOCK);
+                    let c_hi = (range_end - sib_base).min(ptrs);
                     for (logical_idx, val) in
                         Self::collect_block_ptrs_in_range(guard, sib, c_lo, c_hi, sib_base, |v| {
                             v != 0
-                        })
+                        })?
                     {
                         visit(logical_idx, val);
                     }
                 }
             }
         }
+        Ok(())
     }
 
     #[inline]
@@ -1303,8 +1305,8 @@ impl DiskManager {
         inode: &Inode,
         max_entries: usize,
         visit: impl FnMut(usize, u64),
-    ) {
-        Self::for_each_logical_leaf_in_range(guard, inode, 0, max_entries, visit);
+    ) -> Result<(), DiskManagerError> {
+        Self::for_each_logical_leaf_in_range(guard, inode, 0, max_entries, visit)
     }
 
     /// Transfers a regular file from `self` (`A.img`) to `dst` (`B.img`) using the 3-tier
@@ -1482,7 +1484,7 @@ impl DiskManager {
                                 chunks.push(ChunkExtent { chunk_idx, entry });
                             }
                         },
-                    );
+                    )?;
                     (
                         src_ino,
                         src_inode,
@@ -1510,7 +1512,7 @@ impl DiskManager {
                                 push_logical_block_run(&mut runs, logical_idx, phys_blk);
                             }
                         },
-                    );
+                    )?;
                     (
                         src_ino,
                         src_inode,
@@ -1606,7 +1608,7 @@ impl DiskManager {
                     &dst_parent_inode,
                     &stored_name,
                     stored_hash,
-                ) {
+                )? {
                     if !options.overwrite {
                         return Err(DiskManagerError::Io(std::io::Error::new(
                             std::io::ErrorKind::AlreadyExists,
@@ -1621,6 +1623,7 @@ impl DiskManager {
                     }
                     let old_blocks = Self::collect_all_inode_blocks_including_xattr(
                         &dst_guard.backing,
+                        &dst_guard.superblock,
                         &old_inode,
                     );
                     Some((old_ino, old_dir_blk, old_blocks))
@@ -1801,6 +1804,8 @@ impl DiskManager {
                             })?;
                         }
 
+                        let metadata_crc = dst_guard.backing.metadata_crc();
+                        let data_limit = dst_guard.backing.dir_block_data_limit();
                         if let Some((old_ino, old_dir_blk, ref old_blocks)) = replace_info {
                             let mut blk_buf = dst_guard
                                 .backing
@@ -1810,21 +1815,35 @@ impl DiskManager {
                                         "Directory block not found",
                                     ))
                                 })?;
+                            if metadata_crc && !crate::directory::verify_dir_block(&blk_buf) {
+                                return Err(DiskManagerError::Io(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    format!(
+                                        "Directory block {old_dir_blk} CRC32C checksum mismatch during transfer overwrite"
+                                    ),
+                                )));
+                            }
                             crate::directory::remove_entry_in_block_bytes(
-                                &mut blk_buf,
+                                &mut blk_buf[..data_limit],
                                 &stored_name,
                                 stored_hash,
                             );
-                            let ins = crate::directory::find_insert_offset_in_block(&blk_buf);
-                            if ins + entry_bytes.len() > BLOCK_SIZE {
+                            let ins = crate::directory::find_insert_offset_in_block(
+                                &blk_buf[..data_limit],
+                            );
+                            if ins + entry_bytes.len() > data_limit {
                                 return Err(DiskManagerError::Io(std::io::Error::other(
                                     "Directory block overflow during atomic overwrite",
                                 )));
                             }
                             blk_buf[ins..ins + entry_bytes.len()].copy_from_slice(&entry_bytes);
                             let tail = ins + entry_bytes.len();
-                            if tail + 18 <= BLOCK_SIZE {
-                                blk_buf[tail..tail + 18].fill(0);
+                            if tail < data_limit {
+                                let z_end = (tail + 18).min(data_limit);
+                                blk_buf[tail..z_end].fill(0);
+                            }
+                            if metadata_crc {
+                                crate::directory::seal_dir_block(&mut blk_buf);
                             }
                             ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                                 block_id: old_dir_blk,
@@ -1855,13 +1874,43 @@ impl DiskManager {
                                 dst_parent,
                                 &dst_parent_inode,
                                 needed_space,
-                            );
+                            )?;
                             if let Some((phys_blk, insert_offset, _)) = slot {
-                                ops.push(crate::journal::MetadataOp::WriteBlockSlice {
-                                    block_id: phys_blk,
-                                    offset: insert_offset as u32,
-                                    data: entry_bytes,
-                                });
+                                if metadata_crc {
+                                    let mut blk_buf = [0u8; BLOCK_SIZE];
+                                    dst_guard
+                                        .backing
+                                        .with_block(phys_blk, |s| blk_buf.copy_from_slice(s))?;
+                                    if !crate::directory::verify_dir_block(&blk_buf) {
+                                        return Err(DiskManagerError::Io(std::io::Error::new(
+                                            std::io::ErrorKind::InvalidData,
+                                            format!(
+                                                "Directory block {phys_blk} CRC32C checksum mismatch during transfer"
+                                            ),
+                                        )));
+                                    }
+                                    blk_buf[insert_offset..insert_offset + entry_bytes.len()]
+                                        .copy_from_slice(&entry_bytes);
+                                    crate::directory::seal_dir_block(&mut blk_buf);
+                                    ops.push(crate::journal::MetadataOp::WriteBlockSlice {
+                                        block_id: phys_blk,
+                                        offset: insert_offset as u32,
+                                        data: entry_bytes,
+                                    });
+                                    ops.push(crate::journal::MetadataOp::WriteBlockSlice {
+                                        block_id: phys_blk,
+                                        offset: crate::directory::DIR_TRAILER_OFFSET as u32,
+                                        data: blk_buf
+                                            [crate::directory::DIR_TRAILER_OFFSET..BLOCK_SIZE]
+                                            .to_vec(),
+                                    });
+                                } else {
+                                    ops.push(crate::journal::MetadataOp::WriteBlockSlice {
+                                        block_id: phys_blk,
+                                        offset: insert_offset as u32,
+                                        data: entry_bytes,
+                                    });
+                                }
                             } else {
                                 let new_blk_idx = Self::dir_num_blocks(&dst_parent_inode);
                                 let phys_blk = crate::journal::sim_get_or_alloc_block(
@@ -1873,6 +1922,9 @@ impl DiskManager {
                                 )?;
                                 let mut block_image = vec![0u8; BLOCK_SIZE];
                                 block_image[..entry_bytes.len()].copy_from_slice(&entry_bytes);
+                                if metadata_crc {
+                                    crate::directory::seal_dir_block(&mut block_image);
+                                }
                                 ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                                     block_id: phys_blk,
                                     offset: 0,
@@ -1882,6 +1934,12 @@ impl DiskManager {
                                     (new_blk_idx + 1) as u64 * BLOCK_SIZE as u64;
                             }
                         }
+
+                        crate::journal::seal_sim_indirect_blocks(
+                            &dst_guard.backing,
+                            &mut sim,
+                            &mut ops,
+                        )?;
 
                         dst_parent_inode.modified_at = now;
                         let new_inode_img =
@@ -2103,22 +2161,47 @@ impl DiskManager {
                                     DiskManagerError::Io(std::io::Error::other(e.to_string()))
                                 })?;
                             }
+                            let metadata_crc = dst_guard.backing.metadata_crc();
+                            let data_limit = dst_guard.backing.dir_block_data_limit();
+                            let mut dir_crc_err: Option<DiskManagerError> = None;
                             dst_guard.backing.with_block_mut(old_dir_blk, |blk_buf| {
+                                if metadata_crc && !crate::directory::verify_dir_block(blk_buf) {
+                                    dir_crc_err = Some(DiskManagerError::Io(std::io::Error::new(
+                                        std::io::ErrorKind::InvalidData,
+                                        format!(
+                                            "Directory block {old_dir_blk} CRC32C checksum mismatch during transfer overwrite"
+                                        ),
+                                    )));
+                                    return;
+                                }
                                 crate::directory::remove_entry_in_block_bytes(
-                                    blk_buf,
+                                    &mut blk_buf[..data_limit],
                                     &stored_name,
                                     stored_hash,
                                 );
-                                let ins = crate::directory::find_insert_offset_in_block(blk_buf);
-                                if ins + entry_bytes.len() <= BLOCK_SIZE {
+                                let ins = crate::directory::find_insert_offset_in_block(
+                                    &blk_buf[..data_limit],
+                                );
+                                if ins + entry_bytes.len() <= data_limit {
                                     blk_buf[ins..ins + entry_bytes.len()]
                                         .copy_from_slice(&entry_bytes);
                                     let tail = ins + entry_bytes.len();
-                                    if tail + 18 <= BLOCK_SIZE {
-                                        blk_buf[tail..tail + 18].fill(0);
+                                    if tail < data_limit {
+                                        let z_end = (tail + 18).min(data_limit);
+                                        blk_buf[tail..z_end].fill(0);
                                     }
+                                    if metadata_crc {
+                                        crate::directory::seal_dir_block(blk_buf);
+                                    }
+                                } else {
+                                    dir_crc_err = Some(DiskManagerError::Io(std::io::Error::other(
+                                        "Directory block overflow during atomic overwrite",
+                                    )));
                                 }
                             })?;
+                            if let Some(err) = dir_crc_err {
+                                return Err(err);
+                            }
                             dst_parent_inode.modified_at = now;
                             Self::write_inode_internal(
                                 &mut dst_guard,
@@ -2540,7 +2623,7 @@ impl DiskManager {
                                     });
                                 }
                             },
-                        );
+                        )?;
                         (s_gen, cur_src, chunks, Vec::new(), populated, cloned_src)
                     } else {
                         let mut runs: Vec<LogicalRun> = Vec::new();
@@ -2556,7 +2639,7 @@ impl DiskManager {
                                     push_logical_block_run(&mut runs, rel, phys_blk);
                                 }
                             },
-                        );
+                        )?;
                         (s_gen, cur_src, Vec::new(), runs, populated, cloned_src)
                     }
                 };
@@ -2624,7 +2707,7 @@ impl DiskManager {
                                     dst_holes_to_clear.push(dst_unit);
                                 }
                             },
-                        );
+                        )?;
                         coalesce_block_spans(&mut old_dst_spans);
 
                         let src_still_valid = |dg: &DiskManagerInner| -> bool {
@@ -2778,6 +2861,12 @@ impl DiskManager {
                                 {
                                     crate::retry_eintr(|| dst_guard.file.sync_data())?;
                                 }
+
+                                crate::journal::seal_sim_indirect_blocks(
+                                    &dst_guard.backing,
+                                    &mut sim,
+                                    &mut ops,
+                                )?;
 
                                 cur_dst.size = cur_dst
                                     .size
@@ -3159,7 +3248,7 @@ impl DiskManager {
                                 }
                             }
                         },
-                    );
+                    )?;
                     coalesce_block_spans(&mut spans);
 
                     if !slots_to_clear.is_empty() {
@@ -3193,6 +3282,11 @@ impl DiskManager {
                                 })?;
                                 crate::journal::push_data_bitmap_op(&mut ops, s, c_u32, false);
                             }
+                            crate::journal::seal_sim_indirect_blocks(
+                                &guard.backing,
+                                &mut sim,
+                                &mut ops,
+                            )?;
                             let img = Self::build_inode_post_image(&guard, src_inode_id, &inode)?;
                             ops.push(crate::journal::MetadataOp::WriteInode {
                                 inode_id: src_inode_id,
@@ -3355,7 +3449,7 @@ impl DiskManager {
                             tail_populated.push((idx - remove_units, raw));
                         }
                     },
-                );
+                )?;
                 let occupied_after: crate::FxHashSet<usize> =
                     tail_populated.iter().map(|&(idx, _)| idx).collect();
                 let slots_to_clear: Vec<usize> = old_populated_from_start
@@ -3427,7 +3521,7 @@ impl DiskManager {
                         new_total_units,
                         &mut sim,
                         &mut ops,
-                    );
+                    )?;
                     for blk in pruned_indirect {
                         spans.push((blk, 1));
                     }
@@ -3440,6 +3534,11 @@ impl DiskManager {
                         })?;
                         crate::journal::push_data_bitmap_op(&mut ops, s, c_u32, false);
                     }
+                    crate::journal::seal_sim_indirect_blocks(
+                        &guard.backing,
+                        &mut sim,
+                        &mut ops,
+                    )?;
 
                     let img = Self::build_inode_post_image(&guard, src_inode_id, &inode)?;
                     ops.push(crate::journal::MetadataOp::WriteInode {
@@ -3576,39 +3675,41 @@ impl DiskManager {
         Ok(0)
     }
 
+    #[allow(clippy::type_complexity)]
     fn prune_trailing_indirect_blocks_core(
         inode: &mut Inode,
+        ptrs_fanout: usize,
         new_total_units: usize,
         is_data_block: impl Fn(u64) -> bool,
-        mut read_ptr: impl FnMut(u64, usize) -> u64,
-    ) -> (Vec<u64>, Vec<(u64, usize)>) {
-        use crate::inode::{DIRECT_BLOCKS, PTRS_PER_BLOCK};
+        mut read_ptr: impl FnMut(u64, usize) -> Result<u64, DiskManagerError>,
+    ) -> Result<(Vec<u64>, Vec<(u64, usize)>), DiskManagerError> {
+        use crate::inode::DIRECT_BLOCKS;
 
         let mut freed = Vec::new();
         let mut cleared_slots = Vec::new();
         let single_base = DIRECT_BLOCKS;
-        let double_base = single_base + PTRS_PER_BLOCK;
-        let per_dib = PTRS_PER_BLOCK * PTRS_PER_BLOCK;
+        let double_base = single_base + ptrs_fanout;
+        let per_dib = ptrs_fanout * ptrs_fanout;
         let triple_base = double_base + per_dib;
 
-        // Single indirect (10..522)
+        // Single indirect
         if new_total_units <= single_base && is_data_block(inode.blocks[10]) {
             freed.push(inode.blocks[10]);
             inode.blocks[10] = 0;
         }
 
-        // Double indirect (522..262_666)
+        // Double indirect
         let dib = inode.blocks[11];
         if is_data_block(dib) {
             let keep_a = if new_total_units <= double_base {
                 0
             } else {
                 (new_total_units - double_base)
-                    .div_ceil(PTRS_PER_BLOCK)
-                    .min(PTRS_PER_BLOCK)
+                    .div_ceil(ptrs_fanout)
+                    .min(ptrs_fanout)
             };
-            for a in keep_a..PTRS_PER_BLOCK {
-                let sib = read_ptr(dib, a);
+            for a in keep_a..ptrs_fanout {
+                let sib = read_ptr(dib, a)?;
                 if is_data_block(sib) {
                     freed.push(sib);
                     if keep_a > 0 {
@@ -3622,7 +3723,7 @@ impl DiskManager {
             }
         }
 
-        // Triple indirect (262_666..MAX)
+        // Triple indirect
         let tib = inode.triple_indirect;
         if is_data_block(tib) {
             let keep_a = if new_total_units <= triple_base {
@@ -3630,16 +3731,16 @@ impl DiskManager {
             } else {
                 (new_total_units - triple_base)
                     .div_ceil(per_dib)
-                    .min(PTRS_PER_BLOCK)
+                    .min(ptrs_fanout)
             };
-            for a in 0..PTRS_PER_BLOCK {
-                let dib_blk = read_ptr(tib, a);
+            for a in 0..ptrs_fanout {
+                let dib_blk = read_ptr(tib, a)?;
                 if !is_data_block(dib_blk) {
                     continue;
                 }
                 if a >= keep_a {
-                    for b in 0..PTRS_PER_BLOCK {
-                        let sib = read_ptr(dib_blk, b);
+                    for b in 0..ptrs_fanout {
+                        let sib = read_ptr(dib_blk, b)?;
                         if is_data_block(sib) {
                             freed.push(sib);
                         }
@@ -3652,10 +3753,10 @@ impl DiskManager {
                     let dib_base = triple_base + a * per_dib;
                     let keep_b = new_total_units
                         .saturating_sub(dib_base)
-                        .div_ceil(PTRS_PER_BLOCK)
-                        .min(PTRS_PER_BLOCK);
-                    for b in keep_b..PTRS_PER_BLOCK {
-                        let sib = read_ptr(dib_blk, b);
+                        .div_ceil(ptrs_fanout)
+                        .min(ptrs_fanout);
+                    for b in keep_b..ptrs_fanout {
+                        let sib = read_ptr(dib_blk, b)?;
                         if is_data_block(sib) {
                             freed.push(sib);
                             cleared_slots.push((dib_blk, b));
@@ -3669,7 +3770,7 @@ impl DiskManager {
             }
         }
 
-        (freed, cleared_slots)
+        Ok((freed, cleared_slots))
     }
 
     /// Prunes indirect pointer blocks whose logical slot range lies strictly `>= new_total_units`
@@ -3680,30 +3781,33 @@ impl DiskManager {
         new_total_units: usize,
         sim: &mut crate::journal::AllocSim,
         ops: &mut Vec<crate::journal::MetadataOp>,
-    ) -> Vec<u64> {
+    ) -> Result<Vec<u64>, DiskManagerError> {
+        let ptrs_fanout = guard.backing.ptrs_per_block();
         let (freed, cleared_slots) = Self::prune_trailing_indirect_blocks_core(
             inode,
+            ptrs_fanout,
             new_total_units,
             |blk| guard.is_data_block(blk),
             |parent, slot| {
                 if let Some(&v) = sim.pointers.get(&(parent, slot)) {
-                    v
+                    Ok(v)
                 } else if sim.is_fresh(parent) {
-                    0
+                    Ok(0)
                 } else {
-                    guard.backing.read_block_ptr(parent, slot)
+                    Ok(guard.backing.try_read_block_ptr(parent, slot)?)
                 }
             },
-        );
+        )?;
         for (blk, slot) in cleared_slots {
             sim.pointers.insert((blk, slot), 0);
+            sim.touched_indirects.insert(blk);
             ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                 block_id: blk,
                 offset: (slot * 8) as u32,
                 data: 0u64.to_le_bytes().to_vec(),
             });
         }
-        freed
+        Ok(freed)
     }
 
     /// Prunes indirect pointer blocks whose logical slot range lies strictly `>= new_total_units`
@@ -3713,12 +3817,14 @@ impl DiskManager {
         inode: &mut Inode,
         new_total_units: usize,
     ) -> Result<Vec<u64>, DiskManagerError> {
+        let ptrs_fanout = guard.backing.ptrs_per_block();
         let (freed, cleared_slots) = Self::prune_trailing_indirect_blocks_core(
             inode,
+            ptrs_fanout,
             new_total_units,
             |blk| guard.is_data_block(blk),
-            |parent, slot| guard.backing.read_block_ptr(parent, slot),
-        );
+            |parent, slot| Ok(guard.backing.try_read_block_ptr(parent, slot)?),
+        )?;
         for (blk, slot) in cleared_slots {
             guard.backing.write_block_ptr(blk, slot, 0)?;
         }

@@ -559,16 +559,22 @@ impl DiskManager {
             }
         }
 
-        let read_ptrs = |guard: &DiskManagerInner, blk: u64| -> [u64; 512] {
+        let metadata_crc = guard.backing.metadata_crc();
+        let ptrs_fanout = guard.backing.ptrs_per_block();
+        let read_ptrs = |guard: &DiskManagerInner, blk: u64| -> Result<[u64; 512], DiskManagerError> {
             let mut arr = [0u64; 512];
             if guard.is_data_block(blk) {
-                let _ = guard.backing.with_block(blk, |s| {
-                    for (dst, chunk) in arr.iter_mut().zip(s.as_chunks::<8>().0.iter()) {
+                guard.backing.with_indirect_block(blk, |s| {
+                    let count = ptrs_fanout.min(s.len() / 8);
+                    for (dst, chunk) in arr[..count]
+                        .iter_mut()
+                        .zip(s[..count * 8].as_chunks::<8>().0.iter())
+                    {
                         *dst = u64::from_le_bytes(*chunk);
                     }
-                });
+                })?;
             }
-            arr
+            Ok(arr)
         };
 
         let mut rstate = RelayoutState {
@@ -588,11 +594,14 @@ impl DiskManager {
                 return Ok(None);
             }
             rstate.claim_indirect(old_sib)?;
-            let ptrs = read_ptrs(guard, old_sib);
+            let ptrs = read_ptrs(guard, old_sib)?;
             let mut out_bytes = [0u8; BLOCK_SIZE];
-            for (i, &raw) in ptrs.iter().enumerate() {
+            for (i, &raw) in ptrs[..ptrs_fanout].iter().enumerate() {
                 let mapped = rstate.remap_leaf(guard, raw, is_seekable)?;
                 out_bytes[i * 8..i * 8 + 8].copy_from_slice(&mapped.to_le_bytes());
+            }
+            if metadata_crc {
+                crate::inode::seal_indirect_block(&mut out_bytes);
             }
             let new_sib = rstate.alloc_block()?;
             Ok(Some((new_sib, out_bytes)))
@@ -630,15 +639,18 @@ impl DiskManager {
                 let old_dib = inode.blocks[11];
                 if guard.is_data_block(old_dib) {
                     rstate.claim_indirect(old_dib)?;
-                    let dib_ptrs = read_ptrs(guard, old_dib);
+                    let dib_ptrs = read_ptrs(guard, old_dib)?;
                     let mut dib_buf = [0u8; BLOCK_SIZE];
-                    for (a, &old_sib) in dib_ptrs.iter().enumerate() {
+                    for (a, &old_sib) in dib_ptrs[..ptrs_fanout].iter().enumerate() {
                         if let Some((new_sib, sib_buf)) =
                             remap_sib(&mut rstate, guard, old_sib, is_seekable)?
                         {
                             dib_buf[a * 8..a * 8 + 8].copy_from_slice(&new_sib.to_le_bytes());
                             ind_blocks.push((new_sib, sib_buf));
                         }
+                    }
+                    if metadata_crc {
+                        crate::inode::seal_indirect_block(&mut dib_buf);
                     }
                     let new_dib = rstate.alloc_block()?;
                     inode.blocks[11] = new_dib;
@@ -652,14 +664,14 @@ impl DiskManager {
                 let old_tib = inode.triple_indirect;
                 if guard.is_data_block(old_tib) {
                     rstate.claim_indirect(old_tib)?;
-                    let tib_ptrs = read_ptrs(guard, old_tib);
+                    let tib_ptrs = read_ptrs(guard, old_tib)?;
                     let mut tib_buf = [0u8; BLOCK_SIZE];
-                    for (a, &old_dib) in tib_ptrs.iter().enumerate() {
+                    for (a, &old_dib) in tib_ptrs[..ptrs_fanout].iter().enumerate() {
                         if old_dib != 0 && guard.is_data_block(old_dib) {
                             rstate.claim_indirect(old_dib)?;
-                            let dib_ptrs = read_ptrs(guard, old_dib);
+                            let dib_ptrs = read_ptrs(guard, old_dib)?;
                             let mut dib_buf = [0u8; BLOCK_SIZE];
-                            for (b, &old_sib) in dib_ptrs.iter().enumerate() {
+                            for (b, &old_sib) in dib_ptrs[..ptrs_fanout].iter().enumerate() {
                                 if let Some((new_sib, sib_buf)) =
                                     remap_sib(&mut rstate, guard, old_sib, is_seekable)?
                                 {
@@ -668,10 +680,16 @@ impl DiskManager {
                                     ind_blocks.push((new_sib, sib_buf));
                                 }
                             }
+                            if metadata_crc {
+                                crate::inode::seal_indirect_block(&mut dib_buf);
+                            }
                             let new_dib = rstate.alloc_block()?;
                             tib_buf[a * 8..a * 8 + 8].copy_from_slice(&new_dib.to_le_bytes());
                             ind_blocks.push((new_dib, dib_buf));
                         }
+                    }
+                    if metadata_crc {
+                        crate::inode::seal_indirect_block(&mut tib_buf);
                     }
                     let new_tib = rstate.alloc_block()?;
                     inode.triple_indirect = new_tib;
@@ -1398,6 +1416,7 @@ impl DiskManager {
         let storage_mode = guard.backing.mode();
         let mut new_backing = ImageBacking::open(&tmp_file, storage_mode)?;
         new_backing.set_metrics(Arc::clone(&guard.metrics));
+        new_backing.set_metadata_crc(guard.backing.metadata_crc());
         new_backing.configure_regions(&new_sb)?;
 
         std::fs::rename(&tmp_path, &guard.backing_path)?;

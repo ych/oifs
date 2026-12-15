@@ -436,10 +436,19 @@ fn test_encrypted_image_rejects_plaintext_directory_entry_injection() {
         dm.flush().unwrap();
     }
 
-    // Append an unauthenticated plaintext directory entry "injected.txt" directly into root's dir block.
-    let img = fs::read(&image_path).unwrap();
+    // Append an unauthenticated plaintext directory entry "injected.txt" directly into root's dir block
+    // (updating the unkeyed `ODIR` CRC32C trailer as an unauthenticated storage attacker would).
+    let mut img = fs::read(&image_path).unwrap();
     let blk_off = (dir_blk * 4096) as usize;
-    let insert_off = oifs::directory::find_insert_offset_in_block(&img[blk_off..blk_off + 4096]);
+    let has_odir = &img[blk_off + oifs::directory::DIR_TRAILER_OFFSET
+        ..blk_off + oifs::directory::DIR_TRAILER_OFFSET + 4]
+        == oifs::directory::DIR_BLOCK_MAGIC.as_slice();
+    let data_limit = if has_odir {
+        oifs::directory::DIR_BLOCK_DATA_LIMIT_CRC
+    } else {
+        4096
+    };
+    let insert_off = oifs::directory::find_insert_offset_in_block(&img[blk_off..blk_off + data_limit]);
     let injected = oifs::directory::DirectoryEntry {
         inode: genuine_ino,
         hash: oifs::directory::hash_filename("injected.txt"),
@@ -447,7 +456,11 @@ fn test_encrypted_image_rejects_plaintext_directory_entry_injection() {
     };
     let mut encoded = Vec::new();
     injected.serialize_into(&mut encoded).unwrap();
-    patch_image_bytes(&image_path, (blk_off + insert_off) as u64, &encoded);
+    img[blk_off + insert_off..blk_off + insert_off + encoded.len()].copy_from_slice(&encoded);
+    if has_odir {
+        oifs::directory::seal_dir_block(&mut img[blk_off..blk_off + 4096]);
+    }
+    patch_image_bytes(&image_path, blk_off as u64, &img[blk_off..blk_off + 4096]);
 
     let dm = DiskManager::open_with_password(&image_path, 0, Some(password)).unwrap();
     let root = dm.superblock().root_inode;

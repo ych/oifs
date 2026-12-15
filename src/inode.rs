@@ -219,17 +219,72 @@ impl Inode {
 }
 /// Number of direct block pointers in an inode (`blocks[0..10]`).
 pub const DIRECT_BLOCKS: usize = 10;
-/// Number of 8-byte block pointers that fit in one 4KB indirect block.
+/// Number of 8-byte block pointers that fit in one legacy 4KB indirect block.
 pub const PTRS_PER_BLOCK: usize = 512;
+/// Number of 8-byte block pointers that fit in one checksummed 4KB indirect block
+/// (`[0..4088)` pointers + `[4088..4096)` `OIND` + CRC32C trailer).
+pub const PTRS_PER_BLOCK_CRC: usize = 511;
+/// Byte offset of the 8-byte metadata trailer inside a checksummed indirect block.
+pub const INDIRECT_TRAILER_OFFSET: usize = PTRS_PER_BLOCK_CRC * 8;
+/// Byte length of the indirect block trailer (`magic[4] + crc32c[4]`).
+pub const INDIRECT_TRAILER_LEN: usize = 8;
+/// ASCII magic tag identifying a checksummed indirect pointer block (`"OIND"`).
+pub const INDIRECT_BLOCK_MAGIC: [u8; 4] = *b"OIND";
+
 const SINGLE_END: usize = DIRECT_BLOCKS + PTRS_PER_BLOCK;
 const DOUBLE_END: usize = SINGLE_END + PTRS_PER_BLOCK * PTRS_PER_BLOCK;
 /// Total number of logical blocks addressable by one inode (~513GB at 4KB blocks).
 pub const MAX_LOGICAL_BLOCKS: usize = DOUBLE_END + PTRS_PER_BLOCK * PTRS_PER_BLOCK * PTRS_PER_BLOCK;
 
+/// Seals an 8-byte `[magic: 4][crc32c: 4]` metadata trailer into the final 8 bytes of `block`.
+///
+/// The CRC32C covers `&block[..block.len() - 4]`, binding both the payload and `magic`.
+#[inline]
+pub fn seal_block_trailer(block: &mut [u8], magic: [u8; 4]) {
+    let len = block.len();
+    debug_assert!(len >= 8);
+    if len < 8 {
+        return;
+    }
+    let magic_off = len - 8;
+    let crc_off = len - 4;
+    block[magic_off..crc_off].copy_from_slice(&magic);
+    let crc = crate::journal::crc32c(&block[..crc_off]);
+    block[crc_off..len].copy_from_slice(&crc.to_le_bytes());
+}
+
+/// Verifies an 8-byte `[magic: 4][crc32c: 4]` metadata trailer in the final 8 bytes of `block`.
+#[inline]
+pub fn verify_block_trailer(block: &[u8], magic: [u8; 4]) -> bool {
+    let len = block.len();
+    if len < 8 {
+        return false;
+    }
+    let magic_off = len - 8;
+    let crc_off = len - 4;
+    if block[magic_off..crc_off] != magic {
+        return false;
+    }
+    let stored = u32::from_le_bytes(block[crc_off..len].try_into().unwrap());
+    crate::journal::crc32c(&block[..crc_off]) == stored
+}
+
+/// Seals the `OIND` + CRC32C trailer at the end of a 4 KiB indirect pointer block.
+#[inline]
+pub fn seal_indirect_block(block: &mut [u8]) {
+    seal_block_trailer(block, INDIRECT_BLOCK_MAGIC);
+}
+
+/// Verifies the `OIND` + CRC32C trailer at the end of a 4 KiB indirect pointer block.
+#[inline]
+pub fn verify_indirect_block(block: &[u8]) -> bool {
+    verify_block_trailer(block, INDIRECT_BLOCK_MAGIC)
+}
+
 /// Location of a logical file block inside the inode's pointer tree.
 ///
 /// Every index stored in a variant is the slot index *within* the block at that level,
-/// so it is always `< PTRS_PER_BLOCK` (or `< DIRECT_BLOCKS` for `Direct`).
+/// so it is always `< ptrs_per_block` (or `< DIRECT_BLOCKS` for `Direct`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockPath {
     /// `inode.blocks[i]`
@@ -243,41 +298,111 @@ pub enum BlockPath {
 }
 
 impl BlockPath {
-    /// Decomposes a logical block index. Returns `None` past the addressable limit.
+    /// Returns the total addressable logical blocks for a given indirect fanout (`512` or `511`).
     #[inline]
-    pub fn from_logical(idx: usize) -> Option<Self> {
+    pub const fn max_logical_blocks(ptrs_per_block: usize) -> usize {
+        if ptrs_per_block == 0 {
+            return DIRECT_BLOCKS;
+        }
+        let s = DIRECT_BLOCKS.saturating_add(ptrs_per_block);
+        let d = s.saturating_add(ptrs_per_block.saturating_mul(ptrs_per_block));
+        d.saturating_add(
+            ptrs_per_block
+                .saturating_mul(ptrs_per_block)
+                .saturating_mul(ptrs_per_block),
+        )
+    }
+
+    /// Decomposes a logical block index using an explicit `ptrs_per_block` fanout (`512` or `511`).
+    #[inline]
+    pub fn from_logical_with_ptrs(idx: usize, ptrs_per_block: usize) -> Option<Self> {
         if idx < DIRECT_BLOCKS {
-            Some(BlockPath::Direct(idx))
-        } else if idx < SINGLE_END {
-            Some(BlockPath::Single(idx - DIRECT_BLOCKS))
-        } else if idx < DOUBLE_END {
-            let rel = idx - SINGLE_END;
-            Some(BlockPath::Double(
-                rel / PTRS_PER_BLOCK,
-                rel % PTRS_PER_BLOCK,
-            ))
-        } else if idx < MAX_LOGICAL_BLOCKS {
-            let rel = idx - DOUBLE_END;
-            let rem = rel % (PTRS_PER_BLOCK * PTRS_PER_BLOCK);
+            return Some(BlockPath::Direct(idx));
+        }
+        if ptrs_per_block == 0 {
+            return None;
+        }
+        let single_end = DIRECT_BLOCKS + ptrs_per_block;
+        if idx < single_end {
+            return Some(BlockPath::Single(idx - DIRECT_BLOCKS));
+        }
+        let double_sub = ptrs_per_block.checked_mul(ptrs_per_block)?;
+        let double_end = single_end.checked_add(double_sub)?;
+        if idx < double_end {
+            let rel = idx - single_end;
+            return Some(BlockPath::Double(
+                rel / ptrs_per_block,
+                rel % ptrs_per_block,
+            ));
+        }
+        let triple_sub = double_sub.checked_mul(ptrs_per_block)?;
+        let max_blocks = double_end.checked_add(triple_sub)?;
+        if idx < max_blocks {
+            let rel = idx - double_end;
+            let rem = rel % double_sub;
             Some(BlockPath::Triple(
-                rel / (PTRS_PER_BLOCK * PTRS_PER_BLOCK),
-                rem / PTRS_PER_BLOCK,
-                rem % PTRS_PER_BLOCK,
+                rel / double_sub,
+                rem / ptrs_per_block,
+                rem % ptrs_per_block,
             ))
         } else {
             None
         }
     }
 
+    /// Inverse of [`BlockPath::from_logical_with_ptrs`].
+    #[inline]
+    pub fn to_logical_with_ptrs(self, ptrs_per_block: usize) -> Option<usize> {
+        match self {
+            BlockPath::Direct(i) => (i < DIRECT_BLOCKS).then_some(i),
+            BlockPath::Single(i) => (i < ptrs_per_block).then_some(DIRECT_BLOCKS + i),
+            BlockPath::Double(a, b) => {
+                if a >= ptrs_per_block || b >= ptrs_per_block {
+                    return None;
+                }
+                let single_end = DIRECT_BLOCKS + ptrs_per_block;
+                single_end
+                    .checked_add(a.checked_mul(ptrs_per_block)?.checked_add(b)?)
+            }
+            BlockPath::Triple(a, b, c) => {
+                if a >= ptrs_per_block || b >= ptrs_per_block || c >= ptrs_per_block {
+                    return None;
+                }
+                let double_sub = ptrs_per_block.checked_mul(ptrs_per_block)?;
+                let double_end = DIRECT_BLOCKS
+                    .checked_add(ptrs_per_block)?
+                    .checked_add(double_sub)?;
+                double_end.checked_add(
+                    a.checked_mul(double_sub)?
+                        .checked_add(b.checked_mul(ptrs_per_block)?)?
+                        .checked_add(c)?,
+                )
+            }
+        }
+    }
+
+    /// Decomposes a logical block index. Returns `None` past the addressable limit.
+    #[inline]
+    pub fn from_logical(idx: usize) -> Option<Self> {
+        Self::from_logical_with_ptrs(idx, PTRS_PER_BLOCK)
+    }
+
     /// Inverse of [`BlockPath::from_logical`].
     #[inline]
     pub fn to_logical(self) -> usize {
+        self.to_logical_with_ptrs(PTRS_PER_BLOCK)
+            .unwrap_or(MAX_LOGICAL_BLOCKS)
+    }
+
+    /// True if every slot index is within the bounds of the block it indexes.
+    #[inline]
+    pub fn slots_in_bounds_with_ptrs(self, ptrs_per_block: usize) -> bool {
         match self {
-            BlockPath::Direct(i) => i,
-            BlockPath::Single(i) => DIRECT_BLOCKS + i,
-            BlockPath::Double(a, b) => SINGLE_END + a * PTRS_PER_BLOCK + b,
+            BlockPath::Direct(i) => i < DIRECT_BLOCKS,
+            BlockPath::Single(i) => i < ptrs_per_block,
+            BlockPath::Double(a, b) => a < ptrs_per_block && b < ptrs_per_block,
             BlockPath::Triple(a, b, c) => {
-                DOUBLE_END + a * PTRS_PER_BLOCK * PTRS_PER_BLOCK + b * PTRS_PER_BLOCK + c
+                a < ptrs_per_block && b < ptrs_per_block && c < ptrs_per_block
             }
         }
     }
@@ -285,14 +410,7 @@ impl BlockPath {
     /// True if every slot index is within the bounds of the block it indexes.
     #[inline]
     pub fn slots_in_bounds(self) -> bool {
-        match self {
-            BlockPath::Direct(i) => i < DIRECT_BLOCKS,
-            BlockPath::Single(i) => i < PTRS_PER_BLOCK,
-            BlockPath::Double(a, b) => a < PTRS_PER_BLOCK && b < PTRS_PER_BLOCK,
-            BlockPath::Triple(a, b, c) => {
-                a < PTRS_PER_BLOCK && b < PTRS_PER_BLOCK && c < PTRS_PER_BLOCK
-            }
-        }
+        self.slots_in_bounds_with_ptrs(PTRS_PER_BLOCK)
     }
 }
 
@@ -322,6 +440,63 @@ mod kani_proofs {
     fn proof_block_path_roundtrip_all_indices() {
         let idx: usize = kani::any();
         check_block_path_roundtrip(idx);
+    }
+
+    /// Prove that the 511-slot `METADATA_CRC` indirect layout is an exact bijection across
+    /// all addressable logical blocks with every slot strictly `< 511`, and that the
+    /// `OIND` + CRC32C trailer rejects all-zero blocks and every single-bit flip.
+    #[kani::proof]
+    #[kani::unwind(29)]
+    fn proof_block_path_511_and_indirect_trailer() {
+        let idx: usize = kani::any();
+        let max_crc = BlockPath::max_logical_blocks(PTRS_PER_BLOCK_CRC);
+        match BlockPath::from_logical_with_ptrs(idx, PTRS_PER_BLOCK_CRC) {
+            Some(path) => {
+                assert!(idx < max_crc);
+                assert!(path.slots_in_bounds_with_ptrs(PTRS_PER_BLOCK_CRC));
+                assert_eq!(path.to_logical_with_ptrs(PTRS_PER_BLOCK_CRC), Some(idx));
+            }
+            None => {
+                assert!(idx >= max_crc);
+            }
+        }
+
+        // Exact boundary checks at 511-slot SIB -> DIB and DIB -> TIB transitions
+        assert_eq!(
+            BlockPath::from_logical_with_ptrs(520, PTRS_PER_BLOCK_CRC),
+            Some(BlockPath::Single(510))
+        );
+        assert_eq!(
+            BlockPath::from_logical_with_ptrs(521, PTRS_PER_BLOCK_CRC),
+            Some(BlockPath::Double(0, 0))
+        );
+        assert_eq!(
+            BlockPath::from_logical_with_ptrs(261_641, PTRS_PER_BLOCK_CRC),
+            Some(BlockPath::Double(510, 510))
+        );
+        assert_eq!(
+            BlockPath::from_logical_with_ptrs(261_642, PTRS_PER_BLOCK_CRC),
+            Some(BlockPath::Triple(0, 0, 0))
+        );
+
+        // Uninitialized zero block must always fail indirect trailer verification.
+        let zeros = [0u8; 32];
+        assert!(!verify_indirect_block(&zeros));
+
+        // Concrete-base indirect block + symbolic 1-bit flip across all 32 bytes.
+        let mut blk = [0u8; 32];
+        blk[0..8].copy_from_slice(&123u64.to_le_bytes());
+        blk[8..16].copy_from_slice(&456u64.to_le_bytes());
+        seal_indirect_block(&mut blk);
+        assert!(verify_indirect_block(&blk));
+        assert!(!verify_block_trailer(&blk, *b"ODIR"));
+
+        let flip_byte: usize = kani::any();
+        let flip_bit: u8 = kani::any();
+        kani::assume(flip_byte < 32 && flip_bit < 8);
+        let mut bad = blk;
+        bad[flip_byte] ^= 1u8 << flip_bit;
+        assert!(!verify_indirect_block(&bad));
     }
 
     /// Prove that tier boundaries are exactly where the on-disk format expects them.

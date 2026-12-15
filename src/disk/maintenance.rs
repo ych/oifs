@@ -6,6 +6,45 @@
 
 use super::*;
 
+/// Category of corruption or inconsistency surfaced by [`DiskManager::scrub`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScrubIssueKind {
+    Block0Header,
+    FsckViolation,
+    InodeChecksum,
+    IndirectBlockChecksum,
+    DirectoryBlockChecksum,
+    XattrBlockChecksum,
+    KvManifestCorrupt,
+    KvSstCorrupt,
+}
+
+/// Single diagnostic issue recorded by [`DiskManager::scrub`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScrubIssue {
+    pub kind: ScrubIssueKind,
+    pub inode_id: Option<u64>,
+    pub block_id: Option<u64>,
+    pub path: Option<String>,
+    pub detail: String,
+}
+
+/// Detailed report produced by [`DiskManager::scrub`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScrubReport {
+    pub is_clean: bool,
+    pub metadata_crc_enabled: bool,
+    pub fsck: FsckReport,
+    pub inodes_checked: u64,
+    pub indirect_blocks_checked: u64,
+    pub directory_blocks_checked: u64,
+    pub xattr_blocks_checked: u64,
+    pub kv_manifests_checked: u64,
+    pub kv_sst_files_checked: u64,
+    pub kv_sst_blocks_checked: u64,
+    pub issues: Vec<ScrubIssue>,
+}
+
 impl DiskManager {
     /// `true` when this image still stores inodes in the legacy format and would
     /// benefit from [`Self::migrate`].
@@ -433,17 +472,22 @@ impl DiskManager {
             Ok(())
         };
 
+        let ptrs_fanout = guard.backing.ptrs_per_block();
         let read_ptrs = |blk: u64| -> Result<[u64; 512], DiskManagerError> {
             guard
                 .backing
-                .with_block(blk, |slice| {
+                .with_indirect_block(blk, |slice| {
                     let mut out = [0u64; 512];
-                    for (dst, chunk) in out.iter_mut().zip(slice.as_chunks::<8>().0.iter()) {
+                    let count = ptrs_fanout.min(slice.len() / 8);
+                    for (dst, chunk) in out[..count]
+                        .iter_mut()
+                        .zip(slice[..count * 8].as_chunks::<8>().0.iter())
+                    {
                         *dst = u64::from_le_bytes(*chunk);
                     }
                     out
                 })
-                .map_err(|_| Self::corrupt_defrag_err("Unreadable indirect block"))
+                .map_err(|_| Self::corrupt_defrag_err("Unreadable or corrupt indirect block"))
         };
 
         // 1. Direct blocks (0..10)
@@ -455,7 +499,7 @@ impl DiskManager {
         let sib_id = inode.blocks[10];
         if sib_id != 0 {
             visit_indirect(sib_id)?;
-            for blk in read_ptrs(sib_id)? {
+            for &blk in &read_ptrs(sib_id)?[..ptrs_fanout] {
                 push_leaf(blk, &mut payload_blocks)?;
             }
         }
@@ -464,12 +508,12 @@ impl DiskManager {
         let dib_id = inode.blocks[11];
         if dib_id != 0 {
             visit_indirect(dib_id)?;
-            for sib in read_ptrs(dib_id)? {
+            for &sib in &read_ptrs(dib_id)?[..ptrs_fanout] {
                 if sib == 0 {
                     continue;
                 }
                 visit_indirect(sib)?;
-                for blk in read_ptrs(sib)? {
+                for &blk in &read_ptrs(sib)?[..ptrs_fanout] {
                     push_leaf(blk, &mut payload_blocks)?;
                 }
             }
@@ -479,17 +523,17 @@ impl DiskManager {
         let tib_id = inode.triple_indirect;
         if tib_id != 0 {
             visit_indirect(tib_id)?;
-            for dib in read_ptrs(tib_id)? {
+            for &dib in &read_ptrs(tib_id)?[..ptrs_fanout] {
                 if dib == 0 {
                     continue;
                 }
                 visit_indirect(dib)?;
-                for sib in read_ptrs(dib)? {
+                for &sib in &read_ptrs(dib)?[..ptrs_fanout] {
                     if sib == 0 {
                         continue;
                     }
                     visit_indirect(sib)?;
-                    for blk in read_ptrs(sib)? {
+                    for &blk in &read_ptrs(sib)?[..ptrs_fanout] {
                         push_leaf(blk, &mut payload_blocks)?;
                     }
                 }
@@ -741,6 +785,7 @@ impl DiskManager {
             .map_err(DiskManagerError::CorruptedSuperblock)?;
         let new_keyslots = crate::keyslot::KeyslotTable::decode_from_block0(&sb_buf)
             .map_err(DiskManagerError::CorruptedSuperblock)?;
+        new_backing.set_metadata_crc(guard.backing.metadata_crc());
         new_backing.configure_regions(&new_sb)?;
 
         let fsck = Self::verify_integrity_parts(&new_backing, &new_sb)?;
@@ -1120,16 +1165,21 @@ impl DiskManager {
         }
 
         // 6. Update indirect block pointers
+        let ptrs_fanout = guard.backing.ptrs_per_block();
+        let metadata_crc = guard.backing.metadata_crc();
         for &old_ind_blk in &all_indirect_blocks {
             let new_ind_blk = *old_to_new.get(&old_ind_blk).unwrap_or(&old_ind_blk);
             let _ = guard.backing.with_block_mut(new_ind_blk, |slice| {
-                for chunk in slice.as_chunks_mut::<8>().0 {
+                for chunk in slice[..ptrs_fanout * 8].as_chunks_mut::<8>().0 {
                     let ptr = u64::from_le_bytes(*chunk);
                     if ptr != 0
                         && let Some(new_ptr) = lookup_new(ptr)
                     {
                         *chunk = new_ptr.to_le_bytes();
                     }
+                }
+                if metadata_crc {
+                    crate::inode::seal_indirect_block(slice);
                 }
             });
         }
@@ -1219,17 +1269,21 @@ impl DiskManager {
         let mut visited_indirects: FxHashSet<u64> = FxHashSet::default();
         let mut next_target = db_start;
 
-        let read_slots = |backing: &crate::storage::ImageBacking, blk: u64| -> [u64; 512] {
-            backing
-                .with_block(blk, |s| {
+        let ptrs_fanout = guard.backing.ptrs_per_block();
+        let read_slots =
+            |backing: &crate::storage::ImageBacking, blk: u64| -> Result<[u64; 512], DiskManagerError> {
+                Ok(backing.with_indirect_block(blk, |s| {
                     let mut out = [0u64; 512];
-                    for (dst, chunk) in out.iter_mut().zip(s.as_chunks::<8>().0.iter()) {
+                    let count = ptrs_fanout.min(s.len() / 8);
+                    for (dst, chunk) in out[..count]
+                        .iter_mut()
+                        .zip(s[..count * 8].as_chunks::<8>().0.iter())
+                    {
                         *dst = u64::from_le_bytes(*chunk);
                     }
                     out
-                })
-                .unwrap_or([0u64; 512])
-        };
+                })?)
+            };
 
         for (inode_idx, (_, inode)) in inodes.iter().enumerate() {
             let is_seekable = inode.flags & crate::inode::INODE_FLAG_SEEKABLE_64K != 0;
@@ -1349,7 +1403,11 @@ impl DiskManager {
                     UnitOwner::InodeSib { inode_idx },
                     &mut deferred_inds,
                 )?;
-                for (slot_idx, raw) in read_slots(&guard.backing, sib).into_iter().enumerate() {
+                for (slot_idx, raw) in read_slots(&guard.backing, sib)?[..ptrs_fanout]
+                    .iter()
+                    .copied()
+                    .enumerate()
+                {
                     push_leaf(
                         raw,
                         UnitOwner::IndirectSlot {
@@ -1369,7 +1427,11 @@ impl DiskManager {
                     UnitOwner::InodeDib { inode_idx },
                     &mut deferred_inds,
                 )?;
-                for (dib_slot, sib) in read_slots(&guard.backing, dib).into_iter().enumerate() {
+                for (dib_slot, sib) in read_slots(&guard.backing, dib)?[..ptrs_fanout]
+                    .iter()
+                    .copied()
+                    .enumerate()
+                {
                     if sib != 0 {
                         let sib_idx = claim_indirect(
                             sib,
@@ -1380,7 +1442,10 @@ impl DiskManager {
                             &mut deferred_inds,
                         )?;
                         for (slot_idx, raw) in
-                            read_slots(&guard.backing, sib).into_iter().enumerate()
+                            read_slots(&guard.backing, sib)?[..ptrs_fanout]
+                                .iter()
+                                .copied()
+                                .enumerate()
                         {
                             push_leaf(
                                 raw,
@@ -1403,7 +1468,11 @@ impl DiskManager {
                     UnitOwner::InodeTib { inode_idx },
                     &mut deferred_inds,
                 )?;
-                for (tib_slot, dib) in read_slots(&guard.backing, tib).into_iter().enumerate() {
+                for (tib_slot, dib) in read_slots(&guard.backing, tib)?[..ptrs_fanout]
+                    .iter()
+                    .copied()
+                    .enumerate()
+                {
                     if dib != 0 {
                         let dib_idx = claim_indirect(
                             dib,
@@ -1414,7 +1483,10 @@ impl DiskManager {
                             &mut deferred_inds,
                         )?;
                         for (dib_slot, sib) in
-                            read_slots(&guard.backing, dib).into_iter().enumerate()
+                            read_slots(&guard.backing, dib)?[..ptrs_fanout]
+                                .iter()
+                                .copied()
+                                .enumerate()
                         {
                             if sib != 0 {
                                 let sib_idx = claim_indirect(
@@ -1426,7 +1498,10 @@ impl DiskManager {
                                     &mut deferred_inds,
                                 )?;
                                 for (slot_idx, raw) in
-                                    read_slots(&guard.backing, sib).into_iter().enumerate()
+                                    read_slots(&guard.backing, sib)?[..ptrs_fanout]
+                                        .iter()
+                                        .copied()
+                                        .enumerate()
                                 {
                                     push_leaf(
                                         raw,
@@ -1616,7 +1691,7 @@ impl DiskManager {
                         }
                     }
                     UnitOwner::IndirectSlot { .. } => {
-                        delta += 1 + 8 + 4 + 4 + 8;
+                        delta += 1 + 8 + 4 + 4 + 8 + 25;
                     }
                 }
                 if u.self_ind_idx.is_some() {
@@ -1734,6 +1809,7 @@ impl DiskManager {
             }
 
             let mut touched_inodes: FxHashMap<usize, Inode> = FxHashMap::default();
+            let mut touched_target_inds: FxHashSet<u64> = FxHashSet::default();
             let mut wal_ops: Vec<crate::journal::MetadataOp> = Vec::new();
 
             for &(u_idx, dst_start) in &round_moves {
@@ -1790,6 +1866,7 @@ impl DiskManager {
                             .get(&parent_ind_idx)
                             .copied()
                             .unwrap_or(indirect_blocks[parent_ind_idx]);
+                        touched_target_inds.insert(target_ind_blk);
                         crate::journal::push_block_slice_op(
                             &mut wal_ops,
                             target_ind_blk,
@@ -1812,6 +1889,13 @@ impl DiskManager {
                     false,
                 );
             }
+
+            crate::journal::seal_indirect_blocks_in_ops(
+                &guard.backing,
+                touched_target_inds,
+                &FxHashSet::default(),
+                &mut wal_ops,
+            )?;
 
             for (&inode_idx, inode) in &touched_inodes {
                 let inode_id = inodes[inode_idx].0;
@@ -1970,7 +2054,12 @@ impl DiskManager {
             }
         };
 
-        let mut record_inode_blocks = |inode: &Inode| {
+        let mut corrupted_inodes: Vec<u64> = Vec::new();
+        let mut corrupted_inode_set: FxHashSet<u64> = FxHashSet::default();
+        let mut record_inode_blocks = |inode_id: u64,
+                                       inode: &Inode,
+                                       corrupted_inode_set: &mut FxHashSet<u64>,
+                                       corrupted_inodes: &mut Vec<u64>| {
             let mut record_blk = |blk: u64| {
                 if blk >= db_start && (blk - db_start) < max_data_blocks as u64 {
                     let idx = (blk - db_start) as usize;
@@ -1985,52 +2074,109 @@ impl DiskManager {
                     out_of_range_cross_linked.insert(blk);
                 }
             };
-            Self::for_each_inode_block(backing, inode, &mut record_blk);
+            let mut indirect_crc_failed = false;
+            Self::for_each_inode_block_with_reader(
+                backing,
+                inode,
+                |bk, blk_id, max_entries, out| {
+                    let cap = max_entries.min(bk.ptrs_per_block());
+                    match bk.with_indirect_block(blk_id, |slice| {
+                        let count = cap.min(slice.len() / 8);
+                        for (dst, chunk) in out[..count]
+                            .iter_mut()
+                            .zip(slice[..count * 8].as_chunks::<8>().0)
+                        {
+                            *dst = u64::from_le_bytes(*chunk);
+                        }
+                        count
+                    }) {
+                        Ok(cnt) => cnt,
+                        Err(_) => {
+                            indirect_crc_failed = true;
+                            0
+                        }
+                    }
+                },
+                |_| true,
+                |_, _| true,
+                &mut record_blk,
+            );
+            if indirect_crc_failed && corrupted_inode_set.insert(inode_id) {
+                corrupted_inodes.push(inode_id);
+            }
             if inode.xattr_block != 0 {
                 record_blk(inode.xattr_block);
             }
         };
 
         // Single-pass reachable tree walk starting from root_inode
-        let mut dir_queue: Vec<Inode> = Vec::new();
-        let mut corrupted_inodes: Vec<u64> = Vec::new();
+        let mut dir_queue: Vec<(u64, Inode)> = Vec::new();
         mark_inode_referenced(sb.root_inode);
         match Self::read_inode_uncached_parts(backing, sb, sb.root_inode) {
             Ok(root_inode) => {
-                record_inode_blocks(&root_inode);
+                record_inode_blocks(
+                    sb.root_inode,
+                    &root_inode,
+                    &mut corrupted_inode_set,
+                    &mut corrupted_inodes,
+                );
                 if root_inode.mode == crate::inode::FileType::Directory {
-                    dir_queue.push(root_inode);
+                    dir_queue.push((sb.root_inode, root_inode));
                 }
             }
             Err(_) => {
-                corrupted_inodes.push(sb.root_inode);
+                if corrupted_inode_set.insert(sb.root_inode) {
+                    corrupted_inodes.push(sb.root_inode);
+                }
             }
         }
 
-        while let Some(dir_inode) = dir_queue.pop() {
+        while let Some((dir_inode_id, dir_inode)) = dir_queue.pop() {
             let num_blocks = Self::dir_num_blocks(&dir_inode);
             for blk_idx in 0..num_blocks {
-                let phys_blk = Self::resolve_logical_block_id(backing, &dir_inode, blk_idx);
+                let phys_blk = match Self::try_resolve_logical_block_id(backing, &dir_inode, blk_idx)
+                {
+                    Ok(blk) => blk,
+                    Err(_) => {
+                        if corrupted_inode_set.insert(dir_inode_id) {
+                            corrupted_inodes.push(dir_inode_id);
+                        }
+                        break;
+                    }
+                };
                 if phys_blk == 0 {
                     continue;
                 }
-                let _ = backing.with_block(phys_blk, |block_data| {
-                    crate::directory::for_each_valid_inode_in_block(block_data, |child_id| {
-                        if mark_inode_referenced(child_id) {
-                            match Self::read_inode_uncached_parts(backing, sb, child_id) {
-                                Ok(child_inode) => {
-                                    record_inode_blocks(&child_inode);
-                                    if child_inode.mode == crate::inode::FileType::Directory {
-                                        dir_queue.push(child_inode);
+                if backing
+                    .with_dir_block(phys_blk, |block_data| {
+                        crate::directory::for_each_valid_inode_in_block(block_data, |child_id| {
+                            if mark_inode_referenced(child_id) {
+                                match Self::read_inode_uncached_parts(backing, sb, child_id) {
+                                    Ok(child_inode) => {
+                                        record_inode_blocks(
+                                            child_id,
+                                            &child_inode,
+                                            &mut corrupted_inode_set,
+                                            &mut corrupted_inodes,
+                                        );
+                                        if child_inode.mode == crate::inode::FileType::Directory {
+                                            dir_queue.push((child_id, child_inode));
+                                        }
+                                    }
+                                    Err(_) => {
+                                        if corrupted_inode_set.insert(child_id) {
+                                            corrupted_inodes.push(child_id);
+                                        }
                                     }
                                 }
-                                Err(_) => {
-                                    corrupted_inodes.push(child_id);
-                                }
                             }
-                        }
-                    });
-                });
+                        });
+                    })
+                    .is_err()
+                    && corrupted_inode_set.insert(dir_inode_id)
+                {
+                    corrupted_inodes.push(dir_inode_id);
+                }
             }
         }
 
@@ -2129,6 +2275,473 @@ impl DiskManager {
             missing_blocks,
             cross_linked_blocks,
             corrupted_inodes,
+        })
+    }
+
+    /// Performs a read-only online scrub across Block 0 headers, filesystem structure (`fsck`),
+    /// all allocated inodes, indirect pointer blocks (`OIND`), directory blocks (`ODIR`), xattr
+    /// blocks (`OXAT`/`OXAE`), and embedded KV `MANIFEST` + `*.sst` containers.
+    pub fn scrub(&self) -> Result<ScrubReport, DiskManagerError> {
+        let guard = self.inner.read().unwrap();
+        let sb = &guard.superblock;
+        let backing = &guard.backing;
+        let metadata_crc_enabled = backing.metadata_crc();
+        let mut issues: Vec<ScrubIssue> = Vec::new();
+
+        // 1. Structural integrity (`fsck`)
+        let fsck = Self::verify_integrity_parts(backing, sb)?;
+        if !fsck.is_clean {
+            issues.push(ScrubIssue {
+                kind: ScrubIssueKind::FsckViolation,
+                inode_id: None,
+                block_id: None,
+                path: None,
+                detail: format!(
+                    "fsck violation: orphan_inodes={}, leaked_blocks={}, missing_blocks={}, cross_linked_blocks={}, corrupted_inodes={}",
+                    fsck.orphan_inodes.len(),
+                    fsck.leaked_blocks.len(),
+                    fsck.missing_blocks.len(),
+                    fsck.cross_linked_blocks.len(),
+                    fsck.corrupted_inodes.len()
+                ),
+            });
+        }
+
+        // 2. Block 0 header extensions (FeatureFlagsHeader + MasterFencingSlot)
+        let mut blk0 = [0u8; BLOCK_SIZE];
+        if let Err(e) = backing.read_exact_at(0, &mut blk0) {
+            issues.push(ScrubIssue {
+                kind: ScrubIssueKind::Block0Header,
+                inode_id: None,
+                block_id: Some(0),
+                path: None,
+                detail: format!("Failed to read Block 0: {e}"),
+            });
+        } else {
+            match crate::superblock::FeatureFlagsHeader::decode_from_block0(&blk0, sb.encrypted) {
+                Ok(Some(_)) => {
+                    if sb.encrypted
+                        && let Some(key) = guard.encryption_key.as_ref()
+                    {
+                        let ff_raw: &[u8; crate::superblock::FEATURE_FLAGS_LEN] = blk0
+                            [crate::superblock::FEATURE_FLAGS_OFFSET
+                                ..crate::superblock::FEATURE_FLAGS_OFFSET
+                                    + crate::superblock::FEATURE_FLAGS_LEN]
+                            .try_into()
+                            .unwrap();
+                        if !crate::superblock::FeatureFlagsHeader::verify_mac(ff_raw, sb, key) {
+                            issues.push(ScrubIssue {
+                                kind: ScrubIssueKind::Block0Header,
+                                inode_id: None,
+                                block_id: Some(0),
+                                path: None,
+                                detail: "FeatureFlagsHeader keyed MAC verification failed"
+                                    .to_string(),
+                            });
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(msg) => {
+                    issues.push(ScrubIssue {
+                        kind: ScrubIssueKind::Block0Header,
+                        inode_id: None,
+                        block_id: Some(0),
+                        path: None,
+                        detail: format!("FeatureFlagsHeader decode failed: {msg}"),
+                    });
+                }
+            }
+
+            match crate::superblock::MasterFencingSlot::decode_from_block0(&blk0, sb.encrypted) {
+                Ok(Some(_)) => {
+                    if sb.encrypted
+                        && let Some(key) = guard.encryption_key.as_ref()
+                    {
+                        let slot_raw: &[u8; crate::superblock::MASTER_FENCING_LEN] = blk0
+                            [crate::superblock::MASTER_FENCING_OFFSET
+                                ..crate::superblock::MASTER_FENCING_OFFSET
+                                    + crate::superblock::MASTER_FENCING_LEN]
+                            .try_into()
+                            .unwrap();
+                        if !crate::superblock::MasterFencingSlot::verify_mac(slot_raw, sb, key) {
+                            issues.push(ScrubIssue {
+                                kind: ScrubIssueKind::Block0Header,
+                                inode_id: None,
+                                block_id: Some(0),
+                                path: None,
+                                detail: "MasterFencingSlot keyed MAC verification failed"
+                                    .to_string(),
+                            });
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(msg) => {
+                    issues.push(ScrubIssue {
+                        kind: ScrubIssueKind::Block0Header,
+                        inode_id: None,
+                        block_id: Some(0),
+                        path: None,
+                        detail: format!("MasterFencingSlot decode failed: {msg}"),
+                    });
+                }
+            }
+        }
+
+        // 3. Allocated inodes, indirect `OIND` blocks, directory `ODIR` blocks, and xattr blocks
+        let mut inodes_checked = 0u64;
+        let mut indirect_blocks_checked = 0u64;
+        let mut directory_blocks_checked = 0u64;
+        let mut xattr_blocks_checked = 0u64;
+
+        let usable_inodes = sb.usable_inode_count() as usize;
+        let ptrs_fanout = backing.ptrs_per_block();
+        let mut visited_indirects: FxHashSet<u64> = FxHashSet::default();
+        let mut broken_indirects: FxHashSet<u64> = FxHashSet::default();
+
+        let check_indirect_block =
+            |guard: &DiskManagerInner,
+             ind_blk: u64,
+             owner_inode: u64,
+             visited_indirects: &mut FxHashSet<u64>,
+             broken_indirects: &mut FxHashSet<u64>,
+             indirect_blocks_checked: &mut u64,
+             issues: &mut Vec<ScrubIssue>|
+             -> Option<[u64; 512]> {
+                if !guard.is_data_block(ind_blk) {
+                    return None;
+                }
+                if !visited_indirects.insert(ind_blk) {
+                    if broken_indirects.contains(&ind_blk) {
+                        return None;
+                    }
+                    // Already validated; read unchecked slice so we can still verify children if needed.
+                    let mut ptrs = [0u64; 512];
+                    let _ = guard.backing.with_block(ind_blk, |s| {
+                        let count = ptrs_fanout.min(s.len() / 8);
+                        for (dst, chunk) in ptrs[..count]
+                            .iter_mut()
+                            .zip(s[..count * 8].as_chunks::<8>().0.iter())
+                        {
+                            *dst = u64::from_le_bytes(*chunk);
+                        }
+                    });
+                    return Some(ptrs);
+                }
+                *indirect_blocks_checked += 1;
+                let mut ptrs = [0u64; 512];
+                match guard.backing.with_indirect_block(ind_blk, |s| {
+                    let count = ptrs_fanout.min(s.len() / 8);
+                    for (dst, chunk) in ptrs[..count]
+                        .iter_mut()
+                        .zip(s[..count * 8].as_chunks::<8>().0.iter())
+                    {
+                        *dst = u64::from_le_bytes(*chunk);
+                    }
+                }) {
+                    Ok(()) => Some(ptrs),
+                    Err(e) => {
+                        broken_indirects.insert(ind_blk);
+                        issues.push(ScrubIssue {
+                            kind: ScrubIssueKind::IndirectBlockChecksum,
+                            inode_id: Some(owner_inode),
+                            block_id: Some(ind_blk),
+                            path: None,
+                            detail: format!("Indirect block {ind_blk} verification failed: {e}"),
+                        });
+                        None
+                    }
+                }
+            };
+
+        if let Some(ib_slice) = backing.inode_bitmap_slice(sb) {
+            let ib = crate::bitmap::BitmapRef::new(ib_slice);
+            ib.for_each_set_bit(usable_inodes, |id_usize| {
+                let id = id_usize as u64;
+                inodes_checked += 1;
+                let inode = match Self::read_inode_uncached_parts(backing, sb, id) {
+                    Ok(ino) => ino,
+                    Err(e) => {
+                        issues.push(ScrubIssue {
+                            kind: ScrubIssueKind::InodeChecksum,
+                            inode_id: Some(id),
+                            block_id: None,
+                            path: None,
+                            detail: format!("Inode {id} decode/CRC failed: {e}"),
+                        });
+                        return;
+                    }
+                };
+
+                // Check SIB / DIB / TIB indirect pointer blocks
+                if inode.blocks[10] != 0 {
+                    let _ = check_indirect_block(
+                        &guard,
+                        inode.blocks[10],
+                        id,
+                        &mut visited_indirects,
+                        &mut broken_indirects,
+                        &mut indirect_blocks_checked,
+                        &mut issues,
+                    );
+                }
+                if inode.blocks[11] != 0
+                    && let Some(dib_ptrs) = check_indirect_block(
+                        &guard,
+                        inode.blocks[11],
+                        id,
+                        &mut visited_indirects,
+                        &mut broken_indirects,
+                        &mut indirect_blocks_checked,
+                        &mut issues,
+                    )
+                {
+                    for &sib in &dib_ptrs[..ptrs_fanout] {
+                        if sib != 0 {
+                            let _ = check_indirect_block(
+                                &guard,
+                                sib,
+                                id,
+                                &mut visited_indirects,
+                                &mut broken_indirects,
+                                &mut indirect_blocks_checked,
+                                &mut issues,
+                            );
+                        }
+                    }
+                }
+                if inode.triple_indirect != 0
+                    && let Some(tib_ptrs) = check_indirect_block(
+                        &guard,
+                        inode.triple_indirect,
+                        id,
+                        &mut visited_indirects,
+                        &mut broken_indirects,
+                        &mut indirect_blocks_checked,
+                        &mut issues,
+                    )
+                {
+                    for &dib in &tib_ptrs[..ptrs_fanout] {
+                        if dib != 0
+                            && let Some(dib_ptrs) = check_indirect_block(
+                                &guard,
+                                dib,
+                                id,
+                                &mut visited_indirects,
+                                &mut broken_indirects,
+                                &mut indirect_blocks_checked,
+                                &mut issues,
+                            )
+                        {
+                            for &sib in &dib_ptrs[..ptrs_fanout] {
+                                if sib != 0 {
+                                    let _ = check_indirect_block(
+                                        &guard,
+                                        sib,
+                                        id,
+                                        &mut visited_indirects,
+                                        &mut broken_indirects,
+                                        &mut indirect_blocks_checked,
+                                        &mut issues,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Check directory payload blocks (`ODIR`)
+                if inode.mode == crate::inode::FileType::Directory {
+                    let num_blocks = Self::dir_num_blocks(&inode);
+                    for blk_idx in 0..num_blocks {
+                        let Ok(phys_blk) =
+                            Self::try_resolve_logical_block_id(backing, &inode, blk_idx)
+                        else {
+                            // Failing indirect block was already reported above.
+                            break;
+                        };
+                        if !guard.is_data_block(phys_blk) {
+                            continue;
+                        }
+                        directory_blocks_checked += 1;
+                        if let Err(e) = backing.with_dir_block(phys_blk, |_| ()) {
+                            issues.push(ScrubIssue {
+                                kind: ScrubIssueKind::DirectoryBlockChecksum,
+                                inode_id: Some(id),
+                                block_id: Some(phys_blk),
+                                path: None,
+                                detail: format!(
+                                    "Directory block {phys_blk} (inode {id}) verification failed: {e}"
+                                ),
+                            });
+                        }
+                    }
+                }
+
+                // Check xattr block (`OXAT` / `OXAE`)
+                if inode.xattr_block != 0 {
+                    xattr_blocks_checked += 1;
+                    if let Err(e) = Self::load_xattr_block_internal(&guard, id, &inode) {
+                        issues.push(ScrubIssue {
+                            kind: ScrubIssueKind::XattrBlockChecksum,
+                            inode_id: Some(id),
+                            block_id: Some(inode.xattr_block),
+                            path: None,
+                            detail: format!(
+                                "Xattr block {} (inode {id}) verification failed: {e}",
+                                inode.xattr_block
+                            ),
+                        });
+                    }
+                }
+            });
+        }
+
+        // 4. Embedded KV stores (`MANIFEST` + `sst_*.sst` data/meta/footer CRCs)
+        let mut kv_manifests_checked = 0u64;
+        let mut kv_sst_files_checked = 0u64;
+        let mut kv_sst_blocks_checked = 0u64;
+        let mut visited_dirs: FxHashSet<u64> = FxHashSet::default();
+        let mut dir_bfs: Vec<(String, u64)> = vec![("/".to_string(), sb.root_inode)];
+
+        while let Some((dir_path, dir_id)) = dir_bfs.pop() {
+            if !visited_dirs.insert(dir_id) {
+                continue;
+            }
+            let Ok(entries) = Self::list_dir_with_guard(&guard, dir_id) else {
+                continue;
+            };
+
+            let manifest_entry = entries.iter().find(|e| e.name == "MANIFEST");
+            let has_sst_sibling = entries
+                .iter()
+                .any(|e| e.name.starts_with("sst_") && e.name.ends_with(".sst"));
+
+            let mut is_kv_dir = false;
+            let mut manifest_bytes_opt: Option<Result<Vec<u8>, DiskManagerError>> = None;
+            if let Some(m_entry) = manifest_entry {
+                let m_res = Self::read_allocated_inode_internal(&guard, m_entry.inode)
+                    .and_then(|m_ino| Self::read_data_internal(&guard, m_entry.inode, &m_ino));
+                match &m_res {
+                    Ok(bytes)
+                        if bytes.len() >= 12
+                            && (&bytes[4..12] == b"OIFSKVM1" || &bytes[4..12] == b"OIFSKVM2") =>
+                    {
+                        is_kv_dir = true;
+                    }
+                    Err(_) if has_sst_sibling => {
+                        is_kv_dir = true;
+                    }
+                    _ => {}
+                }
+                manifest_bytes_opt = Some(m_res);
+            }
+
+            if is_kv_dir {
+                if let Some(m_entry) = manifest_entry
+                    && let Some(m_res) = manifest_bytes_opt
+                {
+                    let m_path = if dir_path == "/" {
+                        format!("/{}", m_entry.name)
+                    } else {
+                        format!("{dir_path}/{}", m_entry.name)
+                    };
+                    kv_manifests_checked += 1;
+                    match m_res {
+                        Ok(bytes) => {
+                            if let Err(msg) = crate::kv::wal::Manifest::decode(&bytes) {
+                                issues.push(ScrubIssue {
+                                    kind: ScrubIssueKind::KvManifestCorrupt,
+                                    inode_id: Some(m_entry.inode),
+                                    block_id: None,
+                                    path: Some(m_path),
+                                    detail: format!("KV MANIFEST decode failed: {msg}"),
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            issues.push(ScrubIssue {
+                                kind: ScrubIssueKind::KvManifestCorrupt,
+                                inode_id: Some(m_entry.inode),
+                                block_id: None,
+                                path: Some(m_path),
+                                detail: format!("Failed to read KV MANIFEST: {e}"),
+                            });
+                        }
+                    }
+                }
+
+                for entry in &entries {
+                    if entry.name.starts_with("sst_") && entry.name.ends_with(".sst") {
+                        let sst_path = if dir_path == "/" {
+                            format!("/{}", entry.name)
+                        } else {
+                            format!("{dir_path}/{}", entry.name)
+                        };
+                        kv_sst_files_checked += 1;
+                        let sst_res = Self::read_allocated_inode_internal(&guard, entry.inode)
+                            .and_then(|s_ino| {
+                                Self::read_data_internal(&guard, entry.inode, &s_ino)
+                            });
+                        match sst_res {
+                            Ok(sst_bytes) => {
+                                match crate::kv::sst::verify_sst_all_blocks_crc(&sst_bytes) {
+                                    Ok(n) => {
+                                        kv_sst_blocks_checked += n;
+                                    }
+                                    Err(msg) => {
+                                        issues.push(ScrubIssue {
+                                            kind: ScrubIssueKind::KvSstCorrupt,
+                                            inode_id: Some(entry.inode),
+                                            block_id: None,
+                                            path: Some(sst_path),
+                                            detail: msg,
+                                        });
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                issues.push(ScrubIssue {
+                                    kind: ScrubIssueKind::KvSstCorrupt,
+                                    inode_id: Some(entry.inode),
+                                    block_id: None,
+                                    path: Some(sst_path),
+                                    detail: format!("Failed to read KV SST: {e}"),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            for entry in entries {
+                if let Ok(child_ino) = Self::read_allocated_inode_internal(&guard, entry.inode)
+                    && child_ino.mode == crate::inode::FileType::Directory
+                {
+                    let child_path = if dir_path == "/" {
+                        format!("/{}", entry.name)
+                    } else {
+                        format!("{dir_path}/{}", entry.name)
+                    };
+                    dir_bfs.push((child_path, entry.inode));
+                }
+            }
+        }
+
+        let is_clean = issues.is_empty();
+        Ok(ScrubReport {
+            is_clean,
+            metadata_crc_enabled,
+            fsck,
+            inodes_checked,
+            indirect_blocks_checked,
+            directory_blocks_checked,
+            xattr_blocks_checked,
+            kv_manifests_checked,
+            kv_sst_files_checked,
+            kv_sst_blocks_checked,
+            issues,
         })
     }
 }

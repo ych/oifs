@@ -13,7 +13,7 @@
 use crate::directory::DirectoryEntry;
 use crate::disk::{
     CompressionMode, DefragMode, DefragStats, DiskManager, DiskManagerError, FragmentationStats,
-    FsckReport, MigrationStats,
+    FsckReport, MigrationStats, ScrubReport,
 };
 use crate::inode::Inode;
 use crate::ipc::{
@@ -1391,6 +1391,12 @@ impl OifsSession {
             IpcRequest::VerifyIntegrity,
             IpcResponseData::Fsck(report) => Ok(report)
         )
+    }
+
+    /// Performs an online read-only scrub across headers, inodes, indirect/directory/xattr
+    /// blocks, and embedded KV `MANIFEST` / `*.sst` files (`Direct` mode).
+    pub fn scrub(&self) -> Result<ScrubReport, SessionError> {
+        Ok(self.require_direct("scrub")?.scrub()?)
     }
 
     /// Registers a trained Zstd dictionary on this mount and returns its `dict_id` (`Direct` mode).

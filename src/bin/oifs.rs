@@ -342,6 +342,8 @@ enum Commands {
     },
     /// Check filesystem structural consistency (fsck)
     Fsck,
+    /// Online read-only scrub of headers, metadata block CRCs, and embedded KV containers
+    Scrub,
     /// Upgrade a legacy image to the current inode format
     Migrate,
     /// Truncate or extend a file to the specified size
@@ -2277,6 +2279,53 @@ fn run_cli(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 Err(e) => {
                     return Err(e.into());
+                }
+            }
+            Ok(())
+        }
+        Commands::Scrub => {
+            let dm = session_ctx.open(image, false, true)?;
+            let report = dm.scrub()?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                if !report.is_clean {
+                    return Err(Box::new(AlreadyReportedExit(1)));
+                }
+            } else {
+                println!("\n=== Filesystem Online Scrub ===");
+                println!(
+                    "Status:                {}",
+                    if report.is_clean {
+                        "✅ CLEAN"
+                    } else {
+                        "❌ CORRUPTED"
+                    }
+                );
+                println!("Metadata CRC Active:   {}", report.metadata_crc_enabled);
+                println!("Inodes Checked:        {}", report.inodes_checked);
+                println!("Indirect Blocks:       {}", report.indirect_blocks_checked);
+                println!("Directory Blocks:      {}", report.directory_blocks_checked);
+                println!("Xattr Blocks:          {}", report.xattr_blocks_checked);
+                println!("KV Manifests:          {}", report.kv_manifests_checked);
+                println!(
+                    "KV SST Files / Blocks: {} / {}",
+                    report.kv_sst_files_checked, report.kv_sst_blocks_checked
+                );
+                println!("Issues Found:          {}", report.issues.len());
+                for (i, issue) in report.issues.iter().enumerate() {
+                    println!(
+                        "  [{}] {:?} (inode={:?}, block={:?}, path={:?}): {}",
+                        i + 1,
+                        issue.kind,
+                        issue.inode_id,
+                        issue.block_id,
+                        issue.path,
+                        issue.detail
+                    );
+                }
+                println!("===============================");
+                if !report.is_clean {
+                    return Err(Box::new(AlreadyReportedExit(1)));
                 }
             }
             Ok(())

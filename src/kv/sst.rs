@@ -692,6 +692,52 @@ impl SstFooter {
     }
 }
 
+/// Verifies the footer CRC32C, metadata (Bloom + fence) CRC32C, and every 4 KiB data block's
+/// CRC32C trailer across a complete SST (`OIFSSST1` / `OIFSSST2`) image.
+///
+/// Returns the number of verified 4 KiB data blocks on success.
+pub(crate) fn verify_sst_all_blocks_crc(bytes: &[u8]) -> Result<u64, String> {
+    if bytes.len() < SST_FOOTER_SIZE {
+        return Err(format!(
+            "Truncated SST file ({} bytes < {} footer bytes)",
+            bytes.len(),
+            SST_FOOTER_SIZE
+        ));
+    }
+    let footer_off = bytes.len() - SST_FOOTER_SIZE;
+    let footer_arr: &[u8; SST_FOOTER_SIZE] = bytes[footer_off..]
+        .try_into()
+        .map_err(|_| "Invalid SST footer slice")?;
+    let footer = SstFooter::decode(footer_arr, bytes.len() as u64).map_err(|s| s.to_string())?;
+
+    let meta_start = footer.bloom_offset as usize;
+    let meta_end = meta_start.saturating_add(footer.meta_len());
+    if meta_end != footer_off {
+        return Err("SST metadata region does not end at footer offset".to_string());
+    }
+    if crc32c(&bytes[meta_start..meta_end]) != footer.meta_crc32c {
+        return Err("Corrupt SST metadata CRC32C".to_string());
+    }
+
+    for blk_idx in 0..footer.num_blocks as usize {
+        let start = blk_idx * SST_BLOCK_SIZE;
+        let end = start + SST_BLOCK_SIZE;
+        if end > meta_start {
+            return Err(format!("SST data block {blk_idx} extends past metadata offset"));
+        }
+        let blk = &bytes[start..end];
+        let expected = u32::from_le_bytes(blk[SST_BLOCK_SIZE - 4..SST_BLOCK_SIZE].try_into().unwrap());
+        let actual = crc32c(&blk[..SST_BLOCK_SIZE - 4]);
+        if actual != expected {
+            return Err(format!(
+                "SST data block {blk_idx} CRC32C mismatch (expected 0x{expected:08x}, got 0x{actual:08x})"
+            ));
+        }
+    }
+
+    Ok(footer.num_blocks as u64)
+}
+
 /// In-memory metadata handle for an immutable on-disk SST file.
 ///
 /// Only holds sparse fence pointers (one entry per 4 KiB block) and an optional

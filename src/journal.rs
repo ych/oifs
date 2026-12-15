@@ -3978,11 +3978,13 @@ pub(crate) struct AllocSim {
     pub(crate) free_block_hint: u64,
     /// Blocks allocated during this simulation, in order.
     pub(crate) fresh_blocks: Vec<u64>,
-    fresh_set: crate::fx_hash::FxHashSet<u64>,
+    pub(crate) fresh_set: crate::fx_hash::FxHashSet<u64>,
     /// Fresh blocks whose unwritten slack bytes have not been zeroed yet.
     unzeroed_fresh: crate::fx_hash::FxHashSet<u64>,
     /// Simulated pointer modifications: (parent_blk, entry_idx) -> child_blk
     pub(crate) pointers: crate::fx_hash::FxHashMap<(u64, usize), u64>,
+    /// Indirect pointer blocks allocated or modified during this simulation.
+    pub(crate) touched_indirects: crate::fx_hash::FxHashSet<u64>,
 }
 
 impl AllocSim {
@@ -4012,6 +4014,7 @@ impl AllocSim {
             fresh_set: crate::fx_hash::FxHashSet::default(),
             unzeroed_fresh: crate::fx_hash::FxHashSet::default(),
             pointers: crate::fx_hash::FxHashMap::default(),
+            touched_indirects: crate::fx_hash::FxHashSet::default(),
         })
     }
 
@@ -4043,6 +4046,7 @@ impl AllocSim {
             fresh_set: crate::fx_hash::FxHashSet::default(),
             unzeroed_fresh: crate::fx_hash::FxHashSet::default(),
             pointers: crate::fx_hash::FxHashMap::default(),
+            touched_indirects: crate::fx_hash::FxHashSet::default(),
         })
     }
 
@@ -4070,6 +4074,7 @@ impl AllocSim {
             .retain(|&(parent, _slot), _| parent != block_id);
         self.fresh_set.remove(&block_id);
         self.unzeroed_fresh.remove(&block_id);
+        self.touched_indirects.remove(&block_id);
     }
 
     pub(crate) fn alloc_inode(&mut self) -> Result<u64, DiskManagerError> {
@@ -4241,6 +4246,7 @@ impl AllocSim {
             fresh_set: crate::fx_hash::FxHashSet::default(),
             unzeroed_fresh: crate::fx_hash::FxHashSet::default(),
             pointers: crate::fx_hash::FxHashMap::default(),
+            touched_indirects: crate::fx_hash::FxHashSet::default(),
         }
     }
 
@@ -4250,6 +4256,7 @@ impl AllocSim {
         self.fresh_set.clear();
         self.unzeroed_fresh.clear();
         self.pointers.clear();
+        self.touched_indirects.clear();
     }
 }
 
@@ -4434,6 +4441,114 @@ impl SimOpSink for CoalescedSimSink<'_> {
     }
 }
 
+/// Seals the 8-byte `OIND` + CRC32C trailer (`[4088..4096)`) for every live indirect block
+/// modified in `ops`.
+///
+/// No-op when `backing.metadata_crc()` is `false` (legacy containers without `METADATA_CRC`).
+pub(crate) fn seal_indirect_blocks_in_ops(
+    backing: &ImageBacking,
+    touched_indirects: impl IntoIterator<Item = u64>,
+    fresh_blocks: &crate::fx_hash::FxHashSet<u64>,
+    ops: &mut Vec<MetadataOp>,
+) -> Result<(), DiskManagerError> {
+    if !backing.metadata_crc() {
+        return Ok(());
+    }
+    let mut unique_inds = Vec::new();
+    let mut seen = crate::fx_hash::FxHashSet::default();
+    for blk_id in touched_indirects {
+        if blk_id != 0 && seen.insert(blk_id) {
+            unique_inds.push(blk_id);
+        }
+    }
+    if unique_inds.is_empty() {
+        return Ok(());
+    }
+
+    // Determine whether any block ends up freed at the end of `ops` (chronological last-write-wins).
+    fn is_freed_at_end(ops: &[MetadataOp], target: u64) -> bool {
+        let mut state: Option<bool> = None;
+        for op in ops.iter() {
+            match op {
+                MetadataOp::SetDataBitmap {
+                    block_id,
+                    allocated,
+                } if *block_id == target => {
+                    state = Some(*allocated);
+                }
+                MetadataOp::SetDataBitmapRange {
+                    start_block,
+                    count,
+                    allocated,
+                } if target >= *start_block && target < start_block.saturating_add(*count as u64) =>
+                {
+                    state = Some(*allocated);
+                }
+                _ => {}
+            }
+        }
+        state == Some(false)
+    }
+
+    for blk_id in unique_inds {
+        if is_freed_at_end(ops, blk_id) {
+            continue;
+        }
+        let mut buf = [0u8; BLOCK_SIZE];
+        if !fresh_blocks.contains(&blk_id) {
+            backing.with_block(blk_id, |s| buf.copy_from_slice(s))?;
+            if !crate::inode::verify_indirect_block(&buf) {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "Indirect block {blk_id} CRC32C checksum mismatch during WAL staging"
+                    ),
+                )));
+            }
+        }
+        for op in ops.iter() {
+            if let MetadataOp::WriteBlockSlice {
+                block_id,
+                offset,
+                data,
+            } = op
+                && *block_id == blk_id
+            {
+                let start = usize::try_from(*offset).unwrap_or(BLOCK_SIZE);
+                let end = start.saturating_add(data.len());
+                if end > BLOCK_SIZE {
+                    return Err(DiskManagerError::Journal(JournalError::BlockOutOfRange {
+                        block_id: blk_id,
+                    }));
+                }
+                buf[start..end].copy_from_slice(data);
+            }
+        }
+        crate::inode::seal_indirect_block(&mut buf);
+        ops.push(MetadataOp::WriteBlockSlice {
+            block_id: blk_id,
+            offset: crate::inode::INDIRECT_TRAILER_OFFSET as u32,
+            data: buf[crate::inode::INDIRECT_TRAILER_OFFSET..BLOCK_SIZE].to_vec(),
+        });
+    }
+    Ok(())
+}
+
+/// Drains `sim.touched_indirects` and seals every surviving indirect block trailer in `ops`.
+#[inline]
+pub(crate) fn seal_sim_indirect_blocks(
+    backing: &ImageBacking,
+    sim: &mut AllocSim,
+    ops: &mut Vec<MetadataOp>,
+) -> Result<(), DiskManagerError> {
+    if !backing.metadata_crc() || sim.touched_indirects.is_empty() {
+        sim.touched_indirects.clear();
+        return Ok(());
+    }
+    let touched = std::mem::take(&mut sim.touched_indirects);
+    seal_indirect_blocks_in_ops(backing, touched, &sim.fresh_set, ops)
+}
+
 #[inline]
 fn sim_ensure_root_with<S: SimOpSink>(
     backing: &ImageBacking,
@@ -4450,6 +4565,7 @@ fn sim_ensure_root_with<S: SimOpSink>(
         if block_has_nonzero_bytes(backing, blk) {
             sink.zero_block_op(blk);
         }
+        sim.touched_indirects.insert(blk);
         *slot = blk;
     }
     if *slot != 0 && !sim.is_data_block(*slot) {
@@ -4483,7 +4599,7 @@ fn sim_child_with<S: SimOpSink>(
     let existing = if sim.is_fresh(parent_blk) {
         0
     } else {
-        backing.read_block_ptr(parent_blk, idx)
+        backing.try_read_block_ptr(parent_blk, idx)?
     };
     if existing != 0 {
         if !sim.is_data_block(existing) {
@@ -4496,9 +4612,13 @@ fn sim_child_with<S: SimOpSink>(
     }
     let blk = sim.alloc_block(backing)?;
     sim.pointers.insert((parent_blk, idx), blk);
+    sim.touched_indirects.insert(parent_blk);
     sink.alloc_block_op(blk);
-    if is_pointer_table && block_has_nonzero_bytes(backing, blk) {
-        sink.zero_block_op(blk);
+    if is_pointer_table {
+        if block_has_nonzero_bytes(backing, blk) {
+            sink.zero_block_op(blk);
+        }
+        sim.touched_indirects.insert(blk);
     }
     sink.write_u64_ptr_op(parent_blk, (idx * 8) as u32, blk);
     Ok(blk)
@@ -4534,7 +4654,8 @@ fn sim_get_or_alloc_block_with<S: SimOpSink>(
 ) -> Result<u64, DiskManagerError> {
     use crate::inode::BlockPath;
 
-    match BlockPath::from_logical(logical_idx) {
+    let ptrs = backing.ptrs_per_block();
+    match BlockPath::from_logical_with_ptrs(logical_idx, ptrs) {
         Some(BlockPath::Direct(i)) => {
             if inode.blocks[i] == 0 {
                 let blk = sim.alloc_block(backing)?;
@@ -4631,7 +4752,8 @@ fn sim_set_indirect_slot(
 ) -> Result<(), DiskManagerError> {
     use crate::inode::BlockPath;
 
-    let Some(path) = BlockPath::from_logical(logical_idx) else {
+    let ptrs = backing.ptrs_per_block();
+    let Some(path) = BlockPath::from_logical_with_ptrs(logical_idx, ptrs) else {
         return Err(DiskManagerError::Io(std::io::Error::new(
             out_of_range_err.0,
             out_of_range_err.1,
@@ -4639,6 +4761,7 @@ fn sim_set_indirect_slot(
     };
     let record_slot = |ops: &mut Vec<MetadataOp>, sim: &mut AllocSim, sib: u64, idx: usize| {
         sim.pointers.insert((sib, idx), raw_val);
+        sim.touched_indirects.insert(sib);
         ops.push(MetadataOp::WriteBlockSlice {
             block_id: sib,
             offset: (idx * 8) as u32,
@@ -4716,7 +4839,8 @@ pub(crate) fn sim_clear_logical_slot(
         }
     };
 
-    match BlockPath::from_logical(logical_idx) {
+    let ptrs = backing.ptrs_per_block();
+    match BlockPath::from_logical_with_ptrs(logical_idx, ptrs) {
         Some(BlockPath::Direct(i)) => {
             inode.blocks[i] = 0;
         }
@@ -4724,6 +4848,7 @@ pub(crate) fn sim_clear_logical_slot(
             let sib = inode.blocks[10];
             if sim.is_data_block(sib) && read_sim_ptr(sib, i, sim) != 0 {
                 sim.pointers.insert((sib, i), 0);
+                sim.touched_indirects.insert(sib);
                 ops.push(MetadataOp::WriteBlockSlice {
                     block_id: sib,
                     offset: (i * 8) as u32,
@@ -4737,6 +4862,7 @@ pub(crate) fn sim_clear_logical_slot(
                 let sib = read_sim_ptr(dib, a, sim);
                 if sim.is_data_block(sib) && read_sim_ptr(sib, b, sim) != 0 {
                     sim.pointers.insert((sib, b), 0);
+                    sim.touched_indirects.insert(sib);
                     ops.push(MetadataOp::WriteBlockSlice {
                         block_id: sib,
                         offset: (b * 8) as u32,
@@ -4753,6 +4879,7 @@ pub(crate) fn sim_clear_logical_slot(
                     let sib = read_sim_ptr(dib, b, sim);
                     if sim.is_data_block(sib) && read_sim_ptr(sib, c, sim) != 0 {
                         sim.pointers.insert((sib, c), 0);
+                        sim.touched_indirects.insert(sib);
                         ops.push(MetadataOp::WriteBlockSlice {
                             block_id: sib,
                             offset: (c * 8) as u32,
@@ -4780,8 +4907,9 @@ pub(crate) fn sim_set_logical_chunk_entry(
 ) -> Result<(), DiskManagerError> {
     use crate::inode::BlockPath;
 
+    let ptrs = backing.ptrs_per_block();
     if entry.is_empty() {
-        match BlockPath::from_logical(chunk_idx) {
+        match BlockPath::from_logical_with_ptrs(chunk_idx, ptrs) {
             Some(BlockPath::Direct(i)) => {
                 inode.blocks[i] = 0;
             }
@@ -4789,6 +4917,7 @@ pub(crate) fn sim_set_logical_chunk_entry(
                 let sib = inode.blocks[10];
                 if sib != 0 {
                     sim.pointers.insert((sib, i), 0);
+                    sim.touched_indirects.insert(sib);
                     ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                         block_id: sib,
                         offset: (i * 8) as u32,
@@ -4802,6 +4931,7 @@ pub(crate) fn sim_set_logical_chunk_entry(
                     let sib = sim_child(backing, dib, a, true, sim, ops)?;
                     if sib != 0 {
                         sim.pointers.insert((sib, b), 0);
+                        sim.touched_indirects.insert(sib);
                         ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                             block_id: sib,
                             offset: (b * 8) as u32,
@@ -4818,6 +4948,7 @@ pub(crate) fn sim_set_logical_chunk_entry(
                         let sib = sim_child(backing, dib, b, true, sim, ops)?;
                         if sib != 0 {
                             sim.pointers.insert((sib, c), 0);
+                            sim.touched_indirects.insert(sib);
                             ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                                 block_id: sib,
                                 offset: (c * 8) as u32,
@@ -4865,7 +4996,8 @@ pub(crate) fn sim_resolve_logical_chunk_entry(
             backing.read_block_ptr(parent, slot)
         }
     };
-    let val = match BlockPath::from_logical(chunk_idx) {
+    let ptrs = backing.ptrs_per_block();
+    let val = match BlockPath::from_logical_with_ptrs(chunk_idx, ptrs) {
         Some(BlockPath::Direct(i)) => inode.blocks[i],
         Some(BlockPath::Single(i)) => follow(inode.blocks[10], i),
         Some(BlockPath::Double(a, b)) => follow(follow(inode.blocks[11], a), b),
@@ -5001,6 +5133,7 @@ pub(crate) fn stage_payload_write(
     }
     ops.extend(bitmap_ops);
     ops.extend(slice_ops);
+    seal_sim_indirect_blocks(&guard.backing, sim, ops)?;
     Ok(())
 }
 
@@ -5014,16 +5147,29 @@ pub(crate) fn stage_payload_write(
 /// Direct pointers live in the inode and are captured by the `WriteInode` op;
 /// indirect entries are recorded as zeroing `WriteBlockSlice` ops so the change is
 /// part of the same transaction.
+#[cfg(test)]
 pub(crate) fn prune_stale_pointers(
     backing: &ImageBacking,
     inode: &mut Inode,
     first_stale: usize,
     ops: &mut Vec<crate::journal::MetadataOp>,
 ) -> Result<(), DiskManagerError> {
-    const POINTERS_PER_BLOCK: usize = 512; // 4096 / 8
+    prune_stale_pointers_with_fresh(backing, inode, first_stale, None, ops)
+}
+
+/// Variant of [`prune_stale_pointers`] accepting `fresh_blocks` staged earlier in the same
+/// WAL transaction so indirect trailers are sealed consistently without reading uncommitted blocks.
+pub(crate) fn prune_stale_pointers_with_fresh(
+    backing: &ImageBacking,
+    inode: &mut Inode,
+    first_stale: usize,
+    fresh_blocks: Option<&crate::fx_hash::FxHashSet<u64>>,
+    ops: &mut Vec<crate::journal::MetadataOp>,
+) -> Result<(), DiskManagerError> {
+    let pointers_per_block = backing.ptrs_per_block();
     const DIRECT: usize = 10;
-    const SINGLE_SPAN: usize = DIRECT + POINTERS_PER_BLOCK;
-    const DOUBLE_SPAN: usize = DIRECT + POINTERS_PER_BLOCK * (1 + POINTERS_PER_BLOCK);
+    let single_span = DIRECT + pointers_per_block;
+    let double_span = DIRECT + pointers_per_block * (1 + pointers_per_block);
 
     if first_stale == 0 {
         return Ok(());
@@ -5042,15 +5188,27 @@ pub(crate) fn prune_stale_pointers(
         return Ok(());
     }
 
+    let mut touched_indirects = crate::fx_hash::FxHashSet::default();
+    let seal_touched = |touched: crate::fx_hash::FxHashSet<u64>,
+                        ops: &mut Vec<crate::journal::MetadataOp>|
+     -> Result<(), DiskManagerError> {
+        if touched.is_empty() {
+            return Ok(());
+        }
+        let empty = crate::fx_hash::FxHashSet::default();
+        seal_indirect_blocks_in_ops(backing, touched, fresh_blocks.unwrap_or(&empty), ops)
+    };
+
     // Early exits depend only on `first_stale`, never on whether the pointer
     // block happens to be present: a missing root must not let the arithmetic
     // below underflow. Emitting ops is still gated on the root existing —
     // block id 0 is the SuperBlock and must never be a write target.
-    if first_stale <= SINGLE_SPAN {
+    if first_stale <= single_span {
         let sib = inode.blocks[10];
         if sib != 0 {
             let start = first_stale - DIRECT;
-            for idx in start..POINTERS_PER_BLOCK {
+            touched_indirects.insert(sib);
+            for idx in start..pointers_per_block {
                 ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                     block_id: sib,
                     offset: (idx * 8) as u32,
@@ -5060,19 +5218,20 @@ pub(crate) fn prune_stale_pointers(
         }
         inode.blocks[11] = 0;
         inode.triple_indirect = 0;
-        return Ok(());
+        return seal_touched(touched_indirects, ops);
     }
 
-    if first_stale <= DOUBLE_SPAN {
-        let rel = first_stale - SINGLE_SPAN;
-        let dib_idx = rel / POINTERS_PER_BLOCK;
-        let sib_idx = rel % POINTERS_PER_BLOCK;
+    if first_stale <= double_span {
+        let rel = first_stale - single_span;
+        let dib_idx = rel / pointers_per_block;
+        let sib_idx = rel % pointers_per_block;
         let dib = inode.blocks[11];
         if dib != 0 {
             let first_full_a = if sib_idx > 0 {
-                let boundary_sib = backing.read_block_ptr(dib, dib_idx);
+                let boundary_sib = backing.try_read_block_ptr(dib, dib_idx)?;
                 if boundary_sib != 0 {
-                    for idx in sib_idx..POINTERS_PER_BLOCK {
+                    touched_indirects.insert(boundary_sib);
+                    for idx in sib_idx..pointers_per_block {
                         ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                             block_id: boundary_sib,
                             offset: (idx * 8) as u32,
@@ -5084,13 +5243,16 @@ pub(crate) fn prune_stale_pointers(
             } else {
                 dib_idx
             };
-            for a in first_full_a..POINTERS_PER_BLOCK {
+            if first_full_a < pointers_per_block {
+                touched_indirects.insert(dib);
+            }
+            for a in first_full_a..pointers_per_block {
                 ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                     block_id: dib,
                     offset: (a * 8) as u32,
                     data: vec![0u8; 8],
                 });
-                let sib2 = backing.read_block_ptr(dib, a);
+                let sib2 = backing.try_read_block_ptr(dib, a)?;
                 if sib2 == 0 {
                     continue;
                 }
@@ -5103,25 +5265,26 @@ pub(crate) fn prune_stale_pointers(
             }
         }
         inode.triple_indirect = 0;
-        return Ok(());
+        return seal_touched(touched_indirects, ops);
     }
 
     // Triple indirect: partial boundary subtree plus whole third-level blocks beyond new length.
-    let per_dib = POINTERS_PER_BLOCK * POINTERS_PER_BLOCK;
-    let rel = first_stale - DOUBLE_SPAN;
+    let per_dib = pointers_per_block * pointers_per_block;
+    let rel = first_stale - double_span;
     let a0 = rel / per_dib;
     let rem = rel % per_dib;
-    let b0 = rem / POINTERS_PER_BLOCK;
-    let c0 = rem % POINTERS_PER_BLOCK;
+    let b0 = rem / pointers_per_block;
+    let c0 = rem % pointers_per_block;
     let tib = inode.triple_indirect;
     if tib != 0 {
-        let first_full_a = if a0 < POINTERS_PER_BLOCK && (b0 > 0 || c0 > 0) {
-            let boundary_dib = backing.read_block_ptr(tib, a0);
+        let first_full_a = if a0 < pointers_per_block && (b0 > 0 || c0 > 0) {
+            let boundary_dib = backing.try_read_block_ptr(tib, a0)?;
             if boundary_dib != 0 {
                 let first_full_b = if c0 > 0 {
-                    let boundary_sib = backing.read_block_ptr(boundary_dib, b0);
+                    let boundary_sib = backing.try_read_block_ptr(boundary_dib, b0)?;
                     if boundary_sib != 0 {
-                        for idx in c0..POINTERS_PER_BLOCK {
+                        touched_indirects.insert(boundary_sib);
+                        for idx in c0..pointers_per_block {
                             ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                                 block_id: boundary_sib,
                                 offset: (idx * 8) as u32,
@@ -5133,13 +5296,16 @@ pub(crate) fn prune_stale_pointers(
                 } else {
                     b0
                 };
-                for c in first_full_b..POINTERS_PER_BLOCK {
+                if first_full_b < pointers_per_block {
+                    touched_indirects.insert(boundary_dib);
+                }
+                for c in first_full_b..pointers_per_block {
                     ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                         block_id: boundary_dib,
                         offset: (c * 8) as u32,
                         data: vec![0u8; 8],
                     });
-                    let sib3 = backing.read_block_ptr(boundary_dib, c);
+                    let sib3 = backing.try_read_block_ptr(boundary_dib, c)?;
                     if sib3 != 0 {
                         ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                             block_id: sib3,
@@ -5153,23 +5319,26 @@ pub(crate) fn prune_stale_pointers(
         } else {
             a0
         };
-        for a in first_full_a..POINTERS_PER_BLOCK {
+        if first_full_a < pointers_per_block {
+            touched_indirects.insert(tib);
+        }
+        for a in first_full_a..pointers_per_block {
             ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                 block_id: tib,
                 offset: (a * 8) as u32,
                 data: vec![0u8; 8],
             });
-            let dib2 = backing.read_block_ptr(tib, a);
+            let dib2 = backing.try_read_block_ptr(tib, a)?;
             if dib2 == 0 {
                 continue;
             }
-            for c in 0..POINTERS_PER_BLOCK {
+            for c in 0..pointers_per_block {
                 ops.push(crate::journal::MetadataOp::WriteBlockSlice {
                     block_id: dib2,
                     offset: (c * 8) as u32,
                     data: vec![0u8; 8],
                 });
-                let sib3 = backing.read_block_ptr(dib2, c);
+                let sib3 = backing.try_read_block_ptr(dib2, c)?;
                 if sib3 == 0 {
                     continue;
                 }
@@ -5181,7 +5350,7 @@ pub(crate) fn prune_stale_pointers(
             }
         }
     }
-    Ok(())
+    seal_touched(touched_indirects, ops)
 }
 
 #[cfg(test)]

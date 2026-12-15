@@ -150,6 +150,12 @@ pub struct OifsMetricsSnapshot {
     pub bytes_written: u64,
     pub wal_commits: u64,
     pub wal_checkpoints: u64,
+    #[serde(default)]
+    pub kv_compaction_read_bytes: u64,
+    #[serde(default)]
+    pub kv_compaction_written_bytes: u64,
+    #[serde(default)]
+    pub kv_user_written_bytes: u64,
     pub inode_cache: CacheMetrics,
     pub dir_cache: CacheMetrics,
     pub chunk_read_cache: CacheMetrics,
@@ -159,6 +165,19 @@ pub struct OifsMetricsSnapshot {
 }
 
 impl OifsMetricsSnapshot {
+    /// Embedded KV write amplification factor:
+    /// `(kv_user_written_bytes + kv_compaction_written_bytes) / kv_user_written_bytes`.
+    /// Returns `0.0` when no KV user payload bytes have been written.
+    #[inline]
+    pub fn kv_write_amplification(&self) -> f64 {
+        if self.kv_user_written_bytes == 0 {
+            return 0.0;
+        }
+        let total = self
+            .kv_user_written_bytes
+            .saturating_add(self.kv_compaction_written_bytes);
+        total as f64 / self.kv_user_written_bytes as f64
+    }
     /// Renders this snapshot in Prometheus text exposition format (`0.0.4`).
     pub fn to_prometheus_text(&self) -> String {
         let mut out = String::with_capacity(2048);
@@ -190,6 +209,50 @@ impl OifsMetricsSnapshot {
         );
         let _ = writeln!(out, "# TYPE oifs_wal_checkpoints_total counter");
         let _ = writeln!(out, "oifs_wal_checkpoints_total {}", self.wal_checkpoints);
+
+        let _ = writeln!(
+            out,
+            "# HELP oifs_kv_compaction_read_bytes_total Total bytes read during embedded KV compaction."
+        );
+        let _ = writeln!(out, "# TYPE oifs_kv_compaction_read_bytes_total counter");
+        let _ = writeln!(
+            out,
+            "oifs_kv_compaction_read_bytes_total {}",
+            self.kv_compaction_read_bytes
+        );
+
+        let _ = writeln!(
+            out,
+            "# HELP oifs_kv_compaction_written_bytes_total Total bytes written during embedded KV compaction."
+        );
+        let _ = writeln!(out, "# TYPE oifs_kv_compaction_written_bytes_total counter");
+        let _ = writeln!(
+            out,
+            "oifs_kv_compaction_written_bytes_total {}",
+            self.kv_compaction_written_bytes
+        );
+
+        let _ = writeln!(
+            out,
+            "# HELP oifs_kv_user_written_bytes_total Total user payload bytes written to embedded KV."
+        );
+        let _ = writeln!(out, "# TYPE oifs_kv_user_written_bytes_total counter");
+        let _ = writeln!(
+            out,
+            "oifs_kv_user_written_bytes_total {}",
+            self.kv_user_written_bytes
+        );
+
+        let _ = writeln!(
+            out,
+            "# HELP oifs_kv_write_amplification Embedded KV write amplification factor."
+        );
+        let _ = writeln!(out, "# TYPE oifs_kv_write_amplification gauge");
+        let _ = writeln!(
+            out,
+            "oifs_kv_write_amplification {:.6}",
+            self.kv_write_amplification()
+        );
 
         let _ = writeln!(
             out,
@@ -395,6 +458,9 @@ pub(crate) struct DiskMetrics {
     bytes_written: CachePadded<AtomicU64>,
     wal_commits: CachePadded<AtomicU64>,
     wal_checkpoints: CachePadded<AtomicU64>,
+    kv_compaction_read_bytes: CachePadded<AtomicU64>,
+    kv_compaction_written_bytes: CachePadded<AtomicU64>,
+    kv_user_written_bytes: CachePadded<AtomicU64>,
 }
 
 impl Default for DiskMetrics {
@@ -419,6 +485,9 @@ impl DiskMetrics {
             bytes_written: CachePadded::new(AtomicU64::new(0)),
             wal_commits: CachePadded::new(AtomicU64::new(0)),
             wal_checkpoints: CachePadded::new(AtomicU64::new(0)),
+            kv_compaction_read_bytes: CachePadded::new(AtomicU64::new(0)),
+            kv_compaction_written_bytes: CachePadded::new(AtomicU64::new(0)),
+            kv_user_written_bytes: CachePadded::new(AtomicU64::new(0)),
         }
     }
 
@@ -523,6 +592,28 @@ impl DiskMetrics {
         }
     }
 
+    #[inline]
+    pub(crate) fn record_kv_compaction_bytes(&self, read_bytes: u64, written_bytes: u64) {
+        if self.is_enabled() {
+            if read_bytes > 0 {
+                self.kv_compaction_read_bytes
+                    .fetch_add(read_bytes, Ordering::Relaxed);
+            }
+            if written_bytes > 0 {
+                self.kv_compaction_written_bytes
+                    .fetch_add(written_bytes, Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_kv_user_written_bytes(&self, bytes: u64) {
+        if self.is_enabled() && bytes > 0 {
+            self.kv_user_written_bytes
+                .fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn base_snapshot(
         &self,
         inode_cache: CacheMetrics,
@@ -546,6 +637,9 @@ impl DiskMetrics {
             bytes_written: self.bytes_written.load(Ordering::Relaxed),
             wal_commits: self.wal_commits.load(Ordering::Relaxed),
             wal_checkpoints: self.wal_checkpoints.load(Ordering::Relaxed),
+            kv_compaction_read_bytes: self.kv_compaction_read_bytes.load(Ordering::Relaxed),
+            kv_compaction_written_bytes: self.kv_compaction_written_bytes.load(Ordering::Relaxed),
+            kv_user_written_bytes: self.kv_user_written_bytes.load(Ordering::Relaxed),
             inode_cache,
             dir_cache,
             chunk_read_cache,
@@ -568,6 +662,9 @@ impl DiskMetrics {
         self.bytes_written.store(0, Ordering::Relaxed);
         self.wal_commits.store(0, Ordering::Relaxed);
         self.wal_checkpoints.store(0, Ordering::Relaxed);
+        self.kv_compaction_read_bytes.store(0, Ordering::Relaxed);
+        self.kv_compaction_written_bytes.store(0, Ordering::Relaxed);
+        self.kv_user_written_bytes.store(0, Ordering::Relaxed);
     }
 }
 
@@ -608,6 +705,9 @@ mod tests {
         let snap = OifsMetricsSnapshot {
             enabled: true,
             bytes_read: 4096,
+            kv_compaction_read_bytes: 2048,
+            kv_compaction_written_bytes: 1500,
+            kv_user_written_bytes: 1000,
             inode_cache: c,
             lock_wait: LatencyStats {
                 count: 1,
@@ -645,12 +745,23 @@ mod tests {
         assert!(prom.contains("oifs_op_latency_ns{op=\"lock_wait\",quantile=\"0.99\"}"));
         assert!(prom.contains("oifs_op_latency_ns{op=\"storage_sync\",quantile=\"0.99\"}"));
         assert!(prom.contains("oifs_op_latency_ns{op=\"ipc_rtt\",quantile=\"0.99\"}"));
+        assert!((snap.kv_write_amplification() - 2.5).abs() < 1e-9);
+        assert_eq!(
+            OifsMetricsSnapshot::default().kv_write_amplification(),
+            0.0
+        );
+        assert!(prom.contains("oifs_kv_compaction_read_bytes_total 2048"));
+        assert!(prom.contains("oifs_kv_compaction_written_bytes_total 1500"));
+        assert!(prom.contains("oifs_kv_user_written_bytes_total 1000"));
+        assert!(prom.contains("oifs_kv_write_amplification 2.500000"));
 
         let dm = DiskMetrics::new();
         let t0 = dm.start_timer();
         dm.record_lock_wait(t0);
         dm.record_storage_sync(t0);
         dm.record_ipc_rtt(t0);
+        dm.record_kv_compaction_bytes(300, 500);
+        dm.record_kv_user_written_bytes(250);
         let s1 = dm.base_snapshot(
             CacheMetrics::default(),
             CacheMetrics::default(),
@@ -662,6 +773,9 @@ mod tests {
         assert_eq!(s1.lock_wait.count, 1);
         assert_eq!(s1.storage_sync.count, 1);
         assert_eq!(s1.ipc_rtt.count, 1);
+        assert_eq!(s1.kv_compaction_read_bytes, 300);
+        assert_eq!(s1.kv_compaction_written_bytes, 500);
+        assert_eq!(s1.kv_user_written_bytes, 250);
         dm.reset();
         let s2 = dm.base_snapshot(
             CacheMetrics::default(),
@@ -674,6 +788,9 @@ mod tests {
         assert_eq!(s2.lock_wait.count, 0);
         assert_eq!(s2.storage_sync.count, 0);
         assert_eq!(s2.ipc_rtt.count, 0);
+        assert_eq!(s2.kv_compaction_read_bytes, 0);
+        assert_eq!(s2.kv_compaction_written_bytes, 0);
+        assert_eq!(s2.kv_user_written_bytes, 0);
     }
 }
 

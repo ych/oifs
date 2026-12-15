@@ -10706,6 +10706,17 @@ impl DiskManager {
         self.metrics.is_enabled()
     }
 
+    #[inline]
+    pub(crate) fn record_kv_compaction_bytes(&self, read_bytes: u64, written_bytes: u64) {
+        self.metrics
+            .record_kv_compaction_bytes(read_bytes, written_bytes);
+    }
+
+    #[inline]
+    pub(crate) fn record_kv_user_written_bytes(&self, bytes: u64) {
+        self.metrics.record_kv_user_written_bytes(bytes);
+    }
+
     /// Locates the next byte offset `>= offset` containing allocated file data (`SEEK_DATA`).
     ///
     /// Returns `Ok(None)` when `offset >= file_size` or only sparse holes remain until EOF

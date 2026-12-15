@@ -48,7 +48,7 @@ pub use keyslot::{
 };
 pub use kv::{
     KvCompactStats, KvEntry, KvError, KvOptions, KvPinnedRangeIter, KvRangeIter, KvReadSession,
-    KvStats, KvTable, KvValue, KvWriteBatch,
+    KvSnapshot, KvStats, KvTable, KvValue, KvWriteBatch,
 };
 pub use metrics::{CacheMetrics, LatencyStats, OifsMetricsSnapshot};
 pub use nfs::{NfsFileHandle, NfsMountOptions, OifsNfsFs, OifsNfsServer};

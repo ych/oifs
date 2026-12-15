@@ -568,99 +568,115 @@ fn test_kv_table_management() {
 
 #[test]
 fn test_kv_pinned_range_iter_and_for_each_zero_copy() {
-    for mode in [StorageMode::Mmap, StorageMode::FileIo] {
-        let tmp = NamedTempFile::new().unwrap();
-        let dm = match mode {
-            StorageMode::Mmap => DiskManager::open_journaled(tmp.path(), 32 * 1024 * 1024).unwrap(),
-            StorageMode::FileIo => {
-                DiskManager::open_file_io_journaled(tmp.path(), 32 * 1024 * 1024).unwrap()
-            }
-        };
-        let opts = KvOptions {
-            target_sst_bytes: 4096,
-            l0_compaction_trigger: 100,
-            ..KvOptions::default()
-        };
-        let kv = dm.kv_open_table_with_options("zc_scan", opts).unwrap();
-        let mut oracle: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-
-        // Layer 1 (compacted L1 across multiple SSTs) + 4 KiB blob
-        for i in 0..80u32 {
-            let k = format!("row:{i:04}").into_bytes();
-            let v = if i == 40 {
-                vec![0x42u8; 4096]
-            } else {
-                format!("l1_val_{i:04}").into_bytes()
+    for enable_prefix in [false, true] {
+        for mode in [StorageMode::Mmap, StorageMode::FileIo] {
+            let tmp = NamedTempFile::new().unwrap();
+            let dm = match mode {
+                StorageMode::Mmap => {
+                    DiskManager::open_journaled(tmp.path(), 32 * 1024 * 1024).unwrap()
+                }
+                StorageMode::FileIo => {
+                    DiskManager::open_file_io_journaled(tmp.path(), 32 * 1024 * 1024).unwrap()
+                }
             };
-            kv.put(&k, &v).unwrap();
-            oracle.insert(k, v);
-        }
-        kv.compact().unwrap();
+            let opts = KvOptions {
+                target_sst_bytes: 4096,
+                l0_compaction_trigger: 100,
+                enable_prefix_compression: enable_prefix,
+                restart_interval: if enable_prefix { 16 } else { 1 },
+                ..KvOptions::default()
+            };
+            let kv = dm.kv_open_table_with_options("zc_scan", opts).unwrap();
+            let mut oracle: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
 
-        // Single-level L1 fast-path check for for_each_range & iter_range_pinned
-        {
+            // Layer 1 (compacted L1 across multiple SSTs) + 4 KiB blob
+            for i in 0..80u32 {
+                let k = format!("row:{i:04}").into_bytes();
+                let v = if i == 40 {
+                    vec![0x42u8; 4096]
+                } else {
+                    format!("l1_val_{i:04}").into_bytes()
+                };
+                kv.put(&k, &v).unwrap();
+                oracle.insert(k, v);
+            }
+            kv.compact().unwrap();
+
+            // Single-level L1 fast-path check for for_each_range & iter_range_pinned
+            {
+                let rs = kv.read_session();
+                let mut got_fe = Vec::new();
+                rs.for_each_range(Some(b"row:0015"), Some(b"row:0050"), |k, v| {
+                    got_fe.push((k.to_vec(), v.to_vec()));
+                    true
+                })
+                .unwrap();
+                let exp_sub: Vec<(Vec<u8>, Vec<u8>)> = oracle
+                    .range(b"row:0015".to_vec()..b"row:0050".to_vec())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                assert_eq!(got_fe, exp_sub);
+
+                // Early stop at 5 items
+                let mut early = 0usize;
+                rs.for_each_prefix(b"row:", |_k, _v| {
+                    early += 1;
+                    early < 5
+                })
+                .unwrap();
+                assert_eq!(early, 5);
+
+                // Verify zero-copy iter_range_pinned for both inline and 4 KiB blob under Mmap & FileIo
+                for res in rs
+                    .iter_range_pinned(Some(b"row:0039"), Some(b"row:0042"))
+                    .unwrap()
+                {
+                    let (k, v) = res.unwrap();
+                    if !enable_prefix {
+                        assert!(k.is_zero_copy(), "Key must be zero-copy under {mode:?}");
+                    }
+                    assert!(v.is_zero_copy(), "Value must be zero-copy under {mode:?}");
+                }
+            }
+
+            // Now add L0 + MemTable overwrites/tombstones and verify multi-source merge
+            kv.put(b"row:0020", b"l0_override").unwrap();
+            oracle.insert(b"row:0020".to_vec(), b"l0_override".to_vec());
+            kv.delete(b"row:0025").unwrap();
+            oracle.remove(b"row:0025".as_slice());
+            kv.flush().unwrap();
+
+            kv.put(b"row:0030", b"mem_override").unwrap();
+            oracle.insert(b"row:0030".to_vec(), b"mem_override".to_vec());
+            kv.delete(b"row:0031").unwrap();
+            oracle.remove(b"row:0031".as_slice());
+
             let rs = kv.read_session();
-            let mut got_fe = Vec::new();
-            rs.for_each_range(Some(b"row:0015"), Some(b"row:0050"), |k, v| {
-                got_fe.push((k.to_vec(), v.to_vec()));
+            let mut pinned_collected = Vec::new();
+            for res in rs
+                .iter_range_pinned(Some(b"row:0018"), Some(b"row:0045"))
+                .unwrap()
+            {
+                let (k, v) = res.unwrap();
+                if !enable_prefix {
+                    assert!(k.is_zero_copy());
+                }
+                assert!(v.is_zero_copy());
+                pinned_collected.push((k.into_vec(), v.into_vec()));
+            }
+            let mut fe_collected = Vec::new();
+            rs.for_each_range(Some(b"row:0018"), Some(b"row:0045"), |k, v| {
+                fe_collected.push((k.to_vec(), v.to_vec()));
                 true
             })
             .unwrap();
-            let exp_sub: Vec<(Vec<u8>, Vec<u8>)> = oracle
-                .range(b"row:0015".to_vec()..b"row:0050".to_vec())
+            let exp: Vec<(Vec<u8>, Vec<u8>)> = oracle
+                .range(b"row:0018".to_vec()..b"row:0045".to_vec())
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            assert_eq!(got_fe, exp_sub);
-
-            // Early stop at 5 items
-            let mut early = 0usize;
-            rs.for_each_prefix(b"row:", |_k, _v| {
-                early += 1;
-                early < 5
-            })
-            .unwrap();
-            assert_eq!(early, 5);
-
-            // Verify zero-copy iter_range_pinned for both inline and 4 KiB blob under Mmap & FileIo
-            for res in rs.iter_range_pinned(Some(b"row:0039"), Some(b"row:0042")).unwrap() {
-                let (k, v) = res.unwrap();
-                assert!(k.is_zero_copy(), "Key must be zero-copy under {mode:?}");
-                assert!(v.is_zero_copy(), "Value must be zero-copy under {mode:?}");
-            }
+            assert_eq!(pinned_collected, exp);
+            assert_eq!(fe_collected, exp);
         }
-
-        // Now add L0 + MemTable overwrites/tombstones and verify multi-source merge
-        kv.put(b"row:0020", b"l0_override").unwrap();
-        oracle.insert(b"row:0020".to_vec(), b"l0_override".to_vec());
-        kv.delete(b"row:0025").unwrap();
-        oracle.remove(b"row:0025".as_slice());
-        kv.flush().unwrap();
-
-        kv.put(b"row:0030", b"mem_override").unwrap();
-        oracle.insert(b"row:0030".to_vec(), b"mem_override".to_vec());
-        kv.delete(b"row:0031").unwrap();
-        oracle.remove(b"row:0031".as_slice());
-
-        let rs = kv.read_session();
-        let mut pinned_collected = Vec::new();
-        for res in rs.iter_range_pinned(Some(b"row:0018"), Some(b"row:0045")).unwrap() {
-            let (k, v) = res.unwrap();
-            assert!(k.is_zero_copy());
-            assert!(v.is_zero_copy());
-            pinned_collected.push((k.into_vec(), v.into_vec()));
-        }
-        let mut fe_collected = Vec::new();
-        rs.for_each_range(Some(b"row:0018"), Some(b"row:0045"), |k, v| {
-            fe_collected.push((k.to_vec(), v.to_vec()));
-            true
-        })
-        .unwrap();
-        let exp: Vec<(Vec<u8>, Vec<u8>)> = oracle
-            .range(b"row:0018".to_vec()..b"row:0045".to_vec())
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        assert_eq!(pinned_collected, exp);
-        assert_eq!(fe_collected, exp);
     }
 }
 
@@ -760,4 +776,449 @@ fn test_w2_kv_blob_confused_deputy_rejected_and_forged_value_len_clamped() {
         .unwrap()
         .expect("value present");
     assert_eq!(sliced.as_slice(), real_val.as_slice());
+}
+
+#[test]
+fn test_kv_v2_prefix_compression_savings_and_verify() {
+    let build_and_measure = |enable_prefix: bool| -> (u64, u32) {
+        let tmp = NamedTempFile::new().unwrap();
+        let dm = DiskManager::open_journaled(tmp.path(), 32 * 1024 * 1024).unwrap();
+        let opts = KvOptions {
+            enable_prefix_compression: enable_prefix,
+            restart_interval: 16,
+            memtable_flush_bytes: 2 * 1024 * 1024,
+            target_sst_bytes: 4 * 1024 * 1024,
+            ..KvOptions::default()
+        };
+        let kv = dm.kv_open_table_with_options("eda_netlist", opts).unwrap();
+        let mut batch = KvWriteBatch::with_capacity(600);
+        for i in 0..600u32 {
+            let key = format!(
+                "top/cpu_cluster_0/core_3/l1d_cache/bank_2/sram_array_0/row_{i:06}"
+            );
+            let val = format!("node:{i:06}");
+            batch.put(key.as_bytes(), val.as_bytes());
+        }
+        kv.write_batch(batch).unwrap();
+        kv.flush().unwrap();
+        let stats = kv.verify().unwrap();
+        assert_eq!(stats.total_sst_entries, 600);
+
+        for probe in [0u32, 15, 16, 31, 32, 299, 599] {
+            let k = format!(
+                "top/cpu_cluster_0/core_3/l1d_cache/bank_2/sram_array_0/row_{probe:06}"
+            );
+            let got = kv.get(k.as_bytes()).unwrap().unwrap();
+            assert_eq!(got, format!("node:{probe:06}").into_bytes());
+        }
+        let scanned = kv
+            .scan_prefix(b"top/cpu_cluster_0/core_3/l1d_cache/bank_2/sram_array_0/row_0001")
+            .unwrap();
+        assert_eq!(scanned.len(), 100);
+        (stats.total_sst_bytes, stats.l0_sst_count as u32)
+    };
+
+    let (uncomp_bytes, _) = build_and_measure(false);
+    let (comp_bytes, _) = build_and_measure(true);
+    assert!(
+        comp_bytes < uncomp_bytes,
+        "Expected OIFSSST2 prefix compression to reduce SST size: comp={comp_bytes}, uncomp={uncomp_bytes}"
+    );
+}
+
+#[test]
+fn test_kv_partial_overlap_leveled_compaction_and_metrics() {
+    let tmp = NamedTempFile::new().unwrap();
+    let dm = DiskManager::open_journaled(tmp.path(), 64 * 1024 * 1024).unwrap();
+    let opts = KvOptions {
+        memtable_flush_bytes: 8 * 1024,
+        target_sst_bytes: 8 * 1024,
+        l0_compaction_trigger: 100,
+        max_levels: 3,
+        level1_max_bytes: 16 * 1024,
+        level_size_multiplier: 4,
+        ..KvOptions::default()
+    };
+    let kv = dm.kv_open_table_with_options("leveled", opts).unwrap();
+
+    // Populate wide range `[k:0000 .. k:0600]` so L1 overflows into L2 across many small SSTs.
+    let mut oracle = BTreeMap::new();
+    for chunk in 0..12u32 {
+        let mut batch = KvWriteBatch::new();
+        for j in 0..50u32 {
+            let idx = chunk * 50 + j;
+            let k = format!("k:{idx:04}").into_bytes();
+            let v = vec![b'a' + (idx % 26) as u8; 96];
+            batch.put(&k, &v);
+            oracle.insert(k, v);
+        }
+        kv.write_batch(batch).unwrap();
+        kv.flush().unwrap();
+    }
+    let c1 = kv.compact_leveled().unwrap();
+    assert!(c1.output_sst_count > 0);
+    let st_after_l2 = kv.verify().unwrap();
+    assert!(
+        st_after_l2.l2_plus_sst_count >= 3,
+        "Expected L2 to hold multiple SSTs: {:?}",
+        st_after_l2
+    );
+
+    // Write a narrow update into `[k:0120 .. k:0140)` and trigger leveled compaction.
+    let mut narrow = KvWriteBatch::new();
+    for idx in 120..140u32 {
+        let k = format!("k:{idx:04}").into_bytes();
+        let v = vec![b'Z'; 96];
+        narrow.put(&k, &v);
+        oracle.insert(k, v);
+    }
+    kv.write_batch(narrow).unwrap();
+    kv.flush().unwrap();
+    let c2 = kv.compact_leveled().unwrap();
+    assert!(
+        c2.skipped_sst_count > 0,
+        "Expected partial-overlap leveled compaction to skip non-overlapping SSTs: {:?}",
+        c2
+    );
+    assert!(c2.bytes_read > 0);
+    assert!(c2.bytes_written > 0);
+
+    let snap = dm.metrics_snapshot();
+    assert!(snap.kv_compaction_read_bytes > 0);
+    assert!(snap.kv_compaction_written_bytes > 0);
+    assert!(snap.kv_user_written_bytes > 0);
+    assert!(snap.kv_write_amplification() >= 1.0);
+    assert!(
+        snap.to_prometheus_text()
+            .contains("oifs_kv_write_amplification ")
+    );
+
+    let got = kv.scan_range(b"k:", b"k:~").unwrap();
+    let exp: Vec<(Vec<u8>, Vec<u8>)> = oracle.into_iter().collect();
+    assert_eq!(got, exp);
+    kv.verify().unwrap();
+}
+
+#[test]
+fn test_kv_mvcc_multi_snapshot_isolation_and_blob_gc() {
+    let tmp = NamedTempFile::new().unwrap();
+    let dm = DiskManager::open_journaled(tmp.path(), 32 * 1024 * 1024).unwrap();
+    let opts = KvOptions {
+        inline_threshold: 256,
+        l0_compaction_trigger: 100,
+        ..KvOptions::default()
+    };
+    let kv = dm.kv_open_table_with_options("mvcc", opts).unwrap();
+
+    // State at snap1: inline + large blob
+    let blob_v1 = vec![0x11u8; 4096];
+    kv.put(b"k_inline", b"v1").unwrap();
+    kv.put(b"k_blob", &blob_v1).unwrap();
+    kv.put(b"k_del", b"alive_at_1").unwrap();
+    let snap1 = kv.snapshot();
+
+    // State at snap2: overwrite inline, overwrite blob, delete k_del, add k2
+    let blob_v2 = vec![0x22u8; 4096];
+    kv.put(b"k_inline", b"v2").unwrap();
+    kv.put(b"k_blob", &blob_v2).unwrap();
+    kv.delete(b"k_del").unwrap();
+    kv.put(b"k2", b"only_at_2_plus").unwrap();
+    kv.flush().unwrap();
+    let snap2 = kv.snapshot();
+
+    // State at latest: overwrite again, delete k_blob & flush + compact while snapshots open!
+    kv.put(b"k_inline", b"v3").unwrap();
+    kv.delete(b"k_blob").unwrap();
+    let st_with_snaps = kv.stats();
+    assert_eq!(st_with_snaps.active_snapshots, 2);
+    assert!(st_with_snaps.current_seq > snap2.seq_no());
+    assert!(snap2.seq_no() > snap1.seq_no());
+
+    let compact_while_pinned = kv.compact().unwrap();
+    assert_eq!(compact_while_pinned.dead_blobs_deleted, 0);
+    kv.verify().unwrap();
+
+    // Verify all 3 timelines independently!
+    assert_eq!(snap1.get(b"k_inline").unwrap().as_deref(), Some(b"v1".as_slice()));
+    assert_eq!(snap1.get(b"k_blob").unwrap().as_deref(), Some(blob_v1.as_slice()));
+    assert_eq!(
+        snap1.get(b"k_del").unwrap().as_deref(),
+        Some(b"alive_at_1".as_slice())
+    );
+    assert_eq!(snap1.get(b"k2").unwrap(), None);
+
+    assert_eq!(snap2.get(b"k_inline").unwrap().as_deref(), Some(b"v2".as_slice()));
+    assert_eq!(snap2.get(b"k_blob").unwrap().as_deref(), Some(blob_v2.as_slice()));
+    assert_eq!(snap2.get(b"k_del").unwrap(), None);
+    assert_eq!(
+        snap2.get(b"k2").unwrap().as_deref(),
+        Some(b"only_at_2_plus".as_slice())
+    );
+
+    assert_eq!(kv.get(b"k_inline").unwrap().as_deref(), Some(b"v3".as_slice()));
+    assert_eq!(kv.get(b"k_blob").unwrap(), None);
+
+    // Drop snapshots -> compaction can now garbage-collect both old blobs and tombstones!
+    drop(snap1);
+    drop(snap2);
+    assert_eq!(kv.stats().active_snapshots, 0);
+    let compact_after_drop = kv.compact().unwrap();
+    assert_eq!(compact_after_drop.dead_blobs_deleted, 2);
+    assert!(compact_after_drop.tombstones_dropped >= 2);
+    kv.verify().unwrap();
+}
+
+#[test]
+fn test_kv_mvcc_snapshot_non_blocking_concurrent_scan_and_writes() {
+    let tmp = NamedTempFile::new().unwrap();
+    let dm = DiskManager::open_journaled(tmp.path(), 32 * 1024 * 1024).unwrap();
+    let opts = KvOptions {
+        memtable_flush_bytes: 16 * 1024,
+        target_sst_bytes: 16 * 1024,
+        l0_compaction_trigger: 2,
+        ..KvOptions::default()
+    };
+    let kv = Arc::new(dm.kv_open_table_with_options("concurrent_mvcc", opts).unwrap());
+    for i in 0..200u32 {
+        kv.put(format!("row:{i:04}"), format!("init:{i:04}")).unwrap();
+    }
+    kv.flush().unwrap();
+
+    let snap = kv.snapshot();
+    let writer_kv = Arc::clone(&kv);
+    let writer_done = Arc::new(AtomicBool::new(false));
+    let done_flag = Arc::clone(&writer_done);
+
+    let writer = thread::spawn(move || {
+        for round in 0..10u32 {
+            let mut batch = KvWriteBatch::new();
+            for i in 0..50u32 {
+                let k = format!("row:{:04}", (round * 17 + i) % 200);
+                batch.put(k, format!("mutated:{round}:{i}"));
+            }
+            writer_kv.write_batch(batch).unwrap();
+            if round % 3 == 0 {
+                writer_kv.flush().unwrap();
+                writer_kv.compact_leveled().unwrap();
+            }
+        }
+        done_flag.store(true, Ordering::Release);
+    });
+
+    while !writer_done.load(Ordering::Acquire) {
+        let items = snap.scan_prefix(b"row:").unwrap();
+        assert_eq!(items.len(), 200);
+        assert_eq!(items[0].1, b"init:0000");
+        assert_eq!(items[199].1, b"init:0199");
+        thread::yield_now();
+    }
+    writer.join().unwrap();
+    let final_snap_items = snap.scan_prefix(b"row:").unwrap();
+    assert_eq!(final_snap_items.len(), 200);
+    drop(snap);
+    kv.compact().unwrap();
+    kv.verify().unwrap();
+}
+
+#[test]
+fn test_kv_compare_and_swap_semantics_and_concurrent_counter() {
+    let tmp = NamedTempFile::new().unwrap();
+    let dm = DiskManager::open_journaled(tmp.path(), 32 * 1024 * 1024).unwrap();
+    let kv = Arc::new(dm.kv_open_table("cas_tbl").unwrap());
+
+    // Create-if-absent: fails if already present
+    assert!(kv.compare_and_swap(b"k", None, Some(b"v1")).unwrap());
+    assert!(!kv.compare_and_swap(b"k", None, Some(b"v_bad")).unwrap());
+    assert!(!kv.compare_and_swap(b"k", Some(b"wrong"), Some(b"v2")).unwrap());
+    assert!(kv.compare_and_swap(b"k", Some(b"v1"), Some(b"v2")).unwrap());
+    assert_eq!(kv.get(b"k").unwrap().as_deref(), Some(b"v2".as_slice()));
+
+    // Delete via CAS
+    assert!(kv.compare_and_swap(b"k", Some(b"v2"), None).unwrap());
+    assert_eq!(kv.get(b"k").unwrap(), None);
+
+    // Multi-thread CAS counter stress test (4 threads x 50 increments = exact 200, zero lost updates)
+    kv.put(b"counter", 0u64.to_le_bytes()).unwrap();
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let t = Arc::clone(&kv);
+        handles.push(thread::spawn(move || {
+            for _ in 0..50 {
+                loop {
+                    let cur_bytes = t.get(b"counter").unwrap().unwrap();
+                    let cur = u64::from_le_bytes(cur_bytes.as_slice().try_into().unwrap());
+                    let next = (cur + 1).to_le_bytes();
+                    if t.compare_and_swap(b"counter", Some(&cur_bytes), Some(&next))
+                        .unwrap()
+                    {
+                        break;
+                    }
+                }
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let final_cnt = u64::from_le_bytes(kv.get(b"counter").unwrap().unwrap().try_into().unwrap());
+    assert_eq!(final_cnt, 200);
+    kv.verify().unwrap();
+}
+
+#[test]
+fn test_kv_legacy_v1_sst_manifest_and_wal_backward_compat_upgrade() {
+    fn build_legacy_sst_v1(entries: &[(&[u8], &[u8])]) -> Vec<u8> {
+        let mut blk = [0u8; 4096];
+        let mut cur = 0usize;
+        let mut offs = Vec::new();
+        for (k, v) in entries {
+            offs.push(cur as u16);
+            blk[cur] = 0; // Inline
+            blk[cur + 1..cur + 3].copy_from_slice(&(k.len() as u16).to_le_bytes());
+            blk[cur + 3..cur + 5].copy_from_slice(&(v.len() as u16).to_le_bytes());
+            cur += 5;
+            blk[cur..cur + k.len()].copy_from_slice(k);
+            cur += k.len();
+            blk[cur..cur + v.len()].copy_from_slice(v);
+            cur += v.len();
+        }
+        let offsets_start = 4088 - offs.len() * 2;
+        for (i, &off) in offs.iter().enumerate() {
+            blk[offsets_start + i * 2..offsets_start + (i + 1) * 2]
+                .copy_from_slice(&off.to_le_bytes());
+        }
+        blk[4088..4090].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        blk[4090..4092].copy_from_slice(&0u16.to_le_bytes());
+        let bcrc = crc32c(&blk[..4092]);
+        blk[4092..4096].copy_from_slice(&bcrc.to_le_bytes());
+
+        let mut out = blk.to_vec();
+        let bloom_off = out.len() as u64;
+        // Empty BloomFilter (8 zero bytes)
+        out.extend_from_slice(&[0u8; 8]);
+        let bloom_len = 8u32;
+
+        let fence_off = out.len() as u64;
+        out.extend_from_slice(&1u32.to_le_bytes()); // num_blocks = 1
+        let min_k = entries[0].0;
+        let max_k = entries.last().unwrap().0;
+        out.extend_from_slice(&(min_k.len() as u16).to_le_bytes());
+        out.extend_from_slice(min_k);
+        out.extend_from_slice(&(max_k.len() as u16).to_le_bytes());
+        out.extend_from_slice(max_k);
+        let fence_len = (out.len() as u64 - fence_off) as u32;
+        let meta_crc = crc32c(&out[bloom_off as usize..]);
+
+        let mut footer = [0u8; 64];
+        footer[0..8].copy_from_slice(b"OIFSSST1");
+        footer[8..12].copy_from_slice(&1u32.to_le_bytes());
+        footer[12..16].copy_from_slice(&1u32.to_le_bytes());
+        footer[16..24].copy_from_slice(&(entries.len() as u64).to_le_bytes());
+        footer[24..32].copy_from_slice(&bloom_off.to_le_bytes());
+        footer[32..36].copy_from_slice(&bloom_len.to_le_bytes());
+        footer[36..44].copy_from_slice(&fence_off.to_le_bytes());
+        footer[44..48].copy_from_slice(&fence_len.to_le_bytes());
+        footer[48..52].copy_from_slice(&meta_crc.to_le_bytes());
+        let fcrc = crc32c(&footer[..60]);
+        footer[60..64].copy_from_slice(&fcrc.to_le_bytes());
+        out.extend_from_slice(&footer);
+        out
+    }
+
+    fn build_legacy_manifest_v1(l0_id: u64, l0_ino: u64, l0_len: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(b"OIFSKVM1");
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&2u64.to_le_bytes()); // next_sst_id
+        out.extend_from_slice(&1u64.to_le_bytes()); // next_blob_id
+        out.extend_from_slice(&1u64.to_le_bytes()); // active_wal_id
+        out.extend_from_slice(&1u32.to_le_bytes()); // l0_count
+        out.extend_from_slice(&0u32.to_le_bytes()); // l1_count
+        out.extend_from_slice(&l0_id.to_le_bytes());
+        out.extend_from_slice(&l0_ino.to_le_bytes());
+        out.extend_from_slice(&l0_len.to_le_bytes());
+        let crc = crc32c(&out[4..]);
+        out[0..4].copy_from_slice(&crc.to_le_bytes());
+        out
+    }
+
+    fn build_legacy_wal_v1(key: &[u8], val: &[u8]) -> Vec<u8> {
+        let payload_len = (7 + key.len() + val.len()) as u32;
+        let mut out = Vec::new();
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(b"KVWL");
+        out.extend_from_slice(&payload_len.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.push(0u8); // Inline
+        out.extend_from_slice(&(key.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(val.len() as u32).to_le_bytes());
+        out.extend_from_slice(key);
+        out.extend_from_slice(val);
+        let crc = crc32c(&out[4..]);
+        out[0..4].copy_from_slice(&crc.to_le_bytes());
+        out
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let img = tmp.path().join("legacy_kv.img");
+
+    {
+        let dm = DiskManager::open_journaled(&img, 16 * 1024 * 1024).unwrap();
+        let root = dm.superblock().root_inode;
+        let kv_root = dm.create_directory(root, ".oifs_kv").unwrap();
+        let tbl = dm.create_directory(kv_root, "legacy_tbl").unwrap();
+        dm.create_directory(tbl, "blobs").unwrap();
+
+        let sst1_bytes = build_legacy_sst_v1(&[(b"a", b"v_a"), (b"b", b"v_b_old")]);
+        let sst1_ino = dm
+            .create_file_with_data(
+                tbl,
+                "sst_0000000000000001.sst",
+                &sst1_bytes,
+                CompressionMode::Never,
+            )
+            .unwrap();
+        let m_bytes = build_legacy_manifest_v1(1, sst1_ino, sst1_bytes.len() as u64);
+        dm.create_file_with_data(tbl, "MANIFEST", &m_bytes, CompressionMode::Never)
+            .unwrap();
+        let w_bytes = build_legacy_wal_v1(b"b", b"v_b_from_wal");
+        dm.create_file_with_data(tbl, "wal_0000000000000001.log", &w_bytes, CompressionMode::Never)
+            .unwrap();
+        dm.flush().unwrap();
+    }
+
+    {
+        let dm = DiskManager::open_journaled(&img, 0).unwrap();
+        let kv = dm.kv_open_table("legacy_tbl").unwrap();
+        assert_eq!(kv.get(b"a").unwrap().as_deref(), Some(b"v_a".as_slice()));
+        assert_eq!(
+            kv.get(b"b").unwrap().as_deref(),
+            Some(b"v_b_from_wal".as_slice())
+        );
+        kv.verify().unwrap();
+
+        // Compact upgrades on-disk SST to OIFSSST2 and MANIFEST to OIFSKVM2
+        kv.compact().unwrap();
+        kv.verify().unwrap();
+
+        let root = dm.superblock().root_inode;
+        let kv_root = dm.lookup(root, ".oifs_kv").unwrap();
+        let tbl = dm.lookup(kv_root, "legacy_tbl").unwrap();
+        let m_ino = dm.lookup(tbl, "MANIFEST").unwrap();
+        let m_data = dm.read_data(m_ino).unwrap();
+        assert_eq!(&m_data[4..12], b"OIFSKVM2");
+        let sst2_ino = dm.lookup(tbl, "sst_0000000000000003.sst").unwrap();
+        let sst2_data = dm.read_data(sst2_ino).unwrap();
+        assert_eq!(&sst2_data[sst2_data.len() - 64..sst2_data.len() - 56], b"OIFSSST2");
+        dm.flush().unwrap();
+    }
+
+    let dm = DiskManager::open_journaled(&img, 0).unwrap();
+    let kv = dm.kv_open_table("legacy_tbl").unwrap();
+    assert_eq!(kv.get(b"a").unwrap().as_deref(), Some(b"v_a".as_slice()));
+    assert_eq!(
+        kv.get(b"b").unwrap().as_deref(),
+        Some(b"v_b_from_wal".as_slice())
+    );
 }

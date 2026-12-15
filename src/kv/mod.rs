@@ -4,14 +4,18 @@
 //! same `.img` container as POSIX files:
 //!
 //! - **Small values (`< inline_threshold`)**: stored **inline** inside 4 KiB block-aligned
-//!   sorted `.sst` files (`OIFSSST1`) with sparse fence pointers and Bloom filters.
+//!   sorted `.sst` files (`OIFSSST2` with prefix compression, sparse restart points, and
+//!   MVCC `(user_key ASC, seq_no DESC)` internal keys; `OIFSSST1` remains supported).
 //! - **Large values (`>= inline_threshold`)**: stored as standalone OIFS file inodes under
 //!   `/.oifs_kv/<table>/blobs/b_<id>` (inheriting zero-copy `mmap_slice`, partial `get_range`,
 //!   Zstd + SIMD pre-compression filters, and `XAES-256-GCM` encryption without compaction
 //!   write amplification).
-//! - **Durability**: batch mutations append a CRC32C-checksummed `KVWL` WAL frame before
-//!   updating the sorted in-memory `MemTable`, and `MANIFEST` switches SST sets atomically
-//!   via `MANIFEST.tmp` -> `DiskManager::rename`.
+//! - **MVCC Snapshots & CAS**: non-blocking point-in-time [`KvSnapshot`] isolation and
+//!   linearizable [`KvTable::compare_and_swap`].
+//! - **Durability**: batch mutations append a CRC32C-checksummed `KVW2` WAL frame (with
+//!   `seq_no`; legacy `KVWL` remains supported) before updating the sorted in-memory
+//!   `MemTable`, and `MANIFEST` (`OIFSKVM2` / `OIFSKVM1`) switches multi-level SST sets
+//!   atomically via `MANIFEST.tmp` -> `DiskManager::rename`.
 
 pub mod bloom;
 pub mod sst;
@@ -20,18 +24,23 @@ pub mod wal;
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
+use std::time::Instant;
 
 use crate::disk::CompressionMode;
 use crate::filters::FilterConfig;
 use crate::{DiskManager, DiskManagerError, FileReadHandle, PinnedReadSlice, ReadSession};
 
 use sst::{
-    BlobRef, BlockEntrySpan, BuiltSst, MAX_INLINE_RECORD_BYTES, MAX_KEY_BYTES, RawBlockValue,
-    RecordKind, SST_BLOCK_SIZE, SST_FOOTER_SIZE, SST_RECORD_HEADER_SIZE, SstBuilder, SstFooter,
-    SstMeta, decode_all_block_entries, decode_block_entry_span, lower_bound_in_block,
-    search_data_block, validate_block_header,
+    BlobRef, BuiltSst, DEFAULT_RESTART_INTERVAL, DecodedBlockEntry, DecodedBlockValue,
+    MAX_KEY_BYTES, MAX_V2_INLINE_RECORD_BYTES, RawBlockValue, SST_BLOCK_SIZE, SST_FOOTER_SIZE,
+    SST_V2_RECORD_HEADER_SIZE, SstBuilder, SstFooter, SstFormat, SstMeta, cmp_internal_key,
+    decode_all_block_entries_versioned, decode_block_entry_span, lower_bound_in_block,
+    search_data_block_versioned, validate_block_header,
 };
-use wal::{Manifest, ManifestSstEntry, OwnedWalOp, WalOp, decode_wal_stream, encode_wal_frame};
+use wal::{
+    MAX_KV_LEVELS, Manifest, ManifestSstEntry, OwnedWalOp, WalOp, decode_wal_stream_records,
+    encode_wal_frame_with_seq,
+};
 
 const KV_ROOT_DIR: &str = ".oifs_kv";
 const BLOBS_DIR_NAME: &str = "blobs";
@@ -94,9 +103,9 @@ pub struct KvOptions {
     pub inline_threshold: usize,
     /// Approximate MemTable size in bytes before flushing an immutable L0 SST.
     pub memtable_flush_bytes: usize,
-    /// Target byte size per L1 SST during compaction splits.
+    /// Target byte size per SST during leveled flush/compaction splits.
     pub target_sst_bytes: usize,
-    /// Number of L0 SSTs that automatically triggers compaction into non-overlapping L1.
+    /// Number of L0 SSTs that automatically triggers compaction into L1+.
     pub l0_compaction_trigger: usize,
     /// Bits per key for per-SST Bloom filters (`0` disables Bloom filters).
     pub bloom_bits_per_key: usize,
@@ -106,6 +115,16 @@ pub struct KvOptions {
     pub blob_compression: CompressionMode,
     /// Pre-compression filter pipeline applied to external blob inodes.
     pub blob_filters: FilterConfig,
+    /// Enables key prefix compression inside `OIFSSST2` blocks (with periodic restart points).
+    pub enable_prefix_compression: bool,
+    /// Number of entries between full-key restart points in `OIFSSST2` blocks.
+    pub restart_interval: u16,
+    /// Maximum LSM levels (`2..=7`, default `4`: L0..L3).
+    pub max_levels: usize,
+    /// Byte budget for L1 (`0` = automatic `4 * target_sst_bytes.max(8 MiB)`).
+    pub level1_max_bytes: usize,
+    /// Size growth multiplier between consecutive sorted levels `L1 -> L2 -> ...`.
+    pub level_size_multiplier: usize,
 }
 
 impl Default for KvOptions {
@@ -119,6 +138,11 @@ impl Default for KvOptions {
             verify_block_checksums: false,
             blob_compression: CompressionMode::Never,
             blob_filters: FilterConfig::none(),
+            enable_prefix_compression: true,
+            restart_interval: DEFAULT_RESTART_INTERVAL,
+            max_levels: 4,
+            level1_max_bytes: 0,
+            level_size_multiplier: 10,
         }
     }
 }
@@ -130,12 +154,19 @@ pub struct KvStats {
     pub memtable_bytes: usize,
     pub l0_sst_count: usize,
     pub l1_sst_count: usize,
+    pub l2_plus_sst_count: usize,
+    pub level_sst_counts: [usize; MAX_KV_LEVELS],
     pub total_sst_entries: u64,
     pub total_sst_bytes: u64,
     pub active_wal_bytes: u64,
+    pub active_snapshots: usize,
+    pub oldest_snapshot_age_ms: u64,
+    pub current_seq: u64,
+    pub compaction_read_bytes: u64,
+    pub compaction_written_bytes: u64,
 }
 
-/// Statistics returned by [`KvTable::compact`].
+/// Statistics returned by [`KvTable::compact`] and [`KvTable::compact_leveled`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KvCompactStats {
     pub input_sst_count: usize,
@@ -143,6 +174,9 @@ pub struct KvCompactStats {
     pub keys_written: u64,
     pub tombstones_dropped: u64,
     pub dead_blobs_deleted: u64,
+    pub bytes_read: u64,
+    pub bytes_written: u64,
+    pub skipped_sst_count: usize,
 }
 
 /// Zero-copy or owned value handle returned by [`KvReadSession::get_pinned`] and [`KvPinnedRangeIter`].
@@ -262,6 +296,71 @@ impl KvWriteBatch {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InternalKey {
+    user_key: Vec<u8>,
+    seq_no: u64,
+}
+
+impl Ord for InternalKey {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        cmp_internal_key(&self.user_key, self.seq_no, &other.user_key, other.seq_no)
+    }
+}
+
+impl PartialOrd for InternalKey {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Maps `seq` into its snapshot visibility stripe against sorted ascending snapshot sequence
+/// numbers `sorted_snaps`. Versions in the same stripe have identical visibility across all
+/// open snapshots (and current latest readers), so older versions in the same stripe can be
+/// safely garbage collected.
+#[inline]
+pub(crate) fn snapshot_stripe(seq: u64, sorted_snaps: &[u64]) -> usize {
+    sorted_snaps.partition_point(|&s| s < seq)
+}
+
+/// Selects the contiguous range `start..end` of sorted non-overlapping intervals
+/// `(min_k, max_k)` that overlap `[target_min, target_max]` (inclusive).
+pub(crate) fn select_overlapping_range(
+    intervals: &[(&[u8], &[u8])],
+    target_min: &[u8],
+    target_max: &[u8],
+) -> std::ops::Range<usize> {
+    if intervals.is_empty() || target_min > target_max {
+        return 0..0;
+    }
+    let start = intervals.partition_point(|(_, max_k)| *max_k < target_min);
+    let mut end = start;
+    while end < intervals.len() && intervals[end].0 <= target_max {
+        end += 1;
+    }
+    start..end
+}
+
+/// Evaluates whether the newest-to-oldest stream of versions for a single key should keep
+/// an entry with `(seq_no, is_tombstone)` given `last_kept_stripe`, `sorted_snaps`, and
+/// whether any lower LSM level could contain older entries for this key.
+/// Used by MemTable pruning, SST compaction, and Kani formal proofs.
+#[inline]
+pub(crate) fn retain_version_step(
+    seq_no: u64,
+    sorted_snaps: &[u64],
+    last_kept_stripe: &mut Option<usize>,
+) -> bool {
+    let stripe = snapshot_stripe(seq_no, sorted_snaps);
+    if *last_kept_stripe == Some(stripe) {
+        return false;
+    }
+    *last_kept_stripe = Some(stripe);
+    true
+}
+
 #[derive(Debug, Clone)]
 enum MemValue {
     Inline(Vec<u8>),
@@ -290,15 +389,39 @@ impl MemValue {
 
 #[derive(Debug, Default)]
 struct MemTable {
-    entries: BTreeMap<Vec<u8>, MemValue>,
+    entries: BTreeMap<InternalKey, MemValue>,
     approx_bytes: usize,
 }
 
 impl MemTable {
-    fn apply(&mut self, key: Vec<u8>, val: MemValue, dead_blobs: &mut Vec<BlobRef>) {
+    fn get_at(&self, user_key: &[u8], read_seq: u64) -> Option<&MemValue> {
+        let seek = InternalKey {
+            user_key: user_key.to_vec(),
+            seq_no: read_seq,
+        };
+        let (ik, mv) = self.entries.range(seek..).next()?;
+        if ik.user_key.as_slice() == user_key {
+            Some(mv)
+        } else {
+            None
+        }
+    }
+
+    fn apply_versioned(
+        &mut self,
+        key: Vec<u8>,
+        seq_no: u64,
+        val: MemValue,
+        sorted_snaps: &[u64],
+        dead_blobs: &mut Vec<BlobRef>,
+    ) {
         let new_val_bytes = val.approx_bytes();
         let key_len = key.len();
-        if let Some(old) = self.entries.insert(key, val) {
+        let ik = InternalKey {
+            user_key: key.clone(),
+            seq_no,
+        };
+        if let Some(old) = self.entries.insert(ik, val) {
             if let Some(b) = old.blob_ref() {
                 dead_blobs.push(b);
             }
@@ -309,9 +432,44 @@ impl MemTable {
         } else {
             self.approx_bytes = self
                 .approx_bytes
-                .saturating_add(key_len + 32 + new_val_bytes);
+                .saturating_add(key_len + 40 + new_val_bytes);
+        }
+
+        // Prune older shadowed versions of `key` within the same snapshot stripe.
+        let lower = InternalKey {
+            user_key: key.clone(),
+            seq_no: u64::MAX,
+        };
+        let upper = InternalKey {
+            user_key: key,
+            seq_no: 0,
+        };
+        let mut to_remove = Vec::new();
+        let mut last_stripe = None;
+        for (existing_ik, _) in self.entries.range(lower..=upper) {
+            if !retain_version_step(existing_ik.seq_no, sorted_snaps, &mut last_stripe) {
+                to_remove.push(existing_ik.clone());
+            }
+        }
+        for rem in to_remove {
+            if let Some(old) = self.entries.remove(&rem) {
+                if let Some(b) = old.blob_ref() {
+                    dead_blobs.push(b);
+                }
+                self.approx_bytes = self
+                    .approx_bytes
+                    .saturating_sub(rem.user_key.len() + 40 + old.approx_bytes());
+            }
         }
     }
+}
+
+struct MergedSstOutput {
+    out_ssts: Vec<SstMeta>,
+    next_sst_id: u64,
+    keys_written: u64,
+    tombstones_dropped: u64,
+    dead_blobs: Vec<BlobRef>,
 }
 
 struct KvState {
@@ -319,15 +477,63 @@ struct KvState {
     pending_mem_dead_blobs: Vec<BlobRef>,
     /// Authoritative `blob_id -> blob_inode_id` mapping sourced from `blobs_dir_inode`.
     known_blobs: crate::FxHashMap<u64, u64>,
-    /// L0 SSTs ordered oldest -> newest (lookups search in reverse!).
-    l0: Vec<SstMeta>,
-    /// L1 SSTs ordered by ascending non-overlapping `min_key`.
-    l1: Vec<SstMeta>,
+    /// LSM levels:
+    /// - `levels[0]` = L0 SSTs ordered oldest -> newest (lookups search in reverse).
+    /// - `levels[1..]` = non-overlapping SST runs sorted by ascending `min_key`.
+    levels: Vec<Vec<SstMeta>>,
     next_sst_id: u64,
     next_blob_id: u64,
     active_wal_id: u64,
     wal_inode: Option<u64>,
     wal_offset: u64,
+    last_seq: u64,
+    next_snap_id: u64,
+    active_snapshots: BTreeMap<u64, (u64, Instant)>,
+    compaction_read_bytes: u64,
+    compaction_written_bytes: u64,
+}
+
+impl KvState {
+    fn sorted_snap_seqs(&self) -> Vec<u64> {
+        let mut seqs: Vec<u64> = self
+            .active_snapshots
+            .values()
+            .map(|&(seq, _)| seq)
+            .collect();
+        seqs.sort_unstable();
+        seqs.dedup();
+        seqs
+    }
+
+    fn manifest_levels(&self) -> Vec<Vec<ManifestSstEntry>> {
+        self.levels
+            .iter()
+            .map(|lvl| {
+                lvl.iter()
+                    .map(|s| ManifestSstEntry {
+                        sst_id: s.sst_id,
+                        inode_id: s.inode_id,
+                        file_size: s.file_size,
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+fn manifest_entries_from_ssts(levels: &[Vec<SstMeta>]) -> Vec<Vec<ManifestSstEntry>> {
+    levels
+        .iter()
+        .map(|lvl| {
+            lvl.iter()
+                .map(|s| ManifestSstEntry {
+                    sst_id: s.sst_id,
+                    inode_id: s.inode_id,
+                    file_size: s.file_size,
+                })
+                .collect()
+        })
+        .collect()
 }
 
 struct KvTableInner {
@@ -379,7 +585,7 @@ fn validate_key(key: &[u8]) -> Result<(), KvError> {
 #[inline]
 fn should_inline(key_len: usize, val_len: usize, opts: &KvOptions) -> bool {
     val_len < opts.inline_threshold
-        && SST_RECORD_HEADER_SIZE + key_len + val_len <= MAX_INLINE_RECORD_BYTES
+        && SST_V2_RECORD_HEADER_SIZE + key_len + val_len <= MAX_V2_INLINE_RECORD_BYTES
 }
 
 #[inline]
@@ -567,52 +773,93 @@ impl KvTable {
             ensure_dir(dm, table_dir_inode, BLOBS_DIR_NAME)?
         };
 
+        let num_levels = opts.max_levels.clamp(2, MAX_KV_LEVELS);
         let mut manifest = match dm.lookup(table_dir_inode, MANIFEST_NAME) {
             Ok(m_ino) => {
                 let bytes = dm.read_data(m_ino)?;
-                Manifest::decode(&bytes).map_err(|msg| KvError::CorruptData(msg.to_string()))?
+                let mut m =
+                    Manifest::decode(&bytes).map_err(|msg| KvError::CorruptData(msg.to_string()))?;
+                m.ensure_levels(num_levels);
+                m
             }
             Err(e) if is_not_found(&e) => {
                 if ro {
                     return Err(KvError::TableNotFound(name.to_string()));
                 }
-                let init = Manifest::initial();
+                let init = Manifest::initial(num_levels);
                 write_manifest_atomic(dm, table_dir_inode, &init)?;
                 init
             }
             Err(e) => return Err(e.into()),
         };
 
-        // Load sparse metadata (footer + bloom + fences) for L0 & L1 SSTs -> O(1) open.
-        let mut l0 = Vec::with_capacity(manifest.l0.len());
-        for entry in &manifest.l0 {
-            l0.push(load_sst_meta(dm, *entry)?);
-        }
-        let mut l1 = Vec::with_capacity(manifest.l1.len());
-        for entry in &manifest.l1 {
-            l1.push(load_sst_meta(dm, *entry)?);
+        // Load sparse metadata (footer + bloom + fences) across all levels -> O(1) open.
+        let mut levels: Vec<Vec<SstMeta>> = Vec::with_capacity(manifest.levels.len());
+        let mut max_sst_seq = 0u64;
+        for lvl_entries in &manifest.levels {
+            let mut lvl_metas = Vec::with_capacity(lvl_entries.len());
+            for entry in lvl_entries {
+                let meta = load_sst_meta(dm, *entry)?;
+                max_sst_seq = max_sst_seq.max(meta.max_seq);
+                lvl_metas.push(meta);
+            }
+            levels.push(lvl_metas);
         }
 
-        // Replay active WAL (if present) into memtable.
+        // Replay active WAL (`KVW2` or legacy `KVWL`) into MemTable.
         let mut memtable = MemTable::default();
         let mut dead_from_replay = Vec::new();
         let mut max_replayed_blob_id = 0u64;
+        let mut max_seq = manifest.last_seq.max(max_sst_seq);
         let wal_name = wal_filename(manifest.active_wal_id);
         let (wal_inode, wal_offset) = match dm.lookup(table_dir_inode, &wal_name) {
             Ok(w_ino) => {
                 let wal_bytes = dm.read_data(w_ino)?;
-                let (ops, valid_len) = decode_wal_stream(&wal_bytes);
-                for op in ops {
-                    match op {
+                let (records, valid_len) = decode_wal_stream_records(&wal_bytes);
+                let mut prev_wal_seq = None;
+                let mut assigned_seq = max_seq;
+                for rec in records {
+                    let rec_seq = if rec.seq_no > 0 {
+                        prev_wal_seq = Some(rec.seq_no);
+                        max_seq = max_seq.max(rec.seq_no);
+                        rec.seq_no
+                    } else {
+                        // Legacy `KVWL` frame without seq_no: synthesize monotonic sequence.
+                        if prev_wal_seq != Some(0) || assigned_seq == 0 {
+                            assigned_seq = assigned_seq.max(max_seq).saturating_add(1);
+                            prev_wal_seq = Some(0);
+                        }
+                        max_seq = max_seq.max(assigned_seq);
+                        assigned_seq
+                    };
+                    match rec.op {
                         OwnedWalOp::Inline { key, value } => {
-                            memtable.apply(key, MemValue::Inline(value), &mut dead_from_replay);
+                            memtable.apply_versioned(
+                                key,
+                                rec_seq,
+                                MemValue::Inline(value),
+                                &[],
+                                &mut dead_from_replay,
+                            );
                         }
                         OwnedWalOp::BlobRef { key, blob } => {
                             max_replayed_blob_id = max_replayed_blob_id.max(blob.blob_id);
-                            memtable.apply(key, MemValue::Blob(blob), &mut dead_from_replay);
+                            memtable.apply_versioned(
+                                key,
+                                rec_seq,
+                                MemValue::Blob(blob),
+                                &[],
+                                &mut dead_from_replay,
+                            );
                         }
                         OwnedWalOp::Tombstone { key } => {
-                            memtable.apply(key, MemValue::Tombstone, &mut dead_from_replay);
+                            memtable.apply_versioned(
+                                key,
+                                rec_seq,
+                                MemValue::Tombstone,
+                                &[],
+                                &mut dead_from_replay,
+                            );
                         }
                     }
                 }
@@ -637,8 +884,7 @@ impl KvTable {
                 if de.name == MANIFEST_TMP_NAME {
                     let _ = dm.delete_file(table_dir_inode, &de.name);
                 } else if let Some(sst_id) = parse_prefixed_hex(&de.name, "sst_", ".sst") {
-                    let live = manifest.l0.iter().any(|s| s.sst_id == sst_id)
-                        || manifest.l1.iter().any(|s| s.sst_id == sst_id);
+                    let live = manifest.all_entries().any(|s| s.sst_id == sst_id);
                     if !live {
                         let _ = dm.delete_file(table_dir_inode, &de.name);
                     }
@@ -659,8 +905,9 @@ impl KvTable {
         }
 
         let next_sst_id = manifest.next_sst_id.max(
-            l0.iter()
-                .chain(l1.iter())
+            levels
+                .iter()
+                .flat_map(|lvl| lvl.iter())
                 .map(|s| s.sst_id + 1)
                 .max()
                 .unwrap_or(1),
@@ -678,16 +925,53 @@ impl KvTable {
                     memtable,
                     pending_mem_dead_blobs: dead_from_replay,
                     known_blobs,
-                    l0,
-                    l1,
+                    levels,
                     next_sst_id,
                     next_blob_id: manifest.next_blob_id,
                     active_wal_id: manifest.active_wal_id,
                     wal_inode,
                     wal_offset,
+                    last_seq: max_seq,
+                    next_snap_id: 1,
+                    active_snapshots: BTreeMap::new(),
+                    compaction_read_bytes: 0,
+                    compaction_written_bytes: 0,
                 }),
             }),
         })
+    }
+
+    #[inline]
+    fn new_sst_builder(&self) -> SstBuilder {
+        SstBuilder::new_v2(
+            self.inner.opts.bloom_bits_per_key,
+            self.inner.opts.enable_prefix_compression,
+            self.inner.opts.restart_interval,
+        )
+    }
+
+    #[inline]
+    fn effective_target_sst_bytes(&self) -> usize {
+        self.inner.opts.target_sst_bytes.max(SST_BLOCK_SIZE)
+    }
+
+    #[inline]
+    fn level_budget_bytes(&self, level: usize) -> usize {
+        let l1_base = if self.inner.opts.level1_max_bytes > 0 {
+            self.inner.opts.level1_max_bytes
+        } else {
+            self.inner
+                .opts
+                .target_sst_bytes
+                .max(8 * 1024 * 1024)
+                .saturating_mul(4)
+        };
+        let mult = self.inner.opts.level_size_multiplier.max(2);
+        let mut budget = l1_base;
+        for _ in 1..level {
+            budget = budget.saturating_mul(mult);
+        }
+        budget
     }
 
     /// Returns this table's name.
@@ -704,6 +988,20 @@ impl KvTable {
             table: self,
             state,
             dm_session,
+            read_seq: u64::MAX,
+        }
+    }
+
+    /// Opens a read session pinned to `read_seq` for MVCC snapshot isolation.
+    #[inline]
+    fn read_session_at(&self, read_seq: u64) -> KvReadSession<'_> {
+        let state = self.inner.state.read().unwrap();
+        let dm_session = self.inner.dm.begin_read();
+        KvReadSession {
+            table: self,
+            state,
+            dm_session,
+            read_seq,
         }
     }
 
@@ -711,6 +1009,54 @@ impl KvTable {
     #[inline]
     pub fn begin_read(&self) -> KvReadSession<'_> {
         self.read_session()
+    }
+
+    /// Creates a non-blocking MVCC point-in-time snapshot pinned at the current committed
+    /// sequence number. Writers and readers continue without blocking; old overwritten
+    /// versions and blobs visible to the snapshot are preserved until [`KvSnapshot::drop`].
+    pub fn snapshot(&self) -> KvSnapshot {
+        let mut st = self.inner.state.write().unwrap();
+        let snap_id = st.next_snap_id;
+        st.next_snap_id += 1;
+        let seq_no = st.last_seq;
+        st.active_snapshots.insert(snap_id, (seq_no, Instant::now()));
+        KvSnapshot {
+            table: self.clone(),
+            snap_id,
+            seq_no,
+        }
+    }
+
+    /// Atomically compares `key`'s current value against `expected` (`None` = absent) and,
+    /// if equal, replaces it with `new_value` (`None` = delete). Returns `Ok(true)` if the swap
+    /// succeeded or `Ok(false)` if the current value did not match `expected`.
+    pub fn compare_and_swap(
+        &self,
+        key: impl AsRef<[u8]>,
+        expected: Option<&[u8]>,
+        new_value: Option<&[u8]>,
+    ) -> Result<bool, KvError> {
+        if self.inner.dm.is_read_only() {
+            return Err(KvError::ReadOnly);
+        }
+        let k = key.as_ref();
+        validate_key(k)?;
+        let _wlock = self.inner.write_mu.lock().unwrap();
+        let current = self.read_session().get(k)?;
+        if current.as_deref() != expected {
+            return Ok(false);
+        }
+        let mut batch = KvWriteBatch::with_capacity(1);
+        match new_value {
+            Some(v) => {
+                batch.put(k, v);
+            }
+            None => {
+                batch.delete(k);
+            }
+        }
+        self.write_batch_locked(batch)?;
+        Ok(true)
     }
 
     /// Inserts or overwrites `(key, value)` durably via the KV WAL.
@@ -735,6 +1081,14 @@ impl KvTable {
         if batch.is_empty() {
             return Ok(());
         }
+        let _wlock = self.inner.write_mu.lock().unwrap();
+        self.write_batch_locked(batch)
+    }
+
+    fn write_batch_locked(&self, batch: KvWriteBatch) -> Result<(), KvError> {
+        if batch.is_empty() {
+            return Ok(());
+        }
         // Deduplicate last-write-wins before allocating any blobs so shadowed writes in the
         // same batch never create orphan blob files.
         let mut dedup: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
@@ -751,9 +1105,12 @@ impl KvTable {
             }
         }
         let mut approx_delta = 0usize;
+        let mut user_bytes = 0u64;
         for (k, v_opt) in &dedup {
-            approx_delta += k.len() + 32;
+            approx_delta += k.len() + 40;
+            user_bytes = user_bytes.saturating_add(k.len() as u64);
             if let Some(v) = v_opt {
+                user_bytes = user_bytes.saturating_add(v.len() as u64);
                 if should_inline(k.len(), v.len(), &self.inner.opts) {
                     approx_delta += v.len() + 24;
                 } else {
@@ -764,10 +1121,13 @@ impl KvTable {
             }
         }
 
-        let _wlock = self.inner.write_mu.lock().unwrap();
-        let (cur_mem_bytes, base_blob_id) = {
+        let (cur_mem_bytes, base_blob_id, commit_seq) = {
             let st = self.inner.state.read().unwrap();
-            (st.memtable.approx_bytes, st.next_blob_id)
+            (
+                st.memtable.approx_bytes,
+                st.next_blob_id,
+                st.last_seq.saturating_add(1),
+            )
         };
 
         let mut next_blob_id = base_blob_id;
@@ -804,11 +1164,15 @@ impl KvTable {
         let use_direct_flush = cur_mem_bytes.saturating_add(approx_delta)
             >= self.inner.opts.memtable_flush_bytes;
 
-        if use_direct_flush {
-            self.direct_flush_locked(resolved_entries, next_blob_id)
+        let res = if use_direct_flush {
+            self.direct_flush_locked(resolved_entries, next_blob_id, commit_seq)
         } else {
-            self.append_wal_locked(resolved_entries, next_blob_id)
+            self.append_wal_locked(resolved_entries, next_blob_id, commit_seq)
+        };
+        if res.is_ok() {
+            self.inner.dm.record_kv_user_written_bytes(user_bytes);
         }
+        res
     }
 
     fn create_blobs_batch(
@@ -903,6 +1267,7 @@ impl KvTable {
         &self,
         resolved: Vec<(Vec<u8>, MemValue)>,
         next_blob_id: u64,
+        commit_seq: u64,
     ) -> Result<(), KvError> {
         let mut wal_ops = Vec::with_capacity(resolved.len());
         for (k, mv) in &resolved {
@@ -912,7 +1277,8 @@ impl KvTable {
                 MemValue::Tombstone => wal_ops.push(WalOp::Tombstone { key: k }),
             }
         }
-        let frame = encode_wal_frame(&wal_ops).map_err(|m| KvError::CorruptData(m.to_string()))?;
+        let frame = encode_wal_frame_with_seq(commit_seq, &wal_ops)
+            .map_err(|m| KvError::CorruptData(m.to_string()))?;
 
         let (active_wal_id, existing_wal_inode, wal_offset) = {
             let st = self.inner.state.read().unwrap();
@@ -936,12 +1302,15 @@ impl KvTable {
         st.wal_inode = Some(new_wal_inode);
         st.wal_offset = wal_offset + frame.len() as u64;
         st.next_blob_id = st.next_blob_id.max(next_blob_id);
+        st.last_seq = st.last_seq.max(commit_seq);
+        let active_snaps = st.sorted_snap_seqs();
         let mut dead = std::mem::take(&mut st.pending_mem_dead_blobs);
         for (k, mv) in resolved {
             if let MemValue::Blob(b) = &mv {
                 st.known_blobs.insert(b.blob_id, b.blob_inode_id);
             }
-            st.memtable.apply(k, mv, &mut dead);
+            st.memtable
+                .apply_versioned(k, commit_seq, mv, &active_snaps, &mut dead);
         }
         st.pending_mem_dead_blobs = dead;
         Ok(())
@@ -973,11 +1342,19 @@ impl KvTable {
         &self,
         resolved: Vec<(Vec<u8>, MemValue)>,
         next_blob_id: u64,
+        commit_seq: u64,
     ) -> Result<(), KvError> {
         let mut dead_blobs = Vec::new();
-        let mut merged: BTreeMap<Vec<u8>, MemValue> = BTreeMap::new();
+        let mut merged: BTreeMap<InternalKey, MemValue> = BTreeMap::new();
 
-        let (old_wal_id, old_wal_exists, base_sst_id, l0_manifest, l1_manifest) = {
+        let (
+            old_wal_id,
+            old_wal_exists,
+            base_sst_id,
+            prev_last_seq,
+            mut flush_snaps,
+            manifest_levels,
+        ) = {
             let st = self.inner.state.read().unwrap();
             dead_blobs.extend_from_slice(&st.pending_mem_dead_blobs);
             for (k, v) in &st.memtable.entries {
@@ -987,23 +1364,23 @@ impl KvTable {
                 st.active_wal_id,
                 st.wal_inode.is_some(),
                 st.next_sst_id,
-                st.l0
-                    .iter()
-                    .map(|s| ManifestSstEntry {
-                        sst_id: s.sst_id,
-                        inode_id: s.inode_id,
-                        file_size: s.file_size,
-                    })
-                    .collect::<Vec<_>>(),
-                st.l1
-                    .iter()
-                    .map(|s| ManifestSstEntry {
-                        sst_id: s.sst_id,
-                        inode_id: s.inode_id,
-                        file_size: s.file_size,
-                    })
-                    .collect::<Vec<_>>(),
+                st.last_seq,
+                st.sorted_snap_seqs(),
+                st.manifest_levels(),
             )
+        };
+
+        let new_last_seq = if resolved.is_empty() {
+            prev_last_seq
+        } else {
+            // Pin `prev_last_seq` as a transient watermark so a concurrent `snapshot()`
+            // taken while direct_flush runs (before `st.last_seq` advances) never loses
+            // older versions it is entitled to read.
+            if prev_last_seq > 0 && !flush_snaps.contains(&prev_last_seq) {
+                flush_snaps.push(prev_last_seq);
+                flush_snaps.sort_unstable();
+            }
+            prev_last_seq.max(commit_seq)
         };
 
         let mut created_blobs = Vec::new();
@@ -1011,7 +1388,11 @@ impl KvTable {
             if let MemValue::Blob(b) = &v {
                 created_blobs.push((b.blob_id, b.blob_inode_id));
             }
-            if let Some(prev) = merged.insert(k, v)
+            let ik = InternalKey {
+                user_key: k,
+                seq_no: commit_seq,
+            };
+            if let Some(prev) = merged.insert(ik, v)
                 && let Some(b) = prev.blob_ref()
             {
                 dead_blobs.push(b);
@@ -1021,27 +1402,52 @@ impl KvTable {
         let split_target = self.inner.opts.target_sst_bytes.max(8 * 1024 * 1024);
         let mut new_ssts: Vec<SstMeta> = Vec::new();
         let mut next_sst_id = base_sst_id;
-        let mut builder = SstBuilder::new(self.inner.opts.bloom_bits_per_key);
+        let mut builder = self.new_sst_builder();
 
-        for (k, v) in &merged {
-            let rv = match v {
-                MemValue::Inline(bytes) => RawBlockValue::Inline(bytes.as_slice()),
-                MemValue::Blob(b) => RawBlockValue::Blob(*b),
-                MemValue::Tombstone => RawBlockValue::Tombstone,
-            };
-            builder
-                .add(k, rv)
-                .map_err(|m| KvError::CorruptData(m.to_string()))?;
-            if builder.estimated_size() >= split_target {
-                let built = std::mem::replace(
-                    &mut builder,
-                    SstBuilder::new(self.inner.opts.bloom_bits_per_key),
-                )
-                .finish()
-                .map_err(|m| KvError::CorruptData(m.to_string()))?;
+        // Group consecutive entries by `user_key` (descending `seq_no`), keeping one newest
+        // entry per open snapshot stripe and only rolling to a new SST at distinct `user_key`
+        // boundaries so all versions of a key remain together.
+        let mut iter = merged.into_iter().peekable();
+        while let Some((first_ik, first_mv)) = iter.next() {
+            let ukey = first_ik.user_key;
+            let mut key_versions = vec![(first_ik.seq_no, first_mv)];
+            while let Some(next_ik) = iter.peek().map(|(ik, _)| ik) {
+                if next_ik.user_key != ukey {
+                    break;
+                }
+                let (ik, mv) = iter.next().unwrap();
+                key_versions.push((ik.seq_no, mv));
+            }
+
+            let mut retained = Vec::with_capacity(key_versions.len());
+            let mut last_stripe = None;
+            for (seq, mv) in key_versions {
+                if retain_version_step(seq, &flush_snaps, &mut last_stripe) {
+                    retained.push((seq, mv));
+                } else if let Some(b) = mv.blob_ref() {
+                    dead_blobs.push(b);
+                }
+            }
+
+            if !retained.is_empty() && !builder.is_empty() && builder.estimated_size() >= split_target
+            {
+                let built = std::mem::replace(&mut builder, self.new_sst_builder())
+                    .finish()
+                    .map_err(|m| KvError::CorruptData(m.to_string()))?;
                 let meta = self.persist_built_sst(next_sst_id, built)?;
                 next_sst_id += 1;
                 new_ssts.push(meta);
+            }
+
+            for (seq, mv) in retained {
+                let rv = match mv {
+                    MemValue::Inline(ref bytes) => RawBlockValue::Inline(bytes.as_slice()),
+                    MemValue::Blob(b) => RawBlockValue::Blob(b),
+                    MemValue::Tombstone => RawBlockValue::Tombstone,
+                };
+                builder
+                    .add_versioned(&ukey, seq, rv)
+                    .map_err(|m| KvError::CorruptData(m.to_string()))?;
             }
         }
         if !builder.is_empty() {
@@ -1054,9 +1460,12 @@ impl KvTable {
         }
 
         let new_wal_id = old_wal_id + 1;
-        let mut updated_l0_manifest = l0_manifest;
+        let mut updated_levels = manifest_levels;
+        if updated_levels.is_empty() {
+            updated_levels.resize_with(2, Vec::new);
+        }
         for s in &new_ssts {
-            updated_l0_manifest.push(ManifestSstEntry {
+            updated_levels[0].push(ManifestSstEntry {
                 sst_id: s.sst_id,
                 inode_id: s.inode_id,
                 file_size: s.file_size,
@@ -1066,8 +1475,8 @@ impl KvTable {
             next_sst_id,
             next_blob_id,
             active_wal_id: new_wal_id,
-            l0: updated_l0_manifest,
-            l1: l1_manifest,
+            last_seq: new_last_seq,
+            levels: updated_levels,
         };
         write_manifest_atomic(&self.inner.dm, self.inner.table_dir_inode, &manifest)?;
 
@@ -1082,13 +1491,14 @@ impl KvTable {
             for b in &dead_blobs {
                 st.known_blobs.remove(&b.blob_id);
             }
-            st.l0.extend(new_ssts);
+            st.levels[0].extend(new_ssts);
             st.next_sst_id = next_sst_id;
             st.next_blob_id = st.next_blob_id.max(next_blob_id);
             st.active_wal_id = new_wal_id;
             st.wal_inode = None;
             st.wal_offset = 0;
-            st.l0.len() >= self.inner.opts.l0_compaction_trigger
+            st.last_seq = st.last_seq.max(new_last_seq);
+            st.levels[0].len() >= self.inner.opts.l0_compaction_trigger
         };
 
         if old_wal_exists {
@@ -1105,7 +1515,7 @@ impl KvTable {
         }
 
         if need_compact {
-            let _ = self.compact_locked(false)?;
+            let _ = self.compact_leveled_locked()?;
         }
         Ok(())
     }
@@ -1116,53 +1526,442 @@ impl KvTable {
             return Err(KvError::ReadOnly);
         }
         let _wlock = self.inner.write_mu.lock().unwrap();
-        let next_blob_id = {
+        let (next_blob_id, last_seq) = {
             let st = self.inner.state.read().unwrap();
             if st.memtable.entries.is_empty() && st.wal_inode.is_none() {
                 return Ok(());
             }
-            st.next_blob_id
+            (st.next_blob_id, st.last_seq)
         };
-        self.direct_flush_locked(Vec::new(), next_blob_id)
+        self.direct_flush_locked(Vec::new(), next_blob_id, last_seq)
     }
 
-    /// Merges L0 and L1 SSTs into non-overlapping sorted L1 SSTs, dropping tombstones and
-    /// deleting unreferenced blobs and superseded SSTs.
+    /// Performs full bottom-most compaction across all populated LSM levels into sorted
+    /// non-overlapping L1 SSTs, dropping unneeded tombstones and expired MVCC versions.
     pub fn compact(&self) -> Result<KvCompactStats, KvError> {
         if self.inner.dm.is_read_only() {
             return Err(KvError::ReadOnly);
         }
         let _wlock = self.inner.write_mu.lock().unwrap();
-        let next_blob_id = {
+        let mem_flush = {
             let st = self.inner.state.read().unwrap();
             if !st.memtable.entries.is_empty() || st.wal_inode.is_some() {
-                Some(st.next_blob_id)
+                Some((st.next_blob_id, st.last_seq))
             } else {
                 None
             }
         };
-        if let Some(nbid) = next_blob_id {
-            self.direct_flush_locked(Vec::new(), nbid)?;
+        if let Some((nbid, lseq)) = mem_flush {
+            self.direct_flush_locked(Vec::new(), nbid, lseq)?;
         }
-        self.compact_locked(true)
+        self.compact_locked_full()
     }
 
-    fn compact_locked(&self, explicit: bool) -> Result<KvCompactStats, KvError> {
-        let (l0_snap, l1_snap, base_sst_id, next_blob_id, active_wal_id) = {
+    /// Performs incremental partial-overlap leveled compaction (`L0 -> L1 -> L2+`), skipping
+    /// SSTs in deeper levels whose key ranges do not overlap the incoming compacted range.
+    pub fn compact_leveled(&self) -> Result<KvCompactStats, KvError> {
+        if self.inner.dm.is_read_only() {
+            return Err(KvError::ReadOnly);
+        }
+        let _wlock = self.inner.write_mu.lock().unwrap();
+        let mem_flush = {
             let st = self.inner.state.read().unwrap();
-            if st.l0.is_empty() && (!explicit || st.l1.is_empty()) {
+            if !st.memtable.entries.is_empty() || st.wal_inode.is_some() {
+                Some((st.next_blob_id, st.last_seq))
+            } else {
+                None
+            }
+        };
+        if let Some((nbid, lseq)) = mem_flush {
+            self.direct_flush_locked(Vec::new(), nbid, lseq)?;
+        }
+        self.compact_leveled_locked()
+    }
+
+    fn compact_leveled_locked(&self) -> Result<KvCompactStats, KvError> {
+        let mut total = KvCompactStats::default();
+        let max_levels = self.inner.opts.max_levels.clamp(2, MAX_KV_LEVELS);
+
+        // 1. Drain L0 -> L1 via partial-overlap compaction.
+        let l0_len = self.inner.state.read().unwrap().levels[0].len();
+        if l0_len > 0 {
+            let indices: Vec<usize> = (0..l0_len).collect();
+            let s = self.compact_level_step_locked(0, &indices, 1)?;
+            accumulate_compact_stats(&mut total, s);
+        }
+
+        // 2. Cascade L1 -> L2 -> ... whenever a level exceeds its byte budget.
+        for lvl in 1..(max_levels - 1) {
+            let budget = self.level_budget_bytes(lvl);
+            loop {
+                let pick = {
+                    let st = self.inner.state.read().unwrap();
+                    let cur_lvl = st.levels.get(lvl).map(Vec::as_slice).unwrap_or(&[]);
+                    let cur_bytes: u64 = cur_lvl.iter().map(|s| s.file_size).sum();
+                    if cur_bytes as usize <= budget || cur_lvl.is_empty() {
+                        None
+                    } else {
+                        let next_lvl = st.levels.get(lvl + 1).map(Vec::as_slice).unwrap_or(&[]);
+                        let next_intervals: Vec<(&[u8], &[u8])> =
+                            next_lvl.iter().map(|s| (s.min_key(), s.max_key())).collect();
+                        // Pick the SST in `lvl` with the fewest overlapping SSTs in `lvl + 1`.
+                        let mut best_idx = 0usize;
+                        let mut best_overlap = usize::MAX;
+                        for (idx, s) in cur_lvl.iter().enumerate() {
+                            let ov = select_overlapping_range(
+                                &next_intervals,
+                                s.min_key(),
+                                s.max_key(),
+                            )
+                            .len();
+                            if ov < best_overlap {
+                                best_overlap = ov;
+                                best_idx = idx;
+                                if ov == 0 {
+                                    break;
+                                }
+                            }
+                        }
+                        Some(best_idx)
+                    }
+                };
+                let Some(idx) = pick else {
+                    break;
+                };
+                let s = self.compact_level_step_locked(lvl, &[idx], lvl + 1)?;
+                accumulate_compact_stats(&mut total, s);
+            }
+        }
+
+        Ok(total)
+    }
+
+    fn compact_level_step_locked(
+        &self,
+        src_level: usize,
+        src_indices: &[usize],
+        dst_level: usize,
+    ) -> Result<KvCompactStats, KvError> {
+        if src_indices.is_empty() {
+            return Ok(KvCompactStats::default());
+        }
+        let (
+            src_ssts,
+            left_dst,
+            overlap_dst,
+            right_dst,
+            lower_levels,
+            active_snaps,
+            base_sst_id,
+            next_blob_id,
+            active_wal_id,
+            last_seq,
+        ) = {
+            let st = self.inner.state.read().unwrap();
+            let src_all = &st.levels[src_level];
+            let mut src_picked = Vec::with_capacity(src_indices.len());
+            for &idx in src_indices {
+                if let Some(s) = src_all.get(idx) {
+                    src_picked.push(s.clone());
+                }
+            }
+            if src_picked.is_empty() {
                 return Ok(KvCompactStats::default());
             }
+            let target_min = src_picked
+                .iter()
+                .map(|s| s.min_key().to_vec())
+                .min()
+                .unwrap();
+            let target_max = src_picked
+                .iter()
+                .map(|s| s.max_key().to_vec())
+                .max()
+                .unwrap();
+
+            let dst_all = st.levels.get(dst_level).map(Vec::as_slice).unwrap_or(&[]);
+            let dst_intervals: Vec<(&[u8], &[u8])> =
+                dst_all.iter().map(|s| (s.min_key(), s.max_key())).collect();
+            let ov = select_overlapping_range(&dst_intervals, &target_min, &target_max);
+
+            let (left, overlap, right) = if ov.is_empty() {
+                let split_at = dst_all.partition_point(|s| s.max_key() < target_min.as_slice());
+                (
+                    dst_all[..split_at].to_vec(),
+                    Vec::new(),
+                    dst_all[split_at..].to_vec(),
+                )
+            } else {
+                (
+                    dst_all[..ov.start].to_vec(),
+                    dst_all[ov.start..ov.end].to_vec(),
+                    dst_all[ov.end..].to_vec(),
+                )
+            };
+
+            let lower = if dst_level + 1 < st.levels.len() {
+                st.levels[dst_level + 1..].to_vec()
+            } else {
+                Vec::new()
+            };
+
             (
-                st.l0.clone(),
-                st.l1.clone(),
+                src_picked,
+                left,
+                overlap,
+                right,
+                lower,
+                st.sorted_snap_seqs(),
                 st.next_sst_id,
                 st.next_blob_id,
                 st.active_wal_id,
+                st.last_seq,
             )
         };
 
-        // Order sources newest -> oldest: L0 reversed first, then L1 in sorted key order.
+        let skipped_sst_count = left_dst.len() + right_dst.len();
+        let input_sst_count = src_ssts.len() + overlap_dst.len();
+        let bytes_read: u64 = src_ssts
+            .iter()
+            .chain(overlap_dst.iter())
+            .map(|s| s.file_size)
+            .sum();
+
+        let mut sources: Vec<(usize, Vec<SstMeta>)> = Vec::new();
+        if src_level == 0 {
+            for (rank, sst) in src_ssts.iter().rev().cloned().enumerate() {
+                sources.push((rank, vec![sst]));
+            }
+        } else {
+            // `src_ssts` from sorted L>=1 do not overlap internally, or if multi-picked, sort by min_key.
+            let mut sorted_src = src_ssts.clone();
+            sorted_src.sort_by(|a, b| a.min_key().cmp(b.min_key()));
+            sources.push((0, sorted_src));
+        }
+        let dst_rank = sources.len();
+        if !overlap_dst.is_empty() {
+            sources.push((dst_rank, overlap_dst.clone()));
+        }
+
+        let merged_out =
+            self.merge_sources_into_ssts(sources, &lower_levels, &active_snaps, base_sst_id)?;
+        let out_ssts = merged_out.out_ssts;
+        let next_sst_id = merged_out.next_sst_id;
+        let keys_written = merged_out.keys_written;
+        let tombstones_dropped = merged_out.tombstones_dropped;
+        let dead_blobs = merged_out.dead_blobs;
+
+        let bytes_written: u64 = out_ssts.iter().map(|s| s.file_size).sum();
+        let output_sst_count = out_ssts.len();
+
+        let new_levels_snapshot = {
+            let st = self.inner.state.read().unwrap();
+            let mut lvls = st.manifest_levels();
+            let mut src_remove = vec![false; lvls[src_level].len()];
+            for &idx in src_indices {
+                if idx < src_remove.len() {
+                    src_remove[idx] = true;
+                }
+            }
+            let mut i = 0usize;
+            lvls[src_level].retain(|_| {
+                let keep = !src_remove[i];
+                i += 1;
+                keep
+            });
+            while lvls.len() <= dst_level {
+                lvls.push(Vec::new());
+            }
+            let mut new_dst_entries =
+                Vec::with_capacity(left_dst.len() + out_ssts.len() + right_dst.len());
+            for s in left_dst.iter().chain(out_ssts.iter()).chain(right_dst.iter()) {
+                new_dst_entries.push(ManifestSstEntry {
+                    sst_id: s.sst_id,
+                    inode_id: s.inode_id,
+                    file_size: s.file_size,
+                });
+            }
+            lvls[dst_level] = new_dst_entries;
+            lvls
+        };
+
+        let manifest = Manifest {
+            next_sst_id,
+            next_blob_id,
+            active_wal_id,
+            last_seq,
+            levels: new_levels_snapshot,
+        };
+        write_manifest_atomic(&self.inner.dm, self.inner.table_dir_inode, &manifest)?;
+
+        {
+            let mut st = self.inner.state.write().unwrap();
+            let mut src_remove = vec![false; st.levels[src_level].len()];
+            for &idx in src_indices {
+                if idx < src_remove.len() {
+                    src_remove[idx] = true;
+                }
+            }
+            let mut i = 0usize;
+            st.levels[src_level].retain(|_| {
+                let keep = !src_remove[i];
+                i += 1;
+                keep
+            });
+            while st.levels.len() <= dst_level {
+                st.levels.push(Vec::new());
+            }
+            let mut new_dst =
+                Vec::with_capacity(left_dst.len() + out_ssts.len() + right_dst.len());
+            new_dst.extend(left_dst);
+            new_dst.extend(out_ssts);
+            new_dst.extend(right_dst);
+            st.levels[dst_level] = new_dst;
+            st.next_sst_id = st.next_sst_id.max(next_sst_id);
+            for b in &dead_blobs {
+                st.known_blobs.remove(&b.blob_id);
+            }
+            st.compaction_read_bytes = st.compaction_read_bytes.saturating_add(bytes_read);
+            st.compaction_written_bytes = st.compaction_written_bytes.saturating_add(bytes_written);
+        }
+        self.inner
+            .dm
+            .record_kv_compaction_bytes(bytes_read, bytes_written);
+
+        for old_sst in src_ssts.iter().chain(overlap_dst.iter()) {
+            let _ = self
+                .inner
+                .dm
+                .delete_file(self.inner.table_dir_inode, &sst_filename(old_sst.sst_id));
+        }
+        let mut dead_blobs_deleted = 0u64;
+        for b in dead_blobs {
+            if self
+                .inner
+                .dm
+                .delete_file(self.inner.blobs_dir_inode, &blob_filename(b.blob_id))
+                .is_ok()
+            {
+                dead_blobs_deleted += 1;
+            }
+        }
+
+        Ok(KvCompactStats {
+            input_sst_count,
+            output_sst_count,
+            keys_written,
+            tombstones_dropped,
+            dead_blobs_deleted,
+            bytes_read,
+            bytes_written,
+            skipped_sst_count,
+        })
+    }
+
+    fn compact_locked_full(&self) -> Result<KvCompactStats, KvError> {
+        let (levels_snap, active_snaps, base_sst_id, next_blob_id, active_wal_id, last_seq) = {
+            let st = self.inner.state.read().unwrap();
+            let total_ssts: usize = st.levels.iter().map(Vec::len).sum();
+            if total_ssts == 0 {
+                return Ok(KvCompactStats::default());
+            }
+            (
+                st.levels.clone(),
+                st.sorted_snap_seqs(),
+                st.next_sst_id,
+                st.next_blob_id,
+                st.active_wal_id,
+                st.last_seq,
+            )
+        };
+
+        let mut sources: Vec<(usize, Vec<SstMeta>)> = Vec::new();
+        let mut rank = 0usize;
+        for sst in levels_snap[0].iter().rev().cloned() {
+            sources.push((rank, vec![sst]));
+            rank += 1;
+        }
+        for lvl in levels_snap.iter().skip(1) {
+            if !lvl.is_empty() {
+                sources.push((rank, lvl.clone()));
+                rank += 1;
+            }
+        }
+        let input_sst_count: usize = levels_snap.iter().map(Vec::len).sum();
+        let bytes_read: u64 = levels_snap.iter().flatten().map(|s| s.file_size).sum();
+
+        let merged_out = self.merge_sources_into_ssts(sources, &[], &active_snaps, base_sst_id)?;
+        let new_l1 = merged_out.out_ssts;
+        let next_sst_id = merged_out.next_sst_id;
+        let keys_written = merged_out.keys_written;
+        let tombstones_dropped = merged_out.tombstones_dropped;
+        let dead_blobs = merged_out.dead_blobs;
+
+        let bytes_written: u64 = new_l1.iter().map(|s| s.file_size).sum();
+        let output_sst_count = new_l1.len();
+
+        let mut new_levels = vec![Vec::new(); levels_snap.len().max(2)];
+        new_levels[1] = new_l1;
+        let manifest = Manifest {
+            next_sst_id,
+            next_blob_id,
+            active_wal_id,
+            last_seq,
+            levels: manifest_entries_from_ssts(&new_levels),
+        };
+        write_manifest_atomic(&self.inner.dm, self.inner.table_dir_inode, &manifest)?;
+
+        {
+            let mut st = self.inner.state.write().unwrap();
+            for b in &dead_blobs {
+                st.known_blobs.remove(&b.blob_id);
+            }
+            st.levels = new_levels;
+            st.next_sst_id = st.next_sst_id.max(next_sst_id);
+            st.compaction_read_bytes = st.compaction_read_bytes.saturating_add(bytes_read);
+            st.compaction_written_bytes = st.compaction_written_bytes.saturating_add(bytes_written);
+        }
+        self.inner
+            .dm
+            .record_kv_compaction_bytes(bytes_read, bytes_written);
+
+        for old_sst in levels_snap.iter().flatten() {
+            let _ = self
+                .inner
+                .dm
+                .delete_file(self.inner.table_dir_inode, &sst_filename(old_sst.sst_id));
+        }
+        let mut dead_blobs_deleted = 0u64;
+        for b in dead_blobs {
+            if self
+                .inner
+                .dm
+                .delete_file(self.inner.blobs_dir_inode, &blob_filename(b.blob_id))
+                .is_ok()
+            {
+                dead_blobs_deleted += 1;
+            }
+        }
+
+        Ok(KvCompactStats {
+            input_sst_count,
+            output_sst_count,
+            keys_written,
+            tombstones_dropped,
+            dead_blobs_deleted,
+            bytes_read,
+            bytes_written,
+            skipped_sst_count: 0,
+        })
+    }
+
+    fn merge_sources_into_ssts(
+        &self,
+        sources: Vec<(usize, Vec<SstMeta>)>,
+        lower_levels: &[Vec<SstMeta>],
+        active_snaps: &[u64],
+        mut next_sst_id: u64,
+    ) -> Result<MergedSstOutput, KvError> {
         enum CompactVal {
             Inline(Vec<u8>),
             Blob(BlobRef),
@@ -1170,6 +1969,7 @@ impl KvTable {
         }
         struct OwnedEntry {
             key: Vec<u8>,
+            seq_no: u64,
             val: CompactVal,
         }
         struct CompactionCursor {
@@ -1201,19 +2001,21 @@ impl KvTable {
                             )));
                         }
                         self.block_idx += 1;
-                        let decoded = decode_all_block_entries(&blk, true).map_err(|m| {
-                            KvError::CorruptData(format!("SST {}: {m}", sst.sst_id))
-                        })?;
+                        let decoded =
+                            decode_all_block_entries_versioned(&blk, sst.format, true).map_err(
+                                |m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)),
+                            )?;
                         if !decoded.is_empty() {
                             self.entries.reserve(decoded.len());
                             for e in decoded {
                                 let val = match e.value {
-                                    RawBlockValue::Inline(v) => CompactVal::Inline(v.to_vec()),
-                                    RawBlockValue::Blob(b) => CompactVal::Blob(b),
-                                    RawBlockValue::Tombstone => CompactVal::Tombstone,
+                                    DecodedBlockValue::Inline(v) => CompactVal::Inline(v),
+                                    DecodedBlockValue::Blob(b) => CompactVal::Blob(b),
+                                    DecodedBlockValue::Tombstone => CompactVal::Tombstone,
                                 };
                                 self.entries.push(OwnedEntry {
-                                    key: e.key.to_vec(),
+                                    key: e.key,
+                                    seq_no: e.seq_no,
                                     val,
                                 });
                             }
@@ -1236,6 +2038,7 @@ impl KvTable {
                     &mut self.entries[self.entry_pos],
                     OwnedEntry {
                         key: Vec::new(),
+                        seq_no: 0,
                         val: CompactVal::Tombstone,
                     },
                 );
@@ -1247,25 +2050,11 @@ impl KvTable {
             }
         }
 
-        let mut cursors: Vec<CompactionCursor> = Vec::with_capacity(l0_snap.len() + 1);
-        for (rank, sst) in l0_snap.iter().rev().cloned().enumerate() {
+        let mut cursors = Vec::with_capacity(sources.len());
+        for (source_rank, ssts) in sources {
             let mut c = CompactionCursor {
-                source_rank: rank,
-                ssts: vec![sst],
-                sst_idx: 0,
-                block_idx: 0,
-                entries: Vec::new(),
-                entry_pos: 0,
-            };
-            c.load_next_non_empty(&self.inner.dm)?;
-            if c.current_key().is_some() {
-                cursors.push(c);
-            }
-        }
-        if !l1_snap.is_empty() {
-            let mut c = CompactionCursor {
-                source_rank: l0_snap.len(),
-                ssts: l1_snap.clone(),
+                source_rank,
+                ssts,
                 sst_idx: 0,
                 block_idx: 0,
                 entries: Vec::new(),
@@ -1277,76 +2066,89 @@ impl KvTable {
             }
         }
 
-        let input_sst_count = l0_snap.len() + l1_snap.len();
-        let mut next_sst_id = base_sst_id;
-        let mut new_l1: Vec<SstMeta> = Vec::new();
-        let mut builder = SstBuilder::new(self.inner.opts.bloom_bits_per_key);
-        let split_target = self.inner.opts.target_sst_bytes.max(SST_BLOCK_SIZE);
+        let mut out_ssts: Vec<SstMeta> = Vec::new();
+        let mut builder = self.new_sst_builder();
+        let split_target = self.effective_target_sst_bytes();
 
         let mut keys_written = 0u64;
         let mut tombstones_dropped = 0u64;
         let mut dead_blobs: Vec<BlobRef> = Vec::new();
 
         loop {
-            // Find smallest current key across active cursors (tie-broken by smallest source_rank = newest).
-            let mut best_idx: Option<usize> = None;
-            for (i, c) in cursors.iter().enumerate() {
+            let mut min_key_opt: Option<&[u8]> = None;
+            for c in &cursors {
                 let Some(k) = c.current_key() else {
                     continue;
                 };
-                match best_idx {
-                    None => best_idx = Some(i),
-                    Some(bi) => {
-                        let bk = cursors[bi].current_key().unwrap();
-                        if k < bk || (k == bk && c.source_rank < cursors[bi].source_rank) {
-                            best_idx = Some(i);
-                        }
-                    }
+                if min_key_opt.is_none_or(|mk| k < mk) {
+                    min_key_opt = Some(k);
                 }
             }
-            let Some(winner_i) = best_idx else {
+            let Some(ukey_slice) = min_key_opt else {
                 break;
             };
-            let winner = cursors[winner_i].pop_current(&self.inner.dm)?;
+            let ukey = ukey_slice.to_vec();
 
-            // Discard older duplicates across all other cursors matching `winner.key`.
+            let mut key_versions: Vec<(u64, usize, CompactVal)> = Vec::new();
             for c in &mut cursors {
-                while c.current_key() == Some(winner.key.as_slice()) {
-                    let older = c.pop_current(&self.inner.dm)?;
-                    if let CompactVal::Blob(b) = older.val {
+                while c.current_key() == Some(ukey.as_slice()) {
+                    let rank = c.source_rank;
+                    let ent = c.pop_current(&self.inner.dm)?;
+                    key_versions.push((ent.seq_no, rank, ent.val));
+                }
+            }
+            key_versions.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+            let mut retained: Vec<(u64, CompactVal)> = Vec::with_capacity(key_versions.len());
+            let mut last_seq_seen: Option<u64> = None;
+            let mut last_stripe: Option<usize> = None;
+            for (seq_no, _rank, val) in key_versions {
+                if last_seq_seen == Some(seq_no) {
+                    if let CompactVal::Blob(b) = val {
                         dead_blobs.push(b);
                     }
+                    continue;
+                }
+                last_seq_seen = Some(seq_no);
+                if retain_version_step(seq_no, active_snaps, &mut last_stripe) {
+                    retained.push((seq_no, val));
+                } else if let CompactVal::Blob(b) = val {
+                    dead_blobs.push(b);
                 }
             }
 
-            match winner.val {
-                CompactVal::Tombstone => {
+            if !key_may_exist_in_levels(lower_levels, &ukey) {
+                while matches!(retained.last(), Some((_, CompactVal::Tombstone))) {
+                    retained.pop();
                     tombstones_dropped += 1;
                 }
-                CompactVal::Inline(v) => {
-                    builder
-                        .add(&winner.key, RawBlockValue::Inline(&v))
-                        .map_err(|m| KvError::CorruptData(m.to_string()))?;
-                    keys_written += 1;
-                }
-                CompactVal::Blob(b) => {
-                    builder
-                        .add(&winner.key, RawBlockValue::Blob(b))
-                        .map_err(|m| KvError::CorruptData(m.to_string()))?;
-                    keys_written += 1;
-                }
             }
 
-            if builder.estimated_size() >= split_target {
-                let built = std::mem::replace(
-                    &mut builder,
-                    SstBuilder::new(self.inner.opts.bloom_bits_per_key),
-                )
-                .finish()
-                .map_err(|m| KvError::CorruptData(m.to_string()))?;
+            // Never split between versions of the same user_key so output SSTs stay disjoint.
+            if !retained.is_empty() && !builder.is_empty() && builder.estimated_size() >= split_target
+            {
+                let built = std::mem::replace(&mut builder, self.new_sst_builder())
+                    .finish()
+                    .map_err(|m| KvError::CorruptData(m.to_string()))?;
                 let meta = self.persist_built_sst(next_sst_id, built)?;
                 next_sst_id += 1;
-                new_l1.push(meta);
+                out_ssts.push(meta);
+            }
+
+            for (seq_no, val) in retained {
+                match val {
+                    CompactVal::Tombstone => {
+                        builder.add_versioned(&ukey, seq_no, RawBlockValue::Tombstone)
+                    }
+                    CompactVal::Inline(v) => {
+                        builder.add_versioned(&ukey, seq_no, RawBlockValue::Inline(&v))
+                    }
+                    CompactVal::Blob(b) => {
+                        builder.add_versioned(&ukey, seq_no, RawBlockValue::Blob(b))
+                    }
+                }
+                .map_err(|m| KvError::CorruptData(m.to_string()))?;
+                keys_written += 1;
             }
         }
 
@@ -1356,60 +2158,15 @@ impl KvTable {
                 .map_err(|m| KvError::CorruptData(m.to_string()))?;
             let meta = self.persist_built_sst(next_sst_id, built)?;
             next_sst_id += 1;
-            new_l1.push(meta);
+            out_ssts.push(meta);
         }
 
-        let output_sst_count = new_l1.len();
-        let manifest = Manifest {
+        Ok(MergedSstOutput {
+            out_ssts,
             next_sst_id,
-            next_blob_id,
-            active_wal_id,
-            l0: Vec::new(),
-            l1: new_l1
-                .iter()
-                .map(|s| ManifestSstEntry {
-                    sst_id: s.sst_id,
-                    inode_id: s.inode_id,
-                    file_size: s.file_size,
-                })
-                .collect(),
-        };
-        write_manifest_atomic(&self.inner.dm, self.inner.table_dir_inode, &manifest)?;
-
-        {
-            let mut st = self.inner.state.write().unwrap();
-            for b in &dead_blobs {
-                st.known_blobs.remove(&b.blob_id);
-            }
-            st.l0.clear();
-            st.l1 = new_l1;
-            st.next_sst_id = next_sst_id;
-        }
-
-        for old_sst in l0_snap.iter().chain(l1_snap.iter()) {
-            let _ = self
-                .inner
-                .dm
-                .delete_file(self.inner.table_dir_inode, &sst_filename(old_sst.sst_id));
-        }
-        let mut dead_blobs_deleted = 0u64;
-        for b in dead_blobs {
-            if self
-                .inner
-                .dm
-                .delete_file(self.inner.blobs_dir_inode, &blob_filename(b.blob_id))
-                .is_ok()
-            {
-                dead_blobs_deleted += 1;
-            }
-        }
-
-        Ok(KvCompactStats {
-            input_sst_count,
-            output_sst_count,
             keys_written,
             tombstones_dropped,
-            dead_blobs_deleted,
+            dead_blobs,
         })
     }
 
@@ -1448,23 +2205,48 @@ impl KvTable {
         let st = self.inner.state.read().unwrap();
         let mut total_sst_entries = 0u64;
         let mut total_sst_bytes = 0u64;
-        for s in st.l0.iter().chain(st.l1.iter()) {
-            total_sst_entries += s.entry_count;
-            total_sst_bytes += s.file_size;
+        let mut level_sst_counts = [0usize; MAX_KV_LEVELS];
+        let mut l2_plus_sst_count = 0usize;
+        for (lvl_idx, lvl) in st.levels.iter().enumerate() {
+            if lvl_idx < MAX_KV_LEVELS {
+                level_sst_counts[lvl_idx] = lvl.len();
+            }
+            if lvl_idx >= 2 {
+                l2_plus_sst_count += lvl.len();
+            }
+            for s in lvl {
+                total_sst_entries += s.entry_count;
+                total_sst_bytes += s.file_size;
+            }
         }
+        let now = Instant::now();
+        let oldest_snapshot_age_ms = st
+            .active_snapshots
+            .values()
+            .map(|(_, created)| now.saturating_duration_since(*created).as_millis() as u64)
+            .max()
+            .unwrap_or(0);
         KvStats {
             memtable_entries: st.memtable.entries.len(),
             memtable_bytes: st.memtable.approx_bytes,
-            l0_sst_count: st.l0.len(),
-            l1_sst_count: st.l1.len(),
+            l0_sst_count: level_sst_counts[0],
+            l1_sst_count: level_sst_counts[1],
+            l2_plus_sst_count,
+            level_sst_counts,
             total_sst_entries,
             total_sst_bytes,
             active_wal_bytes: st.wal_offset,
+            active_snapshots: st.active_snapshots.len(),
+            oldest_snapshot_age_ms,
+            current_seq: st.last_seq,
+            compaction_read_bytes: st.compaction_read_bytes,
+            compaction_written_bytes: st.compaction_written_bytes,
         }
     }
 
-    /// Verifies `MANIFEST`, every L0/L1 SST (footer, fences, Bloom, per-block CRC32C, key
-    /// ordering, L1 non-overlap invariant), and existence of all referenced blob inodes.
+    /// Verifies `MANIFEST`, every SST across all levels (footer, fences, Bloom, per-block
+    /// CRC32C, MVCC internal-key ordering, L1+ non-overlap invariant), and existence of all
+    /// referenced blob inodes.
     pub fn verify(&self) -> Result<KvStats, KvError> {
         let rs = self.read_session();
         let dm = &self.inner.dm;
@@ -1482,7 +2264,7 @@ impl KvTable {
                     file_size: sst.file_size,
                 },
             )?;
-            let mut prev_global: Option<Vec<u8>> = None;
+            let mut prev_global: Option<(Vec<u8>, u64)> = None;
             for b_idx in 0..reloaded.num_blocks as usize {
                 let mut blk = [0u8; SST_BLOCK_SIZE];
                 let n = dm.read_at(
@@ -1496,24 +2278,37 @@ impl KvTable {
                         reloaded.sst_id
                     )));
                 }
-                let entries = decode_all_block_entries(&blk, true)
+                let entries = decode_all_block_entries_versioned(&blk, reloaded.format, true)
                     .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", reloaded.sst_id)))?;
-                if entries[0].key != reloaded.fences[b_idx].as_slice() {
+                let fence = &reloaded.fences[b_idx];
+                if entries[0].key != fence.user_key
+                    || (reloaded.format == SstFormat::V2PrefixMvcc
+                        && entries[0].seq_no != fence.seq_no)
+                {
                     return Err(KvError::CorruptData(format!(
                         "SST {} fence mismatch at block {b_idx}",
                         reloaded.sst_id
                     )));
                 }
-                if let Some(prev) = &prev_global
-                    && prev.as_slice() >= entries[0].key
-                {
-                    return Err(KvError::CorruptData(format!(
-                        "SST {} keys not strictly sorted across blocks",
-                        reloaded.sst_id
-                    )));
+                if let Some((prev_k, prev_seq)) = &prev_global {
+                    let ord = match reloaded.format {
+                        SstFormat::V1 => prev_k.as_slice().cmp(entries[0].key.as_slice()),
+                        SstFormat::V2PrefixMvcc => cmp_internal_key(
+                            prev_k.as_slice(),
+                            *prev_seq,
+                            entries[0].key.as_slice(),
+                            entries[0].seq_no,
+                        ),
+                    };
+                    if ord != std::cmp::Ordering::Less {
+                        return Err(KvError::CorruptData(format!(
+                            "SST {} keys not strictly sorted across blocks",
+                            reloaded.sst_id
+                        )));
+                    }
                 }
                 for e in &entries {
-                    if let RawBlockValue::Blob(b) = e.value {
+                    if let DecodedBlockValue::Blob(b) = e.value {
                         let verified_ino = rs.verify_blob_inode(b)?;
                         let inode = dm.read_allocated_inode(verified_ino)?;
                         let expected_size = if inode.encrypted
@@ -1532,9 +2327,11 @@ impl KvTable {
                         }
                     }
                 }
-                prev_global = Some(entries.last().unwrap().key.to_vec());
+                let last = entries.last().unwrap();
+                prev_global = Some((last.key.clone(), last.seq_no));
             }
-            if prev_global.as_deref() != Some(reloaded.max_key.as_slice()) {
+            if prev_global.as_ref().map(|(k, _)| k.as_slice()) != Some(reloaded.max_key.as_slice())
+            {
                 return Err(KvError::CorruptData(format!(
                     "SST {} max_key mismatch",
                     reloaded.sst_id
@@ -1543,17 +2340,16 @@ impl KvTable {
             Ok(())
         };
 
-        for sst in &rs.state.l0 {
-            verify_sst(sst)?;
-        }
-        for (idx, sst) in rs.state.l1.iter().enumerate() {
-            verify_sst(sst)?;
-            if idx > 0 && rs.state.l1[idx - 1].max_key() >= sst.min_key() {
-                return Err(KvError::CorruptData(format!(
-                    "L1 SST {} overlaps predecessor {}",
-                    sst.sst_id,
-                    rs.state.l1[idx - 1].sst_id
-                )));
+        for (lvl_idx, lvl) in rs.state.levels.iter().enumerate() {
+            for (idx, sst) in lvl.iter().enumerate() {
+                verify_sst(sst)?;
+                if lvl_idx >= 1 && idx > 0 && lvl[idx - 1].max_key() >= sst.min_key() {
+                    return Err(KvError::CorruptData(format!(
+                        "L{lvl_idx} SST {} overlaps predecessor {}",
+                        sst.sst_id,
+                        lvl[idx - 1].sst_id
+                    )));
+                }
             }
         }
         for v in rs.state.memtable.entries.values() {
@@ -1578,6 +2374,106 @@ impl KvTable {
         }
         drop(rs);
         Ok(self.stats())
+    }
+}
+
+#[inline]
+fn accumulate_compact_stats(total: &mut KvCompactStats, step: KvCompactStats) {
+    total.input_sst_count += step.input_sst_count;
+    total.output_sst_count += step.output_sst_count;
+    total.keys_written += step.keys_written;
+    total.tombstones_dropped += step.tombstones_dropped;
+    total.dead_blobs_deleted += step.dead_blobs_deleted;
+    total.bytes_read = total.bytes_read.saturating_add(step.bytes_read);
+    total.bytes_written = total.bytes_written.saturating_add(step.bytes_written);
+    total.skipped_sst_count += step.skipped_sst_count;
+}
+
+#[inline]
+fn key_may_exist_in_levels(levels: &[Vec<SstMeta>], user_key: &[u8]) -> bool {
+    for lvl in levels {
+        let pp = lvl.partition_point(|s| s.min_key() <= user_key);
+        if pp > 0 && lvl[pp - 1].max_key() >= user_key {
+            return true;
+        }
+    }
+    false
+}
+
+/// Non-blocking point-in-time MVCC snapshot of a [`KvTable`].
+///
+/// Holding a `KvSnapshot` does not block writers (`put`, `delete`, `write_batch`, `compact`).
+/// Any versions and blobs visible at `seq_no` are protected from compaction garbage collection
+/// until the snapshot is dropped.
+pub struct KvSnapshot {
+    table: KvTable,
+    snap_id: u64,
+    seq_no: u64,
+}
+
+impl KvSnapshot {
+    /// Returns the committed MVCC sequence number pinned by this snapshot.
+    #[inline]
+    pub fn seq_no(&self) -> u64 {
+        self.seq_no
+    }
+
+    /// Opens a short-lived [`KvReadSession`] pinned to this snapshot's `seq_no`.
+    #[inline]
+    pub fn read_session(&self) -> KvReadSession<'_> {
+        self.table.read_session_at(self.seq_no)
+    }
+
+    pub fn get(&self, key: impl AsRef<[u8]>) -> Result<Option<Vec<u8>>, KvError> {
+        self.read_session().get(key.as_ref())
+    }
+
+    pub fn get_range(
+        &self,
+        key: impl AsRef<[u8]>,
+        offset: u64,
+        len: usize,
+    ) -> Result<Option<Vec<u8>>, KvError> {
+        self.read_session().get_range(key.as_ref(), offset, len)
+    }
+
+    pub fn contains_key(&self, key: impl AsRef<[u8]>) -> Result<bool, KvError> {
+        self.read_session().contains_key(key.as_ref())
+    }
+
+    pub fn scan_range(&self, start: &[u8], end: &[u8]) -> Result<Vec<KvEntry>, KvError> {
+        self.read_session().scan_range(start, end)
+    }
+
+    pub fn scan_prefix(&self, prefix: &[u8]) -> Result<Vec<KvEntry>, KvError> {
+        self.read_session().scan_prefix(prefix)
+    }
+
+    pub fn for_each_range<F>(
+        &self,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+        f: F,
+    ) -> Result<(), KvError>
+    where
+        F: FnMut(&[u8], &[u8]) -> bool,
+    {
+        self.read_session().for_each_range(start, end, f)
+    }
+
+    pub fn for_each_prefix<F>(&self, prefix: &[u8], f: F) -> Result<(), KvError>
+    where
+        F: FnMut(&[u8], &[u8]) -> bool,
+    {
+        self.read_session().for_each_prefix(prefix, f)
+    }
+}
+
+impl Drop for KvSnapshot {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.table.inner.state.write() {
+            st.active_snapshots.remove(&self.snap_id);
+        }
     }
 }
 
@@ -1630,6 +2526,7 @@ pub struct KvReadSession<'t> {
     table: &'t KvTable,
     state: RwLockReadGuard<'t, KvState>,
     dm_session: ReadSession<'t>,
+    read_seq: u64,
 }
 
 impl<'t> KvReadSession<'t> {
@@ -1667,52 +2564,72 @@ impl<'t> KvReadSession<'t> {
         if !sst.may_contain_key(key) {
             return Ok(LookupOutcome::NotFound);
         }
-        let Some(blk_idx) = sst.find_block(key) else {
+        let Some((start_blk, end_blk)) = sst.find_block_mvcc(key, self.read_seq) else {
             return Ok(LookupOutcome::NotFound);
         };
         let fh = self.dm_session.open_file(sst.inode_id)?;
-        let block_off = (blk_idx as u64) * (SST_BLOCK_SIZE as u64);
         let verify_crc = self.table.inner.opts.verify_block_checksums;
-
-        if let Some(pinned) = fh.pinned_slice(block_off, SST_BLOCK_SIZE)? {
-            let (found_kind, val_off, val_len, blob_opt) = {
-                let found = search_data_block(pinned.as_slice(), key, verify_crc)
-                    .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?;
-                match found {
-                    None => (0u8, 0usize, 0usize, None),
-                    Some(entry) => match entry.value {
-                        RawBlockValue::Inline(_) => (1u8, entry.val_offset, entry.val_len, None),
-                        RawBlockValue::Blob(b) => (2u8, 0usize, 0usize, Some(b)),
-                        RawBlockValue::Tombstone => (3u8, 0usize, 0usize, None),
-                    },
-                }
-            };
-            return Ok(match found_kind {
-                1 => LookupOutcome::FoundInline(slice_pinned_inline(pinned, val_off, val_len)),
-                2 => LookupOutcome::FoundBlob(blob_opt.unwrap()),
-                3 => LookupOutcome::Tombstone,
-                _ => LookupOutcome::NotFound,
-            });
-        }
-
         let mut buf = [0u8; SST_BLOCK_SIZE];
-        let n = fh.read_at(block_off, &mut buf)?;
-        if n != SST_BLOCK_SIZE {
-            return Err(KvError::CorruptData(format!(
-                "Truncated SST {} block {blk_idx}",
-                sst.sst_id
-            )));
-        }
-        let found = search_data_block(&buf, key, verify_crc)
+
+        for blk_idx in start_blk..=end_blk {
+            let block_off = (blk_idx as u64) * (SST_BLOCK_SIZE as u64);
+            if let Some(pinned) = fh.pinned_slice(block_off, SST_BLOCK_SIZE)? {
+                let (found_kind, val_off, val_len, blob_opt) = {
+                    let found = search_data_block_versioned(
+                        pinned.as_slice(),
+                        sst.format,
+                        key,
+                        self.read_seq,
+                        verify_crc,
+                    )
+                    .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?;
+                    match found {
+                        None => (0u8, 0usize, 0usize, None),
+                        Some(entry) => match entry.value {
+                            DecodedBlockValue::Inline(_) => {
+                                (1u8, entry.val_offset, entry.val_len, None)
+                            }
+                            DecodedBlockValue::Blob(b) => (2u8, 0usize, 0usize, Some(b)),
+                            DecodedBlockValue::Tombstone => (3u8, 0usize, 0usize, None),
+                        },
+                    }
+                };
+                match found_kind {
+                    1 => {
+                        return Ok(LookupOutcome::FoundInline(slice_pinned_inline(
+                            pinned, val_off, val_len,
+                        )));
+                    }
+                    2 => return Ok(LookupOutcome::FoundBlob(blob_opt.unwrap())),
+                    3 => return Ok(LookupOutcome::Tombstone),
+                    _ => continue,
+                }
+            }
+
+            let n = fh.read_at(block_off, &mut buf)?;
+            if n != SST_BLOCK_SIZE {
+                return Err(KvError::CorruptData(format!(
+                    "Truncated SST {} block {blk_idx}",
+                    sst.sst_id
+                )));
+            }
+            let found = search_data_block_versioned(
+                &buf,
+                sst.format,
+                key,
+                self.read_seq,
+                verify_crc,
+            )
             .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?;
-        Ok(match found {
-            None => LookupOutcome::NotFound,
-            Some(entry) => match entry.value {
-                RawBlockValue::Inline(v) => LookupOutcome::FoundInline(KvValue::Owned(v.to_vec())),
-                RawBlockValue::Blob(b) => LookupOutcome::FoundBlob(b),
-                RawBlockValue::Tombstone => LookupOutcome::Tombstone,
-            },
-        })
+            if let Some(entry) = found {
+                return Ok(match entry.value {
+                    DecodedBlockValue::Inline(v) => LookupOutcome::FoundInline(KvValue::Owned(v)),
+                    DecodedBlockValue::Blob(b) => LookupOutcome::FoundBlob(b),
+                    DecodedBlockValue::Tombstone => LookupOutcome::Tombstone,
+                });
+            }
+        }
+        Ok(LookupOutcome::NotFound)
     }
 
     /// Looks up `key` returning a zero-copy [`KvValue::Pinned`] whenever backed by `Mmap` or
@@ -1722,7 +2639,7 @@ impl<'t> KvReadSession<'t> {
         validate_key(key)?;
 
         if !self.state.memtable.entries.is_empty()
-            && let Some(mv) = self.state.memtable.entries.get(key)
+            && let Some(mv) = self.state.memtable.get_at(key, self.read_seq)
         {
             return match mv {
                 MemValue::Inline(v) => Ok(Some(KvValue::Borrowed(v.as_slice()))),
@@ -1731,7 +2648,7 @@ impl<'t> KvReadSession<'t> {
             };
         }
 
-        for sst in self.state.l0.iter().rev() {
+        for sst in self.state.levels[0].iter().rev() {
             match self.lookup_sst(sst, key)? {
                 LookupOutcome::FoundInline(v) => return Ok(Some(v)),
                 LookupOutcome::FoundBlob(b) => {
@@ -1742,15 +2659,19 @@ impl<'t> KvReadSession<'t> {
             }
         }
 
-        if !self.state.l1.is_empty() {
-            let pp = self.state.l1.partition_point(|s| s.min_key() <= key);
+        for lvl in self.state.levels.iter().skip(1) {
+            if lvl.is_empty() {
+                continue;
+            }
+            let pp = lvl.partition_point(|s| s.min_key() <= key);
             if pp > 0 {
-                match self.lookup_sst(&self.state.l1[pp - 1], key)? {
+                match self.lookup_sst(&lvl[pp - 1], key)? {
                     LookupOutcome::FoundInline(v) => return Ok(Some(v)),
                     LookupOutcome::FoundBlob(b) => {
                         return Ok(Some(pin_or_read_blob(self, b)?));
                     }
-                    LookupOutcome::Tombstone | LookupOutcome::NotFound => return Ok(None),
+                    LookupOutcome::Tombstone => return Ok(None),
+                    LookupOutcome::NotFound => continue,
                 }
             }
         }
@@ -1772,7 +2693,7 @@ impl<'t> KvReadSession<'t> {
     ) -> Result<Option<KvValue<'_>>, KvError> {
         validate_key(key)?;
         let blob = if !self.state.memtable.entries.is_empty()
-            && let Some(mv) = self.state.memtable.entries.get(key)
+            && let Some(mv) = self.state.memtable.get_at(key, self.read_seq)
         {
             match mv {
                 MemValue::Inline(v) => return Ok(Some(slice_borrowed_range(v.as_slice(), offset, len))),
@@ -1781,7 +2702,7 @@ impl<'t> KvReadSession<'t> {
             }
         } else {
             let mut found_blob = None;
-            for sst in self.state.l0.iter().rev() {
+            for sst in self.state.levels[0].iter().rev() {
                 match self.lookup_sst(sst, key)? {
                     LookupOutcome::FoundInline(v) => {
                         return Ok(Some(slice_kv_range(v, offset, len)));
@@ -1794,22 +2715,30 @@ impl<'t> KvReadSession<'t> {
                     LookupOutcome::NotFound => continue,
                 }
             }
-            if let Some(b) = found_blob {
-                b
-            } else if !self.state.l1.is_empty() {
-                let pp = self.state.l1.partition_point(|s| s.min_key() <= key);
-                if pp == 0 {
-                    return Ok(None);
-                }
-                match self.lookup_sst(&self.state.l1[pp - 1], key)? {
-                    LookupOutcome::FoundInline(v) => {
-                        return Ok(Some(slice_kv_range(v, offset, len)));
+            if found_blob.is_none() {
+                for lvl in self.state.levels.iter().skip(1) {
+                    if lvl.is_empty() {
+                        continue;
                     }
-                    LookupOutcome::FoundBlob(b) => b,
-                    LookupOutcome::Tombstone | LookupOutcome::NotFound => return Ok(None),
+                    let pp = lvl.partition_point(|s| s.min_key() <= key);
+                    if pp > 0 {
+                        match self.lookup_sst(&lvl[pp - 1], key)? {
+                            LookupOutcome::FoundInline(v) => {
+                                return Ok(Some(slice_kv_range(v, offset, len)));
+                            }
+                            LookupOutcome::FoundBlob(b) => {
+                                found_blob = Some(b);
+                                break;
+                            }
+                            LookupOutcome::Tombstone => return Ok(None),
+                            LookupOutcome::NotFound => continue,
+                        }
+                    }
                 }
-            } else {
-                return Ok(None);
+            }
+            match found_blob {
+                Some(b) => b,
+                None => return Ok(None),
             }
         };
 
@@ -1851,20 +2780,25 @@ impl<'t> KvReadSession<'t> {
     pub fn contains_key(&self, key: &[u8]) -> Result<bool, KvError> {
         validate_key(key)?;
         if !self.state.memtable.entries.is_empty()
-            && let Some(mv) = self.state.memtable.entries.get(key)
+            && let Some(mv) = self.state.memtable.get_at(key, self.read_seq)
         {
             return Ok(!matches!(mv, MemValue::Tombstone));
         }
-        for sst in self.state.l0.iter().rev() {
+        for sst in self.state.levels[0].iter().rev() {
             match self.lookup_sst_exists(sst, key)? {
                 Some(exists) => return Ok(exists),
                 None => continue,
             }
         }
-        if !self.state.l1.is_empty() {
-            let pp = self.state.l1.partition_point(|s| s.min_key() <= key);
-            if pp > 0 {
-                return Ok(self.lookup_sst_exists(&self.state.l1[pp - 1], key)?.unwrap_or(false));
+        for lvl in self.state.levels.iter().skip(1) {
+            if lvl.is_empty() {
+                continue;
+            }
+            let pp = lvl.partition_point(|s| s.min_key() <= key);
+            if pp > 0
+                && let Some(exists) = self.lookup_sst_exists(&lvl[pp - 1], key)?
+            {
+                return Ok(exists);
             }
         }
         Ok(false)
@@ -1874,28 +2808,48 @@ impl<'t> KvReadSession<'t> {
         if !sst.may_contain_key(key) {
             return Ok(None);
         }
-        let Some(blk_idx) = sst.find_block(key) else {
+        let Some((start_blk, end_blk)) = sst.find_block_mvcc(key, self.read_seq) else {
             return Ok(None);
         };
         let fh = self.dm_session.open_file(sst.inode_id)?;
-        let block_off = (blk_idx as u64) * (SST_BLOCK_SIZE as u64);
         let verify_crc = self.table.inner.opts.verify_block_checksums;
-        if let Some(pinned) = fh.pinned_slice(block_off, SST_BLOCK_SIZE)? {
-            let found = search_data_block(pinned.as_slice(), key, verify_crc)
-                .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?;
-            return Ok(found.map(|e| !matches!(e.value, RawBlockValue::Tombstone)));
-        }
         let mut buf = [0u8; SST_BLOCK_SIZE];
-        let n = fh.read_at(block_off, &mut buf)?;
-        if n != SST_BLOCK_SIZE {
-            return Err(KvError::CorruptData(format!(
-                "Truncated SST {} block {blk_idx}",
-                sst.sst_id
-            )));
-        }
-        let found = search_data_block(&buf, key, verify_crc)
+        for blk_idx in start_blk..=end_blk {
+            let block_off = (blk_idx as u64) * (SST_BLOCK_SIZE as u64);
+            if let Some(pinned) = fh.pinned_slice(block_off, SST_BLOCK_SIZE)? {
+                let found = search_data_block_versioned(
+                    pinned.as_slice(),
+                    sst.format,
+                    key,
+                    self.read_seq,
+                    verify_crc,
+                )
+                .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?;
+                if let Some(e) = found {
+                    return Ok(Some(!matches!(e.value, DecodedBlockValue::Tombstone)));
+                }
+                continue;
+            }
+            let n = fh.read_at(block_off, &mut buf)?;
+            if n != SST_BLOCK_SIZE {
+                return Err(KvError::CorruptData(format!(
+                    "Truncated SST {} block {blk_idx}",
+                    sst.sst_id
+                )));
+            }
+            let found = search_data_block_versioned(
+                &buf,
+                sst.format,
+                key,
+                self.read_seq,
+                verify_crc,
+            )
             .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?;
-        Ok(found.map(|e| !matches!(e.value, RawBlockValue::Tombstone)))
+            if let Some(e) = found {
+                return Ok(Some(!matches!(e.value, DecodedBlockValue::Tombstone)));
+            }
+        }
+        Ok(None)
     }
 
     /// Returns a zero-copy K-way merged range iterator over keys in `[start, end)`.
@@ -1951,18 +2905,33 @@ impl<'t> KvReadSession<'t> {
             return Ok(());
         }
 
-        // Fast path: no active MemTable and at most one non-overlapping SST chain
-        // (either L1-only or a single L0 with empty L1) — bypasses K-way merge and
-        // invokes `f(key, value)` directly on contiguous `Mmap` or `CachedPage` slices.
-        if self.state.memtable.entries.is_empty()
-            && (self.state.l0.is_empty() || (self.state.l0.len() == 1 && self.state.l1.is_empty()))
-        {
-            let slice_ref: &[SstMeta] = if self.state.l0.is_empty() {
-                &self.state.l1
-            } else {
-                &self.state.l0
-            };
-            return self.for_each_non_overlapping_ssts(slice_ref, start_slice, end, &mut f);
+        // Fast path: no active MemTable and at most one non-overlapping SST level chain.
+        let mut single_chain: Option<&[SstMeta]> = None;
+        let mut multi_chain = false;
+        if self.state.memtable.entries.is_empty() {
+            for (lvl_idx, lvl) in self.state.levels.iter().enumerate() {
+                if lvl.is_empty() {
+                    continue;
+                }
+                if single_chain.is_some() || (lvl_idx == 0 && lvl.len() > 1) {
+                    multi_chain = true;
+                    break;
+                }
+                single_chain = Some(lvl.as_slice());
+            }
+            if !multi_chain {
+                match single_chain {
+                    None => return Ok(()),
+                    Some(slice_ref) => {
+                        return self.for_each_non_overlapping_ssts(
+                            slice_ref,
+                            start_slice,
+                            end,
+                            &mut f,
+                        );
+                    }
+                }
+            }
         }
 
         for res in KvPinnedRangeIter::new(self, start, end)? {
@@ -2003,6 +2972,8 @@ impl<'t> KvReadSession<'t> {
 
         let mut is_first_block = true;
         let mut fallback_buf = [0u8; SST_BLOCK_SIZE];
+        let mut prev_emitted_key: Vec<u8> = Vec::new();
+        let mut has_emitted_key = false;
 
         for sst in &ssts[first_sst..] {
             if sst.fences.is_empty() {
@@ -2018,13 +2989,7 @@ impl<'t> KvReadSession<'t> {
             } else {
                 0
             };
-            let last_blk = match end {
-                Some(e) => sst
-                    .fences
-                    .partition_point(|fence| fence.as_slice() < e)
-                    .saturating_sub(1),
-                None => sst.num_blocks as usize - 1,
-            };
+            let last_blk = sst.find_last_block_before_end(end);
             if first_blk > last_blk {
                 is_first_block = false;
                 continue;
@@ -2060,41 +3025,94 @@ impl<'t> KvReadSession<'t> {
                     }
                 };
 
-                let (entry_count, offsets_start) = validate_block_header(blk_slice, verify_crc)
-                    .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?;
-                let i_start = if is_first_block && !start.is_empty() {
-                    is_first_block = false;
-                    lower_bound_in_block(blk_slice, offsets_start, entry_count, start)
-                        .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?
-                } else {
-                    is_first_block = false;
-                    0
-                };
                 let check_end = end.filter(|_| blk_idx == last_blk);
 
-                for idx in i_start..entry_count {
-                    let span = decode_block_entry_span(blk_slice, offsets_start, idx)
-                        .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?;
-                    let key = &blk_slice[span.key_off..span.key_off + span.key_len];
-                    if let Some(e) = check_end
-                        && key >= e
-                    {
-                        return Ok(());
+                match sst.format {
+                    SstFormat::V1 => {
+                        let (entry_count, offsets_start) =
+                            validate_block_header(blk_slice, verify_crc).map_err(|m| {
+                                KvError::CorruptData(format!("SST {}: {m}", sst.sst_id))
+                            })?;
+                        let i_start = if is_first_block && !start.is_empty() {
+                            is_first_block = false;
+                            lower_bound_in_block(blk_slice, offsets_start, entry_count, start)
+                                .map_err(|m| {
+                                    KvError::CorruptData(format!("SST {}: {m}", sst.sst_id))
+                                })?
+                        } else {
+                            is_first_block = false;
+                            0
+                        };
+                        for idx in i_start..entry_count {
+                            let span = decode_block_entry_span(blk_slice, offsets_start, idx)
+                                .map_err(|m| {
+                                    KvError::CorruptData(format!("SST {}: {m}", sst.sst_id))
+                                })?;
+                            let key = &blk_slice[span.key_off..span.key_off + span.key_len];
+                            if let Some(e) = check_end
+                                && key >= e
+                            {
+                                return Ok(());
+                            }
+                            match span.kind {
+                                sst::RecordKind::Inline => {
+                                    let val = &blk_slice[span.val_off..span.val_off + span.val_len];
+                                    if !f(key, val) {
+                                        return Ok(());
+                                    }
+                                }
+                                sst::RecordKind::BlobRef => {
+                                    let kv = pin_or_read_blob(self, span.blob.unwrap())?;
+                                    if !f(key, kv.as_slice()) {
+                                        return Ok(());
+                                    }
+                                }
+                                sst::RecordKind::Tombstone => {}
+                            }
+                        }
                     }
-                    match span.kind {
-                        RecordKind::Inline => {
-                            let val = &blk_slice[span.val_off..span.val_off + span.val_len];
-                            if !f(key, val) {
+                    SstFormat::V2PrefixMvcc => {
+                        is_first_block = false;
+                        let entries = decode_all_block_entries_versioned(
+                            blk_slice,
+                            sst.format,
+                            verify_crc,
+                        )
+                        .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?;
+                        for e in entries {
+                            if e.key.as_slice() < start {
+                                continue;
+                            }
+                            if let Some(end_b) = check_end
+                                && e.key.as_slice() >= end_b
+                            {
                                 return Ok(());
                             }
-                        }
-                        RecordKind::BlobRef => {
-                            let kv = pin_or_read_blob(self, span.blob.unwrap())?;
-                            if !f(key, kv.as_slice()) {
-                                return Ok(());
+                            if e.seq_no > self.read_seq {
+                                continue;
+                            }
+                            if has_emitted_key && prev_emitted_key == e.key {
+                                continue;
+                            }
+                            prev_emitted_key.clear();
+                            prev_emitted_key.extend_from_slice(&e.key);
+                            has_emitted_key = true;
+                            match e.value {
+                                DecodedBlockValue::Tombstone => {}
+                                DecodedBlockValue::Inline(_) => {
+                                    let val = &blk_slice[e.val_offset..e.val_offset + e.val_len];
+                                    if !f(&e.key, val) {
+                                        return Ok(());
+                                    }
+                                }
+                                DecodedBlockValue::Blob(b) => {
+                                    let kv = pin_or_read_blob(self, b)?;
+                                    if !f(&e.key, kv.as_slice()) {
+                                        return Ok(());
+                                    }
+                                }
                             }
                         }
-                        RecordKind::Tombstone => {}
                     }
                 }
             }
@@ -2212,8 +3230,11 @@ impl<'s> BlockBacking<'s> {
 
 enum ZeroCopyCursor<'s, 't> {
     MemTable {
-        iter: std::collections::btree_map::Range<'s, Vec<u8>, MemValue>,
+        iter: std::collections::btree_map::Range<'s, InternalKey, MemValue>,
         cur: Option<(&'s [u8], &'s MemValue)>,
+        last_emitted_key: Vec<u8>,
+        has_emitted: bool,
+        read_seq: u64,
     },
     SstChain {
         ssts: Vec<&'s SstMeta>,
@@ -2224,12 +3245,13 @@ enum ZeroCopyCursor<'s, 't> {
         last_block_idx: usize,
         mmap_run: Option<(&'s [u8], usize)>,
         cur_block: BlockBacking<'s>,
-        offsets_start: usize,
-        entry_count: usize,
-        entry_pos: usize,
-        cur_span: Option<BlockEntrySpan>,
+        decoded: Vec<DecodedBlockEntry>,
+        decoded_pos: usize,
+        last_emitted_key: Vec<u8>,
+        has_emitted: bool,
         end_bound: Option<Vec<u8>>,
         verify_crc: bool,
+        read_seq: u64,
     },
 }
 
@@ -2240,6 +3262,7 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
         start_bound: &[u8],
         end_bound: Option<Vec<u8>>,
         verify_crc: bool,
+        read_seq: u64,
     ) -> Result<Self, KvError> {
         let mut cursor = Self::SstChain {
             ssts,
@@ -2250,12 +3273,13 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
             last_block_idx: 0,
             mmap_run: None,
             cur_block: BlockBacking::Empty,
-            offsets_start: 0,
-            entry_count: 0,
-            entry_pos: 0,
-            cur_span: None,
+            decoded: Vec::new(),
+            decoded_pos: 0,
+            last_emitted_key: Vec::new(),
+            has_emitted: false,
             end_bound,
             verify_crc,
+            read_seq,
         };
         cursor.init_sst_and_seek(Some(start_bound))?;
         Ok(cursor)
@@ -2271,12 +3295,13 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
             last_block_idx,
             mmap_run,
             cur_block,
-            offsets_start,
-            entry_count,
-            entry_pos,
-            cur_span,
+            decoded,
+            decoded_pos,
+            last_emitted_key,
+            has_emitted,
             end_bound,
             verify_crc,
+            read_seq,
         } = self
         else {
             return Ok(());
@@ -2285,7 +3310,8 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
         let mut start_opt = initial_start.filter(|s| !s.is_empty());
         loop {
             if *sst_idx >= ssts.len() {
-                *cur_span = None;
+                decoded.clear();
+                *decoded_pos = 0;
                 *cur_block = BlockBacking::Empty;
                 return Ok(());
             }
@@ -2295,18 +3321,13 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
                     Some(s) => sst.find_first_block_for_lower_bound(s),
                     None => 0,
                 };
-                let last_blk = match end_bound {
-                    Some(e) => sst
-                        .fences
-                        .partition_point(|f| f.as_slice() < e.as_slice())
-                        .saturating_sub(1),
-                    None => sst.num_blocks as usize - 1,
-                };
+                let last_blk = sst.find_last_block_before_end(end_bound.as_deref());
                 if first_blk > last_blk {
                     *sst_idx += 1;
                     *sst_initialized = false;
                     *mmap_run = None;
                     start_opt = None;
+                    *has_emitted = false;
                     continue;
                 }
                 *sst_initialized = true;
@@ -2326,6 +3347,7 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
                 *sst_initialized = false;
                 *mmap_run = None;
                 start_opt = None;
+                *has_emitted = false;
                 continue;
             }
 
@@ -2355,32 +3377,43 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
             };
 
             let blk_bytes = backing.as_slice();
-            let (cnt, offs) = validate_block_header(blk_bytes, *verify_crc)
+            let entries = decode_all_block_entries_versioned(blk_bytes, sst.format, *verify_crc)
                 .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?;
-            let start_i = if let Some(s) = start_opt.take() {
-                lower_bound_in_block(blk_bytes, offs, cnt, s)
-                    .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?
-            } else {
-                0
-            };
-            if start_i >= cnt {
+            let seek_key = start_opt.take();
+            let mut pos = 0usize;
+            while pos < entries.len() {
+                let e = &entries[pos];
+                if let Some(sk) = seek_key
+                    && e.key.as_slice() < sk
+                {
+                    pos += 1;
+                    continue;
+                }
+                if e.seq_no > *read_seq {
+                    pos += 1;
+                    continue;
+                }
+                if *has_emitted && last_emitted_key == &e.key {
+                    pos += 1;
+                    continue;
+                }
+                break;
+            }
+            if pos >= entries.len() {
                 continue;
             }
-            let span = decode_block_entry_span(blk_bytes, offs, start_i)
-                .map_err(|m| KvError::CorruptData(format!("SST {}: {m}", sst.sst_id)))?;
             if let Some(end) = end_bound
-                && &blk_bytes[span.key_off..span.key_off + span.key_len] >= end.as_slice()
+                && entries[pos].key.as_slice() >= end.as_slice()
             {
                 *sst_idx = ssts.len();
-                *cur_span = None;
+                decoded.clear();
+                *decoded_pos = 0;
                 *cur_block = BlockBacking::Empty;
                 return Ok(());
             }
             *cur_block = backing;
-            *offsets_start = offs;
-            *entry_count = cnt;
-            *entry_pos = start_i;
-            *cur_span = Some(span);
+            *decoded = entries;
+            *decoded_pos = pos;
             return Ok(());
         }
     }
@@ -2390,10 +3423,10 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
         match self {
             Self::MemTable { cur, .. } => cur.map(|(k, _)| k),
             Self::SstChain {
-                cur_block,
-                cur_span,
+                decoded,
+                decoded_pos,
                 ..
-            } => cur_span.map(|sp| &cur_block.as_slice()[sp.key_off..sp.key_off + sp.key_len]),
+            } => decoded.get(*decoded_pos).map(|e| e.key.as_slice()),
         }
     }
 
@@ -2420,21 +3453,26 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
             }
             Self::SstChain {
                 cur_block,
-                cur_span,
+                decoded,
+                decoded_pos,
                 ..
             } => {
-                let Some(sp) = *cur_span else {
+                let Some(e) = decoded.get(*decoded_pos) else {
                     return Ok(None);
                 };
-                match sp.kind {
-                    RecordKind::Tombstone => Ok(None),
-                    RecordKind::Inline => Ok(Some((
-                        cur_block.slice_kv(sp.key_off, sp.key_len),
-                        cur_block.slice_kv(sp.val_off, sp.val_len),
+                let key_kv = match e.inline_key_offset {
+                    Some(koff) => cur_block.slice_kv(koff, e.key.len()),
+                    None => KvValue::Owned(e.key.clone()),
+                };
+                match e.value {
+                    DecodedBlockValue::Tombstone => Ok(None),
+                    DecodedBlockValue::Inline(_) => Ok(Some((
+                        key_kv,
+                        cur_block.slice_kv(e.val_offset, e.val_len),
                     ))),
-                    RecordKind::BlobRef => {
-                        let blob_val = pin_or_read_blob(session, sp.blob.unwrap())?;
-                        Ok(Some((cur_block.slice_kv(sp.key_off, sp.key_len), blob_val)))
+                    DecodedBlockValue::Blob(b) => {
+                        let blob_val = pin_or_read_blob(session, b)?;
+                        Ok(Some((key_kv, blob_val)))
                     }
                 }
             }
@@ -2444,36 +3482,64 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
     #[inline]
     fn advance(&mut self) -> Result<(), KvError> {
         match self {
-            Self::MemTable { iter, cur } => {
-                *cur = iter.next().map(|(k, v)| (k.as_slice(), v));
+            Self::MemTable {
+                iter,
+                cur,
+                last_emitted_key,
+                has_emitted,
+                read_seq,
+            } => {
+                if let Some((k, _)) = *cur {
+                    last_emitted_key.clear();
+                    last_emitted_key.extend_from_slice(k);
+                    *has_emitted = true;
+                }
+                *cur = None;
+                for (ik, mv) in iter {
+                    if ik.seq_no > *read_seq {
+                        continue;
+                    }
+                    if *has_emitted && last_emitted_key.as_slice() == ik.user_key.as_slice() {
+                        continue;
+                    }
+                    *cur = Some((ik.user_key.as_slice(), mv));
+                    break;
+                }
                 Ok(())
             }
             Self::SstChain {
                 ssts,
                 sst_idx,
                 cur_block,
-                offsets_start,
-                entry_count,
-                entry_pos,
-                cur_span,
+                decoded,
+                decoded_pos,
+                last_emitted_key,
+                has_emitted,
                 end_bound,
+                read_seq,
                 ..
             } => {
-                *entry_pos += 1;
-                if *entry_pos < *entry_count {
-                    let blk_bytes = cur_block.as_slice();
-                    let sst_id = ssts[*sst_idx].sst_id;
-                    let span = decode_block_entry_span(blk_bytes, *offsets_start, *entry_pos)
-                        .map_err(|m| KvError::CorruptData(format!("SST {sst_id}: {m}")))?;
+                if let Some(cur_entry) = decoded.get(*decoded_pos) {
+                    last_emitted_key.clear();
+                    last_emitted_key.extend_from_slice(&cur_entry.key);
+                    *has_emitted = true;
+                }
+                *decoded_pos += 1;
+                while *decoded_pos < decoded.len() {
+                    let e = &decoded[*decoded_pos];
+                    if e.seq_no > *read_seq || (*has_emitted && last_emitted_key == &e.key) {
+                        *decoded_pos += 1;
+                        continue;
+                    }
                     if let Some(end) = end_bound
-                        && &blk_bytes[span.key_off..span.key_off + span.key_len] >= end.as_slice()
+                        && e.key.as_slice() >= end.as_slice()
                     {
                         *sst_idx = ssts.len();
-                        *cur_span = None;
+                        decoded.clear();
+                        *decoded_pos = 0;
                         *cur_block = BlockBacking::Empty;
                         return Ok(());
                     }
-                    *cur_span = Some(span);
                     return Ok(());
                 }
                 self.init_sst_and_seek(None)
@@ -2482,11 +3548,12 @@ impl<'s, 't> ZeroCopyCursor<'s, 't> {
     }
 }
 
-/// Zero-copy K-way merged range iterator spanning `MemTable`, `L0`, and `L1` SSTs.
+/// Zero-copy K-way merged range iterator spanning `MemTable` and `L0..Ln` SSTs.
 ///
 /// Entries backed by unencrypted `Mmap` or `FileIo` `DataPageCache` SST blocks or
 /// in-memory `MemTable` values are returned as [`KvValue::Pinned`] / [`KvValue::Borrowed`]
-/// with zero heap allocation or payload copy.
+/// with zero value payload copy (and zero key copy when `enable_prefix_compression` is false
+/// or at block restart points).
 pub struct KvPinnedRangeIter<'s, 't> {
     session: &'s KvReadSession<'t>,
     sources: Vec<ZeroCopyCursor<'s, 't>>,
@@ -2509,38 +3576,74 @@ impl<'s, 't> KvPinnedRangeIter<'s, 't> {
             });
         }
 
+        let read_seq = session.read_seq;
         // Order sources strictly newest -> oldest so lower index always wins ties.
         let mut sources: Vec<ZeroCopyCursor<'s, 't>> =
-            Vec::with_capacity(1 + session.state.l0.len() + 1);
+            Vec::with_capacity(1 + session.state.levels[0].len() + session.state.levels.len());
 
         // 1. MemTable
         if !session.state.memtable.entries.is_empty() {
             let mut mem_iter = match (start, &end_vec) {
-                (Some(s), Some(e)) => session.state.memtable.entries.range::<[u8], _>((
-                    std::ops::Bound::Included(s),
-                    std::ops::Bound::Excluded(e.as_slice()),
-                )),
-                (Some(s), None) => session
-                    .state
-                    .memtable
-                    .entries
-                    .range::<[u8], _>((std::ops::Bound::Included(s), std::ops::Bound::Unbounded)),
-                (None, Some(e)) => session.state.memtable.entries.range::<[u8], _>((
-                    std::ops::Bound::Unbounded,
-                    std::ops::Bound::Excluded(e.as_slice()),
-                )),
-                (None, None) => session.state.memtable.entries.range::<[u8], _>(..),
+                (Some(s), Some(e)) => {
+                    let lo = InternalKey {
+                        user_key: s.to_vec(),
+                        seq_no: u64::MAX,
+                    };
+                    let hi = InternalKey {
+                        user_key: e.clone(),
+                        seq_no: u64::MAX,
+                    };
+                    session.state.memtable.entries.range((
+                        std::ops::Bound::Included(lo),
+                        std::ops::Bound::Excluded(hi),
+                    ))
+                }
+                (Some(s), None) => {
+                    let lo = InternalKey {
+                        user_key: s.to_vec(),
+                        seq_no: u64::MAX,
+                    };
+                    session
+                        .state
+                        .memtable
+                        .entries
+                        .range((std::ops::Bound::Included(lo), std::ops::Bound::Unbounded))
+                }
+                (None, Some(e)) => {
+                    let hi = InternalKey {
+                        user_key: e.clone(),
+                        seq_no: u64::MAX,
+                    };
+                    session
+                        .state
+                        .memtable
+                        .entries
+                        .range((std::ops::Bound::Unbounded, std::ops::Bound::Excluded(hi)))
+                }
+                (None, None) => session.state.memtable.entries.range(..),
             };
-            let cur = mem_iter.next().map(|(k, v)| (k.as_slice(), v));
+            let mut cur = None;
+            for (ik, mv) in &mut mem_iter {
+                if ik.seq_no <= read_seq {
+                    cur = Some((ik.user_key.as_slice(), mv));
+                    break;
+                }
+            }
             if cur.is_some() {
-                sources.push(ZeroCopyCursor::MemTable { iter: mem_iter, cur });
+                sources.push(ZeroCopyCursor::MemTable {
+                    iter: mem_iter,
+                    cur,
+                    last_emitted_key: Vec::new(),
+                    has_emitted: false,
+                    read_seq,
+                });
             }
         }
 
         let verify_crc = session.table.inner.opts.verify_block_checksums;
 
         // 2. L0 SSTs newest -> oldest
-        for sst in session.state.l0.iter().rev() {
+        for sst in session.state.levels[0].iter().rev() {
             if !sst_overlaps_range(sst, start_slice, end_vec.as_deref()) {
                 continue;
             }
@@ -2551,25 +3654,26 @@ impl<'s, 't> KvPinnedRangeIter<'s, 't> {
                 start_slice,
                 end_vec.clone(),
                 verify_crc,
+                read_seq,
             )?;
             if cursor.current_key().is_some() {
                 sources.push(cursor);
             }
         }
 
-        // 3. L1 non-overlapping SST chain
-        if !session.state.l1.is_empty() {
-            let first_l1 = if start_slice.is_empty() {
+        // 3. Sorted non-overlapping SST chains L1, L2, ..., Ln
+        for lvl in session.state.levels.iter().skip(1) {
+            if lvl.is_empty() {
+                continue;
+            }
+            let first_idx = if start_slice.is_empty() {
                 0
             } else {
-                session
-                    .state
-                    .l1
-                    .partition_point(|s| s.max_key() < start_slice)
+                lvl.partition_point(|s| s.max_key() < start_slice)
             };
-            let mut l1_ssts = Vec::new();
-            let mut l1_handles = Vec::new();
-            for sst in &session.state.l1[first_l1..] {
+            let mut lvl_ssts = Vec::new();
+            let mut lvl_handles = Vec::new();
+            for sst in &lvl[first_idx..] {
                 if !sst_overlaps_range(sst, start_slice, end_vec.as_deref()) {
                     if let Some(ref e) = end_vec
                         && sst.min_key() >= e.as_slice()
@@ -2578,16 +3682,17 @@ impl<'s, 't> KvPinnedRangeIter<'s, 't> {
                     }
                     continue;
                 }
-                l1_handles.push(session.dm_session.open_file(sst.inode_id)?);
-                l1_ssts.push(sst);
+                lvl_handles.push(session.dm_session.open_file(sst.inode_id)?);
+                lvl_ssts.push(sst);
             }
-            if !l1_ssts.is_empty() {
+            if !lvl_ssts.is_empty() {
                 let cursor = ZeroCopyCursor::new_sst_chain(
-                    l1_ssts,
-                    l1_handles,
+                    lvl_ssts,
+                    lvl_handles,
                     start_slice,
-                    end_vec,
+                    end_vec.clone(),
                     verify_crc,
+                    read_seq,
                 )?;
                 if cursor.current_key().is_some() {
                     sources.push(cursor);
@@ -2783,5 +3888,76 @@ mod tests {
         t.flush().unwrap();
         assert_eq!(t.get(b"alice").unwrap().as_deref(), Some(b"hello".as_slice()));
         t.verify().unwrap();
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn proof_mvcc_snapshot_stripe_retention_and_overlap_selection() {
+        // 1. Snapshot stripe retention exact equivalence across all snapshots & latest reads.
+        let s0: u64 = kani::any();
+        let s1: u64 = kani::any();
+        kani::assume(s0 <= s1 && s1 < u64::MAX);
+        let snaps = [s0, s1];
+
+        let v2: u64 = kani::any();
+        let v1: u64 = kani::any();
+        let v0: u64 = kani::any();
+        kani::assume(v2 > v1 && v1 > v0 && v0 >= 1);
+        let versions = [v2, v1, v0];
+
+        let mut last_stripe: Option<usize> = None;
+        let mut kept = [0u64; 3];
+        let mut kept_cnt = 0usize;
+        for &v in &versions {
+            if retain_version_step(v, &snaps, &mut last_stripe) {
+                kept[kept_cnt] = v;
+                kept_cnt += 1;
+            }
+        }
+        assert!(kept_cnt >= 1);
+
+        let newest_visible = |arr: &[u64; 3], len: usize, read_seq: u64| -> Option<u64> {
+            for i in 0..3 {
+                if i < len && arr[i] <= read_seq {
+                    return Some(arr[i]);
+                }
+            }
+            None
+        };
+        for &probe in &[s0, s1, u64::MAX] {
+            assert_eq!(
+                newest_visible(&versions, 3, probe),
+                newest_visible(&kept, kept_cnt, probe)
+            );
+        }
+
+        // 2. Partial-overlap interval selection exact equivalence on 3 sorted disjoint intervals.
+        let a0: u8 = kani::any();
+        let b0: u8 = kani::any();
+        let a1: u8 = kani::any();
+        let b1: u8 = kani::any();
+        let a2: u8 = kani::any();
+        let b2: u8 = kani::any();
+        kani::assume(a0 <= b0 && b0 < a1 && a1 <= b1 && b1 < a2 && a2 <= b2);
+
+        let q_min: u8 = kani::any();
+        let q_max: u8 = kani::any();
+        kani::assume(q_min <= q_max);
+
+        let r0 = ([a0], [b0]);
+        let r1 = ([a1], [b1]);
+        let r2 = ([a2], [b2]);
+        let intervals: [(&[u8], &[u8]); 3] = [(&r0.0, &r0.1), (&r1.0, &r1.1), (&r2.0, &r2.1)];
+        let selected = select_overlapping_range(&intervals, &[q_min], &[q_max]);
+
+        for idx in 0..3 {
+            let expected_overlap = intervals[idx].1[0] >= q_min && intervals[idx].0[0] <= q_max;
+            assert_eq!(selected.contains(&idx), expected_overlap);
+        }
     }
 }

@@ -1351,7 +1351,7 @@ impl DiskManager {
         tmp_file.set_len(new_total_bytes)?;
         // Acquire exclusive whole-file lock on `tmp_file` BEFORE atomic rename so no
         // racing external process can ever mount the swapped image unlocked.
-        Self::try_lock_whole_file(&tmp_file)?;
+        let tmp_file = super::HeldFileLock::acquire_exclusive(tmp_file)?;
 
         // 1. Copy payload & directory runs from old backing to `tmp_file` (bounded 1 MiB scratch).
         copy_relayout_runs(&guard.backing, &tmp_file, &copy_runs)?;
@@ -1429,7 +1429,8 @@ impl DiskManager {
         }
 
         // Swap live backing & metadata handles cleanly inside existing exclusive lock.
-        guard.file = tmp_file;
+        let old_file = std::mem::replace(&mut guard.file, tmp_file.into_file());
+        Self::unlock_whole_file(&old_file);
         guard.backing = new_backing;
         guard.superblock = new_sb;
         guard.fencing_slot_raw = next_fencing_raw;

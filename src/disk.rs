@@ -1020,6 +1020,51 @@ impl Drop for DiskManagerInner {
         if flush_backing {
             let _ = self.backing.flush();
         }
+        // Explicitly release the whole-file OFD lock before closing `self.file` so a
+        // concurrent `fork() -> execve()` in another thread cannot hold the lock via an
+        // inherited duplicate descriptor.
+        DiskManager::unlock_whole_file(&self.file);
+    }
+}
+
+/// RAII guard for a locked whole-file `File` handle prior to assembling `DiskManager`.
+///
+/// Guarantees `F_UNLCK` / `LOCK_UN` runs even if mount initialization exits early with an error,
+/// preventing an in-flight child `fork()` from keeping the OFD lock alive.
+pub(crate) struct HeldFileLock(Option<File>);
+
+impl HeldFileLock {
+    pub(crate) fn acquire_exclusive(file: File) -> Result<Self, DiskManagerError> {
+        DiskManager::try_lock_whole_file(&file)?;
+        Ok(Self(Some(file)))
+    }
+
+    pub(crate) fn acquire_shared(file: File) -> Result<Self, DiskManagerError> {
+        DiskManager::try_lock_whole_file_shared(&file)?;
+        Ok(Self(Some(file)))
+    }
+
+    pub(crate) fn into_file(mut self) -> File {
+        self.0
+            .take()
+            .expect("HeldFileLock::into_file called after drop")
+    }
+}
+
+impl std::ops::Deref for HeldFileLock {
+    type Target = File;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("HeldFileLock already consumed")
+    }
+}
+
+impl Drop for HeldFileLock {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take() {
+            DiskManager::unlock_whole_file(&file);
+        }
     }
 }
 
@@ -1901,7 +1946,7 @@ impl DiskManager {
             )));
         }
         let file = OpenOptions::new().read(true).write(true).open(path)?;
-        Self::try_lock_whole_file(&file)?;
+        let file = HeldFileLock::acquire_exclusive(file)?;
         let mut backing = ImageBacking::open(&file, mode)?;
         let LoadedSuperblock {
             superblock,
@@ -1936,7 +1981,7 @@ impl DiskManager {
         }
         let dm = Self::assemble_disk_manager(
             path,
-            file,
+            file.into_file(),
             backing,
             superblock,
             keyslots,
@@ -2222,7 +2267,7 @@ impl DiskManager {
         let file = OpenOptions::new().read(true).open(path)?;
 
         // Acquire shared non-blocking lock (`F_RDLCK`).
-        Self::try_lock_whole_file_shared(&file)?;
+        let file = HeldFileLock::acquire_shared(file)?;
 
         let mut backing = ImageBacking::open_read_only(&file, mode)?;
         let LoadedSuperblock {
@@ -2258,7 +2303,7 @@ impl DiskManager {
 
         Ok(Self::assemble_disk_manager(
             path,
-            file,
+            file.into_file(),
             backing,
             superblock,
             keyslots,
@@ -2906,8 +2951,8 @@ impl DiskManager {
         }
         let file = open_opts.open(path)?;
 
-        // Acquire Lock using F_SETLK before inspecting or resizing the image.
-        Self::try_lock_whole_file(&file)?;
+        // Acquire Lock using OFD lock before inspecting or resizing the image.
+        let file = HeldFileLock::acquire_exclusive(file)?;
 
         let current_len = file.metadata()?.len();
         let is_new = !existed_before || create_encrypted || current_len == 0;
@@ -3070,7 +3115,7 @@ impl DiskManager {
 
         let dm = Self::assemble_disk_manager(
             path,
-            file,
+            file.into_file(),
             backing,
             superblock,
             keyslots,
@@ -3187,12 +3232,13 @@ impl DiskManager {
         {
             // Open-file-description lock via `flock(2)`: bound to the kernel file description rather
             // than `(pid, inode)`, so an unrelated same-process open/close never releases our lock.
-            let base_op = if lock_type == libc::F_RDLCK as libc::c_short {
-                libc::LOCK_SH
+            let op = if lock_type == libc::F_UNLCK as libc::c_short {
+                libc::LOCK_UN
+            } else if lock_type == libc::F_RDLCK as libc::c_short {
+                libc::LOCK_SH | libc::LOCK_NB
             } else {
-                libc::LOCK_EX
+                libc::LOCK_EX | libc::LOCK_NB
             };
-            let op = base_op | libc::LOCK_NB;
             loop {
                 let rc = unsafe { libc::flock(file.as_raw_fd(), op) };
                 if rc != -1 {
@@ -3247,6 +3293,16 @@ impl DiskManager {
     /// write lock (`F_WRLCK`).
     pub(crate) fn try_lock_whole_file_shared(file: &File) -> Result<(), DiskManagerError> {
         Self::try_lock_whole_file_with_type(file, libc::F_RDLCK as _)
+    }
+
+    /// Explicitly releases any whole-file OFD lock (`F_UNLCK` / `LOCK_UN`) on `file`.
+    ///
+    /// Because OFD locks (`F_OFD_SETLK` / `flock`) are attached to the kernel open file
+    /// description rather than the individual descriptor, explicit unlock guarantees immediate
+    /// release even if another thread concurrently `fork()`ed a child that still holds an
+    /// inherited `O_CLOEXEC` duplicate FD prior to `execve()`.
+    pub(crate) fn unlock_whole_file(file: &File) {
+        let _ = Self::try_lock_whole_file_with_type(file, libc::F_UNLCK as _);
     }
 
     /// Record a clean-shutdown marker in the journal header.

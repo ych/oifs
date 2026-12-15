@@ -714,7 +714,7 @@ impl DiskManager {
         let tmp_file = create_opts.open(&temp_path)?;
         let mut tmp_guard = DefragTempPathGuard(Some(temp_path.clone()));
         tmp_file.set_len(total_len as u64)?;
-        Self::try_lock_whole_file(&tmp_file)?;
+        let tmp_file = super::HeldFileLock::acquire_exclusive(tmp_file)?;
 
         // Step 1: Copy Block 0 verbatim (preserving SuperBlock, header_mac, and KeyslotTable).
         let mut blk0 = [0u8; BLOCK_SIZE];
@@ -806,7 +806,8 @@ impl DiskManager {
             let _ = dir_f.sync_all();
         }
 
-        guard.file = tmp_file;
+        let old_file = std::mem::replace(&mut guard.file, tmp_file.into_file());
+        Self::unlock_whole_file(&old_file);
         new_backing.set_metrics(Arc::clone(&guard.metrics));
         guard.backing = new_backing;
         guard.superblock = new_sb;

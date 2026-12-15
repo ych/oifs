@@ -1056,7 +1056,7 @@ impl DiskManager {
             use std::os::unix::fs::OpenOptionsExt;
             src_open.custom_flags(libc::O_NOFOLLOW);
         }
-        let mut src_file = src_open.open(src)?;
+        let src_file = src_open.open(src)?;
         if !src_file.metadata()?.file_type().is_file() {
             return Err(DiskManagerError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -1144,6 +1144,7 @@ impl DiskManager {
                 dst_open.mode(0o600).custom_flags(libc::O_NOFOLLOW);
             }
             let mut dst_file = dst_open.open(dst)?;
+            let mut src_file = src_file;
             if let Err(e) = std::io::copy(&mut src_file, &mut dst_file) {
                 let _ = std::fs::remove_file(dst);
                 return Err(e.into());

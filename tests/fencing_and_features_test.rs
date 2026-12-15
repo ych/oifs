@@ -617,3 +617,82 @@ fn test_network_ipc_master_epoch_rendezvous_fencing_and_safe_drop() {
     assert_eq!(surviving.pid, 4242);
     assert_eq!(surviving.master_epoch, 2);
 }
+
+#[test]
+fn test_ofd_lock_drop_unlocks_immediately_across_concurrent_fork() {
+    use std::process::Stdio;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct JoinOnDrop {
+        stop: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for JoinOnDrop {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("concurrent_fork_ofd.img");
+    let exe = std::env::current_exe().unwrap();
+
+    // Seed initial image before hammering reopen cycles under concurrent child spawns.
+    {
+        let dm = DiskManager::open_journaled(&img, 4 * MB).unwrap();
+        let root = dm.superblock().root_inode;
+        dm.create_file_with_data(root, "seed.txt", b"ofd-unlock-check", CompressionMode::Never)
+            .unwrap();
+        dm.flush().unwrap();
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let spawner = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Acquire) {
+            let status = Command::new(&exe)
+                .arg("--list")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if status.is_err() {
+                break;
+            }
+        }
+    });
+    let _join_guard = JoinOnDrop {
+        stop,
+        handle: Some(spawner),
+    };
+
+    // Give the background thread a moment to enter active fork/execve cycles.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+
+    let mut expected_epoch = 1u64;
+    for round in 0..16u64 {
+        let mode = if round % 2 == 0 {
+            StorageMode::Mmap
+        } else {
+            StorageMode::FileIo
+        };
+        let dm = DiskManager::open_with_options(&img, 0, None, false, mode)
+            .expect("drop must immediately release OFD lock even under concurrent fork/execve");
+        expected_epoch += 1;
+        assert_eq!(dm.master_epoch(), expected_epoch);
+        drop(dm);
+
+        // Immediately exercise RO shared -> drop -> next RW reopen under concurrent fork/execve.
+        if round % 4 == 0 {
+            let ro = DiskManager::open_read_only_with_storage_mode(&img, None, mode)
+                .expect("RO shared open must immediately succeed after RW drop");
+            assert!(ro.is_read_only());
+            drop(ro);
+        }
+    }
+}

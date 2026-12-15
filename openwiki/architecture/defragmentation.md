@@ -1,10 +1,12 @@
 ---
 type: "Reference"
 title: "Defragmentation"
+description: "Documents online defragmentation: fragmentation analysis, extent relocation, CoW-aware compaction, and the auto-defrag coordinator."
+tags: ["defragmentation", "fragmentation-analysis", "copy-on-write", "wal", "auto-defrag", "seekable-chunks"]
 openwiki_generated: true
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-466dba2e8868026185b26560
     resource: repo://src/auto_defrag.rs
@@ -14,7 +16,7 @@ sources:
     resource: repo://src/disk/maintenance.rs
   - id: openwiki-source-a249d539653d0c5ebcb1b76c
     resource: repo://tests/defrag_seekable_chunk_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 

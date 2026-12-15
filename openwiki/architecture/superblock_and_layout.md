@@ -5,7 +5,7 @@ description: "Comprehensive documentation of the OIFS superblock structure, form
 tags: ["superblock", "on-disk-format", "layout", "journal", "encryption", "migration", "fsck"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-115024023ade9f243c6b4ec3
     resource: repo://src/disk/maintenance.rs
@@ -15,7 +15,7 @@ sources:
     resource: repo://src/journal.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 ## Responsibility and ownership
@@ -176,7 +176,7 @@ Changing `block_count` inside this range updates only the superblock; no data mo
 
 1. **Magic & basics**: `magic == 0x4F494653`, `block_size == 4096`, `block_count ≥ 5`
 2. **Image bounds**: `block_count × 4096 ≤ mmap_len`
-3. **Fixed anchor (legacy)**: `inode_bitmap_block == 1`, `data_bitmap_block == 2`
+3. **Region anchoring**: For legacy formats, `inode_bitmap_block == 1` and `data_bitmap_block == 2`. For v3, the data bitmap must immediately follow the inode bitmap (`data_bitmap_block == inode_bitmap_block + inode_bitmap_blocks()`).
 4. **Region ordering**: `inode_table_block > data_bitmap_block`, `inode_table_block ≤ data_block_start ≤ block_count`, at least 1 data block
 5. **Inode limits**: `inode_count > 0`, `inode_count ≤ MAX_TRACKED_INODES (32,768)`
 6. **Table fit**: usable inode IDs (bounded by bitmap, table capacity, and `inode_count`) must fit before `data_block_start`
@@ -192,13 +192,15 @@ Changing `block_count` inside this range updates only the superblock; no data mo
     - Data area ≤ `data_bitmap_blocks × BITMAP_BLOCK_BITS`
 
 ```rust
-// Key validation logic excerpt
+// Key validation logic excerpt (src/superblock.rs#L589-L681)
 if self.is_v3_layout() {
     let inode_bitmap_end = self.inode_bitmap_block + self.inode_bitmap_blocks();
     if self.data_bitmap_block != inode_bitmap_end {
         return Err("Data bitmap does not follow the inode bitmap");
     }
-    let m = self.exact_v3_data_bitmap_blocks().ok_or("Inode table does not match v3 data bitmap geometry")?;
+    let Some(m) = self.exact_v3_data_bitmap_blocks() else {
+        return Err("Inode table does not match v3 data bitmap geometry");
+    };
     let data_bitmap_end = self.data_bitmap_block + m;
     let journal_blocks = if self.has_journal_layout() { JOURNAL_RESERVED_BLOCKS } else { 0 };
     if self.inode_table_block != data_bitmap_end + journal_blocks {
@@ -233,6 +235,12 @@ pub fn has_journal_layout(&self) -> bool {
     }
 }
 ```
+
+Where `is_journaled_layout` checks `sb.inode_table_block >= JOURNAL_INODE_TABLE_BLOCK` (i.e., `>= 36`).
+
+The journal header block is located via `journal_header_block()`:
+- Legacy: fixed at Block 3 (`JOURNAL_HEADER_BLOCK`)
+- v3: `data_bitmap_block + data_bitmap_blocks()` (right after the data bitmap)
 
 ## Encryption Feature Flag Matrix
 
@@ -273,6 +281,11 @@ pub fn is_migration_in_progress(&self) -> bool {
 }
 ```
 
+The migration process (in `DiskManager::migrate`) is idempotent and crash-safe:
+1. Checkpoint the journal to prevent stale WAL ops from overwriting rewritten slots
+2. Rewrite inodes one at a time, advancing `migration_cursor` only after the slot is flushed
+3. On completion, clear the cursor and bump `format_version`
+
 ## Inode Table Capacity vs. Bitmap Capacity
 
 A critical invariant: **usable inode IDs must fit within the inode table** (i.e., not overlap the data area).
@@ -309,7 +322,7 @@ This three-way minimum bounds the actual allocatable inode IDs by:
 
 ## CBMC/Kani Verification
 
-The layout logic is formally verified via CBMC proofs in [`superblock.rs`](../../src/superblock.rs#L701-L860):
+The layout logic is formally verified via CBMC proofs in [`superblock.rs`](../../src/superblock.rs#L1200-L1724):
 
 - `proof_superblock_layout_ordering`: `new()` always produces valid region ordering
 - `proof_superblock_large_fs_full_inodes`: Large FS fills table correctly (16,384 inodes in 1024 blocks)

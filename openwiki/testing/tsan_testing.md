@@ -5,7 +5,7 @@ description: "Documents ThreadSanitizer-based data race detection in sharded cac
 tags: ["testing", "concurrency", "tsan", "data-races", "ipc", "session", "shuttle"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-886fbb2336c3635ef8adb3c3
     resource: repo://.github/workflows/rust.yml
@@ -33,7 +33,7 @@ sources:
     resource: repo://tests/session_ipc_test.rs
   - id: openwiki-source-5b30823597738f668b07d33c
     resource: repo://tests/shuttle_concurrency_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 ThreadSanitizer (TSan) is a dynamic data race detector used with OIFS to identify memory safety issues arising from concurrent access. The project includes specialized stress tests designed to expose data races, atomicity violations, and other concurrency-related bugs when executed under TSan's instrumentation. **There is no `tsan` Cargo feature and no CI integration for ThreadSanitizer**; tests are run locally using the nightly toolchain with `-Zsanitizer=thread`.
@@ -130,18 +130,18 @@ The suite (`tests/shuttle_concurrency_test.rs`) contains 8 scenarios, each run u
 
 Two lock-free, 16-shard caches with atomic `entry_count` fast bypass:
 
-- **ChunkReadCache** (`ChunkReadCache`) — Seekable 64K file sub-chunk decompression cache. Key: `(inode_id, chunk_idx, raw_entry, valid_len)`. Shard index via Fibonacci hashing `(inode_id * 0x9E3779B97F4A7C15 + chunk_idx * 0x517CC1B727220A95) >> 60`. Per-shard `RwLock<VecDeque<...>>` with `CachePadded` to avoid false sharing. `entry_count` (`AtomicUsize`) allows zero-lock fast path when empty.
-- **DecodedBlobCache** (`DecodedBlobCache`) — Positional `read_at` on non-seekable compressed/encrypted files. Key: `(inode_id, size, compressed_size, first_block, nonce)`. 2 entries/shard max, 16 MiB/entry, 32 MiB global cap. Global cap enforced without ever holding two shard locks simultaneously.
+- **ChunkReadCache** — Seekable 64K file sub-chunk decompression cache. Key: `(inode_id, chunk_idx, raw_entry, valid_len)`. Shard index via Fibonacci hashing `(inode_id * 0x9E3779B97F4A7C15 + chunk_idx * 0x517CC1B727220A95) >> 60`. Per-shard `RwLock<VecDeque<...>>` with `CachePadded` to avoid false sharing. `entry_count` (`AtomicUsize`) allows zero-lock fast path when empty.
+- **DecodedBlobCache** — Positional `read_at` on non-seekable compressed/encrypted files. Key: `(inode_id, size, compressed_size, first_block, nonce)`. 2 entries/shard max, 16 MiB/entry, 32 MiB global cap. Global cap enforced without ever holding two shard locks simultaneously.
 
 Both use `lock_unpoisoned` / `read_unpoisoned` / `write_unpoisoned` helpers to recover from mutex/RwLock poisoning.
 
 ### Sharded Directory Index (disk/caches.rs)
 
-- **ShardedDirCache** — 32 shards, Fibonacci hash `0x517CC1B727220A95` on `dir_inode_id`. Each shard: `RwLock<Option<DirIndex>>` with `CachePadded`. Cold indexing (on first lookup >8 entries) builds index **outside** the shard lock, then installs atomically. `invalidate_inode` and `clear` use `lock_unpoisoned` for poison recovery.
+- **ShardedDirCache** — 32 shards, Fibonacci hash `0x517CC1B727220A95` on `dir_inode_id`. Each shard: `RwLock<FxHashMap<u64, DirIndex>>` with `CachePadded`. Cold indexing (on first lookup >8 entries) builds index **outside** the shard lock, then installs atomically. `invalidate_inode` and `clear` use `write_unpoisoned` for poison recovery.
 
 ### Bounded Inode Cache (disk/caches.rs)
 
-- **BoundedInodeCache** — Lock-free `SeqLock` front-end over 32-shard Second-Chance Clock eviction. Readers optimistic via sequence counter; writers exclusive. Not poison-recovery protected (uses plain `.lock().unwrap()`).
+- **BoundedInodeCache** — Lock-free `SeqLock` front-end over 32-shard Second-Chance Clock eviction. Readers optimistic via sequence counter; writers exclusive. **Not** poison-recovery protected (uses plain `.lock().unwrap()`).
 
 ### IPC Client Failover & Connection Pool (ipc.rs, session.rs)
 
@@ -153,7 +153,7 @@ Both use `lock_unpoisoned` / `read_unpoisoned` / `write_unpoisoned` helpers to r
 ### Auto-Defragmentation Daemon (auto_defrag.rs, disk/maintenance.rs)
 
 - Takes `DiskManagerInner` write lock for every pass, serializing against all metadata mutations.
-- Uses `Weak<DiskManager>` so it cannot keep the manager alive.
+- Uses `Weak<InnerLock>` (not `Weak<DiskManager>`) so it cannot keep the manager alive.
 - Reads config under `lock_unpoisoned` at the start of each cycle.
 
 ### Sync Mutex Hierarchy (disk.rs)
@@ -161,6 +161,19 @@ Both use `lock_unpoisoned` / `read_unpoisoned` / `write_unpoisoned` helpers to r
 - Main state protected by `RwLock<DiskManagerInner>`.
 - Dedicated `sync_mutex: Mutex<()>` for `flush()` / `flush_async()` coordination.
 - Lock ordering: **always acquire `sync_mutex` before `RwLock` write guard** (or only `sync_mutex` for pure metadata sync). Readers take only `RwLock` read guard.
+
+### Poison Recovery Helpers (lib.rs)
+
+The `lock_unpoisoned` / `read_unpoisoned` / `write_unpoisoned` helpers in `src/lib.rs` recover from mutex/RwLock poisoning for:
+- **ShardedDirCache** (all operations)
+- **ChunkReadCache** and **DecodedBlobCache** (all operations)
+- **Auto-defrag coordinator** (config, stats, shutdown state)
+- **IPC client pool** (session registry, connection state)
+- **Session registry** (event receiver)
+
+**NOT** used for:
+- **DiskManagerInner** (main `RwLock`) — uses plain `.write().unwrap()` / `.read().unwrap()` and propagates poison
+- **BoundedInodeCache** — uses plain `.lock().unwrap()` and propagates poison
 
 ## CI Configuration
 
@@ -198,14 +211,3 @@ RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linu
 #    - Thread creation/destruction order issues
 #    - Lock hierarchy violations (TSan may report lock order inversions)
 ```
-
-## Relationship to Other Verification Layers
-
-| Layer | Scope | Guarantees | Execution |
-|-------|-------|------------|-----------|
-| **Kani** | Pure-Rust functions with `#[kani::proof]` | Exhaustive proof over all inputs | Compile-time model checking |
-| **Shuttle** | Pure-Rust `DiskManager` logic | Systematic interleaving exploration (DPOR) | Deterministic scheduler in userspace |
-| **TSAN** | Full binary (Rust + FFI + I/O + OS) | Dynamic data race detection at runtime | Instrumented native execution |
-| **Stress Tests** | High-contention scenarios | Probabilistic race exposure | Native threads, no instrumentation |
-
-Run Shuttle first for logic races (fast, deterministic), then TSAN for memory races in production-like execution (slower, catches FFI/I/O races).

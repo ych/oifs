@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:51817fda598ac8a35aaecd014eb4884faaa3b6039ff9b231c01a2ea5e82820f0",
+  "pageVersion": "sha256:dabddf6fc90f106a550fc85cd129639eee744dca3c819bf1301677cf3ce6d5df",
   "claims": [
     {
       "id": "claim_269cf6c26a6f4bf59d8a091af2ac4c4c",
       "statement": "OIFS supports five compression modes: Always (compress all data regardless of size), Never (store data uncompressed with compressed_size = 0), Auto (default: compress when data size >= 8KB and only if compression reduces size), Stream (full-file stream compression with explicit Zstd compression level), and Seekable (seekable chunked compression with 64KB independent chunks and explicit Zstd level).",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L136-L155",
+          "resource": "repo://src/disk.rs#L177-L196",
           "version": "repo-lines-v1:sha256:37d238f80248c74a1d3e75f5573cc3e2617215d653068336962b725654d33c4a:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMyOTYxNjVmMTdkODUyNzhkNzI3ODYwMDRiZDQ5MjlhMGI2ZTRlMjQxNGJmZjI3ODBmMWM5ZDQ4OTYwZWUxMzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmMGNkYjk3MmE3YmZiN2VkMjQ2ZjlmZjY3MjM4NWU1NWY0OTY4ZmMxMTA0M2RjNWI2ODRkNTFkZmEzMWRiY2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ0ZThhYjg1YzJjYmQ5NjRiMmY1Y2ZkMjVjOTY5YTBiZTFlYWY1OTViOTA5ZmM2NmYwNzk2MzBiYTAzNDdkNTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMxZDYxZjhlZmQyNTNmMGVjNTk3ZjY4MjQxODM2N2QzNzk5NjZhOTU0N2FkMzU5OWQ1M2ZhNzI1MjMzZTk1MWEifQ"
         },
         {
@@ -33,7 +33,7 @@
           "version": "repo-lines-v1:sha256:764ef16c0fce20265ff84d29a1c2419f24b02dfda4a07a9fdd0a48b1fa799f57:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNmE0ODE4NDI0YjMyOTM2MDc4ZjRiZWQ2ZTRlNzY5ZGY4OTMxZmNmZTZkNDRkZjNiZjExM2IzNmYxNTNiZDljMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTcyYjczMDVjMzM5YzAzZWJjNDlkZTVkODJkMDU3YzFlYjQzM2U2NjhhNDEyY2FjNWQ3OGM1ZjMxZGQ5OTZhNSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjAwZjBhOTQ5YWY0NjNlNmNmMmU4YjgzNGVmMDhiNWI0MWNkZWY5OGU0MzY1ZDJjNDJhYjhmNzc2ZGI4NjdiYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmJjMjY3NTc2ZDk1ZmI4ZWZiMDVhYzUxNmUzN2E3YmM2M2IzODA4MThiNWUxYzdjYTMxZTI5YTBjNjliYjlmNyJ9"
         },
         {
-          "resource": "repo://src/bin/oifs.rs#L1078-L1152",
+          "resource": "repo://src/bin/oifs.rs#L1125-L1199",
           "version": "repo-lines-v1:sha256:62327d7b925881959c97e5fd1f9b205c83a6cdc6f50d5d2606698516c6c097f0:eyJzZWxlY3RlZExpbmVDb3VudCI6NzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJiODVkNWRmNWVmYWRhMzZhMGZmNTkyOGRhZmRjZjRhMTk2NTQxYjVmNDZiNjQ3MDBkZDliOGZhYTA0MTY4NzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyYTRjNGY3OWMwM2IwYjJjOGRiZjhmMzc4OTI2YTM1ZWRlODY3ZTU3YzUwMDkwODcwNGUxODRmYmI0ZjZkNjgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJiMzBlMWZjZDYyZDA0ZjYxNzg1NDc0YTJkN2IwMjZjMTI1OTA3OWYxZWQxMDA2Yzk1NTgwZGVjMzEwYzhkZjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdkZDdmMWUzYTQ4MWFlNjg3ZmM4YmEwODIzZmQ0MGYzN2Y3YmQ5Mjg4MjhhMDVmMGY1ZDYwZWYyMjZjYTI3ZmYifQ"
         },
         {
@@ -55,7 +55,7 @@
           "version": "repo-lines-v1:sha256:b3e7dfc63b4e9e8d3a7b7031ba92c122a34636cba321c2e85c48b627a1565001:eyJzZWxlY3RlZExpbmVDb3VudCI6NzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNiYjAwOWUzNDE5NjFkNDNiMjY1NTg4NDllMWE3NWFiMWZlZjUyNTFlNDRhYmYwY2U4NGQzMDU3NjhkYzkwNjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQzYjY1ZTM1Y2M0MDlhMmUwZmFmODBhYTBkMWQ3ODk3Nzc0ZjFmMzM5ZDViMTBlZTZhYTQzMTljZjRiOWU3NDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ0MThkZjY0ZmMyNWMxYjJiMmZjOGMxNmJhNTJkYTRkZmQ1NzgwNjgwNjJhOGRlZjZiOTQ5ZDdmZWZkYjNjZDYifQ"
         },
         {
-          "resource": "repo://src/disk/chunked.rs#L1059-L1268",
+          "resource": "repo://src/disk/chunked.rs#L1070-L1279",
           "version": "repo-lines-v1:sha256:d5c29963713d1f630abe0467aac0f141b7278beaedada447e24d6a18c5d21a7c:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwZGEzZjEwY2RiZjkyYmM5NjdmNzkwNjViMWZkNzA1YjI4MTY4Nzk5ZTQ4ODliYmEwZTY2OTFmOWY2ZDk3ZjkyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzOThjMGFiMDM5NWI5MDIwMWEwZWI2NWY5YWFmN2M1MzU1MmE2YzVhY2RkMjU2YTlhMzE3NTcwNzg3OWViM2NkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyZDY2N2Y5OTlhNmQzZTE4M2Q3ZWIwMDMwZDk0ODkwOTM3MzljNjIyY2ZkMzNmYzQzYzIyOGU3ZDA3MGM3OTU5In0"
         },
         {
@@ -69,11 +69,11 @@
       "statement": "Five compression modes are supported: Auto (default, compresses when filtered data ≥ 8 KiB and result is smaller), Always (`--compress`, forces compression), Never (`--no-compress`, stores raw with filters), Stream (API only, explicit Zstd level 1-22), and Seekable (`--chunked`, 64 KiB chunks with explicit level).",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L1364-L1375",
+          "resource": "repo://src/bin/oifs.rs#L1411-L1422",
           "version": "repo-lines-v1:sha256:e4537c8f234e64b8ce41f8a467ec8e1056e50d1ebbb891690a65ad0052d5ce28:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ1MjQwODE3Nzk1MDY1ZDNiNmFhYmEzZDQxYzFhODFhZWIxMTlmZmNlNmQxNTY3MTgyMTFmZjNhZmM3OTU2ODMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJhYzJiYzc1YjdhMWI4N2QwZjFlMjJjMGMyNDVmYmM5MzZiNmVkYzAyYzI2NjQ4OWMxMzliYWMxNjJhMjIwNzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEyNGMwYzc0NmMzYTZmYjRjMTY5ZDQ4NjczZTBiNDdiMGZjYzgwYjBhNGYyYTA1MTEwNGVmMGIwZjI0ODdkODQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUwMjQwODFiYmMzNTJmODU2ZTU4ODk2OWQ1YWRiM2UwMTYwN2NiZGZmZGVkMGE4NDBhNmVmOGZlNTVhMTJmYjQifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L136-L144",
+          "resource": "repo://src/disk.rs#L177-L185",
           "version": "repo-lines-v1:sha256:6c396ba560a453838ae62670186a157ae98b2ee068ab21c480473ba80689e385:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzI5NjE2NWYxN2Q4NTI3OGQ3Mjc4NjAwNGJkNDkyOWEwYjZlNGUyNDE0YmZmMjc4MGYxYzlkNDg5NjBlZTEzNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODgxZDhlYzZiZTI2Yjk0MjZhODg2OTUzNmE2ODFkMDExZGE4YjcxMmZhMjI4MDJjNzkwYzBkYzdiNGUwY2UzZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDRlOGFiODVjMmNiZDk2NGIyZjVjZmQyNWM5NjlhMGJlMWVhZjU5NWI5MDlmYzY2ZjA3OTYzMGJhMDM0N2Q1OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDhlYzE4YWJlNjkxNzMwYTUzNjQzZDFmNWQ1N2U0MzVjM2NiZWEyNmRlODVmZjc2NDJkZTNiYmJiMzMxMjIxZSJ9"
         },
         {
@@ -105,26 +105,38 @@
       ]
     },
     {
-      "id": "claim_ff3460958fa24fa4b7e0f5e732bec08a",
-      "statement": "The persistent scoped worker pool (`zstd_pool::par_for_index`) provides thread-local Zstd contexts (one CCtx and one DCtx per thread, reused across levels) and global context pools in `ZstdDictRegistry` (up to 32 pooled `CDict`s per (dict_id, level), 64 pooled `DDict`s per dict_id, 128 raw dictionaries). The calling thread always participates inline to avoid thundering-herd wakeups on small workloads.",
+      "id": "claim_9226a6495223498ea3f41c4bdf73390d",
+      "statement": "The persistent scoped worker pool (`zstd_pool::par_for_index`) provides thread-local Zstd contexts (one CCtx and one DCtx per thread per compression level for single-frame operations, plus dedicated contexts for dictionary and streaming operations) and global context pools (up to 32 pooled CCtx per level, 32 pooled DCtx total). The ZstdDictRegistry caches raw dictionaries (max 64), DDicts (max 64, one per dict_id), and CDicts (max 256, keyed by (dict_id, level)). The calling thread always participates inline to avoid thundering-herd wakeups on small workloads.",
       "evidence": [
         {
-          "resource": "repo://src/zstd_pool.rs#L1-L100",
-          "version": "repo-lines-v1:sha256:de161054df05281ecef2f7b420f0068619d7c556e0813029c7273afc45043c64:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4NWRiZDRiNzYxMDQ1NWVhM2I4ZTAzZTU4MTg4Mzc4NmEyOTRlNWI2ZjQwNGI1OTI5ZmI0ZmI0ZTQ3YTFiZjZmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0MTg3MDgwNDYwZmFmMjc3OTBmZWIyMWM1MDgwODdiZGNiNjA1ZTNlNGU1YTk2YjdhMmIzZjBkNGNmMzNhN2NmIn0"
+          "resource": "repo://src/zstd_pool.rs#L18-L19",
+          "version": "repo-lines-v1:sha256:f4f59731fe84f613d93e3f9f55d1912cffa47ec8c3a9fda944a1823890e4c204:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTczMmU2MDFkMjc1NDk0NWRiY2ZhYzE1NDhiMTIxNzU2NGE3NzNkNTQ0ODZjYTBmMTgxNmE2MDQzOWUxZDg2OSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjg0Nzk2NzcwNTVlY2JmMmQ2YzM0OTE5NzUwZTE4MjU3NzlkOTExNDE2Y2Q4ZTUyMDE4YWVlZDdjMTdlZmNjMiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWMyMDdiYjVhYjAwZDMwOGEwNTFiZTcyZmIzZjk0Y2ZkNzhjOWM0YzI5NGM1YjIxZmJiZGVhMDQwM2VjZGE3NCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTUxNTI3NDQ0NjhlYTliNTYwNDllOTVlMjNhZjlmY2E4Mzg0MzQ4YTgyYTNiMzYxN2NmZGY2ODBhMTU1MDBjMiJ9"
         },
         {
-          "resource": "repo://src/zstd_pool.rs#L281-L380",
-          "version": "repo-lines-v1:sha256:077f37fec13ed0bacde256f1b322eae467af3528fe7bafff4365b13314ac3a02:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI1OTNmYzk3ODk0MTQwNjIzMDk2Y2E5ZGI3MTU0NDIyZDQwNDRjZGRiZmM5NWFkNDBkYWE3ODVmOWI5MzQyY2ZhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxNDY2NGNiMTUwNzU3YmQyMjNhOTlmNjE2NTAxMjc4ZTc0Zjc1MTMyMWYyODA5ODQzYTI3MDk1MTliNzMwYjY0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3Mjk1NzRmNjY3MTc2YTI4MmQ3MTM1ZTlmNjUzYTQzODUyZTBhOGQwMjExYWQ1NGMwNjc4MzY4NTMxYmNlZmJhIn0"
+          "resource": "repo://src/zstd_pool.rs#L194-L195",
+          "version": "repo-lines-v1:sha256:e33cfb8d17a88a352995ac731fd8cd017515f034321d6c90ee2ea35497461eab:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGNmZmFhM2M1ZmJiZmExNzE5Zjk1NzljM2QyNjZhMTRiY2RjMjkyNGI1NTk4N2RjMTkxODQ3NWM5ZDA4NjFkYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2Y4NGJjZjgwZGRhN2NlNTFmNmZiYmU3ODlmNzExZjQxNjY0OTY5ZWMwNmE1MDFhNzJhNTdhNGY4YmIxOTM4MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMzRkY2JmMDc0NmYwMjcwYWI4OGQ1MDUxNWNkYTFjYTAxMWFhZTg5ODE3YzI0ODllMGNjYzFlYWNlYzZlOWYwMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTIwZjliMDFmYWVlYjYyZmRiYTc0MmM0ZGJkNDUzZGZlZGE4OTA0ZTE0MTJjMDA2NGQ3M2U1NDY4N2VkYTljZiJ9"
+        },
+        {
+          "resource": "repo://src/zstd_pool.rs#L302-L305",
+          "version": "repo-lines-v1:sha256:5131f1131c3f1e53ca41214a8d5820bddc2b45295c4cfbffaeb610164872cc5e:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjA4YzQzMWM2MTA3MDNhMTIyNTUyYzFlOTVlNjdiOWZiMWJlMTVlMjM0YWY0ZGZkN2Q4MzU4Y2RlMWYxMDAyMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjgwM2Y1MjAyMjljMjA1ZDY3NGI5YmVmNjIxYTYwOTE1OTQzODI0Mjg3MGQ2MDhiOWFiN2FkOTgxOWJjODk2MiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWI2OTEwNGVjMGNjODVjZDdjNDc5ZTg3ODg5N2Y4NzUyYzQ5NDM1NzU0MDhhMzVjZDhhNWY4MzlhMmU2NDRjZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjk2NDhhYTY0OWE4ZWRjMGE0NWJjODExMTI5MWY4YWFiZDhiNzc1MDA3N2MwMjlhZGZhNTdjZWIzYjQ5NmYwYSJ9"
+        },
+        {
+          "resource": "repo://src/zstd_pool.rs#L363-L363",
+          "version": "repo-lines-v1:sha256:9897d1496db933a015c8445f1a24241bbe596eef824b4f3cb90e8555bd8844c0:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTg5N2QxNDk2ZGI5MzNhMDE1Yzg0NDVmMWEyNDI0MWJiZTU5NmVlZjgyNGI0ZjNjYjkwZTg1NTViZDg4NDRjMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTg5N2QxNDk2ZGI5MzNhMDE1Yzg0NDVmMWEyNDI0MWJiZTU5NmVlZjgyNGI0ZjNjYjkwZTg1NTViZDg4NDRjMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDg0NDk1Y2NhOTI1MzA2YWE1MDE1OTk2NWMxOTliYTI2MDM5ODZlZjUyODlmNjZlZTc2MzEwM2YwNjMwYzQwOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDNkZmYzZTQ5ZTliZWFmODAzOWQwY2VlNjVlNjc1MjgxZDhhZmZjNjVjZjcwYTljOTdhOTVmMmNlODg1NmY0YyJ9"
+        },
+        {
+          "resource": "repo://src/zstd_pool.rs#L42-L56",
+          "version": "repo-lines-v1:sha256:8c28d5f92b91bcd1b9ec775266d4df5d700a3ffad943e3bdcf67d72f880b283b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRhYzEyYzIyYTMyOWU1Yzg1MWJlMmRlN2NiOThlYjIxZTdiMDhmNjQyNDE3ZWM1ZDM0MmIyZThjYzMwOTA5OWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1OTVjZGI1NDdiYmVjM2FkMWYzYmIxYzU3NjUxNzdkYjRjMmExZmM4OWUwZTI0ZTlmYmRmZDkxYmMxYTFmZjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVhNmE2ZTZjMTMxNGNlMWRlNzllMDVhZTM4NjNmMTA5N2U2ZjUzN2M2NjMyM2IxNjU5N2IzMmVhNTQwZWExMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhjOWFmYjU0MjFiZjRjYjE4NDczZGM5ZDhkNDhkOGQ5YWEzNWFhOWU1MmNkMzgwNGNkN2NlZjM4OWY0OWM3MTMifQ"
         },
         {
           "resource": "repo://src/zstd_pool.rs#L580-L900",
-          "version": "repo-lines-v1:sha256:a2f2c49eb7b910d960e4fec47a6fe50a6f288ebfdfa3774f255ce28e6b5869cb:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwN2Y1MWVjNzY3YzdiNGRiNGFjMzk4OTU1ZmM3OTI0ZDA4Y2Y0ZjdmZGM2YjU2ZWYwNTI0NjAyMTg3NGUwYjNiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2YjZmODVkMGUyNWNiMTRhYWZmMGZiOWNjNzgwNDU0NDVhOGRhZGY0MTM2NzY4NDcwNWMxZDExYWM3NTMzOTQ1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI0ZjE5YTY4MjcwYjI4NTE1M2FiOGNkYWFmOWQyY2ZhYWE2ZDFiZjI1MmIwZGM3ODIyOGVhMWViZDY1NjJhNzNlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJjMzE2MjE2MGM4OTZkYjEzOTZiZDViOTBmZjIxZjVlMDg2MmJkOTYxODk1NmRhZTYwYTE5YWNiOTA4OGI3NWQzIn0"
+          "version": "repo-lines-v1:sha256:7ecdc40b96e353d8b60d82ea23245242a5ad425e17fa2b9202ed7d5299cd6191:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5NGM3YjRmNzY4MTY2NDBiNzEwY2NmMDI4NjIyOTY5NzEyMDc4YmQxODQwOWVjMDEwYWVjNzliMWY3OTFlMDJkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmZDNhM2Y5ZTA3YTRhZDY2NDAwZTNkMDYwYTU2MTIyZTM4OTcyNjcwY2YyYTBkMDNlMDM1NDU3OWJiYWUwYTIyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkZjc3NWY4MWRhM2E0MDg2ODJmOGM0NTJkNWFiNzQ0OGE3MGQ0YjQ4MzAzYjFkYmMxZWQxODFlNzA4OGMwY2IyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkN2FkNzY5NGIyNTNjYzdhYjU2NmQ5MWNhYmM2MzZhYjJkNjc2NTlkYjY1MTU5NTQzNzBlMjEyYWJjNzZmYTcxIn0"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-08T19:50:59.331Z"
+    "at": "2026-12-15T15:14:14.331Z"
   }
 }

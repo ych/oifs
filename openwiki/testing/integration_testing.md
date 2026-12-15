@@ -5,7 +5,7 @@ description: "Documents end-to-end integration tests for OIFS: FUSE live mount, 
 tags: ["integration-testing", "fuse", "nfs", "ffi", "ipc", "async", "testing"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-e0c73e47d42a2fa215e6ce2a
     resource: repo://tests/backward_compatibility_test.rs
@@ -45,7 +45,7 @@ sources:
     resource: repo://tests/signal_storm_test.rs
   - id: openwiki-source-7e83af15c06c419dab8a9232
     resource: repo://tests/transfer_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 # Integration Testing
@@ -73,6 +73,7 @@ This guide describes the end-to-end integration tests that validate the OIFS fil
 | `tests/format_migration_test.rs` | Format Migration | Synthesized v1 → v2 inode format migration, detection, in-place upgrade, fsck |
 | `tests/large_image_bitmap_test.rs` | Large Images | Multi-block data bitmaps beyond 128 MiB, allocator/fsck/defrag consistency |
 | `tests/encryption_test.rs` | Encryption | AES-256-GCM v3 / XChaCha20-Poly1305, password-based key derivation, wrong-password rejection |
+| `tests/encrypted_context_binding_test.rs` | Encryption Context | AEAD context binding: inode, offset, generation bind ciphertext to its file |
 | `tests/resize_vacuum_autogrow_test.rs` | Resize/Vacuum/Autogrow | In-place grow/shrink, copy-on-write fallback, vacuum with headroom, auto-grow policies |
 | `tests/transfer_test.rs` | Transfer/Splice | Whole-image CoW clone, 3-tier cross-image transfer, sub-range splice/move |
 | `tests/seekable_chunked_test.rs` | Seekable Chunked | 64 KiB chunked compression, `read_at` across chunk boundaries, flag propagation |
@@ -102,14 +103,14 @@ Platform-specific library load paths are set at execution time:
 
 **C Workflow Verified**:
 
-1. **Version handshake**: `OIFS_CHECK_VERSION()` macro and `oifs_version_*` functions (major=1, minor=9, patch=0, string="1.9.0").
+1. **Version handshake**: `OIFS_CHECK_VERSION()` macro and `oifs_version_*` functions (major=1, minor=10, patch=0, string="1.10.0").
 2. **Loaded library path**: `oifs_loaded_path()` returns non-empty absolute path to the dynamic library.
 3. **I/O backend API**: `oifs_get_io_backend`, `oifs_set_io_backend` roundtrip (Mmap ↔ Pread).
 4. **Directory & file CRUD**: `oifs_mkdir`, `oifs_create_file`, `oifs_write_file`, `oifs_read_file`.
 5. **Offset reads**: `oifs_read_at` for chunked access (e.g., offset 5, read 4 bytes).
 6. **Directory listing callback**: `oifs_ls` with user context struct (`struct ListContext { int file_count; uint64_t total_bytes; }`).
 7. **File deletion & error diagnostics**: `oifs_delete_file`, `oifs_last_error`.
-8. **Encrypted image workflow**: `oifs_open_with_password`, read with good/bad passwords (wrong password causes read to return -1).
+8. **Encrypted image workflow**: `oifs_open_with_password`, read with good/bad passwords (wrong password causes read to return -1 / handle to be NULL at mount).
 9. **Session handle reuse**: `oifs_get_or_open` shares underlying `DiskManager`.
 
 ### Test: `test_native_cpp_e2e` (C++17)
@@ -155,7 +156,7 @@ This is exercised in `tests/ffi_version_test.rs` which checks exact, older-minor
 - `oifs_grow` / `oifs_resize` with `OIFS_RESIZE_METHOD_IN_PLACE`
 - `oifs_vacuum` with `OIFSVacuumOptions` / `OIFSVacuumStats`
 - `oifs_register_zstd_dict`, `oifs_registered_zstd_dict_ids`, `oifs_set_default_zstd_dict`, `oifs_clear_zstd_dicts`, `oifs_train_zstd_dict`, `oifs_train_zstd_dict_from_dir`
-- `oifs_write_file` with `OIFS_WRITE_POLICY_RAW`, `OIFS_WRITE_POLICY_SEEKABLE_64K`, `OIFS_WRITE_POLICY_DEFAULT`
+- `oifs_write_file_with_policy` with `OIFS_WRITE_POLICY_RAW`, `OIFS_WRITE_POLICY_SEEKABLE_64K`, `OIFS_WRITE_POLICY_DEFAULT`
 - `oifs_read_at_batch` for vectored I/O
 
 **Key behaviors verified**:
@@ -227,7 +228,7 @@ cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test
 - `fsck` on mounted image (via server) reports clean.
 - Unmount + server stop cleans up.
 
-**Server**: `OifsNfsServer::bind` with `NfsMountOptions` (`read_only`, `require_auth_sys`). `mount_os_nfs` helper invokes platform `mount_nfs` (macOS `mount -t nfs`, Linux `mount -t nfs`).
+**Server**: `OifsNfsServer::bind` with `NfsMountOptions` (`read_only`, `require_auth_sys`). `mount_os_nfs` helper invokes platform `mount_nfs` (macOS `mount -t nfs`, Linux `mount -t nfs -o vers=3`).
 
 ---
 
@@ -284,9 +285,13 @@ cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test
 - Reopen with correct password succeeds, data decrypts correctly.
 - Inode `encrypted` flag and non-zero `encryption_nonce` set.
 - Partial writes to encrypted files maintain integrity.
-- Context binding: ciphertext authentication includes inode number, offset, generation (tested in `tests/encrypted_context_binding_test.rs` — swapping two encrypted files' ciphertext blocks is detected because AEAD binds ciphertext to its inode).
 - Superblock header MAC blocks version downgrade and tampering: flipping `encryption_version` with intact header MAC causes immediate `DecryptionFailed` on both RW and RO mount.
 - CLI `--cipher xchacha20-poly1305` creates v2 image; default `--encrypt` chooses aes256-gcm (v3).
+
+**Context Binding** (in `tests/encrypted_context_binding_test.rs`):
+- AEAD binds ciphertext to its inode via associated data including inode number, offset, and generation.
+- Swapping two encrypted files' ciphertext blocks is detected because AEAD authentication fails when ciphertext moves to a different inode.
+- Plaintext never appears on raw disk image.
 
 ---
 
@@ -337,6 +342,7 @@ cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test
 - Multi-threaded concurrent writes with seekable compression (8 threads, 8 KiB each).
 - Defrag with `DefragMode::SeekableRecompress` preserves seekable flag and reduces compressed size.
 - Compatibility with encryption (AES-256-GCM + seekable).
+- FFI API `oifs_write_file_with_policy` with `OIFS_WRITE_POLICY_SEEKABLE_64K` and `oifs_read_at`.
 
 ---
 
@@ -396,6 +402,9 @@ cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test
 - **CLI `--read-only`**: `oifs` CLI and `oifs_mcp` enforce read-only at process level.
 - **Durability mode**: Read-only forces `DurabilityMode::Lazy` (no WAL writes).
 - **Image byte-for-byte immutability**: After dropping read-only `DiskManager`, image on disk is 100% identical to before.
+- **Dirty WAL rejection**: Read-only mount refuses images with unrecovered journal transactions without modifying a single byte; RW recovery then allows RO mount.
+
+**Multi-process lock matrix**: Parent holds `F_RDLCK` while child processes also hold `F_RDLCK` (Mmap + FileIo); writer attempting `F_WRLCK` fails with `Locking`; writer holding `F_WRLCK` blocks readers' `F_RDLCK`; release restores access.
 
 ---
 

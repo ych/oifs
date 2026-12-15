@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:95b4833eebbbe527a6f4c0cb283ebf2da6aeec4698f564f4e6f0bb7981b8bb46",
+  "pageVersion": "sha256:1fc9345dfeece186fc3fb77e25e5e7290e6346a96a3fc956da5495db5412af7c",
   "claims": [
     {
       "id": "claim_eee6149ed80a41e688eb92aa53776a94",
       "statement": "The 256-byte Inode struct encodes file type, logical and compressed sizes, Unix timestamps, 12 direct/indirect block pointers plus a triple-indirect pointer addressing up to 513GB.",
       "evidence": [
         {
-          "resource": "repo://src/inode.rs#L33-L69",
-          "version": "repo-lines-v1:sha256:5ee276811967de04c1d5286d06fec28ab02999140bff84d29e0aef98aacda95a:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM5OTAxZjYzNWUzZGU5ZjkyNmI5YjJiNjAzY2FjOGEzYWU1YjM1ZDJkNDcyNjFhMTVkZGJjNDllOTQ3NGIxMTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUxMzFlODJmMWM1NWM5ZWFlMTFmMDU1N2Q5MDE4Nzk4ZmJiZTA3ZDE3ZWNkNjI5OThjZTFkZWUyMDZjZGI4MmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlmN2Q4YTkzZDhhMWUzOGJhMjZmN2FjZTg4YzkyYjhkZDhlYWNjNWEwNDg0NWEyNzkwM2MzZTNjOGUyMTRmYjEifQ"
+          "resource": "repo://src/inode.rs#L33-L72",
+          "version": "repo-lines-v1:sha256:695922f5725fb0a9fe6ad4882a9d4f16cbaf33c36f1e1e426661aed8085921b8:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM5OTAxZjYzNWUzZGU5ZjkyNmI5YjJiNjAzY2FjOGEzYWU1YjM1ZDJkNDcyNjFhMTVkZGJjNDllOTQ3NGIxMTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUxMzFlODJmMWM1NWM5ZWFlMTFmMDU1N2Q5MDE4Nzk4ZmJiZTA3ZDE3ZWNkNjI5OThjZTFkZWUyMDZjZGI4MmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlmN2Q4YTkzZDhhMWUzOGJhMjZmN2FjZTg4YzkyYjhkZDhlYWNjNWEwNDg0NWEyNzkwM2MzZTNjOGUyMTRmYjEifQ"
         }
       ]
     },
@@ -17,7 +17,7 @@
       "statement": "Formal verification proofs using Kani prove that Inode::new produces zero-initialized sizes, default-disabled filter flags, and correct FileType for both File and Directory cases.",
       "evidence": [
         {
-          "resource": "repo://src/inode.rs#L373-L418",
+          "resource": "repo://src/inode.rs#L401-L446",
           "version": "repo-lines-v1:sha256:7b4a505e77ee576c1870aab4e9f2c65cbf380470c813668d531dcad2055033dc:eyJzZWxlY3RlZExpbmVDb3VudCI6NDYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRlOTZmNmUyOTY1N2M3ZGE3YTAwM2QwZDAxODY3NTFlZjFiMzg1NDNmOTVlZWM3MGI0ZTE0NmIzZGZhYTJhMTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5OGUxZTcxY2ZkMTc2Y2Y5YmZiNzhlNGRlY2Q4MTY3OTliZTg2NzI4YzRkMTQ4ZjM1MjcwMWNmNGM5MjlhMjgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU5MGVlYjYxMzA2Njc2NGI5YjMxNTI1MmNhYzk5N2Q2ZTQ1ODE5MzFiZDc3ZTJmMjg3NmQ2ZTMwZWNjZGRlMWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFjZjg1OWI5ZTczNTk5MmU5ZGZlNDc4ZjhiYThkZjVhNWY1YmZkZGJhZjBiNTVkYzM0MjM5NDA3YTcxODZkYzMifQ"
         }
       ]
@@ -57,16 +57,20 @@
       "statement": "DirIndex promotion logic promotes directories to complete in-memory indexes after 8 cold scans or on negative lookup, using a 32-shard ShardedDirCache with Fibonacci hashing for O(1) lookups and O(1) inserts via tail_offset tracking.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L3343-L3510",
-          "version": "repo-lines-v1:sha256:8a483a08474e9618d3528e23f83778010de4cc4308f3c05c46ed4534badd5bd1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTY4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ZTdmYTBmMzFhZWNhYjZlZjdkNmNkMzc3NmY3Y2YxMzAzMTg0OWRjMGZiYjJlNzVhYzlmMjVhYTM5ZGI3NDYzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1ZDFiNGUwZmRkMDEyMTkzNGMxMTVjMjFjOGExYmVmZmJjODA0MGIxNmFkMDkxMzViN2Y5ZGViODkzY2U5NDk4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5OTliZGVmZWVhY2E2MzQwZTAyOTBkYzg2ZTg4OWM4OWQ1ZTE4OWFhNWJhNDRiNTg1YjNiNzA3MzRmNGE2MmQ4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlY2JjZGZlOTU3NGZkNGY5NmFiMzhmNjZjZjU0NGMwMjc0NjNmOTBhODZmMGI4ZDk2YWY1OTc2NzE4MWNmZDRjIn0"
+          "resource": "repo://src/disk.rs#L3886-L4030",
+          "version": "repo-lines-v1:sha256:98453fb6f180198e213ea512d6117b5fc7d20224abb24f84c9fddc91bde610da:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQ1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ZTdmYTBmMzFhZWNhYjZlZjdkNmNkMzc3NmY3Y2YxMzAzMTg0OWRjMGZiYjJlNzVhYzlmMjVhYTM5ZGI3NDYzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxMTQxNzEyZmI1ZmJjMTBjMDc2NWQ5ZTdhYmI0ZThmZDk2MmZjMTllNDYwYjIxMjFmZWQxZDQ1NzJlMmI5ZTI3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5OTliZGVmZWVhY2E2MzQwZTAyOTBkYzg2ZTg4OWM4OWQ1ZTE4OWFhNWJhNDRiNTg1YjNiNzA3MzRmNGE2MmQ4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkODIzOGEyNmRlZTNjMmY1OTAzODMxZjM5MTA3MjkzZmIyYjMwYTBmMDdhMzZjMjVlOWExMTQ4YzFkZjM2YzAwIn0"
         },
         {
-          "resource": "repo://src/disk/caches.rs#L360-L380",
-          "version": "repo-lines-v1:sha256:0a0c1db152da5474f316492fd731656a091f5f69b2fe0053e0560d9b05b97a25:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkZGVhZTg2Y2FkNWJhNDNhZThjZTVmYTQzMDYyODQ0MjhhNmYxMGRjYzc0MGFhY2FmMjRlMGIxNGFkOWJmM2YiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4MzU1ZDZlNTlkZDYxZmZkNmE3YTc0ZmViYzg5ZTc4MDFkYzUwZTNmN2FmOThiNTdlZjEzMjI5NmVmYTM0NzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNlMWJmNzk0YWViNTUyNTRlZjU1MmRiZGRlM2ViZmQwZWY3MjlhNzM1ZjNlOTVjZmU4NjBiNDJmNTViNTY0ZjcifQ"
+          "resource": "repo://src/disk/caches.rs#L301-L328",
+          "version": "repo-lines-v1:sha256:f5033d9158cc314f9d19125928252b6a71a2b7bf6e2552d000a41138bf0bea61:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg3YmMzNDc1MTlhMmRiZjcyOWEzMGY1ZDZhOTYwYjU0N2M3ZTc3ODJiNDQ2YjhkZDRkMTMwNTQwMTI1M2VmY2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJjYWM3MDAzMDI4OTk1MTgxNGQyNTY4MzBjZGY1ZWNmZmNkY2ZhZDc4MjQxYWQ0ZTIxNWVkNTY1NGIzZDU5NzEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY5NjU1YjNmMWMzMmY0OGU1YWNiNjU1MWNiNmUxYmM2ODI2NWVjMTAzYTQxZDk3OWU1MTRhYWNlODAyMzllYTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIwNzg4YzQxMGVmODAxODcyNGExMzk4ZGNkZWVmNTQwMTQ0MzZiNDJlYzg3YWI0YTc2ODk1YThhOWM2NzBmY2EifQ"
         },
         {
-          "resource": "repo://src/disk/caches.rs#L387-L441",
-          "version": "repo-lines-v1:sha256:1ae09826812183b2639f1cdf9d1a209a1fb45e41da2bbd0c4f83a2a4a464dce5:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4ZDAwY2E0MTBkNjgyYjM5ZDViZDZmNDllMmY3NmZiMjEyYjk0YzNhNDQ0MjcxMGQ4MzgwNGI4OWNlYjMxNGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBiMDExZTVkNTYwYjgzMjk0ODdiZWYyNTI5MzQ2YjE0MmM2NzNhYTk3NzI0NjQ3ODUzOWVmMjFiZDZjNzExZWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQxMWJjZjk5NmU5ZDllOTQ5N2IxMjM0NjlmODVjMWU0MTc0NjNlZDZlYzVlNDFhZmIzZDM3YjcxOGQ0YzUwOTUifQ"
+          "resource": "repo://src/disk/caches.rs#L353-L395",
+          "version": "repo-lines-v1:sha256:d763a07dba088e806406c7045dfc7a11d6f49411b4311e95d577276e7929c50d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjRiODA5NDJiOGY5MWRhYTJmZThkMzAzZmZhNDQ0NmExMjRiOWQ1MmJmYzAxMjM1MjczODg4Nzc0MjgyMzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY5MTBiNGJmMmUxY2ViYzhmNzlkNzkxMjdiYWM2YWI4NmM0ZWMzMjU5MjEzOTJjY2MzMjA4ZmJhNGY2YjNlNTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk5OWJkZWZlZWFjYTYzNDBlMDI5MGRjODZlODg5Yzg5ZDVlMTg5YWE1YmE0NGI1ODViM2I3MDczNGY0YTYyZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZlYjEwNzc4YmYwMGFjOWZhZjhlZGRhMzBhM2ZkNTIxMzFkYTlmMDgxYmYxNGQwZjI3OTU1MzUxNjVlYjhlMWEifQ"
+        },
+        {
+          "resource": "repo://src/disk/caches.rs#L408-L427",
+          "version": "repo-lines-v1:sha256:50f750d97363ef924c79d503ece369730daddc49991fcd731b2799aba73743a3:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY0ZDk1MjI0YWQ3NzRhNmU3NzRiMDM5NGJlMGMwODQxYzFjM2JhZWJjYWMyNDVhN2U2MTQ1OTM1ZTJjZGQ2MDUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkNDk2OGQyYjYyMTVlM2MyYjAzOWQ1N2E3YjEwYmNjYWFkZTUyYTQwNTE3MTBiYTI5OTk2Nzc0MmRhMjE1ZjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU3YjFiYTFkMWFjYzhjYWM4ZTg2NDVmNmI4NzRhMTBmNWE2MjkxMGMyOGM1MTY0YjIwOTEyMGVkZjQ3ZWRiMmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg3NTk5M2MwMDNlZGI0OGY5YmUzZWYyYzdlYTU2ZDkyZWFkNWRiYWE5N2Y0MDAwYzAwODYzODQ4M2ZmZTQ5ZDIifQ"
         }
       ]
     },
@@ -75,16 +79,16 @@
       "statement": "Filename encryption v2 uses deterministic SIV construction: BLAKE2b-512 derives a 192-bit XNonce from a domain-separated key, parent_inode, and plaintext name; XChaCha20-Poly1305 AEAD encrypts with parent_inode bound in 20-byte AAD (kind + domain + parent_inode); output is unpadded Base64URL prefixed with '_e_'. Decryption re-derives the SIV nonce from candidate plaintext and verifies it constant-time against the payload nonce. Legacy v1 (12-byte ChaCha20Poly1305 with BLAKE2b SIV) fallback is attempted only when encryption_version < ENCRYPTION_SCHEME_CONTEXT_BOUND (pre-v2 images). Encryption v3 (ENCRYPTION_SCHEME_AES256_GCM_V3) uses RFC 8452 AES-256-GCM-SIV with deterministic 12-byte nonce (\"OFN3\" + parent_inode) and the same AAD, with no fallback to legacy schemes.",
       "evidence": [
         {
-          "resource": "repo://src/encryption.rs#L1112-L1182",
+          "resource": "repo://src/encryption.rs#L1124-L1194",
           "version": "repo-lines-v1:sha256:18283639eb72e65bef0fbbcc3bfafb8ff11fe9d3288293082d761b1eec0c4738:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg5Zjk2NGJkNDVmMGViYmJjYTNhYTcwZjI3NGYxMmJkZWY1ZTUzZDAxODNiMThmODdlZjY3ZmZiMmVlMTllN2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBjYWVmYzA0YzlkNjMzNzdlMzhiN2QyZmU5NjNlOWYzMGQwMGVjZGNiMzY5MDI0OTIxZTJkNzM5NmMwMGIwODIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY4ODllOGM3YjJkYjIxYzJjOTViNzQ5NjVjYjU0YmY4ZTY1NmQ4YWQ0YmViYmIxOWJiNzM2NmMwNzhhZDA4YzIifQ"
         },
         {
-          "resource": "repo://src/encryption.rs#L1230-L1479",
-          "version": "repo-lines-v1:sha256:568f38a458ae6f4b9b3ff9e98098da98a6f3ce9954d2613a1ddf60aa46151d65:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjY2EwODczNTY5OWEzYzU0MTczZjAwODM4NGQ1N2Y4NmU2N2E1Y2MzMDQwZjk3MmQyYWYxN2VjNDhlYzYwYThmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNWI3YmVmMzQ1NDEzYWRhY2EwOGJjMmY2NzhlYzJiMzgwOWM5MjcyMzJhMDgzYTI5MmU0NTY5ZDQ1YzkyMmQxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5Y2VhNDYyMmRhZDIxYWM3ZTIzYjMyMDk4N2MxOTg1ZGE4MGQ3ZDI2YTRkYTJiZDJkODlmYzRhMzc2NTFiNTZiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxYjYzYmNkNmIxZjBlNTAxYTMxZGI0MGE0NDk3Y2VkOGQzYTA2OGMwM2FmMmEyMmYyNzc2Njg3OWY5YjJmOTQyIn0"
+          "resource": "repo://src/encryption.rs#L1242-L1530",
+          "version": "repo-lines-v1:sha256:a051184c53705286bffc4bfc4b5894bd2d639d56e56129fac9b60889650cf4df:eyJzZWxlY3RlZExpbmVDb3VudCI6Mjg5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjY2EwODczNTY5OWEzYzU0MTczZjAwODM4NGQ1N2Y4NmU2N2E1Y2MzMDQwZjk3MmQyYWYxN2VjNDhlYzYwYThmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNWI3YmVmMzQ1NDEzYWRhY2EwOGJjMmY2NzhlYzJiMzgwOWM5MjcyMzJhMDgzYTI5MmU0NTY5ZDQ1YzkyMmQxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5Y2VhNDYyMmRhZDIxYWM3ZTIzYjMyMDk4N2MxOTg1ZGE4MGQ3ZDI2YTRkYTJiZDJkODlmYzRhMzc2NTFiNTZiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxYjYzYmNkNmIxZjBlNTAxYTMxZGI0MGE0NDk3Y2VkOGQzYTA2OGMwM2FmMmEyMmYyNzc2Njg3OWY5YjJmOTQyIn0"
         },
         {
-          "resource": "repo://src/encryption.rs#L941-L960",
-          "version": "repo-lines-v1:sha256:24bbcbb0dfab65f64177e2af4d1e1ad99feaca5488a08b9736d927130ff7f418:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyZGE4ZGY3YWUxMjYyYzkzN2YyOTI5NjE2OTY4NDU4OTQyYmQ1ZTU0YzcyNzA1NmQxOWI3M2ZhMmIzNDlkMzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhZTdjYzYxNjJhNDIxZTc1NzBmNzc5NWUxNjdlYTBjY2QwNzY5YjA2MjJiNjc0NTQ0MDI4NDY5ZjY5OWJlOWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ5M2NjYmZhMGZlYTFhOTE5NWQ5OWRhNGE0NWY2ZWQ0MGY1NWQ2NzgyOWYxMjRjMGFhMmMzODE3ZTFjOTc0OTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVhNDdmYjM3ZTI2NjgxOWJjYTYxYzZhNzc2MzczNWI4YzBmMjQ1YWNhYTA0ZDM5NmUwNmJlMDJiOTc5MjgyOWEifQ"
+          "resource": "repo://src/encryption.rs#L942-L972",
+          "version": "repo-lines-v1:sha256:4a6703643c8bdac31d9028dbf336d5be63d2705dd2e05877e09054774032bb4b:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyZGE4ZGY3YWUxMjYyYzkzN2YyOTI5NjE2OTY4NDU4OTQyYmQ1ZTU0YzcyNzA1NmQxOWI3M2ZhMmIzNDlkMzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhZTdjYzYxNjJhNDIxZTc1NzBmNzc5NWUxNjdlYTBjY2QwNzY5YjA2MjJiNjc0NTQ0MDI4NDY5ZjY5OWJlOWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ5M2NjYmZhMGZlYTFhOTE5NWQ5OWRhNGE0NWY2ZWQ0MGY1NWQ2NzgyOWYxMjRjMGFhMmMzODE3ZTFjOTc0OTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVhNDdmYjM3ZTI2NjgxOWJjYTYxYzZhNzc2MzczNWI4YzBmMjQ1YWNhYTA0ZDM5NmUwNmJlMDJiOTc5MjgyOWEifQ"
         }
       ]
     },
@@ -93,11 +97,11 @@
       "statement": "FUSE layer performs pure-Rust NFD→NFC filename normalization for macOS compatibility, covering Hangul Jamo algorithmic composition, Japanese Kana dakuten/handakuten, and Latin/Cyrillic combining diacritics, with zero-allocation fast path for ASCII and already-composed strings.",
       "evidence": [
         {
-          "resource": "repo://src/fuse.rs#L408-L582",
+          "resource": "repo://src/fuse.rs#L480-L654",
           "version": "repo-lines-v1:sha256:a4f45f26befb84cd71a127a3fd962f6b4b705534a3db17845c220b631fc450c1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkZWZjNjFhMWU2M2ZmNzk3YTgxYTUwM2M5MWYxNjdhMTc5ZDNlM2MwYWU5MWJlNzE5Njc4ZTEwMTYyNzMwYjcwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5MGNhNzFiMzU0ZmJhMjNjZWEwZDMzOTg4MzhhYjhhMWJhMTc0ZjYwYzc1YzYzNzY1MTM1ZTZmMTRkYjhhMjMzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4ZDk0NzY2Mzg1YzRkNzMyZWZkZWVjNTUzNzMzMWI4OGY1ZjBkZmE4ZWVhYWVjYTkwMDg1ZjlmZjMyODU4NTRlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlOTQxOTE5ZTk3YzQ1YjA3NjVkN2NjYzg5NGYwZGRiNDE3ZmQ1NDc5ZjMyMzE2ZWRjYjI5MjM3Y2JhNzNmNjJlIn0"
         },
         {
-          "resource": "repo://src/fuse.rs#L693-L716",
+          "resource": "repo://src/fuse.rs#L765-L788",
           "version": "repo-lines-v1:sha256:880255a674cc78f544706a139a2a7c38c17e430d310cdacffb23ff76e2c864fd:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlOGQxOWYyODc0YjE3YmExYTIzZWFlNTViNjFiY2ZiMTNhOTlkODc5MTIyYWM1MzBmOWJhYTEwYWY4NTNiYmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5M2ZjOTc4OTQxNDA2MjMwOTZjYTlkYjcxNTQ0MjJkNDA0NGNkZGJmYzk1YWQ0MGRhYTc4NWY5YjkzNDJjZmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcwYTZlYzVhMzc2MzI3MGFjYTczZWI1MzFmYjVhYzYxZjVhNGZlMGFkYWJlYTQ0MGJmNmVlM2FjOTBjNjIwMDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQzZDA4NjRkY2RkYzIyZDNkZWFiOGVmYjNlNjNhODQ3NzExYmYyMGVlNzE3MjM5N2ZkOWU0YTUyNTAzZWJiMjYifQ"
         }
       ]
@@ -119,6 +123,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-08T19:50:59.331Z"
+    "at": "2026-12-15T15:14:14.331Z"
   }
 }

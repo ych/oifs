@@ -5,7 +5,7 @@ description: "OIFS dual storage backends—Mmap (zero-copy MAP_SHARED/PROT_READ)
 tags: ["storage", "mmap", "fileio", "backend", "architecture"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -15,7 +15,7 @@ sources:
     resource: repo://src/disk/caches.rs
   - id: openwiki-source-62eef0b8799186dd9e2faae9
     resource: repo://src/storage.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 # Dual Storage Engine: Mmap and FileIo
@@ -98,214 +98,196 @@ flowchart TD
 
     style Mmap fill:#e8f5e9,stroke:#2e7d32
     style FileIo fill:#e3f2fd,stroke:#1565c0
-    style MmapVariants fill:#f3e5f5,stroke:#7b1fa2
-    style FileIoComponents fill:#fff3e0,stroke:#ef6c00
 ```
 
-## Mmap Backend (Default)
+## ImageBacking: Unified Storage Abstraction
 
-### Variants
-
-| Variant | Protection | Use Case | Zero-Copy Slice |
-|---------|------------|----------|-----------------|
-| `MmapMut` | `PROT_READ | PROT_WRITE`, `MAP_SHARED` | Read-write mounts | `&mut [u8]` |
-| `MmapReadOnly` | `PROT_READ` | Read-only mounts (`0444` files) | `&[u8]` |
-
-### Characteristics
-
-- **Throughput**: 40–58 GB/s on resident pages (memcpy from page cache)
-- **Write path**: Direct `&mut [u8]` into mapping; pages dirtied in OS page cache
-- **Durability**: Controlled by `DurabilityMode` (Lazy / RangeAsync / Strict / LegacyWholeMmapAsync)
-- **Failure mode**: `SIGBUS` on underlying storage I/O error or truncation
-- **Unsafe**: Requires `unsafe` for `mmap`/`munmap` and relies on advisory locking
-
-### Flush Semantics
-
-| DurabilityMode | Behavior |
-|----------------|----------|
-| `Lazy` (default) | No per-mutation `msync`; survives process crash; explicit `flush()` or OS writeback for power-loss durability |
-| `RangeAsync` | Coalesced `msync(MS_ASYNC)` on mutated byte ranges (bridges 1 MiB gaps) |
-| `Strict` | `msync(MS_SYNC)` on each mutation; guarantees physical storage reach |
-| `LegacyWholeMmapAsync` | `msync(MS_ASYNC)` on entire mapping per mutation |
-
-## FileIo Backend (Zero-mmap)
-
-### Core Design
-
-Pure positional `pread(2)` / `pwrite(2)` I/O **without ever calling `mmap()`**. Eliminates `SIGBUS`, `unsafe` memory-mapping hazards, and virtual-memory address-space pressure while keeping all I/O in Safe Rust.
-
-### Write-Through Mirrors
-
-| Mirror | Loading Strategy | Capacity | Writeback |
-|--------|-----------------|----------|-----------|
-| **Inode bitmap** | Eager (< 64 KiB) or lazy 4 KiB paged (`LazyBitmapMirror`) | Full bitmap size | `pwrite` on `BitmapSliceMut::flush_writeback()` |
-| **Data bitmap** | Same as inode bitmap | Full bitmap size | `pwrite` on `BitmapSliceMut::flush_writeback()` |
-| **WAL journal** | Eager read at mount (132 KiB = 33 blocks) | Fixed 132 KiB | Fine-grained (`FrameOnly`, `Append`, `HeaderAndTombstone`, etc.) |
-
-**Lazy threshold** controlled by `OIFS_FILE_IO_LAZY_BITMAP_KB` (default 64 KiB = 2 GiB data area). Read-only mounts **always** use lazy paged mode.
-
-### MetadataBlockCache (16-shard, 4 MiB)
-
-- **Sharding**: 16 `RwLock` shards, Fibonacci hash `block_id >> 60`
-- **Capacity**: 64 blocks/shard × 4 KiB = 4 MiB total
-- **Policy**: Second-Chance (Clock) with lock-free `referenced` bit (atomic `swap`)
-- **Entries**: `Arc<[u8; 4096]>` — `get()` releases shard lock before returning
-- **Hot path**: `read_u64_le(block_id, off)` reads pointer slots under shared lock without `Arc` clone
-
-### DataPageCache (64-shard, configurable)
-
-- **Sharding**: 64 `RwLock` shards, Fibonacci hash `block_id >> 58`
-- **Capacity**: `OIFS_FILE_IO_CACHE_MB` (default 32 MiB, max 4 GiB)
-- **Eviction**: Second-Chance Clock, identical to `MetadataBlockCache`
-- **Bypass threshold**: `MAX_CACHED_EXTENT = 64 KiB` — larger streaming reads bypass cache with single `pread`
-- **COW isolation**: `Arc::make_mut` on `update_if_present` isolates pinned readers
-- **Coalesced refill**: Contiguous missed blocks refilled via `preadv` (Linux) or sequential `pread`
-
-### Cache Coherence Protocol
-
-```mermaid
-sequenceDiagram
-    participant App as Application
-    participant DM as DiskManager
-    participant IB as ImageBacking::File
-    participant MC as MetadataBlockCache
-    participant DC as DataPageCache
-    participant BM as Bitmap Mirrors
-    participant JM as Journal Mirror
-
-    App->>DM: write_at(offset, data)
-    DM->>IB: write_all_at(offset, data)
-    IB->>IB: pwrite to file
-    IB->>BM: sync_overlap(offset, data)  // bitmap mirrors
-    IB->>JM: sync_overlap(offset, data)  // journal mirror (if in range)
-    IB->>MC: sync_write_range(offset, data)
-    IB->>DC: sync_write_range(offset, data)
-    Note over MC,DC: spans ≤ 64 blocks: per-block update<br/>spans > 64 blocks: bulk invalidate
-```
-
-### Journal Writeback Modes
-
-| Mode | Flush Scope | Use Case |
-|------|-------------|----------|
-| `FrameOnly` | Ring frame + optional wrap pad only (no header) | Barrier #1 of group commit |
-| `Append` | Frame (+ wrap pad) then 64-byte header | Non-Strict / deferred commit |
-| `HeaderAndTombstone` | Ring offset 0 tombstone + header | Checkpoint / wrap reset |
-| `HeaderOnly` / `HeaderCommit` | 64-byte header only | Cleanup / Strict header commit |
-| `Full` | Entire 132 KiB region | Initial formatting |
-
-**Coalescing rule**: When `frame_start == 0` (clean mount, checkpointed ring, or wrap-around), `Append` coalesces header + frame into **one** `pwrite` (`journal_append_can_coalesce_header_and_frame`). On `pwrite` failure, mirror bytes are **rolled back** from disk.
-
-### Flush Semantics
-
-`flush_range` **always uses full `sync_data()`** (never `sync_file_range`) because:
-- `sync_file_range(2)` does not issue storage `FLUSH`/`FUA` barriers
-- `sync_file_range(2)` does not commit host-filesystem sparse extent metadata
+The `ImageBacking` enum unifies the three backing variants behind a single interface that the `DiskManager` uses for all storage operations:
 
 ```rust
-// src/storage.rs:3950
-const fn select_file_io_range_sync(...) -> FileIoRangeSyncStrategy {
-    if read_only || len == 0 { Noop } else { FullSyncData }
+// src/storage.rs:1831-1835
+pub(crate) enum ImageBacking {
+    Mmap(TrackedMmap),          // Read-write mmap (MAP_SHARED)
+    MmapReadOnly(Mmap),         // Read-only mmap (PROT_READ)
+    File(Box<FileBacking>),     // Pure pread/pwrite
 }
 ```
 
-### Read Path
+- **`Mmap(TrackedMmap)`**: Wraps `memmap2::MmapMut` with optional metrics for `storage_sync` timing. Used for read-write mounts under `StorageMode::Mmap`.
+- **`MmapReadOnly(Mmap)`**: Wraps `memmap2::Mmap` (`PROT_READ`). Used for **all** read-only mounts when `StorageMode::Mmap` is selected—even on `0444` files.
+- **`File(Box<FileBacking>)`**: Pure `pread`/`pwrite` with write-through mirrors, a 16-shard `MetadataBlockCache` (4 MiB), and a configurable 64-shard `DataPageCache`. Used for `StorageMode::FileIo` (both read-write and read-only).
 
-```mermaid
-flowchart TD
-    Read["read_data_cached(offset, dst)"]
-    Small{"dst.len ≤ 64 KiB<br/>cache enabled?"}
-    Miss["Any block missing<br/>in DataPageCache?"]
-    Single["Single block miss"]
-    Multi["Contiguous multi-block miss"]
-    PreadV["preadv / pread blocks<br/>populate DataPageCache"]
-    Copy["Copy from cached Arc pages"]
-    Bypass["Single pread<br/>(streaming bypass)"]
+All three variants implement the same `ImageBacking` methods (`read_data_cached`, `write_all_at`, `with_block`, `journal_region_mut`, etc.), with behavior branching on the variant.
 
-    Read --> Small
-    Small -- No --> Bypass
-    Small -- Yes --> Miss
-    Miss -- No --> Copy
-    Miss -- Single --> PreadV
-    Miss -- Multi --> PreadV
-    PreadV --> Copy
+## Mmap Backend (StorageMode::Mmap)
+
+### Read-Write: MAP_SHARED
+
+Read-write mounts use `memmap2::MmapMut` with `MAP_SHARED`, providing:
+- True zero-copy `&[u8]` / `&mut [u8]` slices into the mapped file
+- Kernel-managed page cache and dirty page writeback
+- `flush()` via `mmap.flush()` (or `msync(MS_SYNC)`)
+
+### Read-Only: PROT_READ
+
+Read-only mounts use `memmap2::Mmap` with `PROT_READ`, providing:
+- True zero-copy `&[u8]` slices on **any** file permissions (including `0444`)
+- No kernel writeback; clean page eviction
+- `flush()` is a no-op
+
+### Performance
+
+On resident pages, zero-copy slicing delivers **40–58 GB/s** throughput (memcpy-bound). Cold pages incur synchronous page faults.
+
+### Failure Modes (SIGBUS Hazards)
+
+`MAP_SHARED` mappings are vulnerable to `SIGBUS` on:
+- Underlying file truncation while mapped
+- Disk I/O errors on the backing storage
+- NFS stale file handles
+- Hole punching (`fallocate(FALLOC_FL_PUNCH_HOLE)`) on the mapped range
+
+The process receives `SIGBUS` on access to the affected pages. `FileIo` eliminates this entire class of hazards by never calling `mmap()`.
+
+## FileIo Backend (StorageMode::FileIo)
+
+`FileBacking` implements pure positional I/O (`pread`/`pwrite`) with **no memory mapping**. It maintains coherence through:
+
+### Write-Through In-Memory Mirrors
+
+| Mirror | Purpose | Loading |
+|--------|---------|---------|
+| **Inode bitmap** | Tracks allocated inodes | Eager if ≤ `lazy_bitmap_threshold_bytes` (default 64 KiB, configurable via `OIFS_FILE_IO_LAZY_BITMAP_KB`); otherwise lazy on first mutation/slice |
+| **Data bitmap** | Tracks allocated data blocks | Same lazy/eager policy as inode bitmap |
+| **WAL journal** | 132 KiB ring buffer for `DurabilityMode::Strict` | Eager on RW; **not loaded** on read-only mounts (verified via header-only `pread`) |
+
+Mirrors are `LazyBitmapMirror` instances that load on demand via 4 KiB pages through `MetadataBlockCache`, keeping mount-time RSS near zero for large images.
+
+### MetadataBlockCache (16-shard, 4 MiB cap)
+
+- **Shards**: 16 (`MetadataBlockCache::NUM_SHARDS`)
+- **Capacity**: 64 blocks/shard × 4 KiB = 256 KiB/shard = **4 MiB total**
+- **Entries**: `Arc<[u8; 4096]>` (4 KiB blocks for indirect pointers, directories, inode table slots)
+- **Eviction**: Second-Chance Clock per shard with ring buffer + hand index
+- **Sharding**: Fibonacci hash (`block_id × 0x9E37_79B9_7F4A_7C15 >> shift`)
+- **Lock-free hit path**: `get()` acquires shard `RwLock` read guard, updates clock bit atomically, releases lock before returning `Arc`—nested `with_block` calls are strictly deadlock-free even on same shard
+- **Coherence**: `sync_write_range(offset, src)` updates or invalidates covered blocks; spans > 64 blocks bulk-invalidate instead of per-block updates
+
+### DataPageCache (64-shard, configurable, default 32 MiB, max 4 GiB)
+
+- **Shards**: 64 (`DataPageCache::NUM_SHARDS`)
+- **Default capacity**: 32 MiB via `OIFS_FILE_IO_CACHE_MB` (or `DEFAULT_FILE_IO_CACHE_BYTES`)
+- **Max capacity**: 4 GiB (`MAX_FILE_IO_CACHE_BYTES`)
+- **Entries**: `Arc<[u8; 4096]>` with `Arc::make_mut` COW isolation for in-place updates under pinned readers
+- **Eviction**: Second-Chance Clock per shard (same structure as `MetadataBlockCache`)
+- **Sharding**: Fibonacci hash (same multiplier, different shift for 64 shards)
+- **Scan resistance**: `MAX_CACHED_EXTENT = 64 KiB` — reads larger than 64 KiB bypass the cache with a single `pread` to preserve sequential throughput and avoid scan pollution
+- **Coherence**: `sync_write_range` updates cached blocks in-place via `Arc::make_mut` (COW) for spans ≤ 64 blocks; larger spans bulk-invalidate
+
+### Journal Writeback Modes
+
+`JournalRegionMut` tracks fine-grained writeback modes for the WAL ring:
+
+| Mode | Trigger | Written Range |
+|------|---------|---------------|
+| `Full` | `format_journal` | Entire 132 KiB journal region |
+| `HeaderOnly` | Checkpoint / reset | 64-byte header `[0..64]` |
+| `HeaderCommit` | Strict WAL commit (after frame+pads durable) | 64-byte header |
+| `HeaderAndTombstone` | Ring wrap at offset 0 | Tombstone `[block_size..block_size+len]` + header |
+| `FrameOnly` | Barrier #1 (async group-commit) | Appended frame + optional wrap-pad **only** |
+| `Append` | Barrier #2 / deferred commit | Frame + wrap-pad + 64-byte header |
+
+**Coalescing optimization**: When a frame starts at ring offset 0 (clean mount, checkpointed ring, or wrap-around), `Append` coalesces header + frame into **one contiguous `pwrite`** (`journal_append_can_coalesce_header_and_frame`).
+
+**Rollback on failure**: Every writeback path rolls back the affected in-memory mirror bytes (`journal_buf`, bitmap mirrors) on `pwrite` failure by re-reading from disk, maintaining coherence.
+
+### Read Path: `read_data_cached`
+
+```rust
+// src/storage.rs:2470-2550
+pub(crate) fn read_data_cached(&self, offset: u64, dst: &mut [u8]) -> io::Result<()> {
+    // Mmap/MmapReadOnly: direct memcpy
+    // FileIo:
+    //   - cache disabled or len > 64 KiB -> single pread (streaming bypass)
+    //   - else: per-block cache lookup (try_copy_into)
+    //     - hit: memcpy from cached Arc<[u8; 4096]>
+    //     - miss: coalesce contiguous missed full blocks into one preadv
+    //       - single block: allocate page, pread, insert, copy
+    //       - run > 1 block: allocate page vec, preadv contiguous, insert all, copy
+}
 ```
+
+- **Random reads ≤ 64 KiB**: Served from `DataPageCache`; contiguous misses merged into a single `preadv`
+- **Streaming reads > 64 KiB**: Bypass cache entirely with one `pread` — preserves throughput, prevents cache pollution
+
+### Write Path Coherence: `sync_mirrors_on_write`
+
+```rust
+// src/storage.rs:1663-1686
+fn sync_mirrors_on_write(&mut self, offset: u64, src: &[u8]) {
+    let write_end = offset.saturating_add(src.len() as u64);
+
+    // 1. Bitmap mirrors (inode + data) if write is before data region
+    if self.data_off == 0 || offset < self.data_off {
+        self.inode_bitmap.sync_overlap(offset, src);
+        self.data_bitmap.sync_overlap(offset, src);
+        // 2. Journal mirror if overlapping
+        if !self.journal_buf.is_empty() {
+            // copy overlapping bytes into journal_buf
+        }
+    }
+
+    // 3. MetadataBlockCache + DataPageCache coherence
+    if !src.is_empty() {
+        self.block_cache.sync_write_range(offset, src);   // ≤64 blocks: per-block update; >64: bulk invalidate
+        self.data_cache.sync_write_range(offset, src);    // same strategy
+    }
+}
+```
+
+**Bulk invalidation threshold**: Both caches use `span ≤ 64 blocks` for per-block `update_if_present` (COW via `Arc::make_mut`); larger spans call `invalidate_block_range(first, last)` for O(shards) bulk removal.
+
+### Cache Control API
+
+`DiskManager` exposes:
+- `set_file_io_cache_bytes(bytes)` — resize/disable `DataPageCache` (0 = disabled)
+- `file_io_cache_bytes()` — configured capacity
+- `file_io_cache_used_bytes()` — current resident bytes
+
+Environment variable `OIFS_FILE_IO_CACHE_MB` sets default capacity at mount time (clamped to 4 GiB max).
+
+### Flush Semantics
+
+- **Mmap**: `mmap.flush()` (range flush via `msync` on some platforms)
+- **FileIo**: **Always** `file.sync_data()` (full `fdatasync` equivalent) — never `sync_file_range`, because the latter does not issue storage `FLUSH`/`FUA` barriers nor commit sparse extent metadata on the host filesystem. Ranged flush (`flush_range`) is not supported on FileIo; full sync is required for crash durability.
 
 ## Shared Backend-Agnostic Caches
 
-| Cache | Shards | Policy | Capacity | Key |
-|-------|--------|--------|----------|-----|
-| `ChunkReadCache` | 16 | LRU (VecDeque, 4/shard) | Unbounded entries | `(inode_id, chunk_idx, raw_entry, valid_len)` |
-| `DecodedBlobCache` | 16 | LRU + global byte cap | 2/shard, 16 MiB/entry, 32 MiB total | `(inode_id, size, compressed_size, first_block, nonce)` |
-| `ShardedDirCache` | 32 | Lazy build after 8 cold scans | Unbounded per-dir | `dir_inode_id` |
-| `BoundedInodeCache` | 32 | Second-Chance Clock | 2048 total (single-entry eviction) | `inode_id` |
+These caches live in `DiskManager` and are **independent of storage mode** (used by both Mmap and FileIo):
 
-### ChunkReadCache
-- For seekable 64 KiB chunked compression (`CompressionMode::Seekable`)
-- Lock-free `entry_count` fast-path bypass: single atomic load on invalidation
-- Sharded by `(inode_id, chunk_idx)` Fibonacci hash
+| Cache | Shards | Capacity | Purpose |
+|-------|--------|----------|---------|
+| `ChunkReadCache` | 16 | 4 entries/shard | Seekable 64 KiB chunk decompression (lock-free empty bypass) |
+| `DecodedBlobCache` | 16 | 2 entries/shard, 16 MiB/entry, 32 MiB total | Non-seekable full-payload decode (positional `read_at`) |
+| `ShardedDirCache` | 32 | Lazy build after 8 cold scans (`DIR_INDEX_BUILD_AFTER_SCANS`) | Directory name index (`stored` + `plain` maps) |
+| `BoundedInodeCache` | 32 | 2048 entries (configurable), single-entry Second-Chance eviction | Inode metadata cache |
 
-### DecodedBlobCache
-- For non-seekable compressed/encrypted files (`read_at` full-file decode)
-- Per-shard `MAX_ENTRIES = 2`, `MAX_ENTRY_BYTES = 16 MiB`, `MAX_TOTAL_BYTES = 32 MiB`
-- Global cap enforced by evicting from peer shards without holding two locks
-- Key includes encryption nonce and compressed size for invalidation safety
+## Trade-Off Summary
 
-### ShardedDirCache
-- `DirIndex` starts empty, caches positive lookups
-- After 8 cold scans (`DIR_INDEX_BUILD_AFTER_SCANS`) or first negative lookup, builds **complete** index (hits + misses O(1))
-- `stored` map: on-disk name (ciphertext if encrypted) → `(inode_id, block, hash)`
-- `plain` map: plaintext name → `(inode_id, hash)` (encrypted FS only)
-
-### BoundedInodeCache
-- 32 `RwLock` shards, Fibonacci hash `inode_id & 31`
-- Per-shard `VecDeque` order + `FxHashMap` with `AtomicBool referenced` (Clock algorithm)
-- **Replaced old wipe-on-capacity policy** with single-entry eviction (tests: `test_cache_evicts_single_oldest_entry_not_all`)
-- `uses_direct_mmap_inode()` bypasses cache for format v2+ on Mmap (zero-copy from mapping)
-
-## Trade-off Summary
-
-| Dimension | Mmap (Default) | FileIo |
-|-----------|----------------|--------|
-| **Throughput (resident)** | 40–58 GB/s (zero-copy) | ~memcpy from page cache + cache overhead |
-| **Write latency** | Lowest (direct to page cache) | `pwrite` syscall per mutation |
-| **RSS pressure** | Full image mapped (virtual) | Only cached blocks + bitmap mirrors |
-| **SIGBUS risk** | Yes (storage error, truncation) | None |
-| **Unsafe surface** | `mmap`/`munmap` | None (pure Safe Rust) |
-| **Read-only 0444 support** | Yes (`PROT_READ`) | Yes (`O_RDONLY`) |
-| **Durability control** | `msync` range/whole/async | `sync_data()` only (strict) |
-| **Cache control** | OS page cache only | User-space 4 MiB meta + 32 MiB data (tunable) |
-| **Journal replay** | In-place on mapping | Write-through mirrors + pwrite |
-
-## Runtime Switching
-
-Storage mode is **fixed at mount time** and cannot be changed on an open `DiskManager`. To switch:
-1. `drop(DiskManager)` (flushes on RW)
-2. Reopen with `DiskManager::open_with_storage_mode(path, 0, new_mode)`
-
-The process-wide default (`OIFS_STORAGE_MODE` / `--no-mmap` / `set_default_storage_mode()`) only affects constructors that don't specify an explicit mode.
-
-## Configuration Reference
-
-| Environment Variable | Affects | Default | Range |
-|---------------------|---------|---------|-------|
-| `OIFS_STORAGE_MODE` | Default backend | `mmap` | `mmap`, `pread`, `file`, `file_io`, `no-mmap` |
-| `OIFS_FILE_IO_CACHE_MB` | DataPageCache capacity | 32 MiB | 0–4096 MiB (0 = disabled) |
-| `OIFS_FILE_IO_LAZY_BITMAP_KB` | Bitmap eager-load threshold | 64 KiB | 0 = always lazy |
-| `OIFS_IO_BACKEND` | Mmap async engine | `epoll` | `epoll`, `io_uring`, `uring` |
-
-## Extension Points
-
-| Hook | Location | Purpose |
-|------|----------|---------|
-| `IoBackend::IoUring` | `src/io_engine.rs` | Linux `io_uring` for `FileIo` data reads |
-| `DurabilityMode::RangeAsync` | `src/disk.rs` | Coalesced async `msync` batching |
-| `DataPageCache::set_capacity_bytes` | `ImageBacking` API | Dynamic cache resize at runtime |
-| `BitmapSliceMut::set_dirty_bits` | `src/storage.rs` | Narrow bitmap writeback to changed bits |
-| `JournalRegionMut::mark_append_frame_only` | `src/storage.rs` | Fine-grained WAL commit protocol |
+| Dimension | Mmap (MAP_SHARED) | FileIo (pread/pwrite) |
+|-----------|-------------------|------------------------|
+| **Read latency (hot)** | ~memcpy (40–58 GB/s) | Cache hit: memcpy; miss: 1 syscall/block |
+| **Read latency (cold)** | Page fault (synchronous) | `pread` syscall |
+| **Write latency** | User-space memcpy; kernel writeback async | `pwrite` syscall per write (+ mirror updates) |
+| **Crash durability** | `msync`/`flush` on demand | `sync_data()` on `flush()`; WAL for Strict |
+| **SIGBUS risk** | Yes (truncation, I/O error, NFS, hole punch) | None (no mmap) |
+| **Memory overhead** | Kernel page cache only | User-space mirrors + 2 caches (~36 MiB default) |
+| **Read-only 0444 support** | Yes (PROT_READ) | Yes (pread on RO fd) |
+| **Cache control** | Kernel (madvise, fadvise) | Explicit API + env vars |
+| **Best for** | General purpose, hot working sets, read-heavy | NFS/unsafe storage, strict durability, bounded RSS |
 
 ## Related Pages
 
-- [Async I/O and Engines](async_io_and_engines.md) — io_uring integration, `IoEngine`, `Pread` backend
-- [Block Allocation](block_allocation.md) — bitmap mirrors, allocation hints
-- [Disk Manager and Persistence](disk_manager_and_persistence.md) — `DiskManager` lifecycle, flush/fsync, journal replay
-- [Architecture Overview](overview.md) — top-level component map
+- [Async I/O & Read Engines](../architecture/async_io_and_engines.md) — Pluggable data-block read engines (Mmap, Pread, IoUring)
+- [Disk Manager & Persistence](../architecture/disk_manager_and_persistence.md) — DiskManager API, mounting, durability modes
+- [Superblock & Layout](../architecture/superblock_and_layout.md) — On-disk format, bitmap/journal regions

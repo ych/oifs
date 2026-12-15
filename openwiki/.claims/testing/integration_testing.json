@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:4c15a5eae2d5f1fe69ee044f8f1a46622c384c7c99894180d57fa433c1f7256a",
+  "pageVersion": "sha256:dd66643edc757ee34e1880cbebe4e47ee2e159852ea5cfee2dd9050c38123f29",
   "claims": [
     {
       "id": "claim_f44a3380e74f4b1499fced3f31fed940",
@@ -18,7 +18,7 @@
       "evidence": [
         {
           "resource": "repo://tests/mcp_server_test.rs",
-          "version": "repo-file-v1:sha256:5db237d1a78d168fbeff3a54fab4171ce04ae4dfd38c0f653c944d10bf0830f2"
+          "version": "repo-file-v1:sha256:c37c5f6e05ef732756d7331e9f4a429a77b1255aa546413f0e160dda4d7a9d3a"
         }
       ]
     },
@@ -48,7 +48,7 @@
       "evidence": [
         {
           "resource": "repo://tests/format_migration_test.rs",
-          "version": "repo-file-v1:sha256:64b1eff708c401d9c6ebbb99ce8e59668453e8ea0709c4db1246681129a322f2"
+          "version": "repo-file-v1:sha256:af98e6af05a80b4d7999592af9877c099e8a8b8bbdf015f2e4f27bbf39912b5f"
         }
       ]
     },
@@ -72,7 +72,7 @@
         },
         {
           "resource": "repo://tests/ffi_c_cpp_test.rs",
-          "version": "repo-file-v1:sha256:bf19333847b7226da7fb435d90b581a2ee3250d320931ab1e0681d6a33ae8e08"
+          "version": "repo-file-v1:sha256:f720ce7fa94fabaff11b16e60291fd043baf789f44ced814383471ea7a10d3b4"
         },
         {
           "resource": "repo://tests/network_single_file_sync_test.rs",
@@ -82,11 +82,11 @@
     },
     {
       "id": "claim_f99592cacf7346fb9f9fa4857b6eff19",
-      "statement": "The FFI C/C++ test (tests/ffi_c_cpp_test.rs) compiles include/oifs.h with zero warnings under -Wall -Wextra -Wpedantic -Werror in both C11 and C++17, and exercises full lifecycle including version handshake (major=1, minor=9, patch=0, string=\"1.9.0\"), I/O backend switching, encrypted images, RAII handles, lambda callbacks, and 8-thread concurrent access through a shared handle.",
+      "statement": "The FFI C/C++ test (tests/ffi_c_cpp_test.rs) compiles include/oifs.h with zero warnings under -Wall -Wextra -Wpedantic -Werror in both C11 and C++17, and exercises full lifecycle including version handshake (major=1, minor=10, patch=0, string=\"1.10.0\"), I/O backend switching, encrypted images, RAII handles, lambda callbacks, and 8-thread concurrent access through a shared handle.",
       "evidence": [
         {
           "resource": "repo://tests/ffi_c_cpp_test.rs",
-          "version": "repo-file-v1:sha256:bf19333847b7226da7fb435d90b581a2ee3250d320931ab1e0681d6a33ae8e08"
+          "version": "repo-file-v1:sha256:f720ce7fa94fabaff11b16e60291fd043baf789f44ced814383471ea7a10d3b4"
         }
       ]
     },
@@ -96,7 +96,7 @@
       "evidence": [
         {
           "resource": "repo://tests/ffi_extended_test.rs",
-          "version": "repo-file-v1:sha256:b726e6c4be99e00b1740c4efe44eae4b938e298184751203ed29d4e4e08dad61"
+          "version": "repo-file-v1:sha256:63e2d78e0746969d51363a0bb37c91227917cc8e12678a998187c169cd2c3f2e"
         }
       ]
     },
@@ -106,7 +106,7 @@
       "evidence": [
         {
           "resource": "repo://tests/cpp_api_test.rs",
-          "version": "repo-file-v1:sha256:97343b3193323768e2d50efaeabb1ca3b131530c2f7c583fdd34bd7f8af6f0d4"
+          "version": "repo-file-v1:sha256:382662315ccb8096fc9b639067a73796c890a771b7b17227edd2220f50992cbe"
         }
       ]
     },
@@ -136,7 +136,7 @@
       "evidence": [
         {
           "resource": "repo://tests/encryption_test.rs",
-          "version": "repo-file-v1:sha256:7ac47f45b8b4797cdc07e11a06f9be60e3ce67e0f00293115c9f22b8987786bc"
+          "version": "repo-file-v1:sha256:bc8f428bd59683078adaa9181c73198f85572838817252ea8f739b950a7feade"
         }
       ]
     },
@@ -156,7 +156,7 @@
       "evidence": [
         {
           "resource": "repo://tests/transfer_test.rs",
-          "version": "repo-file-v1:sha256:55a29e43b0de397f61ba35d2444d466c67142b2ab59a7fa69359a9b0efc9d2f8"
+          "version": "repo-file-v1:sha256:dfc75b0aacd1295b6209dccf0fcf9611ee35883c0dc88b9119d6a9406b278362"
         }
       ]
     },
@@ -166,7 +166,7 @@
       "evidence": [
         {
           "resource": "repo://tests/seekable_chunked_test.rs",
-          "version": "repo-file-v1:sha256:4314aca12647a2efb6c6bb38bb81fe3c92ffe6c9c6ab393ee59e5ccb8572a62f"
+          "version": "repo-file-v1:sha256:b2f80651a566dbe47941c1aca547a76dd197b806a330b2a0c36cb41ba2d86be9"
         }
       ]
     },
@@ -196,7 +196,7 @@
       "evidence": [
         {
           "resource": "repo://tests/read_only_mode_test.rs",
-          "version": "repo-file-v1:sha256:b98400087a99a242f6e112bc874145a000111d9aff8bd6ca32d5b979ecf9a7bc"
+          "version": "repo-file-v1:sha256:a19170e80a6432478d0f000b061ceb771a1a01caddd37f28e372fc4b63808994"
         }
       ]
     },
@@ -213,6 +213,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-08T19:50:59.331Z"
+    "at": "2026-12-15T15:14:14.331Z"
   }
 }

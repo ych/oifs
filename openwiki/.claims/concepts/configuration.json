@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:fd23a789e7b8ae97e01e5430f4347e4d3e5b7554c6b541d74a2cf584dfd7910e",
+  "pageVersion": "sha256:ead40daf44c54d053827549c5fe2d44d97460c6a9a662fd210b6b2abbd9b3b1c",
   "claims": [
     {
       "id": "claim_24fdc69413274865997f03206d505392",
@@ -51,7 +51,7 @@
           "version": "repo-lines-v1:sha256:78bdc81981ece7a6b8cf780a491899984b31a0ab8247944355504e782ad56efd:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiY2UyNzU1YWEzZTU5NGEyNWQ3MjliZGZkNzA5NWUzYWFiNmVkYWE3ZjQzNWIyZmU1ZWQ2NzI5OWZlYjdhODVlZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjk5MzkzYTBmNjU2ZTNmNGFiODNlNDI3MzMyMGIyODJlZjQ1MmY4MjVjOWM1MWE0ODE2Y2I2NTA0Njk5YTY5ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzk3ZTQ1MDA0NWIzYWM2ZTI2N2E0NTRkMTM1OGM4OTc2ODQ0YWY0NjUzNzgzMzM0YjdhNTEwNWNhNzAxYWU3MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGZkZmRlMzMxMDY3YmYxNzg1YzA2NDJkMDc4ZGE3YmM5OWNjZGE2YjU4NzcyODJmMjNhMDFiNTcwYmJlOGYxMyJ9"
         },
         {
-          "resource": "repo://src/bin/oifs.rs#L699-L737",
+          "resource": "repo://src/bin/oifs.rs#L746-L784",
           "version": "repo-lines-v1:sha256:2ab55ef62a0cdc5abf52433105f5fa2d2aea216e1bb0defd1f415e08bcbebe54:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVhZDA1YWNhMTMyYzM1N2M2YjNhYzY3ZGZhOGU1ZDk0NDkwM2VjNzA4NGVhYzJkMGNlMDU5YTM4ZDFhZjU4YjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE4ZDFmNzhhYTFmM2U0ZDZjY2MyMmY3ZTRiMDNlMzYwNzQyMDFjZTI2NzNiMjI1YjU2OWI1Mjg4YWE5Y2RiMzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjEwZjIzMzM2YzVkNmNlZDdmZTUwOGQwNjg4NzEzYWMyYmNlMWE0MTIxNzUyNjBmN2M4OTNkMWZkOWVhNGVmMGQifQ"
         }
       ]
@@ -61,7 +61,7 @@
       "statement": "Durability modes balance power-loss resilience and write throughput: Lazy (default) updates mmap/page cache without per-mutation msync, survives process crashes, requires explicit flush for power-loss safety; RangeAsync asynchronously flushes modified byte ranges; Strict synchronously flushes modified byte ranges; LegacyWholeMmapAsync asynchronously flushes entire virtual memory map after each mutation.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L248-L274",
+          "resource": "repo://src/disk.rs#L289-L315",
           "version": "repo-lines-v1:sha256:9f83fb8ccb531b137732c80a30b074abfea534ced321fe61f640bb2fb0efecb6:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE4YmEzMGIyNjQ2ZmMzZGVhNzVmMjZkYmQ3Yjk1MmUwMGU2NzAwODZjNjQ5ZjAyNjNlZWFkM2RmY2E3M2ZkNjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJjOWUyYWI5N2NkM2Q0ZWQxZjFiZjNkZWI1MDRjZTE4ZmU0YjliZGJhMjYwNmUzY2U3MGFkNjUzOWE0ODljMTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImEwZTk3OTA4ODM4YmEyODMzMTI4NWU3NWEzMzQ0NmViMmVkOWNkMzM2Mzg3ZmQ4ODk5MGZmOTY5OGUzOWJhYzMifQ"
         }
       ]
@@ -93,15 +93,15 @@
       "statement": "OIFS filesystem properties include compression mode (Always, Never, Auto, Stream, Seekable), defragmentation mode (Safe, InPlace), and durability mode (Lazy, RangeAsync, Strict, LegacyWholeMmapAsync), each affecting behavior as described.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L136-L166",
+          "resource": "repo://src/disk.rs#L177-L207",
           "version": "repo-lines-v1:sha256:2bbad724057248b3a4e9bb6d4571eb774eb601244230a925a891eb34e7264ba2:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMyOTYxNjVmMTdkODUyNzhkNzI3ODYwMDRiZDQ5MjlhMGI2ZTRlMjQxNGJmZjI3ODBmMWM5ZDQ4OTYwZWUxMzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5ZjlkZDY1N2I5Yjk0MWRlNmVmOWIxMjcxNDA5ZWM0OTgwMDkxZGU5NGIxOTNlYTgzYTA3ODVmZTdkN2E1MWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ0ZThhYjg1YzJjYmQ5NjRiMmY1Y2ZkMjVjOTY5YTBiZTFlYWY1OTViOTA5ZmM2NmYwNzk2MzBiYTAzNDdkNTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY4MjgzMjgwZjM2NTU5MzFkOTM0ZmRhMGJhZDVmZjg4NTZhZGQzMjI0N2YxZGJiYzVhYzFhMGNkZGUwNGVjN2YifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L220-L236",
+          "resource": "repo://src/disk.rs#L261-L277",
           "version": "repo-lines-v1:sha256:f90d2c32757d63fb984a8bae7dafc72cdae8733db4594de2501ae74aea880897:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4ODk4NDIxNThiYzY3N2MyZDg0OWNkNWUyMTE5NGE1MzI2MmNhNjUzZTYxYjhjMzVmZTg0YjE5YzExNjA0NWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVlZDE2YmRhZTMxNjkxYjgwMDI5YjE1OTNlNzdhNjNlNWM0MzVhZjY3YWQyN2JjZTI0NjM4MWUyMzk2YWRlMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc5OGVkOTFmNTk5YzgwYzVmYmQyMmFhZjkwYzBkZTkzNmJlNzIwNDZmMGJhMGNkMDg0MWNmMDNiMzlmODY4OWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA5OTM2NDhkOTU2MjI1NTkyMjIxNDVlZjVjYjIzY2JjODBkMDY0ZmNlYTc3ZGZiZTdhZDViMGFkZWNiMjA0NzkifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L251-L286",
+          "resource": "repo://src/disk.rs#L292-L327",
           "version": "repo-lines-v1:sha256:557f1a4d56494a3f874283116b640d5c21480a5086ba936679322930453d6b32:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzMDRlNzFjZmUzYzdkNGQzMjdhNmU2OTRlNjNjZTc4MDRiYTdmZTMxOTU0MmFlMTlkNWJhNjViMDdiZDQ1NzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxNmQ0Njk0ZTczNDY3NWQ2Y2JkY2MyYjQzMDJmOWJkOGZiZTg0ZWZmZjc2NzhmY2Y1NzBiOTdhNDhkOTg0ZjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMxZDZlZDQ4NWEwNDkwM2NlOTMzMjZjNjg5N2I3YjcxZDRkOGM0Y2QxYjgwYmYxZTdjMzI5Yjc0ZjRmOWE5MDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFmMWZmNzIwMWMzMTBlMDVkYmRmMzdkMDI2YTRkODk5MmEzOTVhMmUzNGI3MTBlZDE1YWNhNGRiOTdiYTc2YmUifQ"
         }
       ]
@@ -109,6 +109,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-08T19:50:59.331Z"
+    "at": "2026-12-15T15:14:14.331Z"
   }
 }

@@ -1,11 +1,11 @@
 ---
 type: "Reference"
 title: "Testing & Verification"
-description: "Multi-tier verification strategy: empirical unit/integration tests (84+ test suites), Bolero property/fuzz testing (16+ harnesses), Shuttle DPOR concurrency testing (8 scenarios), Kani formal verification (145+ proofs across 20+ modules), ThreadSanitizer data-race detection, TLA+ model checking, and release_check.sh gate script."
+description: "Multi-tier verification strategy: empirical unit/integration tests (100+ test suites), Bolero property/fuzz testing (16+ harnesses), Shuttle DPOR concurrency testing (8 scenarios), Kani formal verification (165+ proofs across 25+ modules), ThreadSanitizer data-race detection, TLA+ model checking, and release_check.sh gate script."
 tags: ["testing", "verification", "kani", "shuttle", "bolero", "tsan", "release-gate", "formal-verification", "tla+"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
@@ -51,16 +51,32 @@ sources:
     resource: repo://src/ipc.rs
   - id: openwiki-source-813113339610c0170804687f
     resource: repo://src/journal.rs
+  - id: openwiki-source-32f1512ef9415ecb8e7277f7
+    resource: repo://src/keyslot.rs
+  - id: openwiki-source-ede3252abcfd488b7c655b72
+    resource: repo://src/kv/bloom.rs
+  - id: openwiki-source-70826c5a0ad7cadb0e98d2b1
+    resource: repo://src/kv/sst.rs
+  - id: openwiki-source-439cd724b8176877ef980376
+    resource: repo://src/kv/wal.rs
+  - id: openwiki-source-9e092a3d74c24954a34de41a
+    resource: repo://src/metrics.rs
   - id: openwiki-source-3631336be3d6ebf7c8d4dd97
     resource: repo://src/nfs.rs
   - id: openwiki-source-62eef0b8799186dd9e2faae9
     resource: repo://src/storage.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
+  - id: openwiki-source-520c905a80f094c7914b4036
+    resource: repo://src/xattr.rs
   - id: openwiki-source-cf4646d1b98d2e5c392cf784
     resource: repo://src/zstd_pool.rs
+  - id: openwiki-source-e7e663c3702d7169beb86ba7
+    resource: repo://tests/bitflip_corrupt_image_fuzz_test.rs
   - id: openwiki-source-4dd40261c9252cfa88de26ff
     resource: repo://tests/bolero_fuzz_test.rs
+  - id: openwiki-source-a3ce8ef81cc007fc501d3178
+    resource: repo://tests/cache_coherence_and_simd_filter_test.rs
   - id: openwiki-source-3a3f748bdf99b9136a141628
     resource: repo://tests/cli_test.rs
   - id: openwiki-source-120f0cc600d844dc98f88d46
@@ -69,6 +85,8 @@ sources:
     resource: repo://tests/crash_safety_test.rs
   - id: openwiki-source-bb40fa17bd09d24ebba1a72a
     resource: repo://tests/defrag_test.rs
+  - id: openwiki-source-909009dd87b5cef658a4786c
+    resource: repo://tests/dst_fault_injection_test.rs
   - id: openwiki-source-eef8257b6cec597b28315ce1
     resource: repo://tests/encryption_test.rs
   - id: openwiki-source-ac22c6c75748af0e3789862c
@@ -93,9 +111,11 @@ sources:
     resource: repo://tests/session_ipc_test.rs
   - id: openwiki-source-5b30823597738f668b07d33c
     resource: repo://tests/shuttle_concurrency_test.rs
+  - id: openwiki-source-ef6b66510a305d3804f79ba3
+    resource: repo://tests/stateful_differential_fuzz_test.rs
   - id: openwiki-source-7e83af15c06c419dab8a9232
     resource: repo://tests/transfer_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 # Testing & Verification
@@ -116,7 +136,7 @@ OIFS employs a multi-tiered verification strategy designed to ensure absolute da
 │ Concrete values  │       │ Permutes thread  │       │ Mathematical     │
 │ End-to-end I/O   │       │ interleavings    │       │ proofs for ALL   │
 │ FFI, CLI, MCP    │       │ Catches races &  │       │ symbolic inputs  │
-│ 84+ test suites  │       │ deadlocks        │       │ 145+ Kani proofs │
+│ 100+ test suites │       │ deadlocks        │       │ 165+ Kani proofs │
 └──────────────────┘       └──────────────────┘       └──────────────────┘
         ▲                            ▲                            ▲
         │                            │                            │
@@ -132,18 +152,19 @@ OIFS employs a multi-tiered verification strategy designed to ensure absolute da
                         └──────────────────────────┘
 ```
 
-1. **Empirical Test Suites (`tests/`)**: 84+ test files validate end-to-end integration, CLI operations, FFI memory safety, pluggable I/O engines, cross-platform endianness, encryption, defragmentation, fsck, MCP server integration, crash safety, network mode, FUSE, and format migration.
+1. **Empirical Test Suites (`tests/`)**: 100+ test files validate end-to-end integration, CLI operations, FFI memory safety, pluggable I/O engines, cross-platform endianness, encryption, defragmentation, fsck, MCP server integration, crash safety, network mode, FUSE, format migration, fault injection, and stateful differential fuzzing.
 2. **Controlled Concurrency Exploration (Shuttle)**: Uses DPOR (Dynamic Partial Order Reduction) to systematically explore thread interleavings, exposing heisenbugs, race conditions, and deadlocks.
 3. **Property-Based Fuzzing (Bolero)**: Generates arbitrary inputs to verify roundtrip invariants, panic-freedom, and semantic equivalence across parsers, codecs, and state machines.
 4. **Formal Verification (AWS Kani Rust Verifier & TLA+)**: Utilizes SAT/SMT solvers (CBMC/CaDiCaL) and formal specification to mathematically prove safety invariants across all possible symbolic inputs and concurrent protocol transitions.
 5. **ThreadSanitizer (TSAN)**: Dynamic data race detection for sharded caches, IPC, session management, and async pipelines (local nightly-only execution).
 6. **Benchmarks**: Ad-hoc performance tests for directory scaling, journal overhead, flush latency, and implementation comparisons.
+7. **Fault Injection**: Systematic N-th I/O, ENOSPC, and torn-write fault injection with crash trace replay and authoritative reference model validation.
 
 ---
 
 ## Test Suite Structure
 
-The `tests/` directory organizes ~84 test cases across specialized functional domains:
+The `tests/` directory organizes ~100 test cases across specialized functional domains:
 
 | Test File | Verification Scope | Key Invariants Checked |
 | :--- | :--- | :--- |
@@ -193,8 +214,12 @@ The `tests/` directory organizes ~84 test cases across specialized functional do
 | `tests/transfer_test.rs` | Transfer/Splice | Zero-copy file-to-file, cross-image, splice gates |
 | `tests/perf_comparison.rs` | Performance Comparison | Implementation comparison benchmarks |
 | `tests/perf_regressions_test.rs` | Perf Regression | Automated regression detection |
+| `tests/dst_fault_injection_test.rs` | Fault Injection | N-th I/O, ENOSPC, torn writes with replay verification |
+| `tests/stateful_differential_fuzz_test.rs` | Differential Fuzzing | fsx-style stateful model-based oracle |
+| `tests/bitflip_corrupt_image_fuzz_test.rs` | Bitflip Corruption | Corrupted image recovery, CRC32C validation |
+| `tests/cache_coherence_and_simd_filter_test.rs` | SIMD/Cache | Filter pipeline, cache coherence |
 
-> **Note**: Run `cargo test --list` for the full 84+ suite list. The table above covers representative categories; additional test files cover zstd context pooling, filter recommendation, block pointer bounds, signal handling, session edge cases, and more.
+> **Note**: Run `cargo test --list` for the full 100+ suite list. The table above covers representative categories; additional test files cover zstd context pooling, filter recommendation, block pointer bounds, signal handling, session edge cases, and more.
 
 ---
 
@@ -203,7 +228,7 @@ The `tests/` directory organizes ~84 test cases across specialized functional do
 ### Standard Empirical Tests
 
 ```bash
-# All integration tests (release mode, ~84 test suites)
+# All integration tests (release mode, ~100 test suites)
 cargo test --release
 
 # Specific test file
@@ -287,10 +312,10 @@ cargo test --test shuttle_concurrency_test test_shuttle_sharded_dir_cache_multi_
 ### Kani Formal Verification
 
 <!-- openwiki: broken internal link [../formal_verification/README.md] file "../formal_verification/README.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-Kani proofs (**145+**) are embedded directly in production source modules under `#[cfg(kani)]` modules named `kani_proofs` or `verification`. They are **not** in separate test files. See [docs/formal_verification/README.md](../formal_verification/README.md) for the full proof inventory.
+Kani proofs (**165+**) are embedded directly in production source modules under `#[cfg(kani)]` modules named `kani_proofs` or `verification`. They are **not** in separate test files. See [docs/formal_verification/README.md](../formal_verification/README.md) for the full proof inventory.
 
 ```bash
-# Run all ~145 proofs in parallel (8 CBMC workers)
+# Run all ~165 proofs in parallel (8 CBMC workers)
 cargo kani --lib -j 8 --output-format=terse
 
 # Run sequential (fallback if plugin too old)
@@ -309,13 +334,13 @@ cargo kani --lib --harness proof_block_path_roundtrip_all_indices
 | :--- | :--- | :--- |
 | `filters.rs` | 16 | Delta/Shuffle involution, pipeline roundtrip, transpose |
 | `inode.rs` | 9 | BlockPath bijection, tier boundaries, ChunkEntry isolation |
-| `inode_format.rs` | 3 | v2 encode/decode bijection, CRC32C bit-flip detection |
-| `superblock.rs` | 11 | Layout ordering, journaled non-overlap, validation |
-| `journal.rs` | 22 | Ring cursor, CRC32C bit-flip, coalescing, state machine |
+| `inode_format.rs` | 4 | v2 encode/decode bijection, CRC32C bit-flip detection |
+| `superblock.rs` | 12 | Layout ordering, journaled non-overlap, validation |
+| `journal.rs` | 23 | Ring cursor, CRC32C bit-flip, coalescing, state machine |
 | `allocator.rs` | 5 | Allocation bounds, roundtrip, exhaustion |
-| `bitmap.rs` | 7 | Set/clear/get, find_first, population count |
+| `bitmap.rs` | 9 | Set/clear/get, find_first, population count |
 | `directory.rs` | 10 | Entry encode/decode, hash, iteration |
-| `disk.rs` | 16 | Core disk operations, extent management |
+| `disk.rs` | 17 | Core disk operations, extent management |
 | `disk/batch.rs` | 2 | WriteBatch chunking, range coalescing |
 | `disk/caches.rs` | 1 | FileIo cache strategies |
 | `disk/maintenance.rs` | 1 | Auto-defrag maintenance |
@@ -329,7 +354,7 @@ cargo kani --lib --harness proof_block_path_roundtrip_all_indices
 | `ffi.rs` | 3 | Handle lifecycle, null safety |
 | `fuse.rs` | 3 | Protocol-level proofs |
 | `nfs.rs` | 3 | Protocol-level proofs |
-| `storage.rs` | 7 | Storage layer invariants |
+| `storage.rs` | 8 | Storage layer invariants |
 | `keyslot.rs` | 3 | Key derivation, slot encoding |
 | `kv/bloom.rs` | 2 | Bloom filter merge/contains |
 | `kv/sst.rs` | 3 | SSTable encoding/bounds |
@@ -377,6 +402,29 @@ java -cp tla2tools.jar tlc2.TLC OifsCowProtection.tla \
 
 ---
 
+## Fault Injection Infrastructure
+
+OIFS includes a sophisticated fault injection framework in `tests/dst_fault_injection_test.rs` and `tests/crash_vfs_power_loss_test.rs`:
+
+### Systematic N-th I/O Fault Injection
+- Injects `IoError` or `NoSpace` (ENOSPC) on the N-th write/sync operation
+- Tests inline WAL creates, large ordered-mode writes, `WriteBatch` atomic commits, rename-overwrite with xattrs, Seekable 64K + truncate + defragment
+- Verifies recovered filesystem state matches either pre- or post-commit atomic state via exhaustive prefix replay
+
+### Power-Loss Trace Replay
+- Records every exact `pwrite(2)`, `set_len(2)`, `sync_data(2)` barrier under `StorageMode::FileIo + DurabilityMode::Strict`
+- Replays exhaustive prefix cuts (`0..=N`), adversarial intra-barrier write reordering, random subset drops
+- Injects 512-byte torn-sector and 32-byte torn WAL ring header truncations across all Strict WAL operations
+- Tests both plaintext and encrypted images (Argon2id key derivation validated)
+
+### Deterministic Simulation Testing (DST)
+- Seeded pseudo-random workloads against in-memory reference model (`ModelFs`)
+- Verifies full payload parity, directory hierarchy parity, random `read_at` slices
+- Cross-mode `Mmap` ↔ `FileIo` reopens, `verify_integrity()` consistency checks
+- Tail-latency attribution (`lock_wait`, `storage_sync`, `ipc_rtt`)
+
+---
+
 ## Release Gate: `scripts/release_check.sh`
 
 The pre-release verification script runs an 8-step gate. It is the authoritative CI-equivalent for local validation.
@@ -405,9 +453,9 @@ The pre-release verification script runs an 8-step gate. It is the authoritative
 | **1** | `cargo fmt --check` | Code formatting | Never |
 | **2** | `cargo clippy --lib --bins -- -D warnings` | Zero-warning lint | Never |
 | **3** | `cargo build --release --all-targets --features mcp` | Release compilation | Never |
-| **4** | `cargo test --release` | Full 84-suite empirical test run | Never |
-| **5** | `cargo test --test shuttle_concurrency_test` | Shuttle DPOR concurrency | `--quick` or `--no-kani` (implied) |
-| **6** | `cargo kani -j 8 --output-format=terse` | ~145 Kani proofs parallel | `--quick` or `--no-kani` |
+| **4** | `cargo test --release` | Full 100-suite empirical test run | Never |
+| **5** | `cargo test --test shuttle_concurrency_test` | Shuttle DPOR concurrency | `--quick` (implied) |
+| **6** | `cargo kani -j 8 --output-format=terse` | ~165 Kani proofs parallel | `--quick` or `--no-kani` |
 | **7** | LLVM coverage (`llvm-profdata` + `llvm-cov`) | Code coverage report | `--quick` or `--no-coverage` |
 | **8** | `git status --porcelain` | Clean working tree | Never |
 
@@ -425,13 +473,21 @@ The pre-release verification script runs an 8-step gate. It is the authoritative
 
 | Tier | Tool | Scope | Guarantees | Location |
 | :--- | :--- | :--- | :--- | :--- |
-| **Empirical** | `cargo test --release` | 84+ integration suites | Concrete end-to-end correctness | `tests/*.rs` |
+| **Empirical** | `cargo test --release` | 100+ integration suites | Concrete end-to-end correctness | `tests/*.rs` |
 | **Property/Fuzz** | Bolero (`cargo bolero test`) | 16+ harnesses | Roundtrip invariants, panic-freedom | `tests/bolero_fuzz_test.rs` |
 | **Concurrency (DPOR)** | Shuttle (`cargo test --test shuttle`) | 8 scenarios | Race/deadlock freedom under exploration | `tests/shuttle_concurrency_test.rs` |
-| **Formal (SMT)** | Kani (`cargo kani --lib`) | 145+ proofs | ∀-quantified safety, bijectivity, layout | `src/*.rs` under `#[cfg(kani)]` |
+| **Formal (SMT)** | Kani (`cargo kani --lib`) | 165+ proofs | ∀-quantified safety, bijectivity, layout | `src/*.rs` under `#[cfg(kani)]` |
 | **Protocol** | TLA+ (TLC) | 1 spec | Linearizability of COW swap | `docs/formal_verification/OifsCowProtection.tla` |
 | **Dynamic Race** | TSAN (nightly) | Stress suites | Data race detection | `tests/*_stress_test.rs`, `tests/*_ipc_test.rs` |
+| **Fault Injection** | DST / VFS Crash Sim | N-th I/O, ENOSPC, torn writes | Crash consistency, replay equivalence | `tests/dst_fault_injection_test.rs`, `tests/crash_vfs_power_loss_test.rs` |
 
 ---
 
 ## Related Documentation
+
+- [Architecture: Disk Manager & Persistence](../architecture/disk_manager_and_persistence.md)
+- [Architecture: Journal](../architecture/journal.md)
+- [Testing: Crash Safety Testing](../testing/crash_safety_testing.md)
+- [Testing: Integration Testing](../testing/integration_testing.md)
+- [Testing: Kani Verification](../testing/kani_verification.md)
+- [Testing: TSan Testing](../testing/tsan_testing.md)

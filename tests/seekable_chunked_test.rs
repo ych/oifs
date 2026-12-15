@@ -452,6 +452,7 @@ fn test_seekable_chunked_encrypted_roundtrip_and_security() {
         DiskManager::open_with_password(&img_path, 30 * 1024 * 1024, Some(password)).unwrap();
     let re_read = dm_reopened.read_data(inode_id).unwrap();
     assert_eq!(re_read, payload);
+    drop(dm_reopened);
 
     // 9. Reopen with WRONG password must fail immediately at mount via header_mac
     let dm_wrong =

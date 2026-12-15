@@ -231,6 +231,7 @@ fn test_inode_cache_consistency_and_performance() {
 
     // 4. Persistence check: Reopen session from disk
     drop(session);
+    OifsSession::unregister_from_registry(img_path);
 
     let reopened = OifsSession::open(img_path, 20 * 1024 * 1024).expect("Failed to reopen session");
     let reopened_dir_b = reopened.resolve_path("/dir_a/dir_b").unwrap();
@@ -244,6 +245,7 @@ fn test_inode_cache_consistency_and_performance() {
     );
 
     // Clean up
+    drop(reopened);
     let _ = fs::remove_file(img_path);
 }
 
@@ -317,6 +319,7 @@ fn test_inode_cache_eviction_threshold_stress() {
     );
 
     drop(session);
+    OifsSession::unregister_from_registry(img_path);
     let _ = fs::remove_file(img_path);
 }
 
@@ -387,6 +390,7 @@ fn test_inode_cache_multithreaded_concurrent_access() {
 
     println!("Multi-threaded concurrent cache stress test completed cleanly with 0 errors!");
     drop(session_arc);
+    OifsSession::unregister_from_registry(img_path);
     let _ = fs::remove_file(img_path);
 }
 
@@ -425,6 +429,7 @@ fn test_encrypted_filesystem_with_inode_cache() {
 
     // Drop and reopen encrypted session
     drop(session);
+    OifsSession::unregister_from_registry(img_path);
 
     let reopened =
         OifsSession::get_or_open_with_password(img_path, 20 * 1024 * 1024, Some(password))
@@ -436,6 +441,8 @@ fn test_encrypted_filesystem_with_inode_cache() {
     let decrypted = reopened.read_data(reopened_file).unwrap();
     assert_eq!(decrypted, secret_data);
 
+    drop(reopened);
+    OifsSession::unregister_from_registry(img_path);
     let _ = fs::remove_file(img_path);
 }
 
@@ -557,6 +564,7 @@ fn test_inode_cache_invalidation_on_file_deletion_and_resize() {
     );
 
     drop(session);
+    OifsSession::unregister_from_registry(img_path);
     let _ = fs::remove_file(img_path);
 }
 
@@ -603,5 +611,6 @@ fn test_inode_cache_deep_directory_hierarchy_and_fsck_consistency() {
     );
 
     drop(session);
+    OifsSession::unregister_from_registry(img_path);
     let _ = fs::remove_file(img_path);
 }

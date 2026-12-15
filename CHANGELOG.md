@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Embedded KV Engine Upgrades (`740f56b`)**:
+  - Added `OIFSSST2` 4 KiB block prefix compression (`RESTART_INTERVAL = 16`, shared/unshared prefix delta encoding with Restart Point binary search, retaining 100% read compatibility for legacy `OIFSSST1`, `OIFSKVM1`, and `KVWL`).
+  - Added partial-overlap leveled compaction (`L0`–`L6`, `KvTable::compact_leveled`, triggered automatically on L0 pressure) with compaction/user write amplification telemetry (`kv_write_amplification()`, Prometheus counters).
+  - Added non-blocking MVCC snapshot isolation (`KvTable::snapshot()` / `KvSnapshot`, active watermark stripe retention protecting cross-level versions and external blobs from premature GC) and linearized `KvTable::compare_and_swap`.
+- **End-to-End Metadata Block CRC32C & Online Scrub (`ac6e066`)**:
+  - Added Block 0 `FEATURE_INCOMPAT_METADATA_CRC` (`incompat_flags` bit 0, enabled by default on newly created v3 images while preserving full read-write compatibility with unflagged 512-pointer / 4096 B legacy images).
+  - Protected 511-slot indirect pointer blocks (`[4088..4092) = "OIND"`, `[4092..4096) = crc32c`) and 4088 B directory blocks (`[4088..4092) = "ODIR"`, `[4092..4096) = crc32c`, with compact partial `FileIo` writes avoiding 4 KiB RMW) plus full-path WAL trailer sealing across write, chunked, batch, transfer, resize, and defrag paths.
+  - Added online read-only deep scrub (`DiskManager::scrub`, `OifsSession::scrub`, CLI `oifs scrub [--json]`) verifying SuperBlock/Block 0 extensions, inodes, indirect/directory/xattr blocks, and embedded KV `MANIFEST`/SST blocks.
+- **Columnar Numeric Container API (`ac6e066`)**:
+  - Added `src/columnar.rs` (`"OICOL1\0\0"` format, `ColumnWriter`, `ColumnReader`, `ColumnType`, `ColumnEncoding`) layering per-column `FilterConfig` SIMD filters + pooled parallel Zstd (`zstd_pool` / `par_for_index`), NaN-safe `ZoneMap` min/max pruning with `-0.0` normalization, late-materialization `ColumnReader::query`, 4-layer CRC32C verification, and Seekable encrypted persistence avoiding plaintext writes.
+- **Kani Formal Verification Suite Expanded to 172 Harnesses (+7 since v1.10.0)**:
+  - Added `proof_sst_v2_prefix_restart_roundtrip_and_panic_free`, `proof_sst_v2_header_and_parser_panic_free`, `proof_mvcc_snapshot_stripe_retention_and_overlap_selection`, `proof_block_path_511_and_indirect_trailer`, `proof_dir_block_trailer_isolation_and_bitflip`, `proof_zone_map_pruning_soundness`, and `proof_columnar_header_and_footer_parser_panic_free`, and extended `proof_block0_extension_regions_non_overlapping_and_roundtrip` for `FEATURE_INCOMPAT_METADATA_CRC` (`172` total `#[kani::proof]` harnesses in `src/`).
+
+### Fixed
+- **Explicit Per-OFD Lock Unlock Across Concurrent `fork() -> execve()` (`5858fcd`, `d3c64bd`)**: Added `DiskManager::unlock_whole_file` (`F_OFD_SETLK(F_UNLCK)` / `flock(LOCK_UN)`) and `HeldFileLock` RAII guard across `DiskManagerInner::drop`, mount early-error paths, and atomic file swaps (`resize_atomic_relayout`, `defragment_safe`), preventing an in-flight concurrent child `fork()` holding an inherited `O_CLOEXEC` descriptor from causing spurious `WouldBlock` on immediate reopen.
+- **Out-of-Bounds Block Pointer Filtering on Delete/Overwrite (`ac6e066`)**: Filtered indirect and leaf/`ChunkEntry` block spans to `data_block_start..block_count` in block reclamation paths so corrupt images cannot stage out-of-bounds `SetDataBitmap` WAL ops while keeping `verify_integrity` unbounded to report `missing_blocks`.
+- **Linux CI Warning Fix (`5858fcd`)**: Removed Linux `unused_mut` warning in `DiskManager::clone_image` (`src/disk/transfer.rs`).
+
+### Documentation
+- Fixed inaccurate `mcp` feature default description and Rust quick-start snippet (`CompressionMode::Seekable`, `session.open_file`), refreshed Kani (`172`) and integration test (`94`) counts, and updated `README.md`, `README_zh.md`, `SECURITY.md`, `SKILL.md`, `AGENTS.md`, `llms.txt`, `docs/llms.txt`, `docs/llms-full.txt`, `docs/index.html`, `docs/formal_verification/README.md`, and `docs/metadata_wal_design.md`.
+
 ## [1.10.0] - 2026-12-15
 
 ### Added

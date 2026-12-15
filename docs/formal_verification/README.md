@@ -10,7 +10,7 @@ OIFS employs a multi-tiered formal verification and model checking methodology:
 | :--- | :--- | :--- | :--- |
 | **Language** | **RustBelt Type Semantics (Coq)** | Data-Race Freedom under Safe Rust and `RwLock` | Proven by Rust language type system |
 | **Concurrency** | **Shuttle Bounded Model Checking (DPOR)** | Randomized thread interleavings, No Torn Reads, `OpenMode` race mutual exclusion | Active (`tests/shuttle_concurrency_test.rs`) |
-| **Symbolic SMT** | **AWS Kani Rust Verifier (CBMC/CaDiCaL)** | Exhaustive symbolic verification (**165 proofs**) across extent allocation, bit isolation, inode v3/v4 CRC32C, Auto-Grow/Vacuum resize, WriteBatch chunking, range coalescing, slice clamping, transfer/splice gates, FileIo cache/sync/bitmap strategies, Keyslots, LSM-Lite KV (`Bloom`/`SST`/`WAL`), xattr, `SEEK_DATA`/`SEEK_HOLE`, latency histograms, DST fault injector, Block 0 extensions, WAL epoch fencing, NFSv3/FUSE protocols, and 128B cache padding | Active (`cargo kani --lib -j 8 --output-format=terse`) |
+| **Symbolic SMT** | **AWS Kani Rust Verifier (CBMC/CaDiCaL)** | Exhaustive symbolic verification (**172 proofs**) across extent allocation, bit isolation, inode v3/v4 CRC32C, 511-slot indirect (`OIND`) & 4088 B directory (`ODIR`) CRC32C trailers, Auto-Grow/Vacuum resize, WriteBatch chunking, range coalescing, slice clamping, transfer/splice gates, FileIo cache/sync/bitmap strategies, Keyslots, LSM-Lite KV (`Bloom`/`OIFSSST2` prefix restarts/`WAL`/MVCC snapshots), `columnar` `ZoneMap` pruning & parser safety, xattr, `SEEK_DATA`/`SEEK_HOLE`, latency histograms, DST fault injector, Block 0 extensions, WAL epoch fencing, NFSv3/FUSE protocols, and 128B cache padding | Active (`cargo kani --lib -j 8 --output-format=terse`) |
 | **Protocol** | **TLA+ Specification & TLC Model Checker** | Linearizability and atomic commit of Copy-on-Write (COW) extent pointer swapping | Active (`OifsCowProtection.tla`) |
 
 ---
@@ -39,12 +39,12 @@ java -cp tla2tools.jar tlc2.TLC OifsCowProtection.tla \
 
 ## 3. Kani SMT Proofs in Rust
 
-OIFS maintains **135 AWS Kani harnesses** across its core engine (`superblock`, `inode`, `inode_format`, `bitmap`, `allocator`, `directory`, `disk`, `disk::resize`, `disk::batch`, `disk::caches`, `disk::transfer`, `journal`, `storage`, `encryption`, `filters`, `zstd_pool`, `io_engine`, `auto_defrag`, `ipc`, `ffi`, `fuse`, and `nfs`).
+OIFS maintains **172 AWS Kani harnesses** across its core engine (`superblock`, `inode`, `inode_format`, `bitmap`, `allocator`, `directory`, `disk`, `disk::resize`, `disk::batch`, `disk::caches`, `disk::transfer`, `disk::maintenance`, `journal`, `storage`, `keyslot`, `kv::bloom`, `kv::sst`, `kv::wal`, `kv::mod`, `columnar`, `xattr`, `metrics`, `encryption`, `filters`, `zstd_pool`, `io_engine`, `auto_defrag`, `ipc`, `ffi`, `fuse`, and `nfs`).
 
 To execute the Kani symbolic execution proofs:
 
 ```bash
-# Run all 131 proofs in parallel
+# Run all 172 proofs in parallel
 cargo kani --lib -j 8 --output-format=terse
 
 # Run individual harnesses

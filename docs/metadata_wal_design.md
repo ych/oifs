@@ -29,7 +29,9 @@ The Metadata WAL provides:
 - **Dynamic v3 bitmaps**: Inode and data bitmap sizes scale with image capacity (1 block tracks 32,768 entries).
 - **WAL region (33 blocks = 132 KiB)** placed between the data bitmap and inode table when enabled:
   - **1 Header Block (4 KiB)**: Magic, version, `head_seq`, `tail_offset`, ring geometry, and CRC32C.
-  - **32 Ring Blocks (128 KiB)**: Circular byte buffer of length-prefixed, CRC32C-verified `Transaction` frames containing coalesced `MetadataOp` records (`SetInodeBitmap`, `SetDataBitmap`, `SetDataBitmapRange`, `WriteBlockSlice`, `WriteInode`).
+  - **32 Ring Blocks (128 KiB)**: Circular byte buffer of length-prefixed, CRC32C-verified transaction frames containing coalesced `MetadataOp` records (`SetInodeBitmap`, `SetDataBitmap`, `SetDataBitmapRange`, `WriteBlockSlice`, `WriteInode`).
+    - **WAL v2 (`WAL2`, 28-byte frame header)** adds a CRC32C-covered monotonic `master_epoch` matched against Block 0 `MasterFencingSlot` (`"OFEN"`), allowing `JournalRing::recover_with_min_epoch` to filter out stale zombie transactions (`0 < epoch < min_epoch`) while keeping legacy `WALT` frames readable.
+- **Indirect & Directory CRC32C Sealing**: When Block 0 `FEATURE_INCOMPAT_METADATA_CRC` is enabled, every staged transaction updating indirect pointer blocks (`OIND`) or directory blocks (`ODIR`) seals the trailing 8-byte `[magic: 4][crc32c: 4]` trailer atomically inside the WAL frame (`seal_indirect_blocks_in_ops` / `seal_sim_indirect_blocks`), ensuring replayed blocks are always checksum-valid after crash recovery.
 - **Write-through `FileIo` efficiency**: `JournalRegionMut` tracks exact dirty byte ranges and `pwrite`s only the modified header bytes and newly appended ring frame rather than rewriting all 132 KiB.
 
 ---
@@ -37,8 +39,8 @@ The Metadata WAL provides:
 ## 3. Transaction Execution & Checkpointing
 
 Every journaled mutation follows a strict 3-phase protocol:
-1. **Compute & Stage (no live mutation)**: Simulate any new allocations through `AllocSim`, build post-images of modified directory/indirect blocks and inodes, and coalesce contiguous bitmap ops (`coalesce_ops`).
-2. **Commit Point (`commit_journal_tx`)**: Append the CRC32C-checksummed frame to the WAL ring and persist according to `DurabilityMode` (coalescing header + frame sync in `Strict` mode).
+1. **Compute & Stage (no live mutation)**: Simulate any new allocations through `AllocSim`, build post-images (and `OIND`/`ODIR` CRC32C trailers when `FEATURE_INCOMPAT_METADATA_CRC` is active) of modified directory/indirect blocks and inodes, and coalesce contiguous bitmap ops (`coalesce_ops`).
+2. **Commit Point (`commit_journal_tx`)**: Verify writer fencing (`master_epoch`), append the CRC32C-checksummed `WAL2` frame to the WAL ring, and persist according to `DurabilityMode` (coalescing header + frame sync in `Strict` mode).
 3. **Apply & Deferred Checkpoint (`apply_journal_ops` + `maybe_checkpoint`)**: Apply post-images to the live image; once ring utilization crosses the checkpoint watermark (JBD2-style deferred checkpointing), flush live metadata and advance the WAL head pointer.
 
 **Core Invariant**: Every metadata-mutating path on a journaled image *must* go through the WAL. Bypassing the WAL on any path would allow a pending transaction in the ring to replay stale post-images over newer changes after a crash.

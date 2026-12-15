@@ -15,7 +15,7 @@ OIFS packs an entire Unix-like filesystem into a single portable `.img` containe
 
 ## Connect `oifs_mcp` to Your Agent Client
 
-Build or install the MCP server binary with `--features mcp` (enabled by default):
+Build or install the MCP server binary with `--features mcp` (opt-in Cargo feature):
 
 ```bash
 cargo build --release --features mcp --bin oifs_mcp
@@ -82,7 +82,8 @@ All tools carry MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idemp
 # Fork an agent workspace instantaneously in O(1) via APFS clonefile / Linux FICLONE
 oifs clone agent_a.img agent_b_handoff.img
 
-# Inspect integrity or mount natively on Linux/macOS with zero vendor lock-in
+# Inspect integrity (metadata CRC32C scrub / structural fsck) or mount natively on Linux/macOS
+oifs -i agent_b_handoff.img --read-only scrub --json
 oifs -i agent_b_handoff.img --read-only mount ./mnt --foreground
 ```
 

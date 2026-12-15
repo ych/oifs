@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/badge/release-v1.10.0-blue.svg)](https://github.com/ych/oifs/releases/tag/1.10.0)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024%20%7C%201.85%2B-orange.svg)](Cargo.toml)
-[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-165%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
+[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-172%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
 [![BaaaTON Certified](https://baaaton.com/api/v1/certify/badge/pg_dyn_mcp_mwrq0scq_v6be.svg)](https://baaaton.com/agora/pg_dyn_mcp_mwrq0scq_v6be)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-0ea5e9.svg)](https://deepwiki.com/ych/oifs)
 <!-- [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/ych/oifs) -->
@@ -101,14 +101,18 @@ oifs filter-analyze telemetry.bin
 oifs -i dataset.img put telemetry.bin --filter auto --chunked
 oifs -i dataset.img get telemetry.bin restored.bin
 
-# 3. Directories, read-only inspection (--read-only acquires shared F_RDLCK, zero writes)
+# 3. Directories, POSIX xattrs, Keyslots, and read-only inspection (per-OFD shared lock, zero writes)
 oifs -i dataset.img mkdir models
 oifs -i dataset.img ls -r
+oifs -i dataset.img xattr set telemetry.bin user.run run_042
 oifs -i dataset.img --read-only stat telemetry.bin
 oifs -i dataset.img --read-only --no-mmap cat README.txt
+oifs -i vault.img keyslot list
+oifs -i vault.img passwd
 
-# 4. Mount natively via Pure-Rust FUSE (Linux /dev/fuse or macOS macFUSE)
+# 4. Mount natively via Zero-Kext NFSv3 (macOS auto default) or Pure-Rust FUSE (Linux /dev/fuse or macFUSE)
 oifs -i dataset.img mount ./mnt --foreground
+oifs -i dataset.img mount ./mnt_nfs --backend nfs --foreground
 oifs -i dataset.img --read-only mount ./mnt_ro --foreground
 
 # 5. Instant O(1) CoW image fork & 3-tier cross-image fast transfer / sub-range splice
@@ -116,24 +120,26 @@ oifs clone dataset.img sandbox_fork.img
 oifs -i dataset.img transfer --to train.img telemetry.bin --dest /train/telemetry.bin
 oifs -i dataset.img transfer --to shard.img telemetry.bin --offset 0 --len 65536 --trim-mode punch-hole
 
-# 6. Integrity check (FSCK), dynamic capacity (Auto-Grow / Resize / Vacuum), Zstd dicts & migration
+# 6. Integrity check (FSCK / Deep Scrub), telemetry metrics, dynamic capacity, Zstd dicts & migration
 oifs -i dataset.img fsck --json
+oifs -i dataset.img --read-only scrub --json
+oifs -i dataset.img metrics
 oifs -i dataset.img defrag
 oifs -i dataset.img --auto-grow=256 put huge.bin /huge.bin
 oifs -i dataset.img resize --size 128
 oifs -i dataset.img vacuum --json
 oifs -i dataset.img dict train --dir /logs -o logs.dict
 oifs -i dataset.img --dict logs.dict put ./log1.json /logs/log1.json
-oifs -i legacy_v1.img migrate    # Upgrades legacy v1 bincode inodes in place to fixed 256B v2/v3 records
+oifs -i legacy_v1.img migrate    # Upgrades legacy v1 bincode inodes in place to fixed 256B v2/v3/v4 records
 ```
 
-> **Format v2 vs. v3 Note**: Newly created images use **Format v3** (dynamic multi-block bitmaps scaling well beyond 128 MiB + fixed 256-byte **v2 inode records**). Legacy v1 images remain 100% readable/writable and can upgrade their inode table in place via `oifs migrate`.
+> **Format v2 / v3 / v4 Note**: Newly created images use **Format v3** (dynamic multi-block bitmaps scaling well beyond 128 MiB, Block 0 feature flags & master fencing slot, default end-to-end `OIND`/`ODIR` metadata block CRC32C, and fixed 256-byte **v2/v3/v4 inode records** with CRC32C and optional POSIX `xattr`). Legacy v1/unflagged images remain 100% readable/writable and can upgrade their inode table in place via `oifs migrate`.
 
 ---
 
 ## MCP Server for AI Agents 🤖
 
-`oifs_mcp` (`--features mcp`, enabled by default) exposes an OIFS `.img` container over local **stdio JSON-RPC** (`2024-11-05`) so **Claude Desktop, Claude Code, Cursor, Codex, Gemini CLI**, or custom model-agnostic agents get an isolated, persistent single-file sandbox.
+`oifs_mcp` (opt-in via `--features mcp`) exposes an OIFS `.img` container over local **stdio JSON-RPC** (`2024-11-05`) so **Claude Desktop, Claude Code, Cursor, Codex, Gemini CLI**, or custom model-agnostic agents get an isolated, persistent single-file sandbox.
 
 ### Multi-Client Setup & Baton Relay
 
@@ -200,23 +206,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         0,
         "telemetry.bin",
         &payload,
-        CompressionMode::Seekable64K { level: 3 },
+        CompressionMode::Seekable {
+            chunk_size: 65_536,
+            level: 3,
+        },
         FilterConfig::numeric(4),
     )?;
 
     // Amortized lock-free batch reading via ReadSession + pinned FileReadHandle
     let session = dm.begin_read();
-    let handle = session.open_inode(file_id)?;
+    let handle = session.open_file(file_id)?;
     let mut slice = vec![0u8; 4096];
     let n = handle.read_at(65_536, &mut slice)?;
     assert_eq!(&slice[..n], &payload[65_536..65_536 + n]);
     drop(handle);
     drop(session);
 
-    // Atomic metadata-only rename & full consistency check (fsck)
+    // Atomic metadata-only rename, structural fsck & end-to-end metadata scrub
     let dir_id = dm.create_directory(0, "archive")?;
     dm.rename(0, "telemetry.bin", dir_id, "run_01.bin")?;
     assert!(dm.verify_integrity()?.is_clean);
+    assert!(dm.scrub()?.is_clean);
     Ok(())
 }
 ```
@@ -266,10 +276,12 @@ int main() {
     *   `clone_image` (APFS `clonefile` / Linux `FICLONE`), `transfer_file_to`, and `splice_range_to` (`FICLONERANGE` → `copy_file_range` → raw compressed block copy) with encryption/AAD fast-path gating, `(src_dev, dst_dev)` negative reflink cache, WAL ordered-mode `fdatasync`, Seekable 64K `ChunkEntry` rebasing, sparse zero-subtree skipping, `Head/Body/Tail` sandwich partitioning, and `SpliceTrimMode::{Keep, PunchHole, CollapseRange}`.
 *   **Dynamic Auto-Grow, Online Resize & Vacuum**: Opt-in transparent expansion on block or inode exhaustion (`AutoGrowConfig`, `--auto-grow[=MAX_MB]`), O(1) in-place grow/tail-shrink within bitmap bounds, inode-preserving streaming atomic re-layout (`AtomicRelayout`) across the 128 MiB bitmap boundary or inode table expansion, and one-command compaction + space reclaim (`oifs vacuum`).
 *   **Custom Zstd Dictionaries & Explicit `WriteBatch`**: Pooled thread-safe `ZstdDictRegistry` (`CDict`/`DDict`, CLI `--dict` & `oifs dict train`) with small-file `Auto` threshold bypass, plus `DiskManager::begin_write_batch()` coalescing mixed creates, directories, deletes, and renames into chunked 96 KiB WAL commits.
-*   **Transactional Metadata WAL, Inode v3 CRC32C & Configurable Durability**: Opt-in 33-block (1 header + 128 KiB ring) CRC32C WAL (`Lazy`, `RangeAsync`, `Strict`), backward-compatible Inode `record_version == 3` CRC32C checksums verified by `fsck`, single-transaction `create_file_with_data` (inline data-journaling payloads `<= 8 KiB`), and async Group-Commit writes.
+*   **Embedded LSM-Lite / WiscKey KV Store (`src/kv/`)**: Block-aligned `OIFSSST2` SSTables with `RESTART_INTERVAL = 16` prefix compression, sparse fence pointers, partial-overlap leveled compaction (`L0`–`L6`) with write-amplification telemetry, non-blocking MVCC `KvSnapshot` read isolation (delayed blob GC), linearized `compare_and_swap`, and zero-copy range/prefix scans coexisting inside `.img`.
+*   **Columnar Numeric Container (`src/columnar.rs`)**: `"OICOL1\0\0"` row-group columnar storage layering per-column `FilterConfig` SIMD filters + pooled parallel Zstd, NaN-safe `ZoneMap` min/max pruning (`-0.0` normalized), late-materialization `ColumnReader::query`, 4-layer CRC32C checks, and Seekable encryption enforcement.
+*   **Transactional WAL v2, End-to-End Metadata CRC32C & Master Fencing**: Opt-in 33-block (1 header + 128 KiB ring) WAL v2 (`WAL2` with monotonic `master_epoch` fencing against stale zombie writes), Block 0 `FeatureFlagsHeader` (`OIFX`) & `MasterFencingSlot` (`OFEN`), per-OFD locking (`F_OFD_SETLK` / `flock` with explicit `unlock_whole_file` across concurrent `fork()`), Inode v3/v4 CRC32C + POSIX `xattr` + `SEEK_DATA`/`SEEK_HOLE`, `FEATURE_INCOMPAT_METADATA_CRC` indirect (`OIND`) & directory (`ODIR`) CRC32C with online `oifs scrub`, and Prometheus runtime latency metrics (`oifs metrics`).
 *   **128B Cache-Line Isolation & 32-Shard Concurrency**: 32-shard Fibonacci-hashed `BoundedInodeCache` & `ShardedDirCache`, 16/64-shard caches and `zstd_pool` workers isolated with 128-byte `CachePadded` alignment against cross-core false sharing, out-of-lock SIMD filter / Zstd / AEAD execution, and non-blocking `flush()`.
-*   **Hardened Cryptography & Defense-in-Depth**: OWASP/RFC 9106 Argon2id (`64 MiB`, `t=3`, `p=4`), BLAKE2b-512 domain-separated subkeys, SuperBlock `header_mac` anti-downgrade authentication, default hardware-accelerated C2SP `XAES-256-GCM` + RFC 8452 `AES-256-GCM-SIV` filenames (plus legacy `XChaCha20-Poly1305` v2 compatibility), zeroed block reuse, owner-only `0600` files, bounded OOM/bomb protections, and loopback-only default TCP IPC (`--allow-remote-ipc` opt-in).
-*   **Formal Verification & Quality Assurance**: **135 AWS Kani (CBMC) formal proofs**, Bolero property/fuzz testing, Shuttle DPOR concurrency testing, and **83 integration test suites** (see [`SECURITY.md`](SECURITY.md)).
+*   **Hardened Cryptography & Keyslots (`KEK -> DEK`)**: Block 0 `"OIFSKS01"` Keyslots with persisted OWASP/RFC 9106 Argon2id (`64 MiB`, `t=3`, `p=4`), O(1) rotation (`oifs passwd`), `RawKey256` & hybrid PQC `X-Wing` hooks, BLAKE2b-512 subkeys, SuperBlock `header_mac` anti-downgrade authentication, default hardware-accelerated C2SP `XAES-256-GCM` + RFC 8452 `AES-256-GCM-SIV` filenames (plus legacy `XChaCha20-Poly1305`), zeroed block reuse, owner-only `0600` files, bounded OOM/bomb protections, and loopback-only default TCP IPC (`--allow-remote-ipc` opt-in).
+*   **Formal Verification & Quality Assurance**: **172 AWS Kani (CBMC) formal proofs**, deterministic fault-injection simulation (DST), Bolero property/fuzz testing, Shuttle DPOR concurrency testing, and **94 integration test suites** (see [`SECURITY.md`](SECURITY.md)).
 
 ---
 
@@ -277,7 +289,7 @@ int main() {
 
 | Feature / Subsystem | Linux (`x86_64` / `aarch64`) | macOS (Apple Silicon / Intel) | Windows |
 | :--- | :---: | :---: | :---: |
-| Core Engine (`Mmap` / `FileIo`, WAL, Encryption, Filters, C/C++ FFI) | ✅ Full | ✅ Full | ⚠️ Experimental (`fcntl` locks & Unix IPC are Unix-only) |
+| Core Engine (`Mmap` / `FileIo`, WAL, Encryption, Filters, C/C++ FFI) | ✅ Full | ✅ Full | ⚠️ Experimental (OFD locks & Unix IPC are Unix-only) |
 | Native Kernel FUSE Mount (`oifs mount`) | ✅ `/dev/fuse` + `fusermount3` | ✅ `macFUSE 5.x` (`SCM_RIGHTS`) | ❌ Userspace `dispatch_frame` only |
 | Cross-Image Zero-Copy Reflink (`FICLONERANGE` / `clonefile`) | ✅ Btrfs / XFS / bcachefs / Lustre Lreflink | ✅ Whole-image APFS `clonefile`; sub-range raw fallback | ❌ Raw block fallback |
 | `IoBackend::IoUring` | ✅ (`--features io_uring`, default) | ↩️ Falls back to `Pread` | ↩️ Falls back to `Pread` |
@@ -285,8 +297,9 @@ int main() {
 
 | Cargo Feature Flag | Default | Description |
 | :--- | :---: | :--- |
-| `mcp` | ✅ On | Builds the `oifs_mcp` JSON-RPC server (`rmcp`, `tokio`, `schemars`). |
+| `cli` | ✅ On | Builds the `oifs` CLI binary (`clap`). |
 | `io_uring` | ✅ On (Linux only) | Enables Linux `io_uring` async payload-read backend (`io-uring`). |
+| `mcp` | ❌ Off | Builds the `oifs_mcp` JSON-RPC server (`rmcp`, `tokio`, `schemars`). |
 | `blosc2` | ❌ Off | Enables optional native C-Blosc2 interop wrappers (`filters::blosc2_*`). |
 
 ---
@@ -314,7 +327,7 @@ Measured on **Apple M5 Pro, 64 GiB RAM, macOS (`aarch64`, `--release`)**, operat
 ## Build, Test & Formal Verification
 
 ```bash
-# Run all 83 integration suites + unit tests (87 total targets)
+# Run all 94 integration suites + unit tests
 cargo test --release
 
 # Run key suites under pure pread/pwrite StorageMode::FileIo (zero mmap)
@@ -323,7 +336,7 @@ OIFS_STORAGE_MODE=pread cargo test --release --test transfer_test --test rename_
 # Run live kernel FUSE mount E2E tests & APFS benchmark (requires macFUSE or /dev/fuse)
 cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
 
-# Run all 135 Kani formal verification proofs in parallel
+# Run all 172 Kani formal verification proofs in parallel
 cargo kani --lib -j 8 --output-format=terse
 
 # One-click pre-release verification (fmt, clippy, build, test, shuttle, kani, coverage)

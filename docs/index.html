@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OIFS — High-Performance Single-File POSIX Filesystem in Rust</title>
-  <meta name="description" content="OIFS (O's Inode File System) is a high-performance single-file POSIX filesystem in Rust with Block 0 Keyslot KEK/DEK XAES-256-GCM &amp; XChaCha20-Poly1305 encryption, SIMD Zstd compression &amp; custom dictionaries, dynamic Auto-Grow/Vacuum, metadata WAL, FUSE/NFSv3 mounting, C/C++ zero-copy API, 165 Kani formal proofs, and an AI MCP server.">
+  <meta name="description" content="OIFS (O's Inode File System) is a high-performance single-file POSIX filesystem in Rust with Block 0 Keyslot KEK/DEK XAES-256-GCM &amp; XChaCha20-Poly1305 encryption, SIMD Zstd compression &amp; columnar numeric storage, embedded OIFSSST2 MVCC KV, end-to-end metadata CRC32C &amp; scrub, dynamic Auto-Grow/Vacuum, WAL v2, FUSE/NFSv3 mounting, C/C++ zero-copy API, 172 Kani formal proofs, and an AI MCP server.">
   <meta name="keywords" content="OIFS, Rust filesystem, single-file filesystem, embedded storage, POSIX, FUSE, NFSv3, XAES-256-GCM, Keyslot, Argon2id, XChaCha20-Poly1305, Zstd, SIMD, Delta BitShuffle, WAL, Kani formal verification, MCP server">
   <link rel="canonical" href="https://ych.github.io/oifs/">
   <link rel="alternate" type="text/plain" href="llms.txt" title="LLM Manifest">
@@ -182,7 +182,7 @@
       <div class="badge-row">
         <span class="badge">Rust Edition 2024</span>
         <span class="badge">Apache-2.0</span>
-        <span class="badge">165 Kani Proofs</span>
+        <span class="badge">172 Kani Proofs</span>
         <span class="badge">C &amp; C++17/20 Native API</span>
         <span class="badge">FUSE &amp; Zero-Kext NFSv3</span>
       </div>
@@ -211,20 +211,20 @@
           <p>Mount any <code>.img</code> natively on macOS without third-party kexts via the built-in loopback NFSv3 server, or via pure-Rust FUSE ABI v7.28 on Linux and macFUSE.</p>
         </article>
         <article class="card">
-          <h3>SIMD Compression &amp; Seekable 64K</h3>
-          <p>NEON/SSE2 Delta, Byte Shuffle, BitShuffle, and TruncPrecision pre-filters paired with pooled Zstd for up to 390&times; scientific telemetry compression and random <code>read_at</code>.</p>
+          <h3>SIMD Compression, Columnar &amp; Seekable 64K</h3>
+          <p>NEON/SSE2 Delta, Byte/BitShuffle, and TruncPrecision pre-filters paired with pooled Zstd, Seekable 64K random <code>read_at</code>, and a <code>ZoneMap</code>-indexed <code>"OICOL1"</code> columnar numeric container.</p>
         </article>
         <article class="card">
-          <h3>Authenticated Keyslot Encryption &amp; WAL</h3>
-          <p>Block 0 Keyslot (<code>KEK &rarr; DEK</code>) separation with persisted Argon2id params, hybrid <code>X-Wing</code> PQC hook, SuperBlock <code>header_mac</code>, default hardware-accelerated C2SP <code>XAES-256-GCM</code> + <code>AES-256-GCM-SIV</code> filenames, plus optional CRC32C metadata WAL recovery.</p>
+          <h3>Authenticated Keyslots, Metadata CRC &amp; WAL v2</h3>
+          <p>Block 0 Keyslots (<code>KEK &rarr; DEK</code>), <code>FeatureFlagsHeader</code> &amp; <code>MasterFencingSlot</code>, hardware <code>XAES-256-GCM</code> + <code>AES-256-GCM-SIV</code>, WAL v2 epoch fencing, and end-to-end <code>OIND</code>/<code>ODIR</code> CRC32C verified via <code>oifs scrub</code>.</p>
         </article>
         <article class="card">
-          <h3>Cross-Image CoW Clone &amp; Fast Transfer</h3>
-          <p>O(1) whole-image clones (<code>clonefile</code> / <code>FICLONE</code>) and a 3-tier cross-image transfer &amp; sub-range splice pipeline (<code>FICLONERANGE</code> &rarr; <code>copy_file_range</code> &rarr; raw block copy).</p>
+          <h3>Embedded LSM-Lite KV &amp; Cross-Image Reflink</h3>
+          <p><code>OIFSSST2</code> prefix-compressed KV tables with leveled compaction, MVCC snapshots &amp; CAS alongside O(1) image clones (<code>clonefile</code> / <code>FICLONE</code>) and 3-tier cross-image splice/transfer.</p>
         </article>
         <article class="card">
           <h3>C/C++ Zero-Copy API &amp; AI MCP Server</h3>
-          <p>Header-only Modern C++17/20 wrapper (<code>oifs.hpp</code> with C++20 <code>co_await</code> &amp; <code>PinnableSlice</code>), C FFI (<code>oifs.h</code>), explicit <code>WriteBatch</code> &amp; Auto-Grow/Vacuum, 18-tool annotated MCP server + Resources, and 165 Kani formal proofs.</p>
+          <p>Header-only Modern C++17/20 wrapper (<code>oifs.hpp</code> with C++20 <code>co_await</code> &amp; <code>PinnableSlice</code>), C FFI (<code>oifs.h</code>), explicit <code>WriteBatch</code> &amp; Auto-Grow/Vacuum, 18-tool annotated MCP server + Resources, and 172 Kani formal proofs.</p>
         </article>
       </div>
     </section>

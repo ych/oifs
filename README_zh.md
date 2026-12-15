@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/badge/release-v1.10.0-blue.svg)](https://github.com/ych/oifs/releases/tag/1.10.0)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024%20%7C%201.85%2B-orange.svg)](Cargo.toml)
-[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-165%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
+[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-172%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
 [![BaaaTON Certified](https://baaaton.com/api/v1/certify/badge/pg_dyn_mcp_mwrq0scq_v6be.svg)](https://baaaton.com/agora/pg_dyn_mcp_mwrq0scq_v6be)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-0ea5e9.svg)](https://deepwiki.com/ych/oifs)
 <!-- [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/ych/oifs) -->
@@ -101,14 +101,18 @@ oifs filter-analyze telemetry.bin
 oifs -i dataset.img put telemetry.bin --filter auto --chunked
 oifs -i dataset.img get telemetry.bin restored.bin
 
-# 3. 目錄與嚴格唯讀檢視（--read-only 取得共享 F_RDLCK 鎖，零寫入）
+# 3. 目錄、POSIX xattr、Keyslots 與嚴格唯讀檢視（Per-OFD 共享鎖，零寫入）
 oifs -i dataset.img mkdir models
 oifs -i dataset.img ls -r
+oifs -i dataset.img xattr set telemetry.bin user.run run_042
 oifs -i dataset.img --read-only stat telemetry.bin
 oifs -i dataset.img --read-only --no-mmap cat README.txt
+oifs -i vault.img keyslot list
+oifs -i vault.img passwd
 
-# 4. 透過純 Rust FUSE 掛載（Linux /dev/fuse 或 macOS macFUSE）
+# 4. 透過零核心擴充 NFSv3（macOS 預設）或純 Rust FUSE（Linux /dev/fuse 或 macFUSE）掛載
 oifs -i dataset.img mount ./mnt --foreground
+oifs -i dataset.img mount ./mnt_nfs --backend nfs --foreground
 oifs -i dataset.img --read-only mount ./mnt_ro --foreground
 
 # 5. O(1) 整顆映像檔 CoW 分支與跨映像檔三層快速搬移／子區段剪接
@@ -116,24 +120,26 @@ oifs clone dataset.img sandbox_fork.img
 oifs -i dataset.img transfer --to train.img telemetry.bin --dest /train/telemetry.bin
 oifs -i dataset.img transfer --to shard.img telemetry.bin --offset 0 --len 65536 --trim-mode punch-hole
 
-# 6. 結構檢查 (FSCK)、動態擴縮 (Auto-Grow / Resize / Vacuum)、Zstd 字典與 v1 遷移
+# 6. 結構檢查 (FSCK / 深度 Scrub)、延遲指標、動態擴縮、Zstd 字典與 v1 遷移
 oifs -i dataset.img fsck --json
+oifs -i dataset.img --read-only scrub --json
+oifs -i dataset.img metrics
 oifs -i dataset.img defrag
 oifs -i dataset.img --auto-grow=256 put huge.bin /huge.bin
 oifs -i dataset.img resize --size 128
 oifs -i dataset.img vacuum --json
 oifs -i dataset.img dict train --dir /logs -o logs.dict
 oifs -i dataset.img --dict logs.dict put ./log1.json /logs/log1.json
-oifs -i legacy_v1.img migrate    # 將舊版 v1 bincode Inode 原地升級為固定 256B v2/v3 記錄
+oifs -i legacy_v1.img migrate    # 將舊版 v1 bincode Inode 原地升級為固定 256B v2/v3/v4 記錄
 ```
 
-> **Format v2 與 v3 說明**：新建映像檔一律採用 **Format v3**（可突破 128 MiB 的動態多區塊 Bitmap＋固定 256-byte **v2 Inode 記錄**）；舊版 v1 映像檔維持 100% 相容並可透過 `oifs migrate` 原地升級 Inode 記錄格式。
+> **Format v2 / v3 / v4 說明**：新建映像檔一律採用 **Format v3**（可突破 128 MiB 的動態多區塊 Bitmap、Block 0 Feature Flags 與 Master Fencing Slot、預設 `OIND`/`ODIR` 端到端中繼區塊 CRC32C，以及固定 256-byte **v2/v3/v4 Inode 記錄**）；舊版 v1／無旗標映像檔維持 100% 相容並可透過 `oifs migrate` 原地升級。
 
 ---
 
 ## AI Agent 專用 MCP 伺服器設定 🤖
 
-`oifs_mcp`（預設啟用 `mcp` feature）透過本機 **stdio JSON-RPC**（`2024-11-05`）將單一 `.img` 沙盒直接暴露給 **Claude Desktop、Claude Code、Cursor、Codex、Gemini CLI** 或任何模型無關的 AI Agent。
+`oifs_mcp`（需透過 `--features mcp` 選配建置）透過本機 **stdio JSON-RPC**（`2024-11-05`）將單一 `.img` 沙盒直接暴露給 **Claude Desktop、Claude Code、Cursor、Codex、Gemini CLI** 或任何模型無關的 AI Agent。
 
 ### 多客戶端快速設定與 Baton 交接
 
@@ -200,23 +206,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         0,
         "telemetry.bin",
         &payload,
-        CompressionMode::Seekable64K { level: 3 },
+        CompressionMode::Seekable {
+            chunk_size: 65_536,
+            level: 3,
+        },
         FilterConfig::numeric(4),
     )?;
 
     // 透過 ReadSession + FileReadHandle 攤銷鎖與查表開銷做隨機讀取
     let session = dm.begin_read();
-    let handle = session.open_inode(file_id)?;
+    let handle = session.open_file(file_id)?;
     let mut slice = vec![0u8; 4096];
     let n = handle.read_at(65_536, &mut slice)?;
     assert_eq!(&slice[..n], &payload[65_536..65_536 + n]);
     drop(handle);
     drop(session);
 
-    // 原子純 metadata 更名與一致性檢查 (fsck)
+    // 原子純 metadata 更名、一致性檢查 (fsck) 與端到端線上 Scrub
     let dir_id = dm.create_directory(0, "archive")?;
     dm.rename(0, "telemetry.bin", dir_id, "run_01.bin")?;
     assert!(dm.verify_integrity()?.is_clean);
+    assert!(dm.scrub()?.is_clean);
     Ok(())
 }
 ```
@@ -266,10 +276,12 @@ int main() {
     *   `clone_image`（APFS `clonefile` / Linux `FICLONE`）、`transfer_file_to` 與 `splice_range_to`（`FICLONERANGE` → `copy_file_range` → Raw Compressed Block Copy），具備加密／AAD 閘門、`(src_dev, dst_dev)` 負向 Reflink 快取、Ordered-mode `fdatasync`、Seekable 64K `ChunkEntry` Rebase、稀疏跳洞、三明治 `Head/Body/Tail` 切分與 `SpliceTrimMode::{Keep, PunchHole, CollapseRange}`。
 *   **動態擴容與收縮（Auto-Grow / Resize / Vacuum）**：提供預設關閉、可選上限的透明自動擴容（`AutoGrowConfig`、`--auto-grow[=MAX_MB]`），支援同邊界 O(1) 原地伸縮與跨 128 MiB Bitmap／Inode 表擴張的保留 `inode_id` 串流原子重排（`AtomicRelayout`），以及一鍵壓實空間回收（`oifs vacuum`）。
 *   **自帶 Zstd 字典與明確 `WriteBatch`**：支援執行緒安全池化的 `ZstdDictRegistry`（`CDict`/`DDict`、CLI `--dict` 與 `oifs dict train`）及 `Auto` 模式小檔自動字典壓縮；`DiskManager::begin_write_batch()` 可將混合建檔、目錄、刪除與更名合併為 96 KiB 分塊 WAL 交易提交。
-*   **交易式 Metadata WAL、Inode v3 CRC32C 與 Group-Commit**：33 區塊（1 Header + 128 KiB Ring）CRC32C WAL，Inode `record_version == 3` 內建硬體加速 CRC32C 校驗並由 `fsck` 主動偵測位元翻轉（完全向後相容 v2/v1），支援 `Lazy` / `RangeAsync` / `Strict` 模式與單交易 `create_file_with_data`。
+*   **內嵌 LSM-Lite / WiscKey KV 引擎（`src/kv/`）**：4 KiB 對齊 `OIFSSST2` SSTable 支援 `RESTART_INTERVAL = 16` 前綴壓縮與稀疏 Fence 指標、局部重疊分層壓實（`L0`–`L6`＋寫放大觀測指標）、非阻塞 MVCC `KvSnapshot`（延遲外部 Blob GC）、線性化 `compare_and_swap` 與零拷貝範圍掃描。
+*   **列式數值容器介面（`src/columnar.rs`）**：`"OICOL1\0\0"` 列組儲存，為不同欄位獨立套用 `FilterConfig` SIMD 濾波＋並行 Zstd、支援含 NaN／`-0.0` 正規化的 `ZoneMap` 跳區掃描、延遲物化 `ColumnReader::query`、四層 CRC32C 校驗與加密映像強制 Seekable 不寫入明文。
+*   **WAL v2、全鏈路中繼資料 CRC32C 與 Master Fencing**：選配 33 區塊（1 Header + 128 KiB Ring）WAL v2（`WAL2` 含單調遞增 `master_epoch` 防殭屍寫入）、Block 0 `FeatureFlagsHeader`（`OIFX`）與 `MasterFencingSlot`（`OFEN`）、Per-OFD 鎖（`F_OFD_SETLK` / `flock` 並於卸載或 `fork` 前顯式解鎖）、Inode v3/v4 CRC32C + POSIX `xattr` + `SEEK_DATA`/`SEEK_HOLE`、`FEATURE_INCOMPAT_METADATA_CRC` 保護間接塊（`OIND`）與目錄塊（`ODIR`）並支援 `oifs scrub` 深度巡檢與 Prometheus 延遲指標（`oifs metrics`）。
 *   **128B 快取線隔離與 32 分片並行**：32 分片費氏雜湊 `BoundedInodeCache` / `ShardedDirCache`、16/64 分片底層快取、`zstd_pool` 工作竊取計數與 `auto_grow_enabled` 旁路旗標皆以 128-byte `CachePadded` 隔離消除跨核心 False Sharing，搭配鎖外 SIMD 濾鏡／壓縮／加密與非阻塞 `flush()`。
-*   **密碼學縱深防禦**：OWASP Argon2id（`64 MiB`, `t=3`, `p=4`）、BLAKE2b-512 子金鑰隔離、SuperBlock `header_mac` 防降級驗證、預設硬體加速 C2SP `XAES-256-GCM`＋RFC 8452 `AES-256-GCM-SIV` 檔名（並完整相容舊版 `XChaCha20-Poly1305`）、新區塊清零、OOM/解壓炸彈邊界防護與預設僅綁 loopback 的 TCP IPC（`--allow-remote-ipc`）。
-*   **形式化驗證與測試覆蓋**：**135 項 AWS Kani (CBMC) 數學證明**、Bolero 模糊測試、Shuttle 並行排程驗證與 **83 組整合測試套件**（詳見 [`SECURITY.md`](SECURITY.md)）。
+*   **密碼學縱深防禦與 Block 0 Keyslots（`KEK -> DEK`）**：`"OIFSKS01"` Keyslot 支援持久化 OWASP Argon2id（`64 MiB`, `t=3`, `p=4`）、O(1) 金鑰輪換（`oifs passwd`）、`RawKey256` 與混合後量子 `X-Wing` 擴充、BLAKE2b-512 子金鑰隔離、SuperBlock `header_mac` 防降級驗證、預設硬體加速 C2SP `XAES-256-GCM`＋RFC 8452 `AES-256-GCM-SIV` 檔名（完整相容 `XChaCha20-Poly1305`）、新區塊清零、OOM/解壓炸彈邊界防護與預設僅綁 loopback 的 TCP IPC。
+*   **形式化驗證與測試覆蓋**：**172 項 AWS Kani (CBMC) 數學證明**、確定性故障注入測試（DST）、Bolero 模糊測試、Shuttle 並行排程驗證與 **94 組整合測試套件**（詳見 [`SECURITY.md`](SECURITY.md)）。
 
 ---
 
@@ -277,7 +289,7 @@ int main() {
 
 | 功能／子系統 | Linux (`x86_64` / `aarch64`) | macOS (Apple Silicon / Intel) | Windows |
 | :--- | :---: | :---: | :---: |
-| 核心儲存引擎（`Mmap`/`FileIo`、WAL、加密、濾鏡、C/C++ FFI） | ✅ 完整支援 | ✅ 完整支援 | ⚠️ 實驗性（`fcntl` 鎖與 UDS 僅限 Unix） |
+| 核心儲存引擎（`Mmap`/`FileIo`、WAL、加密、濾鏡、C/C++ FFI） | ✅ 完整支援 | ✅ 完整支援 | ⚠️ 實驗性（OFD 鎖與 UDS 僅限 Unix） |
 | 原生 FUSE 核心掛載（`oifs mount`） | ✅ `/dev/fuse` + `fusermount3` | ✅ `macFUSE 5.x`（`SCM_RIGHTS`） | ❌ 僅使用者態 `dispatch_frame` |
 | 跨映像檔零拷貝 Reflink（`FICLONERANGE` / `clonefile`） | ✅ Btrfs / XFS / bcachefs / Lustre Lreflink | ✅ 整檔 APFS `clonefile`；子區段自動降級 Raw | ❌ 降級 Raw 區塊直搬 |
 | `IoBackend::IoUring` | ✅（`--features io_uring`，預設開啟） | ↩️ 自動退回 `Pread` | ↩️ 自動退回 `Pread` |
@@ -285,8 +297,9 @@ int main() {
 
 | Cargo Feature Flag | 預設 | 說明 |
 | :--- | :---: | :--- |
-| `mcp` | ✅ 開啟 | 建置 `oifs_mcp` JSON-RPC 伺服器（`rmcp`, `tokio`, `schemars`）。 |
+| `cli` | ✅ 開啟 | 建置 `oifs` CLI 命令列工具（`clap`）。 |
 | `io_uring` | ✅ 開啟（僅 Linux） | 啟用 Linux `io_uring` 非同步讀取後端（`io-uring`）。 |
+| `mcp` | ❌ 關閉 | 選配建置 `oifs_mcp` JSON-RPC 伺服器（`rmcp`, `tokio`, `schemars`）。 |
 | `blosc2` | ❌ 關閉 | 啟用可選的原生 C-Blosc2 互通包裝（`filters::blosc2_*`）。 |
 
 ---
@@ -314,7 +327,7 @@ int main() {
 ## 建置、測試與形式化驗證
 
 ```bash
-# 執行全部 83 組整合測試與單元測試（共 87 targets）
+# 執行全部 94 組整合測試與單元測試
 cargo test --release
 
 # 於純 pread/pwrite（零 mmap）模式執行核心套件
@@ -323,7 +336,7 @@ OIFS_STORAGE_MODE=pread cargo test --release --test transfer_test --test rename_
 # 執行真實核心 FUSE 掛載端對端測試與 APFS 對照 benchmark（需 macFUSE 或 /dev/fuse）
 cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
 
-# 平行執行全部 135 項 Kani 數學形式化證明
+# 平行執行全部 172 項 Kani 數學形式化證明
 cargo kani --lib -j 8 --output-format=terse
 
 # 一鍵發布前檢查（fmt、clippy、build、test、shuttle、kani、coverage）

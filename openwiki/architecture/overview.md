@@ -5,7 +5,7 @@ description: High-level system map showing owned subsystems, runtime domains, an
 tags: [architecture, overview, storage-engine, wal, encryption, compression, reflink, fuse, nfs, ffi, mcp, cli]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
@@ -25,7 +25,7 @@ sources:
     resource: repo://src/lib.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 # Architecture Overview
@@ -112,13 +112,13 @@ OIFS uses Cargo features to keep the default dependency surface small:
 | `mcp` | MCP server (`oifs_mcp` binary) | JSON-RPC over stdio for AI agents (Claude Desktop, Cursor); requires `rmcp` 0.16, `tokio`, `schemars` |
 | `blosc2` | `filters::blosc2_compress` / `blosc2_decompress` | Native C-Blosc2 interop for arbitrary filters/codecs; OIFS ships its own pure-Rust pipeline so C library is opt-in |
 
-The `fuse`, `nfs`, `journal`, `encryption`, `keyslot`, and `sync` subsystems are **always available** (not feature-gated).
+The `fuse`, `nfs`, `journal`, `encryption`, `keyslot`, `sync`, `metrics`, `kv`, `xattr`, `allocator`, `auto_defrag`, `bitmap`, `directory`, `disk`, `filters`, `inode`, `inode_format`, `io_engine`, `ipc`, `keyslot`, `session`, `storage`, `superblock`, `zstd_pool` subsystems are **always available** (not feature-gated).
 
 ---
 
 ## Crate Structure & Public API Surface
 
-`src/lib.rs` declares **21 core subsystems** and re-exports the public API:
+`src/lib.rs` declares **23 core subsystems** (plus `sync` as `pub(crate)`) and re-exports the public API:
 
 ```rust
 pub mod allocator;        // Block allocation (bitmap + extent allocator)
@@ -137,17 +137,20 @@ pub mod ipc;              // Master-Proxy IPC (UDS Local / TCP Network)
 pub mod journal;          // Metadata WAL (CRC32C, 128 KiB ring, ordered mode)
 pub mod keyslot;          // KEK→DEK separation, persisted Argon2id params, PQ hooks
 pub mod kv;               // Embedded key-value table (append-only log + index)
+pub mod metrics;          // Prometheus-compatible metrics & latency histograms
 pub mod nfs;              // Pure-Rust NFSv3 loopback server (ONC RPC / XDR)
 pub mod session;          // OifsSession: Direct/Remote transparent coordination
 pub mod storage;          // StorageMode::Mmap / MmapReadOnly / FileIo backends
 pub mod superblock;       // On-disk layout (v1/v2/v3, multi-block bitmaps, journal)
-pub mod sync;             // Shutdown-aware I/O + writer-preferring SendRwLock
+pub mod xattr;            // Extended attributes (user. namespace)
 pub mod zstd_pool;        // Thread-local Zstd compression context pool
+
+pub(crate) mod sync;      // Writer-preferring SendRwLock, ShutdownWriter/Reader
 
 pub const BLOCK_SIZE: usize = 4096;
 ```
 
-**Key exported types**: `DiskManager`, `OifsSession`, `OifsAsyncTask`, `StorageMode`, `IoBackend`, `CompressionMode`, `EncryptionCipher`, `AutoDefragConfig`, `TransferOptions`, `SpliceOptions`, `FuseMountOptions`, `NfsMountOptions`, `JournalState`, `FragmentationStats`, `DefragStats`, `TransferStats`, `SpliceStats`, `FsckReport`, `MigrationStats`, `ResizeStats`, `VacuumStats`, `KeyslotTable`, `Argon2Params`, `KemWrapper`, `KemUnwrapper`, `KvTable`, `KvOptions`.
+**Key exported types**: `DiskManager`, `OifsSession`, `OifsAsyncTask`, `StorageMode`, `IoBackend`, `CompressionMode`, `EncryptionCipher`, `AutoDefragConfig`, `TransferOptions`, `SpliceOptions`, `FuseMountOptions`, `NfsMountOptions`, `JournalState`, `FragmentationStats`, `DefragStats`, `TransferStats`, `SpliceStats`, `FsckReport`, `MigrationStats`, `ResizeStats`, `VacuumStats`, `KeyslotTable`, `Argon2Params`, `KemWrapper`, `KemUnwrapper`, `KvTable`, `KvOptions`, `OifsMetricsSnapshot`.
 
 ---
 
@@ -324,6 +327,7 @@ Source DiskManager
 
 ## Version & Compatibility
 
-- **Crate version**: 1.9.0 (Cargo.toml)
+- **Crate version**: 1.10.0 (Cargo.toml)
 - **Rust edition**: 2024
 - **On-disk format**: v3 (multi-block bitmaps + journal region + keyslot table)
+- **Kani formal verification**: 165 proofs (CI-verified)

@@ -5,11 +5,11 @@ description: Pure-Rust FUSE kernel protocol engine implementing ABI v7.28 with c
 tags: [fuse, abi, kernel-protocol, mount, linux, macos, scm_rights, read-only, normalization, metadata-storm]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-062270e1dcd4de6ec5011c98
     resource: repo://src/fuse.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 # FUSE Kernel Protocol Engine
@@ -106,7 +106,7 @@ The dispatcher validates:
 ### Linux (`mount_linux`)
 
 1. **Primary path**: Spawns `fusermount3` (falling back to `fusermount`) with `_FUSE_COMMFD` + `SCM_RIGHTS` socketpair. The kernel opens `/dev/fuse`, passes the FD back over the socketpair, and the engine serves frames on it.
-2. **Privileged fallback**: If `fusermount3/ fusermount` unavailable or fails, attempts direct `open("/dev/fuse")` + `mount(2)` with `fuse.oifs` subtype, `fd=<N>`, `user_id`, `group_id`, `default_permissions`, and `allow_other` when requested.
+2. **Privileged fallback**: If `fusermount3`/`fusermount` unavailable or fails, attempts direct `open("/dev/fuse")` + `mount(2)` with `fuse.oifs` subtype, `fd=<N>`, `user_id`, `group_id`, `default_permissions`, and `allow_other` when requested.
 3. Mount options always include `fsname=oifs`, `default_permissions`, `subtype=oifs`, plus `ro` when read-only and `allow_other` when requested.
 
 ### macOS (`mount_macos`)
@@ -249,6 +249,8 @@ pub fn is_macos_metadata_filename(name: &str) -> bool {
 
 When `FuseMountOptions::reject_macos_metadata = true` (default), all operations on these names return `-ENOENT` **before** any disk lookup.
 
+**Extended attribute operations** on macOS return `-ENOATTR` (via `platform.enodata_errno()`) rather than `-ENOSYS` or `-EINVAL`. This prevents Finder from retrying xattr operations in a loop. On Linux, missing xattrs return `-ENODATA`. The engine does not return `-ENOTSUP` for xattr operations; it returns the platform-standard "attribute not found" error code.
+
 ## Directory Snapshot Cache
 
 `DirSnapshotCache` (capacity 8) caches sorted directory entries keyed by `(dir_id, write_gen, size, modified_at)`. On `readdir`:
@@ -261,14 +263,16 @@ Parent directory (`..`) entries use `ParentIndex` to resolve the correct parent 
 
 ## Extended Attributes (xattr)
 
-OIFS does not support extended attributes. All xattr operations return **`-ENOTSUP`** (never `-ENOSYS` or `-EINVAL`, which would abort macOS Finder copies):
+OIFS does not support user-defined extended attributes. The xattr operations return platform-standard "attribute not found" errors:
 
-| Operation | Read-Only | Error |
-|-----------|-----------|-------|
-| `setxattr` | N/A | `-ENOTSUP` (`-EROFS` if read-only) |
-| `getxattr` | N/A | `-ENOTSUP` |
-| `listxattr` | N/A | `-ENOTSUP` |
-| `removexattr` | Yes | `-ENOTSUP` (`-EROFS` if read-only) |
+| Operation | Read-Only | Error (Linux) | Error (macOS) |
+|-----------|-----------|---------------|---------------|
+| `setxattr` | Yes | `-ENODATA` | `-ENOATTR` (`-EROFS` if read-only) |
+| `getxattr` | N/A | `-ENODATA` | `-ENOATTR` |
+| `listxattr` | N/A | `-ENODATA` | `-ENOATTR` |
+| `removexattr` | Yes | `-ENODATA` | `-ENOATTR` (`-EROFS` if read-only) |
+
+These are returned via `FuseAbiPlatform::enodata_errno()` which maps to `-libc::ENODATA` (61) on Linux and `-libc::ENOATTR` (93) on macOS. This prevents Finder from entering retry loops that would occur with `-ENOSYS` or `-EINVAL`.
 
 ## FUSE_INIT Handshake
 

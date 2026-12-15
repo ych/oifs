@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:bf07a9587bfb94e7b15713af380f8d12d00e97646054d988961666cf48c99a7e",
+  "pageVersion": "sha256:f5bf6d0e67a0a68dc9706da5e2ea395ab94f4b180831df862039eaead94b3206",
   "claims": [
     {
       "id": "claim_91dfdb5298504357ab467646a21bf58d",
       "statement": "Creating an encrypted image requires password confirmation in interactive mode and warns when the passphrase is shorter than 8 characters.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L1245-L1258",
+          "resource": "repo://src/bin/oifs.rs#L1292-L1305",
           "version": "repo-lines-v1:sha256:3150159ef3e8d322d01e54e0ac93e1edc6cb51a20beb0c987a86116803cfa65d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJiZjlhMTZhN2FmM2YwYWI4OWI3ZmU1N2ZhOTVhYTYwN2JhYjk1OTNiOGZhMTlmYjM3NWZjOTcxNDc2N2Q2MTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjNjQ3OWNjMjMwNDQwZmQ0MWU4MjI0MjE4Njc5Njk4NTU5ZDI4OTNiZDY3YjQzODBhZmFiODExYjM4YTU1YWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFjZDViZjRiZWNiYmQ4NmY4MzYzZGY1NjVjODMyYTRiYTFkYTE5YzM3NjBjNDRlZTdhMWNjYjQ0ZmRlZGU2NmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI2MzQ4ZWU3NWU1NmRlNWY4YmIzM2EyNWMzOTIwZTViYWVjOTU5MzcwZDZmY2FjZmM4OGU0NGJhMmM2ZTE1ZTgifQ"
         }
       ]
@@ -17,7 +17,7 @@
       "statement": "The --network and --bind options configure SessionMode::Network, allowing multiple host processes to coordinate over NFS or a multi-node cluster via the master-proxy session.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L1062-L1070",
+          "resource": "repo://src/bin/oifs.rs#L1109-L1117",
           "version": "repo-lines-v1:sha256:ebe49a3c0b3eded31c5b923b04cb56fc892731362afef06aaeb2dd2c044228ea:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjIxY2FmMGIyMTEzOTAwMjQ1ZjYwZTAxY2MyNjJiZTIwMjFkMTQ3NzgwN2UwZjMyMzg0YjNkNTQzZjgxYWNhYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYWQ5ZTEyNTQ2NDI1NTc2ZDNkZWFlOGM5YjlkYmYxMjhkNWQ2ZGRhZjVkN2ZlODU3OTM0OTI3ZGVmZmEzYjlkZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODc1MmY1MDI4YjEzMGEwZDc0NmIzNTZlYTYyZjU5MjgzMGU4NDUxYTdhNWQxMmFlZDYxNDMwYTU1NTZkNjJjOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNWNjZDg4MWEzYTYyYzFhY2QyYzkyY2I5ZDczOTIyZGE1NGVjN2FhZTQ3OTM4MGY4NDI2Y2NkNWRiMDg5MGNjZSJ9"
         }
       ]
@@ -27,7 +27,7 @@
       "statement": "The filter-analyze subcommand operates directly on host files without an image, measuring Shannon entropy across candidate blosc2-style filter pipelines to recommend the best compression configuration.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L1072-L1077",
+          "resource": "repo://src/bin/oifs.rs#L1119-L1124",
           "version": "repo-lines-v1:sha256:bf1972502d72313793de12d15c2ff6c20d45bcdb88c64d462fadeacc02de7609:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmM2YzhiZDU4Y2ViMzU1NjllZGQzZmY5MDdhZDM0ZTc0ZTY0YThiMTVkODA5OTljYmZhYjNjNDU1MjYxMmVjNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMTZhOGIzMDlkODEwZDU2NTQ3MGQ4ZmJiZWRjNmJmNGQ1NTA5NWE3MmMzNzMwZWQ0M2Q5NTAyN2M4M2Y3ZTNmMiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNjljODQ4OTQ5MzcxNTY4OTEyMjk3MWQ5NDc2MjIwNDk5ZmFmYjdiMGVkYTA1NjhmMDZiZGI2YjU4MjJmODVmMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTQzYTU5NDBhM2VjODRjZjAxZGVlMDkyOWI1YTUxYjdiMmRmZWQyNWE2ZWEwMjkxNWZjMjFkNjRhN2ViMGMxNiJ9"
         }
       ]
@@ -37,7 +37,7 @@
       "statement": "The oifs CLI --json mode outputs structured JSON for all subcommands with consistent schemas (ok/error fields), and exits with code 1 on errors.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L378-L384",
+          "resource": "repo://src/bin/oifs.rs#L382-L388",
           "version": "repo-lines-v1:sha256:826d5df02d192aad7ed2230e3147aca06dd6b09c83797053fc26994974e8a5e4:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDk2NzUzMzE1ODM1M2VhZDJkNWI2YzBkYjk4M2I4OWVkMGEzYTdjNjc2NWQ4NTZiMTVjNmFiMWQ4ZjU2ZjliZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTgzYjZmN2IyNjU2MzBlODQ4ZjdjNjQ0NjllOWU5OWNlNWUxNGNmYzU4ZTZiMGUzMjMyOGQ3ZTU0N2NmMGQ0NyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzhlZjk2NTZhMjNlMThlZTNiZmNiMmNiODBkZmNkODA1NjQ3MDE1Njc4YjBmMThkMDVhY2YyOTA2NWM4M2YzOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGNhYTMyNDBlOWViYTI2NjIyZWYyODBlYTU5Njk1NzdmNjE0MmViYWI0YjA5YjBhZWQ0N2Q4MWY2NTliMTlmYSJ9"
         }
       ]
@@ -51,7 +51,7 @@
           "version": "repo-lines-v1:sha256:f2536bcf951bd0ffe6e291cd37ff3b5c51e6dcb64753e2755998cb6d0a539c56:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZiNDQ4NzZhNDk2MDM1OTIwMWUyNTM4NGM5ZjI0ZmY5NjQ3YTM2ZjI5ZjM4NDk0MjBhMWI4ZWEyNTUwMzcxYTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNlOWZmZWRiMDA4Yjg0NTdjZWRmNGMxMDFhOTExZmRhNGMzMzkzY2UwN2VjOTg0NDdlMGJhNWU2YjE4OWI0MjIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ1MTc1NzBjZDgxZjAxYjZjYWFjNzU0M2IxOTM4M2QzMWYyOTFkNmFhZDEyZTlkNDM2ODMwMjNiYmYyNjhhYWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFlN2U3YmExNDMzNDA0MWYwYmNjY2ViNWM0NjIzYWE3NTIzNzRkMjE2NTZjNjRlODM0Njc3ZDc1ODgyODY2ZjAifQ"
         },
         {
-          "resource": "repo://src/bin/oifs.rs#L519-L601",
+          "resource": "repo://src/bin/oifs.rs#L566-L648",
           "version": "repo-lines-v1:sha256:c2239f3ddcbc2c03f1bd15ad259308b9aefef93692cd69b35bdb5f4f23addcd3:eyJzZWxlY3RlZExpbmVDb3VudCI6ODMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVkOTdkZjI2N2Q4MGJlYWQ5MmNiNzJhYzNhOTVlMjZmOGI0ZjNkOTBkNDI3OGU3ZTRmOGZkODU4Njc3NDkzNDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE4MTNlN2Y5N2U1YWM0Y2QxMTdjMmRlNjcyYmI3YWI0NzhkZTMzNjUxY2ViNTMwYjQyOTg1Yzg2YzAwOTY3NzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg0ODM1NzY4ZmJkNDcxNTkyNWEyNjA2YmYwNTEwMTI2YmY3ZTE3MzE2ODYxOGVjZTY2ODA3ZWJlYzU1ZDU4ZDUifQ"
         }
       ]
@@ -82,7 +82,7 @@
       "evidence": [
         {
           "resource": "repo://src/bin/oifs_mcp.rs",
-          "version": "repo-file-v1:sha256:ab792bdcda3040402bc878ca2ee6d070182b9347db454e37294fdbc150a89be0"
+          "version": "repo-file-v1:sha256:e189cce71111faaaf740051a37109c2caee617ace0e3b893acef54322604b758"
         }
       ]
     },
@@ -92,13 +92,13 @@
       "evidence": [
         {
           "resource": "repo://src/bin/oifs_mcp.rs",
-          "version": "repo-file-v1:sha256:ab792bdcda3040402bc878ca2ee6d070182b9347db454e37294fdbc150a89be0"
+          "version": "repo-file-v1:sha256:e189cce71111faaaf740051a37109c2caee617ace0e3b893acef54322604b758"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-08T19:50:59.331Z"
+    "at": "2026-12-15T15:14:14.331Z"
   }
 }

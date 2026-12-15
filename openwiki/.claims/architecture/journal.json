@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:31326dd4c701e881a0598c245d1617be0b344eb1783671ffa0a5d102f43cded9",
+  "pageVersion": "sha256:2fcf57468a0062aeb18b93ae7054edcbe1515a50c4d0b384a67bbbfda131a86e",
   "claims": [
     {
       "id": "claim_f31fe6fec67747df8ae6f6d9389f60a3",
@@ -27,12 +27,12 @@
       "statement": "On crash recovery, the journal replays all durable-but-unapplied transactions from the ring buffer to restore a consistent state, eliminating the need for a full fsck.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L3019-L3067",
-          "version": "repo-lines-v1:sha256:06e4ac0c97fa46bd137620431cfe76c391138fdd851c30aceaa907982808f092:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4MmRkMGYzZTM1OWUyOTFkZDg5NzcxNGM1MjYyNjRjMGQwMzg5NDc5MzMxNTRmZGIzZjU3ZTcwNDNjYzU2ZjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZiN2I4MTc5YjM2OGY4NzY1ODc5NmNlMGRlNDE1YTkzNjY4NWI0ZGNiNWU3ZjNiNjJmZjkxYTE1MDE3OTg1OTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzODUzNmMxNDYyZTNjMDkwMWViZDhkYjFhMDcyZjJmOTY4ZWU1NDRkMmZkMDU2YzA5MDIwY2RlYzk3ODk3NzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg1YjdmODhjMjQ5MThlYzI1MGIwYTEzNzgxNTc3NmQ0NDZjMmVhNGFmMzRhYzI2ZTE4YjU4MDgxMzUyNGJkZTkifQ"
+          "resource": "repo://src/disk.rs#L3551-L3630",
+          "version": "repo-lines-v1:sha256:87ec58131ad416aff7d12400bd857faa8065583f6f5f063a3f142decbd82d0dc:eyJzZWxlY3RlZExpbmVDb3VudCI6ODAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIyMmEyNTg0YjY5ZjU2MjYyMDM4YzRjNDdlOGM5N2FhMzU4OWYzZmMxZDg4OGRjYTdlNzc1ZmI1MmIxYzU5OGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVjODc5NTU3MDg1Y2UwZGZjODQ1YmNhYWNjY2ZkNjVlOGNiYjRkYTI3NmE0MmQ2NTI2NjM0NmIyNjc2YTk2MDEifQ"
         },
         {
-          "resource": "repo://src/journal.rs#L1808-L1867",
-          "version": "repo-lines-v1:sha256:b2d30bd187f85da44d792bb1e1873e69e77562958102edf4d0489d134bcfed06:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNjNzI0YWYwZTAxNmVhYTllMDEyMjg1NzUwMzdhMjRlNDk4OTZjOWRhMjVmZTlkNzZlNWM3YmMyODBjN2UxM2YiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU4Nzk0MmJlZDFmOGU4NGM5NTlmODlkZjJlOTg2MTVkMjUyOGI1NjhiMjNiZWNhZDQyZjhlZDc5YzAyMGVmYjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk5OWJkZWZlZWFjYTYzNDBlMDI5MGRjODZlODg5Yzg5ZDVlMTg5YWE1YmE0NGI1ODViM2I3MDczNGY0YTYyZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY0MDJkYTJhZTFlYWY5NjI4ZmUyMjM2M2EyZWU5NjAwY2YzNGJlY2I0MDZkOTI5ZjY3ODQ0YjdjOGM1Mjg1OTgifQ"
+          "resource": "repo://src/journal.rs#L1902-L1960",
+          "version": "repo-lines-v1:sha256:0a11c7b7af24ec1e8a7dde9ca1859b1dbc70bd63f8b16470abab62deee20b796:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ2MDU1ZjE1NzlmYjU0YzZjOWM4ZDY3YzY4Y2M5M2RjYzNkNTUxNWIzOTRhODU5YWU3MmEzOTY4Y2M4ODAyMzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMzMjQ4Y2JlZDM0M2FiZWE0ZTliMmNjMDExNWQ1M2VmMzExNjJmODJjN2I3ODlkNzA0OTA2ZjY2NjBkODA4YjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE5ZDZiNTczODRkNGIyZTUxNTgwOWM1OTE4Yjk1NzMyNDFjMGUwNGFiMjQ3OTgxZGU4NGMwYzQwZjhkMjJmYjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg2NmYxYWIyODQwYTlhNTE2NTNmMTI0MWQ3YTRkOTY0NjViYjI0MTRhM2VkNjkwMWIxYWFiNTRmNWEwNDBhYjgifQ"
         }
       ]
     },
@@ -51,26 +51,26 @@
       "statement": "Every MetadataOp is an absolute post-image write or absolute bit-set operation, ensuring idempotent redo.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L303-L307",
+          "resource": "repo://src/journal.rs#L309-L313",
           "version": "repo-lines-v1:sha256:30e1b075f59b97d60cab397c0950c065bbd86b28da444d58481dd79d77666d3b:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmNkZjUyZWJjNzM4MTMzYjljMmUyYjg0NDQ3ZmMzZjBjYjFmODg1Y2MxODNhYWUxMTY3NmE1MTIxZWJiMDU4YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDM3MGZlMjM4MjJmMzhlZmQxYjBlMjE2YTM5MjhhNTQ2MDdmY2EwMzFmODlkODZiMTJlODljMjYxMWQ5OGZhNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjcxZTcyMjE4ZTE3ZjhiMzQwM2Q2MDQzNzMxNTY2ZjFmODUzNjM3ZGU1NzI0NzNiMzEwYzhkMTMyNWYzMzRkOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTdlYTQ2NDg2NzliNzFlMzA1ZmY3MWNiN2NkZDJlOTc0NmUwYWIwMDNlZGY2YWZkNGJiZjdhMWM0MWVkZmRhNiJ9"
         }
       ]
     },
     {
       "id": "claim_69ddd2c629154a808d8133f72630a54d",
-      "statement": "Each transaction frame includes a CRC32C checksum (Castagnoli) over tx_seq, payload_len, and payload, plus a trailing commit marker (0xDEAD_BEEF) to detect torn writes.",
+      "statement": "Each transaction frame includes a CRC32C checksum (Castagnoli) over its header fields and payload, plus a trailing commit marker (0xDEAD_BEEF) to detect torn writes. Legacy frames (magic WALT) cover tx_seq || payload_len || payload; epoch-fenced frames (magic WAL2) cover tx_seq || master_epoch || payload_len || payload.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L129-L130",
-          "version": "repo-lines-v1:sha256:9485a29c7bf731a48fe92fb8a929aae4550df1ef4230505b7c710756a7684eca:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMmZmNzA2ODk0ZjRkNjlkZTBjZTkxY2ViOTg3OTU2NzhjMGI0MGY1MzAxODBlMWY1NjMyNzBiZjEwNjlmYzhlYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzk0ZjNhMzFmYjY2YWU1ZmI5OTRjZDk1MWEwMDNmYzRjMThhZjJjMmNmOGNlNDNjNzNlZWZjMzQ0OGRjY2NhYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjdlZmMwZDM1YTY1NWZlMmIxNTVmMmI3NTFlYjY5MWZjNWMzYzJhNDhkNDMwM2Q4MGRiMWE0NDdiZjc3M2ZlNiJ9"
-        },
-        {
           "resource": "repo://src/journal.rs#L1101-L1107",
-          "version": "repo-lines-v1:sha256:6459d67733f985bee098484b0f62b62edf903f6c793ab4a991f212ebc813919e:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDE1ZWZlY2ZhNzdjNTAwNWU0MGQ2MTRiNzZmMWQwYTI4MTIwZDg5YjU3M2I0MzFlMmY0MzgyMWUxNmQ0MGIzZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDEyY2EzNDVjY2Y3NWJmOWMwODA2YmNlNjk1YmU4ZGU4MDhiNzk5ODQyNTFhN2E1NGQyMDJjZjYxMDFkZDQ1MSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDNlYmJmYjA0YjI3MTA3ODhmNTc3MmI1ODUzNjY5Mjc3NGQzZmI4NTVlNzRjMDVhNzg2ODI0MWY4MGRiODc2OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmJlNjllMmFmNTJlNGIzYjA5Y2M2ZjE3NzliYjE2OGY0ZDE0NGU3MGY1OGMzMjc3N2IxMWFhNDRkNTgzYmU4MiJ9"
+          "version": "repo-lines-v1:sha256:df5ee831dde91f74a70fbf39f8b653c61643de7cbfa4f1df66b5350a1b8b45de:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjgyMmEyMjAzZWUwODgwYzg4YzBjMTFlODRhNjU3OGZlNjM5NjRlMzExNzY1MjNjNWI4MGM0ZGU4MGUzZWMyZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDE1ZWZlY2ZhNzdjNTAwNWU0MGQ2MTRiNzZmMWQwYTI4MTIwZDg5YjU3M2I0MzFlMmY0MzgyMWUxNmQ0MGIzZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYTJjNDhjZWFjNzU4MWI0YzE5MWVhZGY5NjlmYTAyYThlMDUwNDFkMDU4MjEwNzA2ZTA4NGVmZmQ3MTQxOGEzZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjFjNjg5Mjk2MjA1MzJmN2IxZTdkYzc4NDAyMmNlNzA0NTQ1ODFjYWM5NWMyMzQ0NmMxZTlhOGRlYmVkOWE0YiJ9"
         },
         {
           "resource": "repo://src/journal.rs#L1113-L1138",
-          "version": "repo-lines-v1:sha256:a9ba7402d66640d971b9cbd7d647ce48c80212b4f3103ca153b0a0bcfc96ab0b:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFhMzVmMmM3NDhkOWEzNDI0YTg0YjRmOGE2Y2VlMGE4OWUyNGUyNjk5YzI0MmYzZTk2MTJhNDBkZWZmMjlkOTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ1NDkwZDJkNWJkMGE5OGY4OTE4MDAyNWNmYmZmZTNhYmY4YmVkMmYwNzM5MGY5OTI0ODYyZjYwNWUwYzdkMGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRhMTcwM2ZmOTE0NGUxMWJmNzEzZGU2YjgzOGQwODYwYzYyZjkxMWJiNmEzNGNjZDYwYjk4NjkyMWEwNzczMTMifQ"
+          "version": "repo-lines-v1:sha256:16ef8e944beb4d4f8c604eb82203149b82cd448c5dd8a4c971ae5ba5a8c877c9:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3NGM2NWI1ZDE1ZWIyNTJjNTJkYzU4MDM4YjFjYWE5MDFlMGZhMjQzYTU1MDQyYzA1OTc1ZGEwMzg0Nzk4MTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJhMGZkY2VkNDk0MzRmZDAyZGUzMjBmM2UwNWMyYmQ4ZWFjYTZiMDAwZGZmMTgwMTQ3NDg5NGE3YWRiOTA4ZTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM4MGNkOGVkOGU3YTBmYzdjOWIzOGZmOWY5ZDRjZDYwZmRiZjVjOWI3NDBlMTc4OGQyNTg3NWY1MTFjNGZjNjUifQ"
+        },
+        {
+          "resource": "repo://src/journal.rs#L1150-L1165",
+          "version": "repo-lines-v1:sha256:d28f0742b28f04324b2e93c5e23c2ab07c36e8c8a327ea0953236511e22f8eeb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU2MDBiZDdkNjdmODJlNzQ1MzUxMGZlOTkxYmY0MjdhNmU1NGRmMDBlYWE3MDU4MDFhZGQ0MTE0NWVmNThlZDAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU2YjQwOWMxYTE2YWY3ZDU0NWQzMzdmYzJkMmQ3ZmFmZThlZWY0MWIzMzIwNWVlNTVkOGVlODY5NGI4ZjY5ODUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyY2NhZWZiYzIxNzQzNzY4NTM4YTRiNmVkYjM0YmYxOGNmOTNjZWQ1ODMxMzRmMzMwMDRlNmYzMzYzNWNjNWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI3MTFhMTAzYTY3ODQ5OTljMWU0NTUzNGI1M2M0OGE4M2Y5YWEwMThjYmIwNWMxYzdlZDMwMTJjYWUwZjJmNGEifQ"
         }
       ]
     },
@@ -79,7 +79,7 @@
       "statement": "The CRC32C implementation is written in-crate with a compile-time generated table, ensuring verifiability under model checkers like Kani/CBMC.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L138-L234",
+          "resource": "repo://src/journal.rs#L144-L240",
           "version": "repo-lines-v1:sha256:7a4e48f5c53980344dcf761271084015c9a77ad369557687cbd5052e461957e1:eyJzZWxlY3RlZExpbmVDb3VudCI6OTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY2YmEyYjU5OTY3MzJlNzEzOTBkM2UwY2M1YjliZmRmZTU4YWUzZDZkMzgzY2VhYTMyNzRiMzc1OTY1NWRlYmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk0ZDQ4ZDM1ODk2MDNiMGMxYTkzODM5MjdlNTIxZmQwMjJkN2M5YWI1OGI4Nzk3YTQ3ZmQ1Y2Y1MjU4Njg2MzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ5MWI2MjY2OGIyODhkZDA3ZTA3MTY3NDZjNjgyNGM3YTEyZGM5ZDNkMDFiMWJhZTdiZGI4NWUyMTNiNDgzMTcifQ"
         }
       ]
@@ -99,26 +99,26 @@
       "statement": "The journal header block (block 3) contains a 40-byte state structure with magic, version, ring_blocks, head, tail, tx_seq, and cleanly_unmounted flag.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L240-L297",
+          "resource": "repo://src/journal.rs#L246-L303",
           "version": "repo-lines-v1:sha256:60a5b68bd28e61b2ebaa70ebb4ba898bde0bf60a6d338e5bae3d5d49968e0678:eyJzZWxlY3RlZExpbmVDb3VudCI6NTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ5MDdhNTQwNmMyODRiZGI4MzI2MjFmNDM2NDViMzZlZWQ2ZjVkOWJhM2M5YjkyZjk3NWZhMjY5NTczZDdmMDAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVmYWM2YTgyMjQwZjdmZGZhMmU0ZTZmNTAwYjZkNzQ5Nzg2Y2E4YjY3MjQwODZhZWNhMDMxNmI3MWM1ODVlZDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJkNmRiYjEyODFhNmQ3YjMwZDM1N2VlMmViZDVjMGU2ZDZkMDRlOTNmYTBiMTJlZGVkNTVlMWZlNzE3YjlmZGMifQ"
         }
       ]
     },
     {
       "id": "claim_1563c570d09f49a28840d8c42b9ac7ae",
-      "statement": "A transaction frame consists of: 4-byte magic (0x5741_4C54), 8-byte tx_seq, 4-byte payload_len, 4-byte CRC32C, the payload of serialized MetadataOps, and a 4-byte commit marker (0xDEAD_BEEF).",
+      "statement": "Two transaction frame versions exist: Legacy (WALT, 20-byte header) with fields magic(4) tx_seq(8) payload_len(4) crc32c(4); and epoch-fenced (WAL2, 28-byte header) with fields magic(4) tx_seq(8) master_epoch(8) payload_len(4) crc32c(4). Both are followed by the serialized MetadataOps payload and a 4-byte commit marker (0xDEAD_BEEF).",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L127-L131",
-          "version": "repo-lines-v1:sha256:47408e28ae4713e6e970d2277120586f3deb7b58429b498042b737c480c8c00f:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMmI5MmQwNTIxZmE5N2FmNDcyNGQwNmI1YTc1Y2E1OGM2ZjY2ODRiMGRlMmQ3NDUyYWRmYTc5NDBkNWRmZGFjZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNGIzMjMzOTY1ZTUxMzhiNjEwYWMwZTA0ZGE3NGJjZjhkMGMyMTFjZTMwZTEzODc3ZWQyNjllYTFkYTgxMzI0ZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDJiZjFjODFkZTIwN2Q1ODE5OTU1OTFhYzJlMDRjOWY5YmY2MjEwMDZkZWJmYTY1M2E1Zjc5OTU3MzEwMDA1MyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzAwYmJiZDg1ZjI0ZGI3ZThiYjk5N2Q5MGZmZjE5YmJlZTVmNjYyMmIxMzhhN2JhMzk2MjFjYmIwOTE5MjdhMiJ9"
-        },
-        {
-          "resource": "repo://src/journal.rs#L1110-L1110",
-          "version": "repo-lines-v1:sha256:911e8b62e33bc4841c86a52bbfd424ae41e0bbea82422d10e0d20b9f305fb40c:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTExZThiNjJlMzNiYzQ4NDFjODZhNTJiYmZkNDI0YWU0MWUwYmJlYTgyNDIyZDEwZTBkMjBiOWYzMDVmYjQwYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTExZThiNjJlMzNiYzQ4NDFjODZhNTJiYmZkNDI0YWU0MWUwYmJlYTgyNDIyZDEwZTBkMjBiOWYzMDVmYjQwYyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDZkZjU3ODU5YWVlMzY1OGUyMzhlMmUzN2U2MTQ1Yjk3MGZjZWE0NjI2NTRlMmM4OTRkMTcwYTNjMjNhNWE5MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMmRhMzUyMTg4NTI5NjhjMWJlNTAzZmRmMjJiYWFmOGMzNjdhM2IzZDhlZjRkOTg3NjMzMmQyMmZkZDI2YzRhMiJ9"
-        },
-        {
           "resource": "repo://src/journal.rs#L1113-L1138",
-          "version": "repo-lines-v1:sha256:a9ba7402d66640d971b9cbd7d647ce48c80212b4f3103ca153b0a0bcfc96ab0b:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFhMzVmMmM3NDhkOWEzNDI0YTg0YjRmOGE2Y2VlMGE4OWUyNGUyNjk5YzI0MmYzZTk2MTJhNDBkZWZmMjlkOTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ1NDkwZDJkNWJkMGE5OGY4OTE4MDAyNWNmYmZmZTNhYmY4YmVkMmYwNzM5MGY5OTI0ODYyZjYwNWUwYzdkMGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRhMTcwM2ZmOTE0NGUxMWJmNzEzZGU2YjgzOGQwODYwYzYyZjkxMWJiNmEzNGNjZDYwYjk4NjkyMWEwNzczMTMifQ"
+          "version": "repo-lines-v1:sha256:16ef8e944beb4d4f8c604eb82203149b82cd448c5dd8a4c971ae5ba5a8c877c9:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3NGM2NWI1ZDE1ZWIyNTJjNTJkYzU4MDM4YjFjYWE5MDFlMGZhMjQzYTU1MDQyYzA1OTc1ZGEwMzg0Nzk4MTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJhMGZkY2VkNDk0MzRmZDAyZGUzMjBmM2UwNWMyYmQ4ZWFjYTZiMDAwZGZmMTgwMTQ3NDg5NGE3YWRiOTA4ZTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM4MGNkOGVkOGU3YTBmYzdjOWIzOGZmOWY5ZDRjZDYwZmRiZjVjOWI3NDBlMTc4OGQyNTg3NWY1MTFjNGZjNjUifQ"
+        },
+        {
+          "resource": "repo://src/journal.rs#L1150-L1165",
+          "version": "repo-lines-v1:sha256:d28f0742b28f04324b2e93c5e23c2ab07c36e8c8a327ea0953236511e22f8eeb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU2MDBiZDdkNjdmODJlNzQ1MzUxMGZlOTkxYmY0MjdhNmU1NGRmMDBlYWE3MDU4MDFhZGQ0MTE0NWVmNThlZDAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU2YjQwOWMxYTE2YWY3ZDU0NWQzMzdmYzJkMmQ3ZmFmZThlZWY0MWIzMzIwNWVlNTVkOGVlODY5NGI4ZjY5ODUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYyY2NhZWZiYzIxNzQzNzY4NTM4YTRiNmVkYjM0YmYxOGNmOTNjZWQ1ODMxMzRmMzMwMDRlNmYzMzYzNWNjNWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI3MTFhMTAzYTY3ODQ5OTljMWU0NTUzNGI1M2M0OGE4M2Y5YWEwMThjYmIwNWMxYzdlZDMwMTJjYWUwZjJmNGEifQ"
+        },
+        {
+          "resource": "repo://src/journal.rs#L127-L131",
+          "version": "repo-lines-v1:sha256:a114ebc9e7586d34f9709603be08ea0ebbd30241f53a275210317c4e66f516a5:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzk2ZDUwNTJkM2RiOTE1OTBkOWQ4NTFkOTMzMGJmMTk0YzdiMmI4NjVkYmI4ZTEyNGM5M2RmMDg5OTI3NTU3ZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTVjNTY0ZWUwZjdiOWRhMTdmZTc5NDZlYWMyMDY5NjBkNTM0MGRjOWI3NWQyYWRmZTg0MGJhMDk2MzMzMDFkOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGJlYjczNGMzZWQ1MWMzMTY2Y2MzZTkxMjI4NWYwYTU2MzZhMzJmY2RiMTM3YWFlMzg0OWZhODQ1MWJkNjAyNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjkyZDhjMTJkZDAwY2ZkMTdhNjE3MTQzZmYxMTg1MDJjMjgyOTAyODgzMjIxOTVmZDdlOWIzNzBkYzE0MDMzYSJ9"
         }
       ]
     },
@@ -127,7 +127,7 @@
       "statement": "The CRC32C checksum is computed over the concatenation of tx_seq (little-endian, 8 bytes), payload_len (little-endian, 4 bytes), and the payload bytes.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L1101-L1107",
+          "resource": "repo://src/journal.rs#L1107-L1113",
           "version": "repo-lines-v1:sha256:6459d67733f985bee098484b0f62b62edf903f6c793ab4a991f212ebc813919e:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDE1ZWZlY2ZhNzdjNTAwNWU0MGQ2MTRiNzZmMWQwYTI4MTIwZDg5YjU3M2I0MzFlMmY0MzgyMWUxNmQ0MGIzZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDEyY2EzNDVjY2Y3NWJmOWMwODA2YmNlNjk1YmU4ZGU4MDhiNzk5ODQyNTFhN2E1NGQyMDJjZjYxMDFkZDQ1MSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDNlYmJmYjA0YjI3MTA3ODhmNTc3MmI1ODUzNjY5Mjc3NGQzZmI4NTVlNzRjMDVhNzg2ODI0MWY4MGRiODc2OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmJlNjllMmFmNTJlNGIzYjA5Y2M2ZjE3NzliYjE2OGY0ZDE0NGU3MGY1OGMzMjc3N2IxMWFhNDRkNTgzYmU4MiJ9"
         }
       ]
@@ -137,7 +137,7 @@
       "statement": "The JournalState struct tracks the head (next write offset), tail (oldest un-checkpointed transaction), tx_seq (monotonic sequence), and a cleanly_unmounted flag.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L245-L254",
+          "resource": "repo://src/journal.rs#L251-L260",
           "version": "repo-lines-v1:sha256:0e2f984f46dbf419acbff620aa9ddba1f12d78ead0a7e6908c991685f7104b3b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc5MTI3ZDMzMzk3MjdhYzQ2ZGY3YmQwMjM1YjQ2OWUxYjdiYzc2YzhiMzZlZGY4MDY2ZmVmNzA0ZmU1YjNmZjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNlMGNkNjU1MWFiOGNhYTEwOGVkYmY3M2IxOTZlYjcwYjBjZTcyNjU2NGEyMTFlOTU3YjZlNGU1OGNmM2QxNDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgxZDdiMmFmMjAyNTM5Yzk3NjMyZmRiMDVkYTIxNjA0ZGQyNDFkY2UyNWMzNTAyMTZhYmZkY2E5ZmFmZjM2NjIifQ"
         }
       ]
@@ -147,7 +147,7 @@
       "statement": "The MetadataOp enum includes variants for setting inode bitmap (SetInodeBitmap), setting data bitmap (SetDataBitmap), setting a range of data bitmap bits (SetDataBitmapRange), writing a full inode record (WriteInode), and writing a slice within a data block (WriteBlockSlice).",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L308-L351",
+          "resource": "repo://src/journal.rs#L314-L357",
           "version": "repo-lines-v1:sha256:5358d37a1476c1ba1217aee15a2290bf531fca21182cf46430487fe3d7131b9b:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxOTViNDMzZjEzNmU2Nzg5NzgxMDE4NDhiYzFiZTVjYWRiMTcwMDIzYWY4MjQwYjMzNGQ0N2JlOTI2NGRlYjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc3NjRkMjZmZTJjNjFhMjIwMTVmYzQ3YmRlZjFiYThjZWNhYmI5M2U2ZGI3OTM3Y2UzMDQ3NzMwYzg4NDFmZjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImExZjA5MTJjOTMyNDc1MWE3NDBhOWQ4MmZjZDY0ZmM1NmJiMjU5OWFjNWJkMDVjNjNkNTU5ZmVhNjFhZjJiMDYifQ"
         }
       ]
@@ -157,8 +157,8 @@
       "statement": "The JournalRing struct provides methods to open/create a journal, append transactions, persist the header, recover transactions, and checkpoint applied transactions.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L1579-L1867",
-          "version": "repo-lines-v1:sha256:ece3aa6b3158da03a380cdcf5c04473e5fadd20b5c17fb62a8026db283033852:eyJzZWxlY3RlZExpbmVDb3VudCI6Mjg5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZjdhN2EwZWE0NDZjZjk3YzIzOGNmMzUwNDlhNzYxZmE2YzFhOTg5ODQ1MWQ2MDgxZDgwMGJhMDg5OTNmNjgyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1ODc5NDJiZWQxZjhlODRjOTU5Zjg5ZGYyZTk4NjE1ZDI1MjhiNTY4YjIzYmVjYWQ0MmY4ZWQ3OWMwMjBlZmI2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5Njk0OTliZmUxODg5OWNlOWViNGFhOWRlNDQ5ZWMwYWNkOGM3MmViY2ZjZDlmODE0YjcwYzEwN2JlYzI5NGQyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2NDAyZGEyYWUxZWFmOTYyOGZlMjIzNjNhMmVlOTYwMGNmMzRiZWNiNDA2ZDkyOWY2Nzg0NGI3YzhjNTI4NTk4In0"
+          "resource": "repo://src/journal.rs#L1649-L1960",
+          "version": "repo-lines-v1:sha256:a404db248c54454d853be7470f66c164389b36a94f29fddb5fa76d9b984d939e:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2ZjZiOGJhNjk2NGQ0MDUxYTdhM2VmYjIyMjc2MmI0ZjRlM2M4YWNjZDllMGU0NGJlNjhkMDYyOWQ5Njk5ZDMxIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjMzI0OGNiZWQzNDNhYmVhNGU5YjJjYzAxMTVkNTNlZjMxMTYyZjgyYzdiNzg5ZDcwNDkwNmY2NjYwZDgwOGI1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4OTdhNzI5ZmFmOTk2OTAyZGRjOTlhN2U5MTAwMmY3YmEzZGM5YzQzYTMyNDc0OTIzNTIwOTdmNmNlODc0YzNhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4NjZmMWFiMjg0MGE5YTUxNjUzZjEyNDFkN2E0ZDk2NDY1YmIyNDE0YTNlZDY5MDFiMWFhYjU0ZjVhMDQwYWI4In0"
         }
       ]
     },
@@ -167,12 +167,12 @@
       "statement": "The write-ahead logging protocol requires: (1) staging metadata ops, (2) encoding a transaction frame, (3) appending to the ring and persisting header+frame, (4) applying the ops in place, (5) checkpointing to advance the tail after in-place writes are durable.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L3996-L4106",
-          "version": "repo-lines-v1:sha256:afd84f322969fafdc008b611cf784130aad3591ed8ff419fe8654c3f7ceb3e21:eyJzZWxlY3RlZExpbmVDb3VudCI6MTExLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyMDVjOWZmNzkwOThjNjVhMThkNWY3MzkwY2M0M2U3OWYwM2EzZWE5MDExYjg1MTQ4ZGM4M2E1MzlkYTNjMzYyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzNzQ1MzM4MTYzMDI3YjA1NDUxZWVkMWZlMTE5ODAwNjFlZmIyYTc5ZWFiNWY1NzU5NTk5MDZhNzFkYjE3ODljIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkYjA0ZTRjOTY0YTY2ZWJhMGQzMzMwZmJiOWQ2ZDM3MzQxZWRiOGIxODQ0OThkYzc2M2YyNDI4OTE3MWM4NmE3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxN2FkOWJlNDAzYmJmNjUyMzY2YzljMGVkZWIyYTAxNTFlYTY2YzA1NGU0MmJiZDBhYTYwNjI5NjY2MTc2ZGQ0In0"
+          "resource": "repo://src/disk.rs#L4547-L4700",
+          "version": "repo-lines-v1:sha256:25be620efc0e56b313778ddce378066639cc58e31eafaa0d85fd650036b11ed7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTU0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyMDVjOWZmNzkwOThjNjVhMThkNWY3MzkwY2M0M2U3OWYwM2EzZWE5MDExYjg1MTQ4ZGM4M2E1MzlkYTNjMzYyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjNWNkZWY4MDg1YWU3NGFiNjM2ZDY0NTlmNWM2ZDVmYmZiMGRiMjY0ZjFiMGQ3NWJhYzUxOWM5YjNmNjcxN2FjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkYjA0ZTRjOTY0YTY2ZWJhMGQzMzMwZmJiOWQ2ZDM3MzQxZWRiOGIxODQ0OThkYzc2M2YyNDI4OTE3MWM4NmE3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1OWVkZjYyNmI5OWQ3MzY3NDgzOTA5NWE5MDU0NDljNGRhZDA1NWRkYzQ5NGZkMGVlOTY4OWYzMzQxZjFhMjE1In0"
         },
         {
-          "resource": "repo://src/journal.rs#L1579-L1867",
-          "version": "repo-lines-v1:sha256:ece3aa6b3158da03a380cdcf5c04473e5fadd20b5c17fb62a8026db283033852:eyJzZWxlY3RlZExpbmVDb3VudCI6Mjg5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZjdhN2EwZWE0NDZjZjk3YzIzOGNmMzUwNDlhNzYxZmE2YzFhOTg5ODQ1MWQ2MDgxZDgwMGJhMDg5OTNmNjgyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1ODc5NDJiZWQxZjhlODRjOTU5Zjg5ZGYyZTk4NjE1ZDI1MjhiNTY4YjIzYmVjYWQ0MmY4ZWQ3OWMwMjBlZmI2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5Njk0OTliZmUxODg5OWNlOWViNGFhOWRlNDQ5ZWMwYWNkOGM3MmViY2ZjZDlmODE0YjcwYzEwN2JlYzI5NGQyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2NDAyZGEyYWUxZWFmOTYyOGZlMjIzNjNhMmVlOTYwMGNmMzRiZWNiNDA2ZDkyOWY2Nzg0NGI3YzhjNTI4NTk4In0"
+          "resource": "repo://src/journal.rs#L1649-L1960",
+          "version": "repo-lines-v1:sha256:a404db248c54454d853be7470f66c164389b36a94f29fddb5fa76d9b984d939e:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2ZjZiOGJhNjk2NGQ0MDUxYTdhM2VmYjIyMjc2MmI0ZjRlM2M4YWNjZDllMGU0NGJlNjhkMDYyOWQ5Njk5ZDMxIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjMzI0OGNiZWQzNDNhYmVhNGU5YjJjYzAxMTVkNTNlZjMxMTYyZjgyYzdiNzg5ZDcwNDkwNmY2NjYwZDgwOGI1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4OTdhNzI5ZmFmOTk2OTAyZGRjOTlhN2U5MTAwMmY3YmEzZGM5YzQzYTMyNDc0OTIzNTIwOTdmNmNlODc0YzNhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4NjZmMWFiMjg0MGE5YTUxNjUzZjEyNDFkN2E0ZDk2NDY1YmIyNDE0YTNlZDY5MDFiMWFhYjU0ZjVhMDQwYWI4In0"
         }
       ]
     },
@@ -181,8 +181,8 @@
       "statement": "During crash recovery, the journal replays transactions from tail to head, stopping at the first frame that fails validation (magic, length, CRC, or commit marker), and then resets the ring and marks the image cleanly unmounted.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L1808-L1867",
-          "version": "repo-lines-v1:sha256:b2d30bd187f85da44d792bb1e1873e69e77562958102edf4d0489d134bcfed06:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNjNzI0YWYwZTAxNmVhYTllMDEyMjg1NzUwMzdhMjRlNDk4OTZjOWRhMjVmZTlkNzZlNWM3YmMyODBjN2UxM2YiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU4Nzk0MmJlZDFmOGU4NGM5NTlmODlkZjJlOTg2MTVkMjUyOGI1NjhiMjNiZWNhZDQyZjhlZDc5YzAyMGVmYjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk5OWJkZWZlZWFjYTYzNDBlMDI5MGRjODZlODg5Yzg5ZDVlMTg5YWE1YmE0NGI1ODViM2I3MDczNGY0YTYyZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY0MDJkYTJhZTFlYWY5NjI4ZmUyMjM2M2EyZWU5NjAwY2YzNGJlY2I0MDZkOTI5ZjY3ODQ0YjdjOGM1Mjg1OTgifQ"
+          "resource": "repo://src/journal.rs#L1902-L1960",
+          "version": "repo-lines-v1:sha256:0a11c7b7af24ec1e8a7dde9ca1859b1dbc70bd63f8b16470abab62deee20b796:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ2MDU1ZjE1NzlmYjU0YzZjOWM4ZDY3YzY4Y2M5M2RjYzNkNTUxNWIzOTRhODU5YWU3MmEzOTY4Y2M4ODAyMzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMzMjQ4Y2JlZDM0M2FiZWE0ZTliMmNjMDExNWQ1M2VmMzExNjJmODJjN2I3ODlkNzA0OTA2ZjY2NjBkODA4YjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE5ZDZiNTczODRkNGIyZTUxNTgwOWM1OTE4Yjk1NzMyNDFjMGUwNGFiMjQ3OTgxZGU4NGMwYzQwZjhkMjJmYjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg2NmYxYWIyODQwYTlhNTE2NTNmMTI0MWQ3YTRkOTY0NjViYjI0MTRhM2VkNjkwMWIxYWFiNTRmNWEwNDBhYjgifQ"
         }
       ]
     },
@@ -191,7 +191,7 @@
       "statement": "The apply_op_in_place function performs idempotent metadata updates for each MetadataOp type, including bounds checking to return BlockOutOfRange for invalid block references.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L1231-L1380",
+          "resource": "repo://src/journal.rs#L1299-L1448",
           "version": "repo-lines-v1:sha256:d03ec1aa1b16248016d1d3ec0ebf894b4dd5c7ec260fefd8d2d7d7f14a88129c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJiMGE4ZGFmODllYmZiMDM1NTVkMWQxOTkwNWM2YzAwZmQyZTk2N2MzYTM4MGE5YTE0YWRkNDU0MDhhYTkxMjM1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMGJmNzQ5OTM2MjQxM2MwOWY5ZmYxZGZhNzM4ZThjOGU3ZmQ0MThiNWExYjM3NDU0MDhiMWM1NDgxZjhiMjc0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5MjBkODhhNTA5NTRjOWU2NTdiOGJlYTc5MGU1N2E2OWY5Y2U0YjRiYjAwODk1ZTg5OGZkZmRiNWI1MDhlNzg1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyMTRkMmU3NWIyNTU2YWNlOTQ0NmQ5NjgzNzdkNzU1YTZiZjY5NzFiNzc2ODU0ZDYzYTc5NDRjNmQyZGI0YmY3In0"
         }
       ]
@@ -215,7 +215,7 @@
           "version": "repo-lines-v1:sha256:76c09d074946ef78905a546e61c5b747b605ec8b6164ca722606d9f8b3c8de5d:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTE3OWEwZjk5YTBlOTdkMjhmNTQ0Y2JjNjAwMmJhOWUxYmIxZTEyMzJkMjNmOTJmNDU4OWE3NTc2OGMwMGYxMiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMmQ0NGE3MGMxZjZhZjdkMThjNTYxNmUwM2JkOTcyZjRlYmVmNGJmYzAwNjExMmNhMmViODVjZjc4OGVkZGNlYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjhiN2Q5NDI3OTNiODU5Yzk0MTRkMzZlYWNhYjEzNWY3NTU5MzBkZjZiOGJmZTRmMmE3ZDgzZTA0MmI1NzUxYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDA4Y2NlMTNlMjcxMjZmZjVkOWI4ZmUzZGQ0YWUwM2IzYzNmZmM3YmU5ZTkyZmJlMTFhMmNmNDAyNjUxYjEzNyJ9"
         },
         {
-          "resource": "repo://src/journal.rs#L1243-L1243",
+          "resource": "repo://src/journal.rs#L1311-L1311",
           "version": "repo-lines-v1:sha256:ce2b180619cd8411f822f932cbed43a018bd04c7e81e19b5b4245ff3cfc29439:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiY2UyYjE4MDYxOWNkODQxMWY4MjJmOTMyY2JlZDQzYTAxOGJkMDRjN2U4MWUxOWI1YjQyNDVmZjNjZmMyOTQzOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2UyYjE4MDYxOWNkODQxMWY4MjJmOTMyY2JlZDQzYTAxOGJkMDRjN2U4MWUxOWI1YjQyNDVmZjNjZmMyOTQzOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiM2QwOWE2YTFkMTY4ZjM4NDIxNDE1ZGIwMTI2M2IzM2Q1NmE0MzczMGNkNzA1M2QyYWEwZDQ2YTlmYzgyM2RlNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNGVmN2YwOTM2Nzg4NTg5NzhjNGY2OWNlYzYzYjNmOWUxYzVlMjc2YzA4M2ExY2MxYzllYjRlZjAxMjIzMjQ1OSJ9"
         },
         {
@@ -229,16 +229,16 @@
       "statement": "The journaled mutation protocol follows five phases: (1) stage metadata ops using AllocSim to simulate allocations against copied bitmaps, (2) encode a transaction frame with coalescing and CRC32C, (3) append to the ring and persist header+frame with durability-mode-specific flush ordering, (4) apply ops in place via apply_op_in_place which performs absolute post-image writes, (5) checkpoint to advance the tail once in-place writes are durable.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L3996-L4106",
-          "version": "repo-lines-v1:sha256:afd84f322969fafdc008b611cf784130aad3591ed8ff419fe8654c3f7ceb3e21:eyJzZWxlY3RlZExpbmVDb3VudCI6MTExLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyMDVjOWZmNzkwOThjNjVhMThkNWY3MzkwY2M0M2U3OWYwM2EzZWE5MDExYjg1MTQ4ZGM4M2E1MzlkYTNjMzYyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzNzQ1MzM4MTYzMDI3YjA1NDUxZWVkMWZlMTE5ODAwNjFlZmIyYTc5ZWFiNWY1NzU5NTk5MDZhNzFkYjE3ODljIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkYjA0ZTRjOTY0YTY2ZWJhMGQzMzMwZmJiOWQ2ZDM3MzQxZWRiOGIxODQ0OThkYzc2M2YyNDI4OTE3MWM4NmE3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxN2FkOWJlNDAzYmJmNjUyMzY2YzljMGVkZWIyYTAxNTFlYTY2YzA1NGU0MmJiZDBhYTYwNjI5NjY2MTc2ZGQ0In0"
+          "resource": "repo://src/disk.rs#L4547-L4700",
+          "version": "repo-lines-v1:sha256:25be620efc0e56b313778ddce378066639cc58e31eafaa0d85fd650036b11ed7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTU0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyMDVjOWZmNzkwOThjNjVhMThkNWY3MzkwY2M0M2U3OWYwM2EzZWE5MDExYjg1MTQ4ZGM4M2E1MzlkYTNjMzYyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjNWNkZWY4MDg1YWU3NGFiNjM2ZDY0NTlmNWM2ZDVmYmZiMGRiMjY0ZjFiMGQ3NWJhYzUxOWM5YjNmNjcxN2FjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkYjA0ZTRjOTY0YTY2ZWJhMGQzMzMwZmJiOWQ2ZDM3MzQxZWRiOGIxODQ0OThkYzc2M2YyNDI4OTE3MWM4NmE3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1OWVkZjYyNmI5OWQ3MzY3NDgzOTA5NWE5MDU0NDljNGRhZDA1NWRkYzQ5NGZkMGVlOTY4OWYzMzQxZjFhMjE1In0"
         },
         {
-          "resource": "repo://src/journal.rs#L1579-L1867",
-          "version": "repo-lines-v1:sha256:ece3aa6b3158da03a380cdcf5c04473e5fadd20b5c17fb62a8026db283033852:eyJzZWxlY3RlZExpbmVDb3VudCI6Mjg5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZjdhN2EwZWE0NDZjZjk3YzIzOGNmMzUwNDlhNzYxZmE2YzFhOTg5ODQ1MWQ2MDgxZDgwMGJhMDg5OTNmNjgyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1ODc5NDJiZWQxZjhlODRjOTU5Zjg5ZGYyZTk4NjE1ZDI1MjhiNTY4YjIzYmVjYWQ0MmY4ZWQ3OWMwMjBlZmI2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5Njk0OTliZmUxODg5OWNlOWViNGFhOWRlNDQ5ZWMwYWNkOGM3MmViY2ZjZDlmODE0YjcwYzEwN2JlYzI5NGQyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2NDAyZGEyYWUxZWFmOTYyOGZlMjIzNjNhMmVlOTYwMGNmMzRiZWNiNDA2ZDkyOWY2Nzg0NGI3YzhjNTI4NTk4In0"
+          "resource": "repo://src/journal.rs#L1649-L1960",
+          "version": "repo-lines-v1:sha256:a404db248c54454d853be7470f66c164389b36a94f29fddb5fa76d9b984d939e:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2ZjZiOGJhNjk2NGQ0MDUxYTdhM2VmYjIyMjc2MmI0ZjRlM2M4YWNjZDllMGU0NGJlNjhkMDYyOWQ5Njk5ZDMxIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjMzI0OGNiZWQzNDNhYmVhNGU5YjJjYzAxMTVkNTNlZjMxMTYyZjgyYzdiNzg5ZDcwNDkwNmY2NjYwZDgwOGI1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4OTdhNzI5ZmFmOTk2OTAyZGRjOTlhN2U5MTAwMmY3YmEzZGM5YzQzYTMyNDc0OTIzNTIwOTdmNmNlODc0YzNhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4NjZmMWFiMjg0MGE5YTUxNjUzZjEyNDFkN2E0ZDk2NDY1YmIyNDE0YTNlZDY5MDFiMWFhYjU0ZjVhMDQwYWI4In0"
         },
         {
-          "resource": "repo://src/journal.rs#L3802-L3862",
-          "version": "repo-lines-v1:sha256:64b0cc0d5a0b3f4a6a2f5b4c3570af35bb0e4068c3b159d8a3ebc3a857636ea6:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE1M2Q0MzI5OTFjNzk2MmMwNDY3ODRmYzQ3MGE5NzQ1YTIzZDNiZDJkZTZiNWJkNGMxMDVkM2VmZWQwZWI5Y2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3NzRkN2E0MzE1NGIzZmUyNTlmOTk1N2ZmOTI4NjFhMzk0OTczZDVmMTllODZmNGEwNzA2YzA4NzIzMjcwN2EiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIwZTRiNTRlZDIxNGE1ZDVhMTQyMmUzODRmZjExOTJiNzhlMTZkZjk0YTUxMGU5OWQxNGNkZWM4OWNhODA4YjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImViOWEwOGJjMjlmNmViZWJlOWE1ZjAxOTAzZDk4NDVkYmNiNTg0MmE0NTVmMDdkNWY0MDAyZGFjMzJhNWM2MDUifQ"
+          "resource": "repo://src/journal.rs#L3738-L3857",
+          "version": "repo-lines-v1:sha256:55c502eb392d5f645551cb3fdceffdc6f90fad7a560955cde0221265a186306a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2OTI2YjFiYmQxZTZiMjU0ZWNmYzY5NGU3ZGEzZTE0Y2U1ZDUwNmRkZGExNjFlZDdiNzcxNDYwNWY0OWVhZmFiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5MmI1ZWRmNTk0OWNmZWE2NzgyMmNmNjkxMTMyMzYzZDY4ZDZmMWUxNjlmNWUwZDRmN2MxNGU1ZmExZTZkNGU1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkMjVhMzVkZGQ0NmJkNmM5NjU3NjdhNGVjMjk2ZDkwZDM4MDFkZTQ1OWE2ZWYyYWRlYmE4NjZmNzU4OWQ4Y2Q0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyMWVlOTg4YjA0NWJiZTc1Mzk3ZDc0MDM5Y2JmMGMxZWU0MWY1ZTc2MmRlY2Q2Nzc1ODQ1ZDg4ZTg2NTEzYmQ2In0"
         }
       ]
     },
@@ -247,8 +247,8 @@
       "statement": "Crash recovery (recover_journal) snapshots the journal region, decodes and validates frames from tail to head stopping at the first invalid frame, replays collected ops against the live image, flushes replayed metadata, then resets the journal header to a clean state with head=0, tail=0, cleanly_unmounted=true.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L3019-L3067",
-          "version": "repo-lines-v1:sha256:06e4ac0c97fa46bd137620431cfe76c391138fdd851c30aceaa907982808f092:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4MmRkMGYzZTM1OWUyOTFkZDg5NzcxNGM1MjYyNjRjMGQwMzg5NDc5MzMxNTRmZGIzZjU3ZTcwNDNjYzU2ZjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZiN2I4MTc5YjM2OGY4NzY1ODc5NmNlMGRlNDE1YTkzNjY4NWI0ZGNiNWU3ZjNiNjJmZjkxYTE1MDE3OTg1OTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzODUzNmMxNDYyZTNjMDkwMWViZDhkYjFhMDcyZjJmOTY4ZWU1NDRkMmZkMDU2YzA5MDIwY2RlYzk3ODk3NzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg1YjdmODhjMjQ5MThlYzI1MGIwYTEzNzgxNTc3NmQ0NDZjMmVhNGFmMzRhYzI2ZTE4YjU4MDgxMzUyNGJkZTkifQ"
+          "resource": "repo://src/disk.rs#L3551-L3630",
+          "version": "repo-lines-v1:sha256:87ec58131ad416aff7d12400bd857faa8065583f6f5f063a3f142decbd82d0dc:eyJzZWxlY3RlZExpbmVDb3VudCI6ODAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIyMmEyNTg0YjY5ZjU2MjYyMDM4YzRjNDdlOGM5N2FhMzU4OWYzZmMxZDg4OGRjYTdlNzc1ZmI1MmIxYzU5OGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVjODc5NTU3MDg1Y2UwZGZjODQ1YmNhYWNjY2ZkNjVlOGNiYjRkYTI3NmE0MmQ2NTI2NjM0NmIyNjc2YTk2MDEifQ"
         }
       ]
     },
@@ -257,11 +257,11 @@
       "statement": "Four DurabilityMode variants control persistence: Strict (sync WAL per tx, deferred in-place flush batched at 50% ring watermark), Lazy (no per-tx barrier, relies on OS writeback), RangeAsync (batched async msync of mutation ranges), LegacyWholeMmapAsync (whole-file async msync).",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L251-L280",
+          "resource": "repo://src/disk.rs#L292-L321",
           "version": "repo-lines-v1:sha256:792be32e8633650b8005ad57924fde0d818363cd3d9253742b2899e5c83ac8e7:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzMDRlNzFjZmUzYzdkNGQzMjdhNmU2OTRlNjNjZTc4MDRiYTdmZTMxOTU0MmFlMTlkNWJhNjViMDdiZDQ1NzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEwMTI2YmU5N2MxODhjMjI5MDBkZmM1YTkyMGVhMzY2ZDJiYzUzMWQ4NjZmOTExZTNlOTdhMmVjNDIwODA1NjgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMxZDZlZDQ4NWEwNDkwM2NlOTMzMjZjNjg5N2I3YjcxZDRkOGM0Y2QxYjgwYmYxZTdjMzI5Yjc0ZjRmOWE5MDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhiYTgxNjYyOTBhMmRjMDAxMzg4MmRjZjIyMzViOWRmNTIzNzg1NDJlMDc5NmZhZjEzMWRmNTViZWJjODk3OTAifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L4392-L4434",
+          "resource": "repo://src/disk.rs#L4964-L5006",
           "version": "repo-lines-v1:sha256:b65db3e2c166e97700dcaa2c29e993104961f6d14c621d2bb87ee2b2254841cf:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5ZDMzNWRiZGYwNzFlZDFlOGFmODQ3MGMzZjUzZmU4YmUwODY3OTU0N2IyZWRlNmFkM2U5Y2VlM2U0ZTM4MDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1MDBhOTdlNmQ2OGJiZjFlNzU3MDMzNzhmZmQ5MDlhODJjYjY4YTY5OGJmMmMzODcxM2Q4MzBkM2ExY2RiZmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRkMGQzZWM1MWYxYTAwOWYxOGFmOWNmYzI1OWViNjg3ZTA5MmE1ZjBhNGMwYTA3Yjk4ZmMyYjk5ZDMzMjE4Y2IifQ"
         }
       ]
@@ -271,11 +271,11 @@
       "statement": "Under Strict durability, group commit batches multiple transactions: when is_strict_sync_deferred() is true, individual commits skip their final flush_range and a background drainer performs a unified flush() barrier before completing the batch, amortizing msync cost while preserving WAL-before-data ordering.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L10905-L10954",
+          "resource": "repo://src/disk.rs#L12600-L12649",
           "version": "repo-lines-v1:sha256:4db884fcf4d0a30990a6febbebcd8b4e41007db867dff0f9327c2f03f09b3a00:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2NzA2MzQ0ZTBmN2JkYjFiNmVmY2I4NDcwMWZmNDE1YmZkOWIzZTQ0ZmFlZDA3NWU4ZDMxMGM0Mjc3NDdmNGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMxNDhiOWNhMDk1ZDkyNzUxNWVjMDQxYjgxMTI5MzMzMDg4MmI3Y2IyZjA1YmE1OWFhYzdmYzQ2MTNhMjUyNGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk5OWJkZWZlZWFjYTYzNDBlMDI5MGRjODZlODg5Yzg5ZDVlMTg5YWE1YmE0NGI1ODViM2I3MDczNGY0YTYyZDgifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L11244-L11294",
+          "resource": "repo://src/disk.rs#L12939-L12989",
           "version": "repo-lines-v1:sha256:ac9a8cb4392d6e7f4a4eac0b22643748b48490086378d1c5784b389839ffb3a6:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY5OWUyNDFiODY3ZWNlYzI3OWU2YTUxZTg1ZGZiOTdlMmFiN2M5NjM4ZTc1NTU5ZjIwZmJlNmMxNDQ3ZTM2N2YiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU1NDY0N2M5NmVjMTFhZjExNDdlYTUxM2FiYzcyMTM1MTllMTU3ODA3YTE4ZmQzMGEwM2U2OTFiMDk1YThlODYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA3NmMxYzQ4MTE3ZGJlY2M0NmEwMmFiMzcxNmNkYWUxODkyZjUwMTBlYTU5M2VjYmYxYzljNWIwNGYxYTc4NzYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNmM2U1ZWRmMjA2ZjljOTFjZjM1Yzc0MzFiZjNiMjE5NjFhMGYzZmMwZjc5M2UwZmMzYzY4NTAwYjI2MTY3NTIifQ"
         }
       ]
@@ -285,11 +285,11 @@
       "statement": "JBD2-style deferred checkpointing: in Strict mode, in-place metadata stays in page cache after apply; checkpoint_journal flushes all in-place metadata, sets tail=head, and persists the header. This is safe because the WAL still contains every transaction since the last checkpoint and replay is idempotent.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L4392-L4434",
+          "resource": "repo://src/disk.rs#L4964-L5006",
           "version": "repo-lines-v1:sha256:b65db3e2c166e97700dcaa2c29e993104961f6d14c621d2bb87ee2b2254841cf:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5ZDMzNWRiZGYwNzFlZDFlOGFmODQ3MGMzZjUzZmU4YmUwODY3OTU0N2IyZWRlNmFkM2U5Y2VlM2U0ZTM4MDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1MDBhOTdlNmQ2OGJiZjFlNzU3MDMzNzhmZmQ5MDlhODJjYjY4YTY5OGJmMmMzODcxM2Q4MzBkM2ExY2RiZmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRkMGQzZWM1MWYxYTAwOWYxOGFmOWNmYzI1OWViNjg3ZTA5MmE1ZjBhNGMwYTA3Yjk4ZmMyYjk5ZDMzMjE4Y2IifQ"
         },
         {
-          "resource": "repo://src/journal.rs#L1869-L1897",
+          "resource": "repo://src/journal.rs#L1964-L1992",
           "version": "repo-lines-v1:sha256:945532eef91f8825eb250de85c13c3bb17d1fd25b94947ffc63cb56be7803f89:eyJzZWxlY3RlZExpbmVDb3VudCI6MjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg2NmYxYWIyODQwYTlhNTE2NTNmMTI0MWQ3YTRkOTY0NjViYjI0MTRhM2VkNjkwMWIxYWFiNTRmNWEwNDBhYjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM2MWYyYTc3MmEzNzkzZDdjMjYxNjgyNDA5ODRjNWVlNTFhNDMxY2I3MDY5MDk1NzNhMDcwODYxM2EwOTRjZGUifQ"
         }
       ]
@@ -299,11 +299,11 @@
       "statement": "AllocSim provides local simulation of block/inode allocation against copied bitmaps mirroring SimpleBlockAllocator semantics exactly (same hint handling, first-free-bit rule), enabling deterministic post-image construction before WAL commit. AllocSim::new_data_only avoids inode bitmap copy for data-only transactions.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L3738-L3797",
+          "resource": "repo://src/journal.rs#L3890-L3949",
           "version": "repo-lines-v1:sha256:2dfab33755d452455d099ec8ad3b64d80e168a315724ec74248349237c213fab:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJhZjY2NjNhMjQ5OTc1ZTMxZWMxOWUzMmQ5YTIxNTg0MTdjYjg0MDU5MDNjZGFiNmI3ZWJhZDBkYTExODhlNjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmMzY3ODRlOTRjZTZjNGYzZDY3YTdmMDNhNTc1ZmU0ZmY3MjE1Y2JiODBkNTdiMWI1MTBhZjM4MTJjZWNjNGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk0OGJhODFiYjA5YTA1OWViZGZhYTAyNzE1NjkwZmJiYWM3Zjc3ZDcwZjI4NzJhYmZlZmM5NDdjN2I3NjI0YTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVhYWM0NTVjYWFmZDBlNWNlYmIxNWM2MjM0YmI1Y2JmMTA4OTBiNzE5NTljZTRiMzY4OGNkYzhmOTMxMDlmNzMifQ"
         },
         {
-          "resource": "repo://src/journal.rs#L3797-L3857",
+          "resource": "repo://src/journal.rs#L3949-L4009",
           "version": "repo-lines-v1:sha256:42379e3ee4df151a5f2fdccc522932d8ac222d7fdead13a0e79f0a21a36f3822:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmMzY3ODRlOTRjZTZjNGYzZDY3YTdmMDNhNTc1ZmU0ZmY3MjE1Y2JiODBkNTdiMWI1MTBhZjM4MTJjZWNjNGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYyNGVjN2Y2ZTBiMTdiODc3MTI3MzM2ZTBiMTNjNTYzNDEwM2EzNzc3YmRlMjc4NDM5MjAwNWQyZWY5ZGFmYWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUxMDlmOGU5ZDYxYTE2YjBkNWMzNzBjODA1OThhZmM1MzhlZTY1ZDdjYzFiZDMyZDJjNjQxNDhkNThiMDI5NmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFmZjEzOGFlZDY3NTM0NjBlOGQ2YTkwYjkwZWU4YThlNjBkOTZmOGRiMzczNmU1ZTkyYzdiMjA2NTQzMTU1YTgifQ"
         }
       ]
@@ -313,26 +313,26 @@
       "statement": "DiskManager integration: commit_journal_tx is the central commit point handling Strict overwrite logic; apply_journal_ops is the shared redo path for commit-time apply and mount-time recovery; recover_journal runs during open before publishing the manager; maybe_checkpoint drives deferred checkpointing after each journaled mutation under Strict.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L3019-L3067",
-          "version": "repo-lines-v1:sha256:06e4ac0c97fa46bd137620431cfe76c391138fdd851c30aceaa907982808f092:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4MmRkMGYzZTM1OWUyOTFkZDg5NzcxNGM1MjYyNjRjMGQwMzg5NDc5MzMxNTRmZGIzZjU3ZTcwNDNjYzU2ZjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZiN2I4MTc5YjM2OGY4NzY1ODc5NmNlMGRlNDE1YTkzNjY4NWI0ZGNiNWU3ZjNiNjJmZjkxYTE1MDE3OTg1OTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzODUzNmMxNDYyZTNjMDkwMWViZDhkYjFhMDcyZjJmOTY4ZWU1NDRkMmZkMDU2YzA5MDIwY2RlYzk3ODk3NzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg1YjdmODhjMjQ5MThlYzI1MGIwYTEzNzgxNTc3NmQ0NDZjMmVhNGFmMzRhYzI2ZTE4YjU4MDgxMzUyNGJkZTkifQ"
+          "resource": "repo://src/disk.rs#L3551-L3630",
+          "version": "repo-lines-v1:sha256:87ec58131ad416aff7d12400bd857faa8065583f6f5f063a3f142decbd82d0dc:eyJzZWxlY3RlZExpbmVDb3VudCI6ODAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIyMmEyNTg0YjY5ZjU2MjYyMDM4YzRjNDdlOGM5N2FhMzU4OWYzZmMxZDg4OGRjYTdlNzc1ZmI1MmIxYzU5OGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVjODc5NTU3MDg1Y2UwZGZjODQ1YmNhYWNjY2ZkNjVlOGNiYjRkYTI3NmE0MmQ2NTI2NjM0NmIyNjc2YTk2MDEifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L3996-L4106",
-          "version": "repo-lines-v1:sha256:afd84f322969fafdc008b611cf784130aad3591ed8ff419fe8654c3f7ceb3e21:eyJzZWxlY3RlZExpbmVDb3VudCI6MTExLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyMDVjOWZmNzkwOThjNjVhMThkNWY3MzkwY2M0M2U3OWYwM2EzZWE5MDExYjg1MTQ4ZGM4M2E1MzlkYTNjMzYyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzNzQ1MzM4MTYzMDI3YjA1NDUxZWVkMWZlMTE5ODAwNjFlZmIyYTc5ZWFiNWY1NzU5NTk5MDZhNzFkYjE3ODljIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkYjA0ZTRjOTY0YTY2ZWJhMGQzMzMwZmJiOWQ2ZDM3MzQxZWRiOGIxODQ0OThkYzc2M2YyNDI4OTE3MWM4NmE3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxN2FkOWJlNDAzYmJmNjUyMzY2YzljMGVkZWIyYTAxNTFlYTY2YzA1NGU0MmJiZDBhYTYwNjI5NjY2MTc2ZGQ0In0"
+          "resource": "repo://src/disk.rs#L4547-L4700",
+          "version": "repo-lines-v1:sha256:25be620efc0e56b313778ddce378066639cc58e31eafaa0d85fd650036b11ed7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTU0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyMDVjOWZmNzkwOThjNjVhMThkNWY3MzkwY2M0M2U3OWYwM2EzZWE5MDExYjg1MTQ4ZGM4M2E1MzlkYTNjMzYyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjNWNkZWY4MDg1YWU3NGFiNjM2ZDY0NTlmNWM2ZDVmYmZiMGRiMjY0ZjFiMGQ3NWJhYzUxOWM5YjNmNjcxN2FjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkYjA0ZTRjOTY0YTY2ZWJhMGQzMzMwZmJiOWQ2ZDM3MzQxZWRiOGIxODQ0OThkYzc2M2YyNDI4OTE3MWM4NmE3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1OWVkZjYyNmI5OWQ3MzY3NDgzOTA5NWE5MDU0NDljNGRhZDA1NWRkYzQ5NGZkMGVlOTY4OWYzMzQxZjFhMjE1In0"
         },
         {
-          "resource": "repo://src/disk.rs#L4108-L4146",
-          "version": "repo-lines-v1:sha256:79f07bade9933fd6a125547d43a8c1ea0822deb1a3d68a8d7979cbd32833a516:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVhZTQ4NTI1ODJlNzIwZDY5ODBmM2MwMWE4ODY5YWVkYWYxZjlmN2FmMzA5ZTUxMzdhMjU3NThiMjE2ZmVmZTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFlYjY3MTUzNzRiYTRhOTBiY2E2MGEwYTJiM2E4Y2EyMzgyMmM3ZDRhNzEyZGIxMjIwMTRmYzUzZTljNzAxZDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA4ODU4MjU5NDc5YmI1ZmYzY2Y0YjE2MDhjNTA0MzYzNzM5NThhMWQ3NWY2NDZlMDZiNGUyOWQ5MzVkNGMzN2MifQ"
+          "resource": "repo://src/disk.rs#L4730-L4800",
+          "version": "repo-lines-v1:sha256:957ebe0822637c51c4a9533bc2a8c747106463891ec76784ec3980e73cd8e239:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNiYzM0Zjg5MDE3NzQwZTg5OTg5ZGE1MjdmMGM1NjkwMDJiNDNlM2JjMTY0MzY5YzQxZjU1NGRkOWQ3MzNhYWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRkNDUwMDRmNWM2NzU3MzJlZDM0YWY3NDI0ODM3NDE3YTNiN2Y1NDIzYWYxZWNiNmVkZDc5NTE5YTZlNzFmM2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM2MGU3N2YyNDNlMzhmYjRhYzNjMDlkNzFiZjliZmEyYTRkYmYyNzBmNDY0ZjYzMjNiMzE1ZjUwNmE3OWQ5OGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc1NWJlNTAxYzI2ZTVkMmU4ZmY3ZjAxZGIwNzNiOTEwMzU1ZDNlYjI0YjYyOTE3MmE0ZjQ3YzA2NjBiNjVkMjcifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L4392-L4434",
-          "version": "repo-lines-v1:sha256:b65db3e2c166e97700dcaa2c29e993104961f6d14c621d2bb87ee2b2254841cf:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5ZDMzNWRiZGYwNzFlZDFlOGFmODQ3MGMzZjUzZmU4YmUwODY3OTU0N2IyZWRlNmFkM2U5Y2VlM2U0ZTM4MDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1MDBhOTdlNmQ2OGJiZjFlNzU3MDMzNzhmZmQ5MDlhODJjYjY4YTY5OGJmMmMzODcxM2Q4MzBkM2ExY2RiZmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRkMGQzZWM1MWYxYTAwOWYxOGFmOWNmYzI1OWViNjg3ZTA5MmE1ZjBhNGMwYTA3Yjk4ZmMyYjk5ZDMzMjE4Y2IifQ"
+          "resource": "repo://src/disk.rs#L5001-L5040",
+          "version": "repo-lines-v1:sha256:26f70ee15f4826c9220ab982d8a13cfbdfc1bf0c0e9ab71dab69e99b354171b0:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjllMTM5ZjQxMDk0OTI0YzgzNjYxOThkYzJlN2U2NjdmOWUxYTI3YjYyYzE2ODRiNzA3OGNjOTZmZDM5NDMzMTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY4ODE1MGM1ZWE2OGZlMjRhMGQwNTkzOGJhN2MwOTFkYTNhNzgwMmExMmMyYWUxYTMzYmM3ZTZjNmM3MDNlNTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY5MjdiZGY0NTc5NjczMWM0MjA0MDAxMmJmMmQyZjJkMTIwYWRkNzY3OTZjYTM2MzdmYmJhMDA5NTljNDViNzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImEwMWY3YjFlMTI0MjIwNzYwNDIxYTMxNjNiNzQzYmY1M2UwOWViZTc0NmZhYmQ5ZjYwYzQwNzkzZjAxMjY5Y2MifQ"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-08T19:50:59.331Z"
+    "at": "2026-12-15T15:14:14.331Z"
   }
 }

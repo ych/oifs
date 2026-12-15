@@ -5,7 +5,7 @@ description: Documents the atomic POSIX rename implementation with WAL transacti
 tags: [rename, wal, encryption, fuse, journaling, atomic-operations]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
@@ -15,7 +15,7 @@ sources:
     resource: repo://src/fuse.rs
   - id: openwiki-source-813113339610c0170804687f
     resource: repo://src/journal.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 # Rename & Atomic Operations
@@ -98,188 +98,139 @@ Flag validation is centralized in `map_rename_flags`:
 ```rust
 // src/fuse.rs:2674-2690
 fn map_rename_flags(platform: FuseAbiPlatform, raw_flags: u32) -> Result<u32, i32> {
-    // Returns FUSE_RENAME_NOREPLACE (1) when raw_flags == 1, else 0.
-    // Rejects any other bits with EINVAL.
-}
 ```
 
-The FUSE dispatcher layer (`OifsFuseState::rename`) validates that only `0` or `FUSE_RENAME_NOREPLACE` are accepted; all other flag combinations return `EINVAL`.
+The FUSE engine's `rename` method (`src/fuse.rs:3056-3090`) translates FUSE nodeids to internal inode IDs, handles the `FUSE_RENAME_NOREPLACE` flag, rejects invalid flags, normalizes names, and calls `DiskManager::rename_detailed`. It also updates the parent-tracking and handle caches for overwritten destinations and moved directories.
 
-## Core Rename Implementation
+## DiskManager Rename Implementation
 
-### Public API
+### Entry Points
 
-Three entry points in `DiskManager` (`src/disk.rs`):
+The public API consists of three methods on `DiskManager`:
 
-- `rename(old_parent, old_name, new_parent, new_name)` – POSIX overwrite semantics.
-- `rename_detailed(...)` – Returns `RenameOutcome` with moved inode ID, file type, and any overwritten destination `(inode_id, file_type)`.
-- `rename_noreplace(...)` – `RENAME_NOREPLACE` semantics; fails with `EEXIST` if destination exists.
+- `rename(old_parent, old_name, new_parent, new_name)` — standard POSIX rename with overwrite semantics
+- `rename_detailed(...)` — returns `RenameOutcome` with moved inode ID, file type, and any overwritten destination
+- `rename_noreplace(...)` — atomic rename only if destination doesn't exist (`RENAME_NOREPLACE`)
 
-All three acquire the exclusive write lock, validate filenames, ensure capacity (2 inodes, 0 blocks for rename), and delegate to `rename_internal`.
+All three delegate to `rename_detailed_inner` which performs validation, capacity reservation, and retries once on `NoSpace` with auto-grow.
 
-### Atomic Rename Internals (`rename_internal`)
+### Internal Rename Algorithm (`rename_internal`)
 
-The core algorithm (lines 9283–9850 in `disk.rs`) executes under a single `DiskManagerInner` write lock:
+The core implementation in `DiskManager::rename_internal` (`src/disk.rs:10196-10550`) operates under a single exclusive write lock (`guard: &mut DiskManagerInner`) and follows this sequence:
 
-1. **Load & validate parents** – Both `old_parent_inode_id` and `new_parent_inode_id` must be directories.
-2. **Resolve stored filenames** – `stored_filename()` returns the on-disk name: on encrypted filesystems this is the SIV-encrypted `_e_` ciphertext bound to the parent directory's inode ID; on unencrypted filesystems it is the plaintext name.
-3. **Locate source entry** – SipHash lookup in `old_parent`'s directory blocks yields `(src_inode_id, src_phys_blk)`.
-4. **POSIX no-op check** – Renaming an entry onto itself within the same directory succeeds unless `no_replace` is set.
-5. **Directory cycle prevention** – If source is a directory, a BFS walk (`is_ancestor_dir`) rejects moves into self or any descendant.
-6. **Destination handling** – If destination exists:
-   - `no_replace` → `EEXIST`
-   - Same inode → no-op success
-   - Type mismatch (file vs directory) → `EISDIR` / `ENOTDIR`
-   - Non-empty target directory → `ENOTEMPTY`
-   - Collect target's blocks for later freeing.
-7. **Stage directory block post-images in memory** – A `BTreeMap<u64, Vec<u8>>` accumulates modified directory blocks:
-   - Remove old entry from `src_phys_blk`
-   - If overwriting, remove target entry from its block
-   - Serialize new `DirectoryEntry { inode: src_inode_id, hash: new_hash, name: new_stored }`
-   - Find free slot in `new_parent`'s existing blocks (accounting for staged removals); if none, allocate a new directory block via `AllocSim`.
-8. **Build journal transaction** (`journal_ops: Vec<MetadataOp>`):
-   - If overwriting: `SetInodeBitmap { dst_inode_id, allocated: false }` + `SetDataBitmapRange` for all target blocks.
-   - `WriteBlockSlice` for each modified directory block (minimal diff via `minimal_diff_block_slice_op`; fresh blocks use `minimal_fresh_block_slice_op`).
-   - `WriteInode` post-images for `old_parent` and `new_parent` (updated `modified_at`, `size` if grown).
-9. **Commit & sync** – `commit_and_sync_journal_tx` with `JournalTxSync` describing which bitmaps/inodes/payloads to flush.
-10. **Cache refresh** – Update `dir_cache` shards for both parents (remove old stored name, insert new stored name; on encrypted FS also update plain map). Invalidate overwritten destination's caches and bump its `inode_gen`.
+1. **Read and validate both parent inodes** — confirm both are directories.
+2. **Resolve stored filenames** — on encrypted images, `stored_filename` calls `encrypt_filename_for_scheme` which produces the deterministic SIV-encrypted name for the given parent inode (see [SIV Re-encryption](#siv-re-encryption-for-cross-directory-moves)).
+3. **Locate source entry** — finds `(src_inode_id, src_phys_blk)` in the old parent's directory blocks.
+4. **POSIX no-op check** — renaming onto itself succeeds (unless `NOREPLACE`).
+5. **Cycle prevention** — rejects moving a directory into itself or any descendant via BFS (`is_ancestor_dir`).
+6. **Destination existence check** — looks up `new_stored` in new parent; validates overwrite semantics:
+   - File→file allowed (atomic replacement)
+   - Dir→empty dir allowed
+   - Mismatched types fail with `EISDIR`/`ENOTDIR`
+   - Non-empty directory overwrite fails with `ENOTEMPTY`
+7. **Stage directory block post-images in memory** — uses a `BTreeMap<u64, Vec<u8>>` to compose mutations:
+   - Remove source entry from `src_phys_blk`
+   - Remove destination entry from `dst_phys_blk` (if overwriting)
+   - Serialize new `DirectoryEntry` pointing to `src_inode_id` with `new_stored` name
+   - Find or allocate a slot in new parent's directory blocks (reusing freed space from staged removals)
+8. **Update parent inode `modified_at` timestamps**
+9. **Build WAL transaction** (journaled images only) — constructs `Vec<MetadataOp>` in canonical phase order:
+   - `SetInodeBitmap { inode_id: dst_inode_id, allocated: false }` for overwritten destination
+   - `SetDataBitmapRange` for each block of the overwritten destination
+   - `WriteBlockSlice` for each modified directory block (minimal diffs against old bytes)
+   - `WriteInode` for old parent; `WriteInode` for new parent (if different)
+10. **Commit transaction** — calls `commit_and_sync_journal_tx` which:
+    - Coalesces ops (`coalesce_ops`)
+    - Appends CRC32C-protected frame to WAL ring, syncs
+    - Applies ops in-place
+    - Runs `on_applied` closure to update in-memory caches
+    - Syncs mutation ranges per durability mode
+11. **Non-journaled fallback** — directly writes modified blocks and inodes, then syncs ranges.
 
-### SIV Filename Re-encryption on Encrypted Filesystems
+### Atomicity Guarantees
 
-When a file/directory moves across directories on an encrypted filesystem, its directory entry's filename must be re-encrypted because the SIV construction binds the ciphertext to the parent directory's inode ID (used as associated data). This happens in `stored_filename`:
+- **Single write lock** — the entire rename executes under `self.inner.write().unwrap()`.
+- **Single WAL transaction** — on journaled images, all metadata mutations (source unlink, optional target overwrite + block/inode release, destination link, both parent inode updates) commit in one atomic CRC32C WAL transaction.
+- **Crash safety** — a crash before WAL commit leaves filesystem untouched; a crash during apply leaves WAL ahead of image, and mount-time recovery finishes the job. All `MetadataOp` variants are absolute post-images, making redo idempotent.
 
-```rust
-// src/disk.rs:3325-3345
-fn stored_filename<'a>(
-    guard: &DiskManagerInner,
-    parent_inode_id: u64,
-    name: &'a str,
-) -> Result<std::borrow::Cow<'a, str>, DiskManagerError> {
-    if let Some(key) = &guard.encryption_key {
-        let enc = crate::encryption::encrypt_filename_for_scheme(
-            key,
-            parent_inode_id,
-            name,
-            guard.superblock.encryption_version,
-        )?;
-        Ok(std::borrow::Cow::Owned(enc))
-    } else {
-        Ok(std::borrow::Cow::Borrowed(name))
-    }
-}
+## SIV Re-encryption for Cross-Directory Moves
+
+On encrypted filesystems, directory entries store filenames as deterministic SIV ciphertexts bound to their parent inode ID. When a file or directory moves across directories, its filename **must be re-encrypted** for the new parent.
+
+### Encryption Mechanism
+
+Two SIV schemes are supported per `encryption_version`:
+
+| Version | Scheme | Nonce Derivation | AAD Binding |
+|---------|--------|------------------|-------------|
+| v1/v2 | `XChaCha20-Poly1305` | BLAKE2b-512(`OIFS_SIV_FILENAME_V2_XCHACHA20` \| `filename_siv_key` \| `parent_inode` \| `plaintext`) | `parent_inode` (8-byte LE) |
+| v3 | RFC 8452 `AES-256-GCM-SIV` | `"OFN3" \| parent_inode` (12 bytes) | `_e_` \| `ciphertext` \| `tag` |
+
+The `stored_filename` helper (`src/disk.rs:3874-3883`) invokes `encrypt_filename_for_scheme` with the **target parent's inode ID** and the current `encryption_version`. This means:
+
+- During rename, `old_stored = encrypt(..., old_parent_inode_id, old_name)` for source lookup
+- `new_stored = encrypt(..., new_parent_inode_id, new_name)` for destination insertion
+- The source entry (encrypted under old parent) is removed; a new entry (encrypted under new parent) is inserted
+- **No payload re-encryption** — file/chunk payload AEAD is bound to `inode_id`, which doesn't change during rename. Only the directory entry's filename ciphertext is recomputed.
+
+### Cache Coherency
+
+After commit, `rename_internal` refreshes `dir_cache` for both parents:
+- Old parent: removes `old_stored`; clears `plain` entry for `old_name`
+- New parent: inserts `new_stored`; inserts `plain` entry mapping `new_name → (src_inode_id, hash)`
+
+If the destination was overwritten, its inode cache, dir cache, and payload caches are invalidated and its inode generation is bumped.
+
+## MetadataOp Journal Framing
+
+All metadata mutations (create, delete, mkdir, rename, truncate, etc.) on journaled images are staged as a `Vec<MetadataOp>` and committed via `commit_and_sync_journal_tx`.
+
+### MetadataOp Variants
+
+Defined in `src/journal.rs:200-260`:
+
+| Variant | Purpose |
+|---------|---------|
+| `SetInodeBitmap { inode_id, allocated }` | Set/clear inode allocation bit |
+| `SetDataBitmap { block_id, allocated }` | Set/clear single data block bit |
+| `SetDataBitmapRange { start_block, count, allocated }` | Set/clear contiguous run of data block bits |
+| `WriteInode { inode_id, inode_bytes }` | Overwrite full 256-byte inode record |
+| `WriteBlockSlice { block_id, offset, data }` | Overwrite byte range inside a data block (directory entry updates) |
+
+### Canonical Phase Ordering
+
+`commit_and_sync_journal_tx` coalesces operations (`coalesce_ops` in `src/journal.rs:850-950`) into a canonical order that ensures deterministic replay:
+
+1. All `SetInodeBitmap` ops
+2. All `SetDataBitmap`/`SetDataBitmapRange` ops (deallocations first, then allocations, merged into maximal runs)
+3. All `WriteBlockSlice` ops (merged per block, contiguous slices combined)
+4. All `WriteInode` ops (deduplicated by inode_id, last write wins)
+
+The `is_already_coalesced` fast path (`src/journal.rs:1000-1040`) avoids re-coalescing when ops are already in canonical form.
+
+### Transaction Frame Format
+
+Each committed transaction becomes a frame in the circular WAL ring (`src/journal.rs:1060-1140`):
+
+```
+Legacy (TX_MAGIC = "WALT"):  [magic:4][tx_seq:8][payload_len:4][crc32c:4][payload...][commit:4]
+V2 (TX_MAGIC_V2 = "WAL2"):   [magic:4][tx_seq:8][master_epoch:8][payload_len:4][crc32c:4][payload...][commit:4]
 ```
 
-During rename, `old_stored = stored_filename(old_parent, old_name)` and `new_stored = stored_filename(new_parent, new_name)` are computed. The new directory entry is written with `new_stored`; the old entry (with `old_stored`) is removed. Payload AEAD is **not** re-encrypted because it is bound to the file's own `inode_id`, which does not change.
+- CRC32C (Castagnoli) covers `tx_seq || payload_len || payload` (or `tx_seq || master_epoch || payload_len || payload` for V2)
+- `TX_COMMIT_MARKER` (0xDEAD_BEEF) written **after** payload is fully written; recovery ignores frames without valid commit marker
+- `master_epoch` fencing allows ignoring transactions from stale master epochs during recovery
 
-### MetadataOp Journal Framing
+### Recovery
 
-The rename transaction is expressed as a sequence of `MetadataOp` variants (defined in `src/journal.rs`), all **absolute post-images** (idempotent redo):
+On mount, `JournalRing::recover` scans the ring from `tail`, decodes and validates each frame (CRC + commit marker), and replays ops in-order via `apply_journal_ops`. Because every op is an absolute post-image, replay is idempotent and safe even if a crash occurred mid-apply.
 
-| Variant | Purpose in Rename |
-|---------|-------------------|
-| `SetInodeBitmap { inode_id, allocated: false }` | Free overwritten target inode |
-| `SetDataBitmapRange { start_block, count, allocated: false }` | Free overwritten target's data blocks |
-| `WriteBlockSlice { block_id, offset, data }` | Update directory blocks (remove old, remove target, insert new) |
-| `WriteInode { inode_id, inode_bytes }` | Persist updated parent inodes (`modified_at`, `size`) |
+## Related Operations: Create, Delete, Mkdir
 
-Operations are **coalesced** before commit (`coalesce_ops`): adjacent `SetDataBitmap` merges into `SetDataBitmapRange`; contiguous/overlapping `WriteBlockSlice` on the same block merge; duplicate `WriteInode` for the same inode deduplicates to the last. The coalesced list is encoded into a WAL frame with CRC32C (Castagnoli) over `tx_seq || payload_len || payload` and a trailing `0xDEAD_BEEF` commit marker.
+The same WAL transaction pattern applies to other metadata mutations:
 
-### Two-Phase Commit & Durability
+- **Create file/mkdir** (`create_or_open_regular_file`, `mkdir`): allocates inode + data blocks via `AllocSim`, emits `SetInodeBitmap` (alloc), `SetDataBitmapRange` (alloc), `WriteBlockSlice` (directory entry insert), `WriteInode` (parent mtime)
+- **Delete/unlink/rmdir** (`delete_file_journaled`): emits `SetInodeBitmap` (free), `SetDataBitmapRange` (free blocks), `WriteBlockSlice` (directory entry remove), `WriteInode` (parent mtime)
+- **Truncate**: emits `SetDataBitmapRange` (free truncated blocks), `WriteInode` (size update)
 
-`commit_and_sync_journal_tx` (src/disk.rs:3638) implements the commit point:
-
-1. **Strict durability** (`DurabilityMode::Strict`):
-   - Stage frame into journal ring (without advancing Block 0 `head`)
-   - **Barrier #1**: `msync` the frame payload + any wrap-around zero-padding to stable storage
-   - Update Block 0 journal header `head` with new `JournalState`
-   - **Barrier #2**: `msync` Block 0 header
-2. **Non-Strict** (`Lazy`, `RangeAsync`, `LegacyWholeMmapAsync`): Single append without intermediate barriers; durability relies on OS writeback or explicit `flush()`.
-
-After the WAL frame is durable, `apply_journal_ops` writes the post-images in-place. The `on_applied` callback updates allocation hints (`free_block_hint`, `free_inode_hint`) from the `AllocSim` used during staging. Finally, `maybe_checkpoint` advances the journal `tail` to `head` if the ring is not wrapped, discarding replayed transactions.
-
-## Cross-Device Rename Fallback
-
-OIFS operates on a **single image file**; there is no in-kernel cross-device rename. The FUSE daemon never receives a request spanning two different OIFS mounts. If a userspace caller attempts `renameat2(..., RENAME_EXCHANGE)` across mount points, the VFS layer returns `EXDEV` and the caller must fall back to copy+unlink. The FUSE opcode handler does not implement `RENAME_EXCHANGE` or `RENAME_WHITEOUT` flags—only `RENAME_NOREPLACE` is accepted.
-
-## Interaction with Directory SipHash Indexing
-
-The `DirCache` (sharded `DirIndex`) maintains two maps per directory:
-
-- `plain: HashMap<String, (inode_id, hash)>` – plaintext name → inode (encrypted FS only)
-- `stored: HashMap<String, (inode_id, phys_blk, hash)>` – on-disk name (ciphertext or plaintext) → inode + block
-
-On rename:
-
-- **Old parent shard**: `plain.remove(old_name)`, `stored.remove(old_stored)`, `may_have_holes = true`, clear `tail_offset` if it pointed to the modified block.
-- **New parent shard**: `plain.insert(new_name, (src_inode_id, hash))`, `stored.insert(new_stored, (src_inode_id, inserted_phys_blk, new_hash))`, update `tail_offset` if appending to tail block.
-- Overwritten destination inode is removed from `inode_cache`, `dir_cache`, and payload caches; its `inode_gen` is bumped.
-
-This ensures subsequent lookups hit the updated cache without rescanning directory blocks.
-
-## Batch Rename (WriteBatch)
-
-`WriteBatch::rename` (src/disk/batch.rs:132) queues a `BatchOp::Rename` alongside creates, deletes, and mkdirs. On `commit()`:
-
-1. All operations are **pre-validated** (filenames, collisions, directory cycles, non-empty dirs, type mismatches) in `validate_batch_semantics` against a simulated directory state.
-2. Prepared operations execute under a single write lock.
-3. On journaled images, a **single WAL transaction** commits all operations atomically via `JournalBatchOverlay`.
-4. On non-journaled images, `InPlaceBatchState` tracks dirty ranges for `RangeAsync`/`Strict` durability.
-
-This provides atomic multi-operation batches (e.g., "rename A→B, create C, delete D" all succeed or none).
-
-## Error Paths Summary
-
-| Condition | Errno |
-|-----------|-------|
-| Read-only mount | `EROFS` |
-| Invalid flags (not 0 or `NOREPLACE`) | `EINVAL` |
-| Source not found | `ENOENT` |
-| Source parent not a directory | `ENOTDIR` |
-| Destination parent not a directory | `ENOTDIR` |
-| Move directory into self/descendant | `EINVAL` |
-| `NOREPLACE` and destination exists | `EEXIST` |
-| Overwrite file with directory | `EISDIR` |
-| Overwrite directory with file | `ENOTDIR` |
-| Overwrite non-empty directory | `ENOTEMPTY` |
-| Disk full (alloc failure) | `ENOSPC` |
-| I/O error / corruption | `EIO` |
-
-## Crash Recovery Guarantees
-
-- **Journaled images**: On next mount, `JournalRing::recover` replays every valid frame from `tail` to `head` in order. Each `MetadataOp` is an absolute post-image write, so redo is idempotent and repeatable. A crash between WAL commit and in-place apply leaves the transaction in the ring; recovery reapplies it. A crash during WAL write leaves a torn frame (fails CRC32C or missing commit marker); recovery stops before it.
-- **Non-journaled images**: No atomicity guarantee; a crash mid-rename can leave directory entries in inconsistent state (both old and new present, or neither). `fsck` detects and repairs such inconsistencies.
-
-## Sequence Diagram: Rename on Encrypted Journaled Filesystem
-
-```mermaid
-sequenceDiagram
-    participant FUSE as FUSE Dispatcher
-    participant DM as DiskManager
-    participant Inner as DiskManagerInner (write lock)
-    participant Journal as JournalRing
-    participant Backing as ImageBacking (mmap/file)
-
-    FUSE->>DM: rename(old_p, old_n, new_p, new_n, flags)
-    DM->>Inner: rename_internal()
-    Inner->>Inner: Load parents, validate directories
-    Inner->>Inner: stored_filename(old_p, old_n) → old_stored (SIV encrypt)
-    Inner->>Inner: stored_filename(new_p, new_n) → new_stored (SIV encrypt)
-    Inner->>Inner: Locate source entry (SipHash lookup)
-    Inner->>Inner: Check cycles, destination conflicts
-    Inner->>Inner: Stage directory block post-images in BTreeMap
-    Inner->>Inner: Build MetadataOp[] (bitmaps, block slices, inodes)
-    Inner->>Journal: commit_and_sync_journal_tx(ops, sync)
-    alt Strict durability
-        Journal->>Backing: Stage frame (no head advance)
-        Journal->>Backing: msync frame + wrap_pad (Barrier #1)
-        Journal->>Backing: Update Block 0 header (head, tx_seq)
-        Journal->>Backing: msync Block 0 (Barrier #2)
-    else Non-Strict
-        Journal->>Backing: Append frame + header in one go
-    end
-    Inner->>Backing: apply_journal_ops() (in-place writes)
-    Inner->>Inner: on_applied() → update free hints
-    Inner->>Inner: Refresh dir_cache shards (both parents)
-    Inner->>Inner: Invalidate overwritten inode caches
-    DM-->>FUSE: Ok(())
-```
+All follow the **compute → commit → apply** three-phase pattern documented in the delete implementation comments (`src/disk.rs:9290-9310`).

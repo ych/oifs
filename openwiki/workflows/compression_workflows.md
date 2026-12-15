@@ -5,7 +5,7 @@ description: "Guide for compression usage: filter analysis, mode selection (auto
 tags: ["compression", "zstd", "filters", "blosc2", "entropy", "seekable-64k", "cli", "performance", "numerical-data", "workflow"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -21,7 +21,7 @@ sources:
     resource: repo://tests/compression_modes_test.rs
   - id: openwiki-source-403ff6f20e4743988c888cbe
     resource: repo://tests/seekable_chunked_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 # Compression Workflows
@@ -283,10 +283,12 @@ Custom Zstd dictionaries can be trained from sample data and registered at mount
 
 - **Training**: `oifs dict train --dir /samples --output dict.zst --max-size 112640`
 - **Registration**: First `--dict` file becomes the default compressor; additional dictionaries are available for decompression.
-- **Pooling**: `CDict` (compression) and `DDict` (decompression) are cached per `(dict_id, level)` and per `dict_id` respectively, with LRU eviction (max 256 CDicts, 64 DDicts).
+- **Pooling**: 
+  - `ZstdDictRegistry` caches raw dictionaries (max 64), `DDict`s (max 64, one per `dict_id`), and `CDict`s (max 256, keyed by `(dict_id, level)`). Eviction is LRU-like within each bucket.
+  - Thread-local single-frame compressors/decompressors are pooled per compression level (max 32 global compressors per level, 32 global decompressors). Dictionary-aware contexts (`DICT_COMPRESSOR`, `DICT_DECOMPRESSOR`, `FAST_VEC_DECOMPRESSOR`, `STREAM_DECOMPRESSOR`) are kept separate to avoid dictionary leakage.
 - **Auto mode threshold**: With a default dictionary registered, `should_compress_payload` returns `true` for any non-empty payload (threshold = 1 byte).
 
-**Source**: [`src/zstd_pool.rs` lines 200–350](repo://src/zstd_pool.rs#L200-L350) (`ZstdDictRegistry`).
+**Source**: [`src/zstd_pool.rs` lines 18–19](repo://src/zstd_pool.rs#L18-L19) (global context limits); [`src/zstd_pool.rs` lines 194–195](repo://src/zstd_pool.rs#L194-L195) (dictionary registry limits); [`src/zstd_pool.rs` lines 200–350](repo://src/zstd_pool.rs#L200-L350) (`ZstdDictRegistry` implementation).
 
 ---
 

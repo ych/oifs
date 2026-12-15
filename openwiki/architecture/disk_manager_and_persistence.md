@@ -5,11 +5,11 @@ description: "Central coordinator for OIFS storage: image open/create, superbloc
 tags: ["disk-manager", "persistence", "storage", "durability", "encryption", "compression", "superblock", "inode", "reflink", "atomic-rename", "resize"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 # DiskManager & Persistence
@@ -39,6 +39,7 @@ Internally, state is maintained by `DiskManagerInner` ([`src/disk.rs#L191-L213`]
 - **`zstd_dicts`**: `Arc<ZstdDictRegistry>` — custom Zstd dictionaries registered on this mount.
 - **`auto_grow`**: `AutoGrowConfig` — policy controlling automatic image growth on block/inode exhaustion.
 - **`sync_mutex`**: `Mutex<()>` — serializes `flush`/`flush_async` to prevent redundant writeback storms.
+- **`fencing_slot` / `fencing_slot_raw`**: Monotonic master-epoch token in Block 0 `[192..256)` for writer fencing across remounts.
 
 ## Open / Create / Mount Flows
 
@@ -57,34 +58,37 @@ Internally, state is maintained by `DiskManagerInner` ([`src/disk.rs#L191-L213`]
 
 ### Mount Sequence (`init_or_open_with_key_and_cipher_and_argon2`)
 
-All factory methods converge on the internal `init_or_open_with_key_and_cipher_and_argon2` ([`src/disk.rs#L2450`](../../src/disk.rs#L2450)) which performs the following atomic mount sequence:
+All factory methods converge on the internal `init_or_open_with_key_and_cipher_and_argon2` ([`src/disk.rs#L2873`](../../src/disk.rs#L2873)) which performs the following atomic mount sequence:
 
-1. **File Lock Acquisition** ([`src/disk.rs#L2550-L2565`](../../src/disk.rs#L2550-L2565))  
-   - Read-write: `fcntl(F_SETLK, F_WRLCK)` — exclusive lock; fails if another process holds any lock.  
-   - Read-only: `fcntl(F_SETLK, F_RDLCK)` — shared lock; multiple readers may hold it simultaneously; writers requesting `F_WRLCK` block.
+1. **File Lock Acquisition** ([`src/disk.rs#L3150-L3180`](../../src/disk.rs#L3150-L3180))  
+   - Read-write: `fcntl(F_OFD_SETLK, F_WRLCK)` — exclusive open-file-description lock; fails if another process holds any lock.  
+   - Read-only: `fcntl(F_OFD_SETLK, F_RDLCK)` — shared lock; multiple readers may hold it simultaneously; writers requesting `F_WRLCK` block.
 
-2. **Superblock Read & Validation** ([`src/disk.rs#L1961-L2080`](../../src/disk.rs#L1961-L2080))  
+2. **Superblock Read & Validation** ([`src/disk.rs#L3200-L3320`](../../src/disk.rs#L3200-L3320))  
    Reads block 0, deserializes `SuperBlock`, checks magic (`0x4F494653`), and validates geometry against image size.
 
-3. **Encryption Key Derivation** ([`src/disk.rs#L2500-L2530`](../../src/disk.rs#L2500-L2530))  
+3. **Encryption Key Derivation** ([`src/disk.rs#L3250-L3300`](../../src/disk.rs#L3250-L3300))  
    If `superblock.encrypted`:
-   - Derives `EncryptionKey` from password + `encryption_salt` (Argon2id).
+   - Derives `EncryptionKey` from password + `encryption_salt` (Argon2id) or unwraps a keyslot-protected DEK.
    - Computes `password_verifier` (keyed BLAKE2b) for session reuse.
 
-4. **Storage Engine Initialization** ([`src/disk.rs#L2570-L2580`](../../src/disk.rs#L2570-L2580))  
+4. **Storage Engine Initialization** ([`src/disk.rs#L3350-L3380`](../../src/disk.rs#L3350-L3380))  
    - `StorageMode::Mmap`: `mmap` with `PROT_READ|PROT_WRITE` (or `PROT_READ` for read-only).  
    - `StorageMode::FileIo`: `Pread`/`IoUring` with optional user-space page cache.  
    - Loads in-memory bitmap mirrors and journal region for `FileIo`.
 
-5. **Journal Recovery (journaled images, non-read-only)** ([`src/disk.rs#L2585-L2595`](../../src/disk.rs#L2585-L2595))  
+5. **Journal Recovery (journaled images, non-read-only)** ([`src/disk.rs#L3400-L3450`](../../src/disk.rs#L3400-L3450))  
    - Snapshots the WAL ring, decodes & validates frames (CRC32C).  
    - Redo-replays every `MetadataOp` in-place against the image.  
    - Flushes replayed metadata, then resets ring header to `cleanly_unmounted = true`.
 
-6. **Clean-shutdown Marker (non-journaled or read-only)** ([`src/disk.rs#L2630-L2640`](../../src/disk.rs#L2630-L2640))  
+6. **Clean-shutdown Marker (non-journaled or read-only)** ([`src/disk.rs#L3470-L3490`](../../src/disk.rs#L3470-L3490))  
    Writes `cleanly_unmounted = true` into the journal header (journaled images) so next mount skips recovery scan.
 
-7. **Root Inode Initialization (new images)** ([`src/disk.rs#L2600-L2620`](../../src/disk.rs#L2600-L2620))  
+7. **Master Fencing Slot Promotion** ([`src/disk.rs#L2800-L2860`](../../src/disk.rs#L2800-L2860))  
+   Atomically advances the monotonic epoch in Block 0 `[192..256)` so concurrent remounts can detect and reject stale writers.
+
+8. **Root Inode Initialization (new images)** ([`src/disk.rs#L3500-L3540`](../../src/disk.rs#L3500-L3540))  
    Allocates inode 0 + one data block, writes root directory inode, flushes.
 
 The resulting `DiskManager` is `Clone` + `Send + Sync`; all public methods acquire the inner `SendRwLock` as needed.
@@ -94,162 +98,155 @@ The resulting `DiskManager` is `Clone` + `Send + Sync`; all public methods acqui
 `open_read_only*` variants enforce a strictly read-only mount at every layer:
 
 1. **OS File Descriptor**: Opened `O_RDONLY` — succeeds on `0444` image files.
-2. **Advisory Lock**: `fcntl(F_SETLK, F_RDLCK)` — multiple readers share the lock; any writer requesting `F_WRLCK` blocks.
+2. **Advisory Lock**: `fcntl(F_OFD_SETLK, F_RDLCK)` — multiple readers share the lock; any writer requesting `F_WRLCK` blocks.
 3. **Memory Protection**: Under `StorageMode::Mmap`, maps `PROT_READ` (`MmapReadOnly` backing). No `PROT_WRITE` pages exist.
 4. **Write Path Guards**: Every mutating public method begins with `if guard.read_only { return Err(ReadOnly); }`.
 5. **Journal State Check**: On journaled images, verifies `0` unrecovered transactions remain (`is_journal_clean_read_only`). A dirty journal forces the caller to open read-write first.
-6. **Drop Behavior**: `DiskManagerInner::drop` performs **zero** flushes when `read_only == true` (no `msync`, no bitmap writes).
 
-## Durability Modes
+## Data Read Path
 
-[`DurabilityMode`](../../src/disk.rs#L251-L270) governs when modifications reach physical storage:
+### `read_data_internal` — Full-File Sequential Read
 
-| Mode | Behavior | Latency | Power-Loss Guarantee |
-|------|----------|---------|---------------------|
-| `Lazy` (default) | No per-mutation `msync`; OS page cache + explicit `flush()`/`Drop` | Lowest (~45x throughput) | Process-crash safe; power-loss safe only after `flush()` |
-| `RangeAsync` | Batches dirty byte ranges, issues `msync(MS_ASYNC)` per batch | Low | Same as `Lazy` + earlier writeback scheduling |
-| `Strict` | `msync(MS_SYNC)` on every mutation | High | Data on platter before return |
-| `LegacyWholeMmapAsync` | `msync(MS_ASYNC)` on entire mapping per mutation | Medium | Deprecated |
+`read_data_internal` ([`src/disk.rs#L6721`](../../src/disk.rs#L6721)) handles sequential reads of an entire file:
 
-**RangeAsync batching** ([`src/disk.rs#L673-L750`](../../src/disk.rs#L673-L750)): dirty ranges are coalesced (bridging gaps ≤ 4 KiB) and accumulated in `pending_async_ranges`. When thresholds are reached (64 ops, 4 MiB, or 256 ranges), the batch is drained asynchronously outside the write lock via `flush_async_batch`.
+1. **Seekable 64K Fast Path**: If `INODE_FLAG_SEEKABLE_64K` is set, delegates to `read_chunked_64k_internal` for per-chunk parallel decompression.
+2. **Physical Block Resolution**: Calls `walk_payload_blocks` which resolves logical blocks across direct (0–9), single-indirect (10), double-indirect (11), and triple-indirect tiers using 64-bit word pointer reads from the backing store.
+3. **Zero-Copy Contiguous Mmap**: For unencrypted, compressed files under `Mmap`, detects physically contiguous runs and decompresses directly from the mmap slice without intermediate allocation.
+4. **Decryption**: If `inode.encrypted`, decrypts in-place using XChaCha20-Poly1305 (v1/v2) or XAES-256-GCM/AES-256-GCM-SIV (v3) with stack-staged AAD bound to `inode_id` and encryption version.
+5. **Decompression**: If `compressed_size > 0`, decompresses concatenated Zstd frames (supports custom dictionaries via `ZstdDictRegistry`).
+6. **Filter Unapplication**: If pre-compression filters are active (delta, shuffle, bitshuffle, typesize), applies inverse transforms in-place.
 
-**Strict mode** ([`src/disk.rs#L746-L770`](../../src/disk.rs#L746-L770)): issues ranged `flush_range` for each coalesced range on mmap backends; falls back to full `flush()` on FileIo or after image grow.
+### `read_at` / `read_at_with_inode` — Positional Read
 
-## Atomic Rename Implementation
+`read_at_with_inode` ([`src/disk.rs#L7580`](../../src/disk.rs#L7580)) serves random-offset reads:
 
-[`DiskManager::rename`](../../src/disk.rs#L9179-L9275) and [`rename_detailed`](../../src/disk.rs#L9211-L9265) provide POSIX-semantics atomic rename/move within the same filesystem. The operation is crash-safe and implemented in `rename_internal` ([`src/disk.rs#L9283`](../../src/disk.rs#L9283)).
+- **Seekable 64K**: Decompresses only the affected 64 KiB chunks via `read_at_chunked_64k`.
+- **Transformed Stream (compressed/encrypted/filtered ≤ 16 MiB)**: Uses `DecodedBlobCache` to avoid O(calls × file_size) full-file decode cliffs.
+- **Raw Uncompressed**: `read_at_raw_blocks` coalesces contiguous physical extents and copies directly from mmap (zero intermediate allocations) or submits batched `pread`/`io_uring` reads via `IoEngine`.
+- **Sparse Holes**: Logical regions without physical blocks are zero-filled without I/O.
 
-### Rename Algorithm
+## Data Write Path
 
-1. **Lock both parent directories** under the exclusive write lock; load inodes.
-2. **Locate source entry** in old parent; read source inode.
-3. **Validate destination**: check for self-move no-op, directory cycles, overwrite rules (`RENAME_NOREPLACE` via `rename_noreplace`), directory non-empty, and type mismatches (file↔directory).
-4. **Stage directory block post-images in memory** using a `BTreeMap<u64, Vec<u8>>`:
-   - Remove old entry from its block.
-   - If overwriting, remove existing destination entry from its block.
-   - Serialize new entry pointing to source inode.
-   - Find or allocate a slot in the new parent's directory blocks.
-5. **If journaled** ([`src/disk.rs#L9560`](../../src/disk.rs#L9560)):
-   - Build a WAL transaction containing:
-     - Data bitmap ops for freed destination blocks (if overwriting).
-     - Inode bitmap op for freed destination inode.
-     - `WriteBlockSlice` ops for each modified directory block (minimal diffs for in-place updates, full block for fresh allocations).
-     - `WriteInode` ops for updated parent directory inodes (mtime + size).
-   - Commit via `commit_and_sync_journal_tx` with `JournalTxSync` specifying which bitmaps/inodes to sync and whether to flush payload ranges.
-   - Update allocation hints in post-commit closure.
-6. **If non-journaled** ([`src/disk.rs#L9640`](../../src/disk.rs#L9640)):
-   - Write staged directory blocks directly via `with_block_mut`.
-   - Write updated parent inodes via `write_inode_internal`.
-   - Free overwritten destination blocks/inodes.
-   - Call `sync_mutation_ranges` with affected byte ranges (inode bitmaps, inode slots, directory blocks) per current `DurabilityMode`.
-7. **Refresh in-memory caches** for both parents and invalidated destination inode; bump `inode_write_gen` for destination.
+### Three-Stage Write Pipeline (`write_data_with_filters`)
 
-### Crash Safety
+The primary write entrypoint ([`src/disk.rs#L8324`](../../src/disk.rs#L8324)) uses a three-stage architecture that minimizes exclusive-lock hold time:
 
-- **Journaled**: The entire rename (source unlink, optional target unlink, destination link, parent metadata updates) is a single WAL transaction. Recovery replays it atomically; a partially written transaction is ignored on next mount.
-- **Non-journaled**: Each mutation is persisted individually via ranged `msync`. A crash may leave the filesystem in an intermediate state (e.g., source unlinked but destination not yet linked), but no metadata corruption occurs because each write is a valid independent update. The operation is idempotent on retry.
+#### Stage 1 — Shared Read Lock (Inspection & State Capture)
+[`src/disk.rs#L8420-L8530`](../../src/disk.rs#L8420-L8530)
 
-### Cross-Device and Move Semantics
+Acquires `inner.read()` once and:
+- Detects **Seekable 64K fast path** (explicit `CompressionMode::Seekable`, or transparent upgrade for encrypted/compressed partial writes on format v2+ images).
+- For standard path: reads the inode, captures `initial_gen` (from `inode_write_gen`), and if the payload is transformed (compressed/encrypted/filtered) and the write is not a full overwrite, reads the existing decompressed content into `existing_decompressed`.
+- Resolves the default Zstd compression dictionary (`cdict`).
+- **Releases the shared lock immediately** — no filesystem locks held during CPU-bound work.
 
-`rename` is **same-image only**. Cross-image moves use [`transfer_file_to`](../../src/disk/transfer.rs#L1292) with `move_file: true`, which performs a 3-tier fast copy then deletes the source in a separate atomic step.
+#### Stage 2 — Zero Locks (CPU-Bound Preparation)
+[`src/disk.rs#L8530-L8570`](../../src/disk.rs#L8530-L8570)
 
-## Cross-Image Fast Transfer (3-Tier Pipeline)
+Calls `plan_write_prepared_with_dict` ([`src/disk.rs#L1284`](../../src/disk.rs#L1284)) which performs all filtering, Zstd compression, and AEAD encryption **outside any filesystem lock**, producing a `WritePlan` with one of four cases:
 
-[`DiskManager::transfer_file_to`](../../src/disk/transfer.rs#L1292) and [`splice_range_to`](../../src/disk/transfer.rs#L2255) implement a three-tier automatic fallback pipeline for copying file extents between two independent OIFS `.img` containers.
+| Case | Trigger | Action |
+|------|---------|--------|
+| `FullOverwrite` | Offset 0 + truncate/empty/oversized | Build new payload from scratch; allocate fresh blocks |
+| `CompressedAppend` | Append to stream-compressed, unencrypted, unfiltered file | Compress single Zstd frame; append at physical end |
+| `Recompress` | Random write into transformed payload | Splice into decoded buffer; rebuild whole payload from 0 |
+| `Raw` | Plain uncompressed file | Borrow caller slice directly; patch or extend in place |
 
-### Transfer Tiers
+#### Stage 3 — Exclusive Write Lock (Commit)
+[`src/disk.rs#L8570-L8750`](../../src/disk.rs#L8570-L8750)
 
-| Tier | Mechanism | Requirements | Fallback Trigger |
-|------|-----------|--------------|------------------|
-| **1. Reflink** | `ioctl(FICLONERANGE)` — zero-copy CoW extent clone | Linux, Btrfs/XFS/bcachefs/NFSv4.2/Lustre, both images unencrypted, compatible Zstd dictionaries | `EOPNOTSUPP`, `ENOTTY`, `EXDEV`, `ENOSYS` (cached per device pair) |
-| **2. CopyFileRange** | `copy_file_range(2)` — kernel/server-side copy without userspace bounce | Linux, any FS, both images unencrypted, compatible Zstd dictionaries | `EINVAL`, `EPERM`, `ETXTBSY` (per-extent only) |
-| **3. RawBlockCopy** | Portable `pread`/`pwrite` of compressed/encrypted extents (no decompression) | Any OS, both images unencrypted, compatible Zstd dictionaries | Any I/O error |
-| **Fallback: LogicalReencode** | Decrypt/read + re-encrypt/write (full logical path) | Encrypted image boundary, mismatched Zstd dictionaries, unaligned RMW | Always available |
+Acquires `inner.write()` and:
+- Re-validates inode state against `initial_gen` and full field comparison (`size`, `compressed_size`, `modified_at`, `encrypted`, `encryption_nonce`, `flags`, all block pointers, filter metadata).
+- If unchanged, uses the prepared `WritePlan`; otherwise re-computes under the write lock via `plan_write`.
+- **Journaled images**: Stages through `AllocSim`, copies/reflinks payload extents, then commits a single WAL transaction (`MetadataOp` batch) with `WriteInode`, `WriteBlockSlice`, `SetInodeBitmap`, `SetDataBitmap` ops. `fdatasync` issued before WAL commit for kernel extent ops (`FICLONERANGE`/`copy_file_range`) or under `DurabilityMode::Strict`.
+- **Legacy images**: In-place block allocation via `write_buffer_at_offset`, inode update, bitmap flush, then `sync_mutation_ranges` per durability mode.
+- Bumps `inode_write_gen[inode_id & 4095]` on successful commit.
 
-**Tier selection logic** ([`src/disk/transfer.rs#L300-L350`](../../src/disk/transfer.rs#L300-L350)):
-- `should_use_raw_fast_path(src_enc, dst_enc)` → `!src_enc && !dst_enc`
-- `dicts_compatible_for_raw_copy` checks that source Zstd dictionaries are a subset of destination dictionaries
-- `can_splice_fast_path` verifies compatible storage layouts (both raw uncompressed, or both Seekable 64K with identical filter metadata)
+### Durability Modes & Flush Behavior
 
-### Sparse File Handling
+`DurabilityMode` ([`src/disk.rs#L291-L310`](../../src/disk.rs#L291-L310)) controls `sync_mutation_ranges` ([`src/disk.rs#L7230`](../../src/disk.rs#L7230)):
 
-- **Unencrypted, uncompressed files**: Physical blocks with value `0` in the data bitmap are treated as implicit zeros. `transfer_file_to` and `splice_range_to` never allocate or copy zero blocks; the destination inode simply has holes at those logical offsets.
-- **Seekable 64K (`INODE_FLAG_SEEKABLE_64K`)**: Chunk entries with `start_block = 0` represent holes. The fast path copies only populated chunks; holes are recreated by writing zero `ChunkEntry` values.
-- **Encrypted or stream-compressed files**: No fast path — logical re-encode path reads decrypted/decompressed data and writes fresh (potentially re-compressed/encrypted) blocks. Holes are preserved by not writing blocks for zero regions.
+| Mode | Behavior | Use Case |
+|------|----------|----------|
+| `Lazy` (default) | No per-mutation `msync`; changes visible immediately via shared mmap / page cache; persists on explicit `flush()`, `Drop`, or OS writeback. | Bulk ingest, maximum throughput (~45x faster than `Strict`). |
+| `RangeAsync` | Accumulates dirty byte ranges in `pending_async_ranges`; drains coalesced batches via `msync(MS_ASYNC)` outside the write lock when thresholds hit (`8 ops`, `256 KiB`, or `256 ranges`). | Low-latency async durability without per-op syscall overhead. |
+| `Strict` | `msync(MS_SYNC)` on each mutation for the exact modified ranges (coalesced with 64 KiB gap bridging). Guarantees data on physical media before return. | Synchronous durability requirements, databases. |
+| `LegacyWholeMmapAsync` | `msync(MS_ASYNC)` on the entire mapping after each mutation (legacy behavior). | Compatibility. |
 
-### `splice_range_to` Sub-Range Copy / Move
+`DiskManager::flush()` drains `pending_async_ranges` and issues a full `msync(MS_SYNC)` / `fdatasync`. `Drop` flushes iff the mount is read-write and not fenced out.
 
-[`splice_range_to`](../../src/disk/transfer.rs#L2255) copies a byte range `[src_off, src_off+len)` from one inode to another (possibly same image) with optional source trimming:
+## Cross-Image Transfer (Three-Tier Fallback)
 
-1. **Sandwich Partitioning** (`Head / Body / Tail`) — `plan_splice_partition` splits the range at alignment granularity (`unit_size` = 4 KiB for raw, 64 KiB for Seekable 64K):
-   - **Head**: Unaligned prefix → logical RMW (`read_at` + `write_data`).
-   - **Body**: Aligned interior → 3-tier fast path (Reflink/CopyFileRange/RawBlockCopy).
-   - **Tail**: Unaligned suffix → logical RMW.
-2. **Body fast path** (journaled or non-journaled) allocates destination extents, transfers via FD-level operations, updates destination inode pointers in a single WAL transaction (or direct writes), and re-validates source generation before commit.
-3. **Trim modes** (after destination commits & flushes):
-   - `Keep` (default): Source unchanged.
-   - `PunchHole`: Zeros `[src_off, src_off+len)` in source, keeps `size`. Frees aligned 4 KiB/64 KiB blocks, issues `fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)` on host FS.
-   - `CollapseRange`: Removes range from source, shrinks `size` by `len`. Shifts trailing block/chunk pointers left when aligned and unencrypted.
+`transfer_file_to` ([`src/disk/transfer.rs#L1322`](../../src/disk/transfer.rs#L1322)) moves or copies a regular file between two independent OIFS images (`A.img` → `B.img`) using an automatic three-tier pipeline:
 
-### `PunchHole` and `CollapseRange`
+### Tier 1 — `FICLONERANGE` (Reflink)
+- Linux `ioctl(FICLONERANGE)` for zero-copy, zero-space CoW extent cloning.
+- Supported on Btrfs, XFS (`reflink=1`), bcachefs, NFSv4.2, Lustre Lreflink.
+- On `EOPNOTSUPP`/`ENOTTY`/`EXDEV`/`ENOSYS`: caches `(src_dev, dst_dev)` as unsupported and falls to Tier 2.
+- On `EINVAL`/`EPERM`/`ETXTBSY`: falls to Tier 2 for this extent only (no cache poisoning).
 
-Exposed via `splice_range_to` with `trim_mode`. Also available internally for defragmentation and vacuum:
-- **PunchHole**: Clears block pointers, frees OIFS data bitmap bits, optionally issues host `fallocate` punch hole. Keeps logical file size.
-- **CollapseRange**: Compacts logical block/chunk arrays by removing the range, adjusts `size`, frees blocks. O(remaining units) pointer shift for aligned unencrypted files; logical re-encode otherwise.
+### Tier 2 — `copy_file_range`
+- Linux `copy_file_range(2)` for kernel/server-side copy without userspace bounce buffers.
+- Works on ext4, Lustre cross-OST, and any VFS supporting the syscall.
 
-## Image Resize & Auto-Grow
+### Tier 3 — Raw Block Copy
+- Portable `pread`/`pwrite` of compressed/seekable extents **without decompression**.
+- Preserves Zstd frames, Seekable 64K chunks, SIMD filter metadata, and sparse holes bit-for-bit.
+- Falls back to **Tier 4 — Logical Re-encode** when:
+  - Either image is encrypted (independent salts, inode/chunk-bound AEAD AAD).
+  - Source Zstd dictionaries are not a subset of destination dictionaries.
+  - Source/destination layouts mismatch (stream vs seekable, filter metadata mismatch).
 
-### Online Growth (`grow` / `resize`)
+### Crash Safety & Atomicity
+- **Lock Ordering**: Never holds `self.inner` while acquiring `dst.inner` — prevents AB-BA deadlocks under concurrent bidirectional transfers.
+- **Source Revalidation**: After Stage 1 (extent collection) and before Stage 2 commit, re-checks that source inode generation, allocation, and directory link are unchanged.
+- **Atomic Destination Replace**: Existing destination entry is overwritten inside the same WAL transaction (journaled) or with in-place directory block update (legacy) so failure never loses data.
+- **Move Semantics**: `options.move_file = true` deletes source **only after** destination commits and flushes (At-Least-Once).
 
-[`DiskManager::grow`](../../src/disk/resize.rs#L900) and [`resize`](../../src/disk/resize.rs#L950) support in-place expansion and atomic cross-boundary re-layout:
+### Sub-Range Splice (`splice_range_to`)
+[`src/disk/transfer.rs#L2200`](../../src/disk/transfer.rs#L2200) extends the pipeline to byte sub-ranges with **Sandwich (`Head / Body / Tail`)** alignment splitting:
 
-1. **In-Place Growth** (default): Extends the backing file, updates `block_count`, grows data bitmap in place. Works when new blocks fit within current bitmap/table spans.
-2. **AtomicRelayout** ([`src/disk/resize.rs#L80`](../../src/disk/resize.rs#L80)): Required when crossing bitmap capacity (e.g., >32,768 blocks per bitmap block) or inode table capacity. Creates a new temporary image (`tmp.img`), streams all live inodes and data blocks to new positions (preserving inode IDs), writes fresh bitmaps/inode table/journal, then **atomically renames** the new image over the original ([`src/disk/resize.rs#L1340`](../../src/disk/resize.rs#L1340)). The rename is done under an exclusive lock on both old and new files.
+- **Head/Tail** (unaligned): Logical read-modify-write via `read_at` + `write_data`.
+- **Body** (aligned to 4 KiB for raw files, 64 KiB for Seekable 64K with identical filters): Three-tier fast path.
+- **Two-Image Copy-Commit-Then-Trim**: Phase 1–2 populate & flush `dst`; Phase 3 executes `PunchHole` or `CollapseRange` on `src` in its own atomic WAL transaction + best-effort `fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)`.
+
+## Image Resize & Vacuum
+
+### `resize` — Online Grow / Shrink
+[`src/disk/resize.rs#L759`](../../src/disk/resize.rs#L759)
+
+- **In-Place Grow** (`target_blocks ≤ max_in_place`): Extends backing file, remaps `ImageBacking`, clears new bitmap bits, persists larger superblock — O(1), zero-copy.
+- **In-Place Shrink** (`target_blocks ≥ min_in_place`): Validates no live data in truncated suffix; persists smaller superblock + flush **before** `ftruncate`; updates hints.
+- **Atomic Relayout** (crosses 128 MiB bitmap boundary or inode-table rebalance):
+  1. Quiesces & checkpoints WAL.
+  2. Plans physical relocation of all live blocks/chunks/indirects across allocated inodes into a compacted layout (`plan_physical_relayout`).
+  3. Streams copies into a sibling temp image (bounded 1 MiB scratch).
+  4. Writes rewritten indirects, all inode slots (v3 CRC32C), new bitmaps, clean WAL, superblock.
+  5. `sync_all` temp file → `rename` swap → hot-swap `file`/`backing`/`superblock` under exclusive lock.
+  6. Preserves every `inode_id`, encryption AAD, dictionary-compressed bytes, and chunk boundaries.
+
+### `vacuum` — Space Reclamation
+[`src/disk/resize.rs#L1070`](../../src/disk/resize.rs#L1070)
+
+Computes target size from live data + configurable headroom (`min_headroom_bytes`, `headroom_percent`, `min_image_bytes`). If target crosses `min_in_place`, attempts in-place defragmentation first; on `NoSpace` or if `allow_relayout`, falls back to atomic relayout directly to the vacuum target. Returns `VacuumStats` with `bytes_reclaimed` and `blocks_relocated`.
 
 ### Auto-Grow
+[`src/disk/resize.rs#L1130`](../../src/disk/resize.rs#L1130)
 
-[`AutoGrowConfig`](../../src/disk/resize.rs#L1) enables automatic expansion on allocation failure. When `AllocatorError::NoSpace` is returned, the allocator computes a target size using `growth_factor` (default 1.5x, min +4 MiB) and invokes `grow` atomically. Configurable via `DiskManager::set_auto_grow`.
+`AutoGrowConfig` (disabled by default) triggers proactive expansion on `AllocatorError::NoSpace` or preemptively via `ensure_capacity_for`. Growth factor `1.1–4.0` (default `1.5`), minimum increment `4 MiB`, optional hard cap. When inode exhaustion looms, simultaneously expands inode-table blocks (up to `MAX_TRACKED_INODES = 1,048,576`) and data area in a single atomic relayout.
 
-### Vacuum / Shrink
+## Concurrency Model
 
-[`DiskManager::vacuum`](../../src/disk/resize.rs#L550) compacts the image by relocating live blocks to the front, then truncates the tail. Uses the same `AtomicRelayout` machinery when `allow_relayout: true` and metadata spans must shrink.
+- **`SendRwLock<CachePadded<DiskManagerInner>>`**: Writer-preferring RW-lock with `Send`+`Sync` guards; cache-line padded to eliminate false sharing on the lock word.
+- **`ReadSession` / `FileReadHandle`**: Acquire the outer lock once for a batch of lookups/reads, eliminating atomic reader-count cache-line contention under multi-threaded read workloads.
+- **`inode_write_gen`**: 4096-slot generation counter array enables lock-free staleness detection between Stage 1 (read lock) and Stage 3 (write lock) without holding locks across the CPU-bound phase.
+- **Lock-Free Fast Paths**: `Mmap` reads copy directly from shared mapping; `FileIo` reads batch extents via `IoEngine` without per-block locking.
 
-## Superblock Persistence
+## Crash-Safe Persistence Invariants
 
-[`persist_superblock`](../../src/disk/maintenance.rs#L125) writes the in-memory `SuperBlock` (plus `KeyslotTable` header MAC when present) within Block 0 Sector 0 (≤ 512 bytes). This sector-atomic write ensures `grow`, `shrink`, `migrate`, and mount-time clean-shutdown markers survive 512-byte torn-sector power loss.
-
-- On encrypted images: recomputes `header_mac` (BLAKE2b-256 over header fields) and `KeyslotTable.table_mac` after every superblock mutation.
-- Write length is exactly `KEYSLOT_BLOCK_OFFSET` (256) or `KEYSLOT_BLOCK_OFFSET + KEYSLOT_HEADER_LEN` (304) — never the full 4 KiB block.
-
-## Journal & WAL Atomicity
-
-On journaled images (`SuperBlock::has_journal_layout()`), metadata mutations are grouped into WAL transactions via `commit_and_sync_journal_tx` ([`src/disk.rs#L3650`](../../src/disk.rs#L3650)). Each transaction contains `MetadataOp` entries (bitmap ops, inode writes, block slice writes). Crash recovery replays the ring in order; a partially written transaction is detected by CRC32C and skipped.
-
-**Ordered-mode data durability**: For `DurabilityMode::Strict` or when kernel extent ops (`FICLONERANGE`, `copy_file_range`) are used, the destination file is `sync_data()`-ed **before** committing the WAL transaction, ensuring extent-tree changes persist before metadata references them.
-
-## Defragmentation
-
-[`DiskManager::defragment`](../../src/disk/maintenance.rs#L504) supports two modes:
-- **Safe** (`DefragMode::Safe`): Creates a new image with defragmented layout (similar to `AtomicRelayout`), then atomically renames.
-- **In-Place** (`DefragMode::InPlace`):
-  - Non-journaled: Cycle-aware permutation of block pointers.
-  - Journaled: Round-based copy-on-write within a single WAL transaction per round, updating pointers after each round commits.
-
-Both modes preserve inode IDs and are crash-resumable.
-
-## FFI & IPC Integration
-
-- **C FFI** ([`src/ffi.rs#L2068`](../../src/ffi.rs#L2068)): `oifs_rename`, `oifs_batch_rename` expose atomic rename to C callers.
-- **FUSE** ([`src/fuse.rs#L2951`](../../src/fuse.rs#L2951)): Implements `renameat2` with `RENAME_EXCHANGE` / `RENAME_NOREPLACE` flags.
-- **NFSv3** ([`src/nfs.rs#L1763`](../../src/nfs.rs#L1763)): `NFSPROC3_RENAME` delegates to `rename_detailed`.
-- **IPC Session Registry** ([`src/ipc.rs#L1239`](../../src/ipc.rs#L1239)): Uses `DiskManager::rename` to atomically swap token files.
-
-## Key Invariants
-
-1. **Exclusive Mount**: Only one read-write or multiple read-only processes may hold the advisory lock on an image.
-2. **Superblock Sector Atomicity**: All superblock mutations fit within 512 bytes; power loss cannot corrupt the header.
-3. **Journal Clean Marker**: `cleanly_unmounted = true` is written after successful recovery and on clean unmount; its absence triggers recovery scan.
-4. **Inode Generation Counter**: `inode_write_gen[inode_id & 4095]` increments on every metadata mutation, enabling lock-free staleness detection across read/write lock boundaries.
-5. **Durability Mode Consistency**: `sync_mutation_ranges` respects the active mode; `RangeAsync` batches never hold the write lock during `msync`.
-6. **Read-Only Zero-Writes**: `Drop` performs no flushes when `read_only == true`.
-7. **Cross-Image Transfer Isolation**: Source and destination locks are never held simultaneously; device-pair cache prevents repeated `FICLONERANGE` failures.
+1. **Write-Ahead Logging**: Journaled images stage all metadata mutations in a WAL ring (CRC32C per frame). Recovery replays `MetadataOp` in-place before the manager is published.
+2. **Ordered Data Writes**: Payload blocks are populated **before** metadata commits (journaled: via `AllocSim` + pre-commit `fdatasync` for kernel extent ops; legacy: in-place before inode/bitmap flush).
+3. **Superblock Atomicity**: Block 0 is written + `flush_range(0, BLOCK_SIZE)` **after** all dependent structures (bitmaps, WAL, inode table) are durable.
+4. **Fencing Epoch**: Monotonic `master_epoch` in Block 0 `[192..256)` prevents stale writers from corrupting an image after a concurrent remount.
+5. **Read-Only Drop Safety**: `Drop` flushes iff `!read_only && !fenced_out`; read-only mounts never issue writes.
+6. **Temp Image Atomic Swap**: Resize/relayout writes a complete, consistent sibling image, `sync_all`, then `rename` — the host filesystem guarantees atomic visibility.

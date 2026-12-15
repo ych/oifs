@@ -1,69 +1,31 @@
 ---
 type: concept
 title: Kani Formal Verification
-description: AWS Kani Rust Verifier is used to mathematically prove safety and correctness properties across the entire input space for core OIFS components, with 154 formal proofs of bijectivity, arithmetic safety, layout validity, and filter roundtrip fidelity across 27 modules.
+description: AWS Kani Rust Verifier is used to mathematically prove safety and correctness properties across the entire input space for core OIFS components, with formal proofs of bijectivity, arithmetic safety, layout validity, and filter roundtrip fidelity across multiple modules.
 tags: [formal-verification, kani, safety-properties, bijectivity, smt-solving, model-checking]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-478599bafaa2666d34684cda
     resource: repo://docs/formal_verification/README.md
   - id: openwiki-source-57692e9ab78d05d0aeba3e7c
     resource: repo://src/allocator.rs
-  - id: openwiki-source-466dba2e8868026185b26560
-    resource: repo://src/auto_defrag.rs
   - id: openwiki-source-69dc9c7ca45b38a30db2f06f
     resource: repo://src/bitmap.rs
   - id: openwiki-source-577ab4c8720ea065ae15ce27
     resource: repo://src/directory.rs
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
-  - id: openwiki-source-c91c74d83af85a9fc32352c6
-    resource: repo://src/disk/batch.rs
-  - id: openwiki-source-fd65460dcd62d8e13b82908b
-    resource: repo://src/disk/caches.rs
-  - id: openwiki-source-115024023ade9f243c6b4ec3
-    resource: repo://src/disk/maintenance.rs
-  - id: openwiki-source-7d8517379a7d69084d77cf05
-    resource: repo://src/disk/resize.rs
-  - id: openwiki-source-815458f7d1f1606424d91844
-    resource: repo://src/disk/transfer.rs
-  - id: openwiki-source-88657ea41344918d5e874716
-    resource: repo://src/encryption.rs
-  - id: openwiki-source-c9e5b32aad7cafdb095c81a4
-    resource: repo://src/ffi.rs
   - id: openwiki-source-388414179b3b4a07da1a42a4
     resource: repo://src/filters.rs
-  - id: openwiki-source-062270e1dcd4de6ec5011c98
-    resource: repo://src/fuse.rs
-  - id: openwiki-source-e3c399d7c7c16fff21ed2fd0
-    resource: repo://src/inode_format.rs
   - id: openwiki-source-bc305a37042018e1ebd6d860
     resource: repo://src/inode.rs
-  - id: openwiki-source-ea9e30b0c99ad48bf309d4ab
-    resource: repo://src/io_engine.rs
-  - id: openwiki-source-ef0afc6eaf5c925c9975314d
-    resource: repo://src/ipc.rs
   - id: openwiki-source-813113339610c0170804687f
     resource: repo://src/journal.rs
-  - id: openwiki-source-32f1512ef9415ecb8e7277f7
-    resource: repo://src/keyslot.rs
-  - id: openwiki-source-ede3252abcfd488b7c655b72
-    resource: repo://src/kv/bloom.rs
-  - id: openwiki-source-70826c5a0ad7cadb0e98d2b1
-    resource: repo://src/kv/sst.rs
-  - id: openwiki-source-439cd724b8176877ef980376
-    resource: repo://src/kv/wal.rs
-  - id: openwiki-source-3631336be3d6ebf7c8d4dd97
-    resource: repo://src/nfs.rs
-  - id: openwiki-source-62eef0b8799186dd9e2faae9
-    resource: repo://src/storage.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-  - id: openwiki-source-cf4646d1b98d2e5c392cf784
-    resource: repo://src/zstd_pool.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 # Kani Formal Verification
@@ -86,7 +48,7 @@ The verification strategy focuses on five property categories:
 
 ## Proof Catalog by Module
 
-The project maintains **154 Kani proof harnesses** across 27 core modules. The counts below reflect the actual `#[kani::proof]` functions found in each source file.
+The project maintains Kani proof harnesses across core modules. The counts below reflect the actual `#[kani::proof]` functions found in each source file.
 
 ### Filter Pipeline Correctness (`src/filters.rs` — 16 proofs)
 The filter subsystem proves SIMD-friendly pre-compression transformations are correct:
@@ -175,6 +137,7 @@ Write-ahead log proofs:
 - Read-only mount drop and OpenMode invariants
 - Compression dictionary/threshold policy soundness
 - Range coalescing invariants
+- SEEK_DATA/SEEK_HOLE POSIX invariants
 
 ### Disk Resize (`src/disk/resize.rs` — 5 proofs)
 - Auto-grow target monotonic and capped
@@ -243,13 +206,15 @@ Write-ahead log proofs:
 - Bloom filter no false negatives
 - Bloom filter decode panic-free
 
-### KV SST (`src/kv/sst.rs` — 3 proofs)
-- SST block roundtrip and search
-- SST block parser panic-free
-- Fence binary search soundness
+### KV SST (`src/kv/sst.rs` — 6 proofs)
+- SST block roundtrip and search (`verify_sst_block_roundtrip_and_search`)
+- SST block parser panic-free (`verify_sst_block_parser_panic_free`)
+- Fence binary search soundness (`verify_fence_binary_search_soundness`)
+- SST v2 header and parser panic-free (`proof_sst_v2_header_and_parser_panic_free`)
+- SST v2 prefix restart roundtrip and panic-free (`proof_sst_v2_prefix_restart_roundtrip_and_panic_free`)
 
 ### KV WAL (`src/kv/wal.rs` — 1 proof)
-- WAL and manifest decode panic-free
+- WAL and manifest decode panic-free (`verify_wal_and_manifest_decode_panic_free`)
 
 ### NFS (`src/nfs.rs` — 4 proofs)
 - NFSv3 procedure encoding/decoding bijection
@@ -298,6 +263,8 @@ mod kani_proofs {
     }
 }
 ```
+
+Some modules use `mod verification` instead of `mod kani_proofs` (e.g., `src/disk.rs`, `src/encryption.rs`, `src/ffi.rs`, `src/io_engine.rs`, `src/keyslot.rs`, `src/storage.rs`, `src/disk/maintenance.rs`).
 
 Key Kani primitives used:
 - **`kani::any()`** — Generates unconstrained symbolic values for exhaustive exploration

@@ -5,13 +5,13 @@ description: "Complete reference for the oifs and oifs_mcp CLI commands: global 
 tags: ["cli", "reference", "operations", "oifs", "oifs_mcp"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-15T15:14:14.331Z
 sources:
   - id: openwiki-source-1d8ff572dc201d9ae2619645
     resource: repo://src/bin/oifs_mcp.rs
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
 ---
 
 ## Overview
@@ -98,96 +98,524 @@ The `--json` flag guarantees machine-readable outputs for automation, AI agent t
 - **Success Responses**: Emits JSON objects (e.g., `{"ok": true, "message": "..."}`) or formatted diagnostic reports.
 - **Failure Responses**: Intercepts panics and errors in `main` ([`src/bin/oifs.rs#L358-L364`](../../src/bin/oifs.rs#L358-L364)), emitting `{"ok": false, "error": "<msg>"}` to stdout and exiting with status code 1.
 
-#### Common JSON Success Schemas
+---
 
-| Subcommand | Success Schema | Notes |
-| :--- | :--- | :--- |
-| `create` | `{"ok": true, "message": "Filesystem created", "journal": boolean, "cipher": "string", "encryption_version": number}` | `journal` true if `--journal` specified; `cipher` and `encryption_version` only for encrypted images |
-| `put` | `{"ok": true, "inode": <u64>, "bytes": <usize>}` | |
-| `get` | `{"ok": true, "bytes": <usize>, "dest": "<path>"}` | |
-| `cat` | `{"ok": true, "path": "<name>", "bytes": <usize>, "content": "<utf8_lossy>"}` | |
-| `append` | `{"ok": true, "inode": <u64>, "total_bytes": <usize>}` | |
-| `mkdir` | `{"ok": true, "inode": <u64>}` | |
-| `rm` | `{"ok": true, "removed": "<path>", "inode": <u64>, "recursive": <bool>}` | |
-| `analyze` | `{"ok": true, "total_blocks": <u64>, "used_blocks": <u64>, "free_blocks": <u64>, "free_runs": <u64>, "largest_free_run": <u64>, "avg_gap_size": <f64>, "fragmentation_ratio": <f64>}` | |
-| `defrag` | `{"ok": true, "files_processed": <u64>, "bytes_moved": <u64>, "frag_before": <f64>, "frag_after": <f64>}` | |
-| `migrate` | `{"ok": true, "from_version": <u32>, "to_version": <u32>, "inodes_rewritten": <u64>, "already_current": <bool>}` | |
-| `fsck` | `{"ok": true, "is_clean": <bool>, "orphan_inodes": [...], "leaked_blocks": [...], "missing_blocks": [...], "cross_linked_blocks": [...], "corrupted_inodes": [...]}` | Exits with code 1 if `is_clean` is `false` |
-| `truncate` | `{"ok": true, "path": "<path>", "size": <u64>}` | |
-| `mount` | `{"ok": true, "backend": "nfs"\|"fuse", "mountpoint": "<path>", "read_only": <bool>, "foreground": <bool>, "allow_other": <bool>}` | |
-| `clone` | `{"ok": true, "src": "<path>", "dst": "<path>", "method": "string"}` | |
-| `transfer` | `{"ok": true, "src_inode": <u64>, "dst_inode": <u64>, "bytes_spliced"\|"logical_bytes": <u64>, ...}` | Varies by mode (splice vs whole-file) |
-| `dict train` | `{"ok": true, "dict_id": <u32>, "bytes": <usize>, "output": "<path>"}` | |
-| `resize` | `{"ok": true, "bytes_before": <u64>, "bytes_after": <u64>, "blocks_before": <u64>, "blocks_after": <u64>, "inodes_before": <u64>, "inodes_after": <u64>, "method": "string"}` | |
-| `vacuum` | `{"ok": true, "bytes_before": <u64>, "bytes_after": <u64>, "bytes_reclaimed": <u64>, "blocks_before": <u64>, "blocks_after": <u64>, "blocks_relocated": <u64>, "method": "string"}` | |
-| `passwd` | `{"ok": true, "slot_id": <u16>, "argon2": {"m_cost_kib": <u32>, "t_cost": <u32>, "p_cost": <u32>}}` | |
-| `keyslot list` | `{"ok": true, "keyslots": [...]}` | |
-| `keyslot add-password` | `{"ok": true, "slot_id": <u16>}` | |
-| `keyslot remove` | `{"ok": true, "removed_slot_id": <u16>}` | |
+### Exit Codes
+
+| Code | Meaning |
+| :--- | :--- |
+| `0` | Success |
+| `1` | General error (I/O, encryption, invalid arguments, fsck failures, etc.) |
+| `2` | Usage error (invalid flags, missing required arguments — from clap) |
+
+In `--json` mode, **all** error exits use code `1` with a JSON error object on stdout.
 
 ---
 
 ### Subcommands (23 total)
 
+The following subcommands are organized by functional area. Each has an anchor for cross-referencing (e.g., `#create`, `#put`, `#oifs-mcp-status`).
+
 #### Image Lifecycle
 
-| Command | Purpose | Key Arguments |
-| :--- | :--- | :--- |
-| `create` | Create a new OIFS image | `--size <MB>` (default 10), `--encrypt`, `--cipher <aes256-gcm\|xchacha20-poly1305>`, `--journal`, `--argon2-mem-kib`, `--argon2-time`, `--argon2-lanes` |
-| `info` | Display filesystem superblock and configuration | No arguments |
-| `clone` | Clone an entire OIFS image using OS CoW reflink (APFS clonefile / Linux FICLONE) | `<src> <dst>` (source and destination paths) |
-| `resize` | Grow or shrink an OIFS image container | `--size <MiB>` \| `--bytes <N>` |
-| `vacuum` | Compact used blocks and shrink the image to reclaim unused space | `--headroom-mb <N>` (default 1), `--headroom-pct <0-100>` (default 15), `--min-size-mb <N>` (default 0), `--no-relayout` |
+##### `create` {#create}
+
+Create a new OIFS image.
+
+```
+oifs -i <image.img> create [--size <MB>] [--encrypt] [--cipher <NAME>] [--journal] [--argon2-mem-kib <KIB>] [--argon2-time <N>] [--argon2-lanes <N>]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `--size <MB>` | Image size in MiB (default: 10) |
+| `--encrypt` | Enable encryption (prompts for password) |
+| `--cipher <NAME>` | Encryption cipher: `aes256-gcm` (default, XAES-256-GCM + AES-256-GCM-SIV) or `xchacha20-poly1305` |
+| `--journal` | Enable metadata WAL journaling (reserves 33 blocks) |
+| `--argon2-mem-kib` | Argon2id memory cost in KiB (default: 65536 = 64 MiB) |
+| `--argon2-time` | Argon2id iterations (default: 3) |
+| `--argon2-lanes` | Argon2id parallelism lanes (default: 4) |
+
+**JSON Success**:
+```json
+{"ok": true, "message": "Filesystem created", "journal": false}
+```
+**JSON Success (encrypted)**:
+```json
+{"ok": true, "message": "Encrypted filesystem created", "journal": false, "cipher": "aes256-gcm", "encryption_version": 3, "argon2": {"m_cost_kib": 65536, "t_cost": 3, "p_cost": 4}}
+```
+
+##### `info` {#info}
+
+Display filesystem superblock and configuration information.
+
+```
+oifs -i <image.img> info [--metrics]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `--metrics` | Include runtime latency, cache, and WAL metrics snapshot |
+
+**JSON Success**:
+```json
+{
+  "ok": true,
+  "image": "disk.img",
+  "block_size": 4096,
+  "block_count": 2560,
+  "total_bytes": 10485760,
+  "inode_count": 65536,
+  "data_block_start": 256,
+  "format_version": 3,
+  "encrypted": false,
+  "encryption_version": 0,
+  "cipher": null,
+  "keyslot_count": 0,
+  "keyslots": [],
+  "journaled": false,
+  "read_only": false,
+  "master_epoch": 1,
+  "feature_flags": {"compat": 0, "ro_compat": 0, "incompat": 0}
+}
+```
+
+##### `clone` {#clone}
+
+Clone an entire OIFS image using OS CoW reflink (APFS `clonefile` / Linux `FICLONE`).
+
+```
+oifs clone <src.img> <dst.img>
+```
+
+No `--image` flag required; source and destination are positional arguments.
+
+**JSON Success**:
+```json
+{"ok": true, "src": "src.img", "dst": "dst.img", "method": "Ficlone"}
+```
+
+##### `resize` {#resize}
+
+Grow or shrink an OIFS image container.
+
+```
+oifs -i <image.img> resize [--size <MiB>] [--bytes <N>]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `--size <MiB>` | New target size in MiB |
+| `--bytes <N>` | New target size in exact bytes (rounded up to 4 KiB blocks) |
+
+Exactly one of `--size` or `--bytes` is required.
+
+**JSON Success**:
+```json
+{"ok": true, "bytes_before": 10485760, "bytes_after": 67108864, "blocks_before": 2560, "blocks_after": 16384, "inodes_before": 65536, "inodes_after": 65536, "method": "atomic_relayout"}
+```
+
+##### `vacuum` {#vacuum}
+
+Compact used blocks and shrink the image to reclaim unused space.
+
+```
+oifs -i <image.img> vacuum [--headroom-mb <N>] [--headroom-pct <0-100>] [--min-size-mb <N>] [--no-relayout]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `--headroom-mb <N>` | Minimum free headroom to retain in MiB (default: 1) |
+| `--headroom-pct <0-100>` | Free headroom percentage relative to used data blocks (default: 15) |
+| `--min-size-mb <N>` | Minimum image size floor in MiB (default: 0 = no floor) |
+| `--no-relayout` | Disallow atomic cross-boundary re-layout (in-place shrink only) |
+
+**JSON Success**:
+```json
+{"ok": true, "bytes_before": 67108864, "bytes_after": 20971520, "bytes_reclaimed": 46137344, "blocks_before": 16384, "blocks_after": 5120, "blocks_relocated": 128, "method": "atomic_relayout"}
+```
 
 #### File Operations
 
-| Command | Purpose | Key Arguments |
-| :--- | :--- | :--- |
-| `ls` | List files in the root directory or specified path | `<path>` (optional), `-r/--recursive` |
-| `put` | Import a file into the image | `<host_path>`, `[remote_name]`, `--compress`, `--no-compress`, `--chunked`, `--filter <none\|delta\|shuffle\|bitshuffle\|both\|auto>`, `--typesize <1\|2\|4\|8>` |
-| `get` | Export a file from the image | `<remote_name>`, `[host_path]` |
-| `cat` | Print file contents from the image to stdout | `<remote_name>` |
-| `stat` | Display inode metadata for a file or directory | `<path>` |
-| `append` | Append content to a file in the image | `<remote_name> <content>`, `--no-newline` |
-| `mkdir` | Create a directory | `<dir_name>` |
-| `rm` | Delete a file or directory | `<path>`, `-r/--recursive` |
-| `truncate` | Truncate or extend a file to the specified size | `<path>`, `--size <bytes>` |
-| `transfer` | Fast cross-image file copy or move (3-tier: FICLONERANGE → copy_file_range → raw blocks) | `--to <dst_image>`, `<src_path>`, `--dest <dst_path>`, `--move`, `--overwrite`, `--to-password`, `--to-password-file`, `--offset`, `--len`, `--dst-offset`, `--trim-mode <keep\|punch-hole\|collapse>` |
+##### `ls` {#ls}
+
+List files in the root directory or specified path.
+
+```
+oifs -i <image.img> ls [<path>] [-r|--recursive]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `<path>` | Path to list (optional, defaults to root) |
+| `-r, --recursive` | List recursively |
+
+**JSON Success** (array of entries):
+```json
+[
+  {"name": "file.txt", "kind": "f", "size": 1024, "comp_size": 512, "modified": "2024-01-15 14:30:00"},
+  {"name": "dir", "kind": "d", "size": 0, "comp_size": null, "modified": "2024-01-15 14:25:00"}
+]
+```
+
+##### `put` {#put}
+
+Import a file into the image.
+
+```
+oifs -i <image.img> put <host_path> [<remote_name>] [--compress] [--no-compress] [--chunked] [--filter <MODE>] [--typesize <1|2|4|8>]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `<host_path>` | File path on host |
+| `<remote_name>` | Destination filename in OIFS (optional, defaults to host filename) |
+| `--compress` | Always compress the file regardless of size |
+| `--no-compress` | Never compress the file |
+| `--chunked` | Seekable 64KB chunked compression (aliases: `--seekable`, `--chunked-64k`) |
+| `--filter <MODE>` | Pre-compression filter: `none`, `delta`, `shuffle`, `bitshuffle`, `both`, `auto`, `numeric` (default: `none`) |
+| `--typesize <N>` | Element size in bytes for filter: 1, 2, 4, 8 (default: 4) |
+
+**JSON Success**:
+```json
+{"ok": true, "inode": 42, "bytes": 1048576}
+```
+
+##### `get` {#get}
+
+Export a file from the image.
+
+```
+oifs -i <image.img> get <remote_name> [<host_path>]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `<remote_name>` | Filename in OIFS |
+| `<host_path>` | Destination path on host (optional, defaults to remote filename) |
+
+**JSON Success**:
+```json
+{"ok": true, "bytes": 1048576, "dest": "extracted.bin"}
+```
+
+##### `cat` {#cat}
+
+Print file contents from the image to stdout.
+
+```
+oifs -i <image.img> cat <remote_name>
+```
+
+**JSON Success**:
+```json
+{"ok": true, "path": "file.txt", "bytes": 1024, "content": "file contents..."}
+```
+
+Non-JSON mode writes raw bytes to stdout.
+
+##### `stat` {#stat}
+
+Display inode metadata for a file or directory.
+
+```
+oifs -i <image.img> stat <path>
+```
+
+**JSON Success**:
+```json
+{"ok": true, "path": "file.txt", "inode": 42, "kind": "file", "size": 1024, "compressed_size": 512, "encrypted": false, "seekable_64k": false, "created": "2024-01-15 14:30:00", "modified": "2024-01-15 14:30:00", "xattrs": []}
+```
+
+##### `append` {#append}
+
+Append content to a file in the image (creates file if missing).
+
+```
+oifs -i <image.img> append <remote_name> <content> [--no-newline]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `<remote_name>` | Destination filename in OIFS |
+| `<content>` | Content to append |
+| `--no-newline` | Do not append a newline automatically |
+
+**JSON Success**:
+```json
+{"ok": true, "inode": 42, "total_bytes": 2048}
+```
+
+##### `mkdir` {#mkdir}
+
+Create a directory.
+
+```
+oifs -i <image.img> mkdir <dir_name>
+```
+
+**JSON Success**:
+```json
+{"ok": true, "inode": 43}
+```
+
+##### `rm` {#rm}
+
+Delete a file or directory.
+
+```
+oifs -i <image.img> rm <path> [-r|--recursive]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `<path>` | Path of the file or directory to delete |
+| `-r, --recursive` | Allow deleting a directory that still has contents |
+
+**JSON Success**:
+```json
+{"ok": true, "removed": "dir", "inode": 43, "recursive": true}
+```
+
+##### `truncate` {#truncate}
+
+Truncate or extend a file to the specified size.
+
+```
+oifs -i <image.img> truncate <path> --size <bytes>
+```
+
+**JSON Success**:
+```json
+{"ok": true, "path": "file.txt", "size": 2048}
+```
+
+##### `transfer` {#transfer}
+
+Fast cross-image file copy or move (3-tier: `FICLONERANGE` → `copy_file_range` → raw blocks).
+
+```
+oifs -i <src.img> transfer --to <dst.img> <src_path> [--dest <dst_path>] [--move] [--overwrite] [--to-password <STR>] [--to-password-file <PATH>] [--offset <N>] [--len <N>] [--dst-offset <N>] [--trim-mode <keep|punch-hole|collapse>]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `--to <PATH>` | Destination OIFS image path (required) |
+| `<src_path>` | Source file path inside the source image |
+| `--dest <PATH>` | Destination file path inside destination image (defaults to src_path) |
+| `--move` | Remove source file after destination commits and flushes |
+| `--overwrite` | Overwrite existing file at destination |
+| `--to-password <STR>` | Password for encrypted destination image |
+| `--to-password-file <PATH>` | Read destination password from host file |
+| `--offset <N>` | Sub-range byte offset in source file (enables `splice_range_to`) |
+| `--len <N>` | Sub-range byte length to splice (defaults to remaining source bytes from `--offset`) |
+| `--dst-offset <N>` | Sub-range byte offset in destination file (defaults to `--offset` or 0) |
+| `--trim-mode <MODE>` | Source trim mode for sub-range splice: `keep`, `punch-hole`, `collapse` (default: `keep`) |
+
+**JSON Success** (whole file):
+```json
+{"ok": true, "src_inode": 42, "dst_inode": 43, "logical_bytes": 1048576, "physical_bytes": 1048576, "extents_transferred": 1, "method": "Ficlonerange", "moved": false}
+```
+
+**JSON Success** (splice sub-range):
+```json
+{"ok": true, "src_inode": 42, "dst_inode": 43, "bytes_spliced": 65536, "logical_rmw_bytes": 65536, "body_fast_path_bytes": 65536, "physical_bytes": 0, "extents_transferred": 1, "src_blocks_freed": 16, "method": "ZeroCopySplice", "trim_mode": "keep"}
+```
 
 #### Maintenance & Diagnostics
 
-| Command | Purpose | Key Arguments |
-| :--- | :--- | :--- |
-| `analyze` | Analyze disk fragmentation | No arguments |
-| `defrag` | Defragment the filesystem | `--mode <safe\|inplace>` (default safe) |
-| `fsck` | Check filesystem structural consistency | No arguments |
-| `migrate` | Upgrade a legacy image to the current inode format | No arguments |
-| `filter-analyze` | Analyze a file and recommend optimal blosc2-style compression filters | `<host_path>` |
+##### `analyze` {#analyze}
+
+Analyze disk fragmentation.
+
+```
+oifs -i <image.img> analyze
+```
+
+**JSON Success**:
+```json
+{"ok": true, "total_blocks": 2560, "used_blocks": 1280, "free_blocks": 1280, "free_runs": 45, "largest_free_run": 200, "avg_gap_size": 28.44, "fragmentation_ratio": 0.034}
+```
+
+##### `defrag` {#defrag}
+
+Defragment the filesystem.
+
+```
+oifs -i <image.img> defrag [--mode <safe|inplace>]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `--mode <MODE>` | Defragmentation mode: `safe` (COW, default) or `inplace` (direct modification, risky if interrupted) |
+
+**JSON Success**:
+```json
+{"ok": true, "files_processed": 42, "bytes_moved": 5242880, "frag_before": 0.034, "frag_after": 0.002}
+```
+
+##### `fsck` {#fsck}
+
+Check filesystem structural consistency.
+
+```
+oifs -i <image.img> fsck
+```
+
+**JSON Success**:
+```json
+{"ok": true, "is_clean": true, "orphan_inodes": [], "leaked_blocks": [], "missing_blocks": [], "cross_linked_blocks": [], "corrupted_inodes": []}
+```
+
+Exits with code `1` if `is_clean` is `false`.
+
+##### `migrate` {#migrate}
+
+Upgrade a legacy image to the current inode format.
+
+```
+oifs -i <image.img> migrate
+```
+
+**JSON Success**:
+```json
+{"ok": true, "from_version": 1, "to_version": 3, "inodes_rewritten": 128, "already_current": false}
+```
+
+##### `filter-analyze` {#filter-analyze}
+
+Analyze a file and recommend optimal blosc2-style compression filters.
+
+```
+oifs filter-analyze <host_path>
+```
+
+No `--image` flag required; operates on a host file directly.
+
+**JSON Success**:
+```json
+{
+  "original_size": 1048576,
+  "baseline_compressed_size": 524288,
+  "baseline_entropy": 4.2,
+  "best_config": {"delta": true, "shuffle": false, "bitshuffle": false, "typesize": 4},
+  "best_report": {"label": "delta", "entropy": 3.1, "compressed_size": 393216, "compression_ratio": 2.67, "space_savings_percent": 25.0},
+  "candidates": [...]
+}
+```
 
 #### Encryption & Key Management
 
-| Command | Purpose | Key Arguments |
-| :--- | :--- | :--- |
-| `passwd` | Change an encrypted container's password in O(1) without re-encrypting file data | `--old-password`, `--new-password`, `--new-password-file`, `--new-password-fd`, `--argon2-mem-kib`, `--argon2-time`, `--argon2-lanes` |
-| `keyslot list` | List configured Block 0 encryption keyslots | No arguments |
-| `keyslot add-password` | Add an additional password keyslot wrapping the same container DEK | `--new-password`, `--new-password-file`, `--new-password-fd`, `--argon2-mem-kib`, `--argon2-time`, `--argon2-lanes` |
-| `keyslot remove` | Remove a keyslot by ID (refuses removing the last remaining slot) | `<slot_id>` |
+##### `passwd` {#passwd}
+
+Change an encrypted container's password in O(1) without re-encrypting file data.
+
+```
+oifs -i <image.img> passwd [--old-password <STR>] [--new-password <STR>] [--new-password-file <PATH>] [--new-password-fd <FD>] [--argon2-mem-kib <KIB>] [--argon2-time <N>] [--argon2-lanes <N>]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `--old-password` | Current password (falls back to global password resolution) |
+| `--new-password` | New password (prompts when omitted outside `--json` mode) |
+| `--new-password-file` | Read new password from host file |
+| `--new-password-fd` | Read new password from inherited file descriptor |
+| `--argon2-mem-kib` | Argon2id memory cost for rotated keyslot (default: 65536) |
+| `--argon2-time` | Argon2id iterations for rotated keyslot (default: 3) |
+| `--argon2-lanes` | Argon2id parallelism lanes for rotated keyslot (default: 4) |
+
+**JSON Success**:
+```json
+{"ok": true, "slot_id": 0, "argon2": {"m_cost_kib": 65536, "t_cost": 3, "p_cost": 4}}
+```
+
+##### `keyslot list` {#keyslot-list}
+
+List configured Block 0 encryption keyslots.
+
+```
+oifs -i <image.img> keyslot list
+```
+
+**JSON Success**:
+```json
+{"ok": true, "keyslots": [{"slot_id": 0, "kind": "Password", "argon2_params": {"m_cost_kib": 65536, "t_cost": 3, "p_cost": 4}}]}
+```
+
+##### `keyslot add-password` {#keyslot-add-password}
+
+Add an additional password keyslot wrapping the same container DEK.
+
+```
+oifs -i <image.img> keyslot add-password [--new-password <STR>] [--new-password-file <PATH>] [--new-password-fd <FD>] [--argon2-mem-kib <KIB>] [--argon2-time <N>] [--argon2-lanes <N>]
+```
+
+**JSON Success**:
+```json
+{"ok": true, "slot_id": 1}
+```
+
+##### `keyslot remove` {#keyslot-remove}
+
+Remove a keyslot by ID (refuses removing the last remaining slot).
+
+```
+oifs -i <image.img> keyslot remove <slot_id>
+```
+
+**JSON Success**:
+```json
+{"ok": true, "removed_slot_id": 1}
+```
 
 #### Dictionary Utilities
 
-| Command | Purpose | Key Arguments |
-| :--- | :--- | :--- |
-| `dict train` | Train a Zstd dictionary from sample files inside an OIFS directory | `--dir <path>` (default `/`), `-o/--output <path>`, `--max-size <bytes>` (default 112640), `--max-samples <N>` (default 256) |
+##### `dict train` {#dict-train}
+
+Train a Zstd dictionary from sample files stored inside an OIFS directory.
+
+```
+oifs -i <image.img> dict train [--dir <PATH>] -o <OUTPUT> [--max-size <BYTES>] [--max-samples <N>]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `--dir <PATH>` | Directory path inside the image (default: `/`) |
+| `-o, --output <PATH>` | Host output path for the trained Zstd dictionary |
+| `--max-size <BYTES>` | Target dictionary size in bytes (256..=16777216, default: 112640) |
+| `--max-samples <N>` | Maximum number of regular files sampled (default: 256) |
+
+**JSON Success**:
+```json
+{"ok": true, "dict_id": 123456789, "bytes": 112640, "output": "dict.zst"}
+```
 
 #### Mounting (FUSE / NFS)
 
-| Command | Purpose | Key Arguments |
-| :--- | :--- | :--- |
-| `mount` | Mount the OIFS image as a FUSE or NFS filesystem | `<mountpoint>`, `--backend <auto\|nfs\|fuse>`, `--port <N>` (default 0 = OS-assigned), `--foreground`, `--allow-other` |
+##### `mount` {#mount}
+
+Mount the OIFS image as a FUSE filesystem.
+
+```
+oifs -i <image.img> mount <mountpoint> [--backend <auto|nfs|fuse>] [--port <N>] [--foreground] [--allow-other]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `<mountpoint>` | Directory where the filesystem will be mounted |
+| `--backend <BACKEND>` | Mount backend: `auto` (macOS: nfs, Linux: fuse), `nfs` (built-in local NFSv3, zero kext), or `fuse` (default: `auto`) |
+| `--port <N>` | Loopback TCP port for NFSv3 backend (0 = OS-assigned ephemeral port, default: 0) |
+| `--foreground` | Run attached in the foreground and log mount details to stderr |
+| `--allow-other` | Allow other users to access the mounted filesystem (`allow_other`, FUSE backend) |
+
+**JSON Success**:
+```json
+{"ok": true, "backend": "fuse", "mountpoint": "/mnt/oifs", "read_only": false, "foreground": true, "allow_other": false}
+```
 
 ---
 
-## `oifs_mcp` — MCP Server Reference
+## `oifs_mcp` — MCP Server Reference {#oifs-mcp}
 
 The `oifs_mcp` binary runs as an MCP server over stdio, exposing OIFS filesystem operations as tools for AI agents. It is designed for **local-only, zero-telemetry** operation with built-in anti-token-drain pagination bounds.
 
@@ -214,9 +642,9 @@ The server accepts the following command-line options:
 | :--- | :--- |
 | `OIFS_PASSWORD` | If set, opens (or creates) the image as encrypted. Required to open an existing encrypted image. |
 
-### Exposed Tools (18 total)
+### Exposed Tools (18 total) {#oifs-mcp-tools}
 
-The server registers the following MCP tools via the `rmcp` crate's derive macro:
+The server registers the following MCP tools via the `rmcp` crate's derive macro. All tools return JSON strings (not structured JSON objects) to comply with MCP protocol expectations.
 
 | Tool | Description | Key Parameters |
 | :--- | :--- | :--- |
@@ -261,7 +689,7 @@ The server exposes the following read-only MCP resources:
 
 ### Output Format
 
-All tool responses are JSON strings (not structured JSON objects) to comply with MCP protocol expectations. Successful responses follow the pattern:
+All tool responses are JSON strings. Successful responses follow the pattern:
 ```json
 {"ok": true, "inode": 42, "bytes": 1024, ...}
 ```
@@ -270,7 +698,7 @@ Failed responses:
 {"ok": false, "error": "description"}
 ```
 
-### Exit Codes
+### Exit Codes {#oifs-mcp-exit-codes}
 
 | Code | Meaning |
 | :--- | :--- |
@@ -291,7 +719,7 @@ Failed responses:
 
 ### Compression & Filters
 
-- Zstd compression with three modes: `Auto` (heuristic), `Always`, `Never`, `Seekable` (64 KB chunked).
+- Zstd compression with four modes: `Auto` (heuristic), `Always`, `Never`, `Seekable` (64 KB chunked).
 - Pre-compression filters: `delta`, `shuffle` (byte), `bitshuffle`, `both` (delta+shuffle).
 - Custom Zstd dictionaries up to 16 MiB can be registered; the first registered dictionary becomes the default compressor.
 
@@ -322,10 +750,10 @@ Failed responses:
 ## Related Pages
 
 - [Configuration](../concepts/configuration.md) — Configuration file reference and environment variables
-- [MCP Integration](../integrations/mcp_integration.md) — IDE and agent integration details
 - [Quickstart](../quickstart.md) — Getting started with OIFS
 - [Basic Operations](../workflows/basic_operations.md) — Common CLI workflows
+- [Compression Workflows](../workflows/compression_workflows.md) — Compression and filter selection
 - [Defragmentation Workflow](../workflows/defragmentation_workflow.md) — Defragmentation procedures
 - [Encrypted Workflows](../workflows/encrypted_workflows.md) — Encryption and key management
 - [FFI Workflow](../workflows/ffi_workflow.md) — Foreign function interface usage
-- [MCP Workflow](../workflows/mcp_workflow.md) — MCP server setup and usage
+- [Fsck Workflow](../workflows/fsck_workflow.md) — Fsck procedures

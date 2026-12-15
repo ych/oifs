@@ -69,6 +69,12 @@ pub struct Inode {
 
     /// Optional 4 KiB extended-attribute metadata block pointer (`0` = no xattrs)
     pub xattr_block: u64,
+
+    /// Persistent optimistic-concurrency generation, advanced on every
+    /// content/metadata mutation of this inode (paired with `modified_at`
+    /// updates). `0` on legacy records that predate the field. Backs the
+    /// CAS APIs (`write_if_unchanged` / `set_xattr_if_unchanged`).
+    pub generation: u64,
 }
 
 /// Standard chunk size for seekable compressed files (64KB).
@@ -76,6 +82,19 @@ pub const CHUNK_SIZE_64K: usize = 64 * 1024;
 
 /// Inode flags bitmask: File uses seekable 64KB chunked compression.
 pub const INODE_FLAG_SEEKABLE_64K: u32 = 0x0001;
+/// Inode flags bitmask: Directory has been upgraded to indexed mode
+/// (more than [`LARGE_DIR_BLOCK_THRESHOLD`] directory blocks). Sticky:
+/// set once the directory crosses the threshold so cold lookups after a
+/// reopen promote the in-memory index immediately instead of after
+/// repeated transitional scans.
+pub const INODE_FLAG_LARGE_DIR: u32 = 0x0002;
+/// Directory block count above which a directory is considered "large"
+/// for adaptive index promotion (small directories keep the compact
+/// linear layout with zero extra complexity).
+pub const LARGE_DIR_BLOCK_THRESHOLD: usize = 4;
+/// Entry count above which a complete in-memory directory index counts
+/// as a large directory for promotion purposes.
+pub const LARGE_DIR_ENTRY_THRESHOLD: usize = 256;
 
 /// Chunk entry representation inside an inode's block pointer tree.
 ///
@@ -191,7 +210,27 @@ impl Inode {
             flags: 0,
             // Extended attributes block
             xattr_block: 0,
+            generation: 0,
         }
+    }
+
+    /// Advances the persistent optimistic-concurrency generation.
+    ///
+    /// Called alongside every `modified_at` update at mutation sites so
+    /// the generation is visible identically in the on-disk record, the
+    /// in-memory inode cache, and journal/batch overlays. Wraps
+    /// (saturating at `u64::MAX` would freeze CAS; wrapping keeps the
+    /// sequence moving and a wrap collision needs 2^64 writes).
+    #[inline]
+    pub fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Returns `true` when this directory has been upgraded to indexed
+    /// (large-directory) mode; see [`INODE_FLAG_LARGE_DIR`].
+    #[inline]
+    pub const fn is_large_dir(&self) -> bool {
+        matches!(self.mode, FileType::Directory) && (self.flags & INODE_FLAG_LARGE_DIR) != 0
     }
 
     /// Returns `true` when this regular file stores an uncompressed, non-seekable

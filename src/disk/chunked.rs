@@ -1117,7 +1117,15 @@ impl DiskManager {
             )?
         };
 
-        self.finish_chunked_64k_pipeline(inode_id, file_offset, data, level, compress, stage1)
+        self.finish_chunked_64k_pipeline(
+            inode_id,
+            file_offset,
+            data,
+            level,
+            compress,
+            stage1,
+            None,
+        )
     }
 
     pub(super) fn prepare_chunked_64k_stage1<'a>(
@@ -1372,6 +1380,7 @@ impl DiskManager {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_chunked_64k_pipeline(
         &self,
         inode_id: u64,
@@ -1380,6 +1389,7 @@ impl DiskManager {
         level: i32,
         compress: bool,
         stage1: ChunkedStage1<'_>,
+        expected_generation: Option<u64>,
     ) -> Result<(), DiskManagerError> {
         let ChunkedStage1 {
             initial_inode,
@@ -1469,6 +1479,8 @@ impl DiskManager {
             )));
         }
         let inode = Self::read_inode_internal(&guard, inode_id)?;
+        // CAS commit-point check under the exclusive write lock.
+        Self::check_expected_generation(inode_id, expected_generation, &inode)?;
         if inode.mode != crate::inode::FileType::File {
             return Err(DiskManagerError::Io(std::io::Error::other(
                 "Cannot write chunked data to non-file inode",
@@ -1685,6 +1697,7 @@ impl DiskManager {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_secs();
+            inode.bump_generation();
 
             let post_image = Self::build_inode_post_image(guard, inode_id, &inode)?;
             journal_ops.push(crate::journal::MetadataOp::WriteInode {
@@ -1999,14 +2012,16 @@ impl DiskManager {
                 let _ = Self::free_contiguous_blocks_internal(guard, unused_blk, 1);
             }
 
-            let total_physical_bytes =
-                inode.compressed_size.saturating_add_signed(compressed_size_delta);
+            let total_physical_bytes = inode
+                .compressed_size
+                .saturating_add_signed(compressed_size_delta);
             inode.size = new_file_size;
             inode.compressed_size = total_physical_bytes;
             inode.modified_at = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_secs();
+            inode.bump_generation();
             Self::write_inode_internal(guard, inode_id, &inode)?;
 
             for st in &staged_writes {
@@ -2149,6 +2164,7 @@ impl DiskManager {
                                 inode.compressed_size.saturating_add_signed(comp_delta);
                             inode.size = new_size;
                             inode.modified_at = now;
+                            inode.bump_generation();
                             let post_image = Self::build_inode_post_image(guard, inode_id, &inode)?;
                             journal_ops.push(crate::journal::MetadataOp::WriteInode {
                                 inode_id,
@@ -2207,6 +2223,7 @@ impl DiskManager {
                                 inode.compressed_size.saturating_add_signed(comp_delta);
                             inode.size = new_size;
                             inode.modified_at = now;
+                            inode.bump_generation();
                             Self::write_inode_internal(guard, inode_id, &inode)?;
                             if guard.durability_mode().is_range_based() {
                                 let payload_range = (
@@ -2236,6 +2253,7 @@ impl DiskManager {
 
             inode.size = new_size;
             inode.modified_at = now;
+            inode.bump_generation();
             if guard.superblock.has_journal_layout() {
                 let post_image = Self::build_inode_post_image(guard, inode_id, &inode)?;
                 let ops = vec![crate::journal::MetadataOp::WriteInode {
@@ -2410,6 +2428,7 @@ impl DiskManager {
                 inode.compressed_size = 0;
                 inode.size = 0;
                 inode.modified_at = now;
+                inode.bump_generation();
             } else {
                 let last_c_idx = new_chunks - 1;
                 let last_chunk_start = (last_c_idx * crate::inode::CHUNK_SIZE_64K) as u64;
@@ -2501,10 +2520,12 @@ impl DiskManager {
                 }
 
                 // O(1) incremental compressed_size update instead of O(new_chunks) tree walk
-                inode.compressed_size =
-                    inode.compressed_size.saturating_add_signed(compressed_size_delta);
+                inode.compressed_size = inode
+                    .compressed_size
+                    .saturating_add_signed(compressed_size_delta);
                 inode.size = new_size;
                 inode.modified_at = now;
+                inode.bump_generation();
             }
 
             mutated_indirects.extend(sim.touched_indirects.drain());
@@ -2665,6 +2686,7 @@ impl DiskManager {
             inode.compressed_size = 0;
             inode.size = 0;
             inode.modified_at = now;
+            inode.bump_generation();
         } else {
             // Check if the last chunk needs partial truncation
             let last_c_idx = new_chunks - 1;
@@ -2741,10 +2763,12 @@ impl DiskManager {
             }
 
             // O(1) incremental compressed_size update instead of O(new_chunks) tree walk
-            inode.compressed_size =
-                inode.compressed_size.saturating_add_signed(compressed_size_delta);
+            inode.compressed_size = inode
+                .compressed_size
+                .saturating_add_signed(compressed_size_delta);
             inode.size = new_size;
             inode.modified_at = now;
+            inode.bump_generation();
         }
 
         Self::write_inode_internal(guard, inode_id, &inode)?;

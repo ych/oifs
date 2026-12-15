@@ -1648,6 +1648,7 @@ impl DiskManager {
                 new_inode.encrypted = false;
                 new_inode.created_at = now;
                 new_inode.modified_at = now;
+                new_inode.bump_generation();
 
                 let journaled = dst_guard.superblock.has_journal_layout();
                 let mut tracker = TierTracker::default();
@@ -1943,6 +1944,7 @@ impl DiskManager {
                         )?;
 
                         dst_parent_inode.modified_at = now;
+                        dst_parent_inode.bump_generation();
                         let new_inode_img =
                             Self::build_inode_post_image(&dst_guard, dst_ino, &new_inode)?;
                         let parent_img = Self::build_inode_post_image(
@@ -2204,6 +2206,7 @@ impl DiskManager {
                                 return Err(err);
                             }
                             dst_parent_inode.modified_at = now;
+                            dst_parent_inode.bump_generation();
                             Self::write_inode_internal(
                                 &mut dst_guard,
                                 dst_parent,
@@ -2263,6 +2266,7 @@ impl DiskManager {
                                 &entry,
                             )?;
                             dst_parent_inode.modified_at = now;
+                            dst_parent_inode.bump_generation();
                             Self::write_inode_internal(
                                 &mut dst_guard,
                                 dst_parent,
@@ -2873,6 +2877,7 @@ impl DiskManager {
                                     .size
                                     .max(partition.body_dst_off + partition.body_len);
                                 cur_dst.modified_at = now;
+                                cur_dst.bump_generation();
                                 let dst_img = Self::build_inode_post_image(
                                     &dst_guard,
                                     dst_inode_id,
@@ -3030,6 +3035,7 @@ impl DiskManager {
                                     .size
                                     .max(partition.body_dst_off + partition.body_len);
                                 cur_dst.modified_at = now;
+                                cur_dst.bump_generation();
                                 Self::write_inode_internal(&mut dst_guard, dst_inode_id, &cur_dst)?;
 
                                 for &(old_start, old_cnt) in &old_dst_spans {
@@ -3258,6 +3264,7 @@ impl DiskManager {
                             .unwrap()
                             .as_secs();
                         inode.modified_at = now;
+                        inode.bump_generation();
                         if guard.superblock.has_journal_layout() {
                             let mut sim = crate::journal::AllocSim::new_data_only(
                                 &guard,
@@ -3471,6 +3478,7 @@ impl DiskManager {
                     .as_secs();
                 inode.size = new_size;
                 inode.modified_at = now;
+                inode.bump_generation();
 
                 if guard.superblock.has_journal_layout() {
                     let mut sim = crate::journal::AllocSim::new_data_only(

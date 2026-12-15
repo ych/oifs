@@ -111,7 +111,9 @@ fn test_inode_crc32c_stamps_v3_detects_bitflip_and_keeps_v2_compat() {
         dm.flush().unwrap();
     }
 
-    // Verify on-disk record stamps record_version == 3, zeroed reserved tail, and non-zero CRC32C.
+    // Verify on-disk record stamps the generation revision (v5, since the
+    // created+written inode has generation != 0), zeroed reserved tail beyond
+    // the generation field, and non-zero CRC32C.
     let slot_off_a = raw_inode_slot_offset(&img.path, file_id);
     let slot_off_b = raw_inode_slot_offset(&img.path, legacy_id);
     {
@@ -125,10 +127,14 @@ fn test_inode_crc32c_stamps_v3_detects_bitflip_and_keeps_v2_compat() {
         f.read_exact(&mut slot).unwrap();
         assert_eq!(
             slot[INODE_V2_RECORD_VERSION_OFFSET],
-            INODE_V2_RECORD_VERSION
+            oifs::inode_format::INODE_V2_RECORD_VERSION_GENERATION
         );
         assert_eq!(INODE_V2_RECORD_VERSION, 3);
-        assert!(slot[INODE_V2_RESERVED_START..].iter().all(|&b| b == 0));
+        assert!(
+            slot[oifs::inode_format::INODE_V5_RESERVED_START..]
+                .iter()
+                .all(|&b| b == 0)
+        );
 
         // Flip 1 bit in `file_id` payload metadata (size low byte at offset 1).
         f.seek(SeekFrom::Start(slot_off_a + 1)).unwrap();

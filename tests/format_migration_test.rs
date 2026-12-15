@@ -247,13 +247,15 @@ fn test_v2_records_carry_version_and_zeroed_reserved_space() {
 
     let off = (sb.inode_table_block * 4096) as usize + INODE_SLOT_SIZE;
     let slot = &bytes[off..off + INODE_SLOT_SIZE];
+    // The file was created and written, so its generation is non-zero and
+    // the record is stamped at the newest revision (v5: generation field).
     assert_eq!(
         slot[oifs::inode_format::INODE_V2_RECORD_VERSION_OFFSET],
-        oifs::inode_format::INODE_V2_RECORD_VERSION,
+        oifs::inode_format::INODE_V2_RECORD_VERSION_GENERATION,
         "on-disk record must be stamped with record_version"
     );
     assert!(
-        slot[oifs::inode_format::INODE_V2_RESERVED_START..]
+        slot[oifs::inode_format::INODE_V5_RESERVED_START..]
             .iter()
             .all(|b| *b == 0),
         "reserved space must be zeroed, not left as stale bytes"

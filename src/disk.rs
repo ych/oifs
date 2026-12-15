@@ -67,6 +67,17 @@ pub enum DiskManagerError {
         /// Unknown `incompat_flags` bitmask rejected by this binary
         unknown_incompat: u64,
     },
+    /// CAS failure: the inode's persistent generation advanced since the
+    /// caller read it, so a conditional write was refused instead of
+    /// silently overwriting the intervening change (lost-update prevention).
+    GenerationConflict {
+        /// Inode whose generation mismatched
+        inode_id: u64,
+        /// Generation the caller expected
+        expected: u64,
+        /// Generation actually found on the inode
+        found: u64,
+    },
 }
 
 impl std::fmt::Display for DiskManagerError {
@@ -100,15 +111,22 @@ impl std::fmt::Display for DiskManagerError {
                 )
             }
             Self::StaleMasterEpoch { expected, found } => {
-                write!(
-                    f,
-                    "Stale master epoch: expected {expected}, found {found}"
-                )
+                write!(f, "Stale master epoch: expected {expected}, found {found}")
             }
             Self::IncompatibleFeatures { unknown_incompat } => {
                 write!(
                     f,
                     "Unsupported incompatible filesystem feature flags: 0x{unknown_incompat:016x}"
+                )
+            }
+            Self::GenerationConflict {
+                inode_id,
+                expected,
+                found,
+            } => {
+                write!(
+                    f,
+                    "Generation conflict on inode {inode_id}: expected generation {expected}, found {found}"
                 )
             }
         }
@@ -4065,7 +4083,13 @@ impl DiskManager {
         let found = found_loc.map(|(id, _, _)| id);
 
         // Build full index *outside* the shard write lock when promoting on miss or threshold.
-        let promoted_index = if found.is_none()
+        // Large directories (indexed-mode flag set, or spanning many blocks)
+        // promote immediately instead of after DIR_INDEX_BUILD_AFTER_SCANS
+        // transitional scans, keeping lookup O(1) once the index exists.
+        let large_dir = parent.is_large_dir()
+            || Self::dir_num_blocks(&parent) > crate::inode::LARGE_DIR_BLOCK_THRESHOLD;
+        let promoted_index = if large_dir
+            || found.is_none()
             || cold_scans_so_far.saturating_add(1) >= DIR_INDEX_BUILD_AFTER_SCANS
         {
             Some(Self::build_dir_index(&guard.backing, &parent)?)
@@ -5356,6 +5380,7 @@ impl DiskManager {
         let mut new_inode = Inode::new(file_type);
         new_inode.created_at = now;
         new_inode.modified_at = now;
+        new_inode.bump_generation();
 
         let mut sim_opt: Option<crate::journal::AllocSim> = None;
         if file_type == crate::inode::FileType::Directory {
@@ -5413,6 +5438,7 @@ impl DiskManager {
         )?;
 
         parent_inode.modified_at = now;
+        parent_inode.bump_generation();
 
         // Post-images must be read from the *unmodified* image.
         let new_inode_image = Self::build_inode_post_image(guard, new_inode_id, &new_inode)?;
@@ -5522,6 +5548,7 @@ impl DiskManager {
         let mut new_inode = Inode::new(file_type);
         new_inode.created_at = now;
         new_inode.modified_at = now;
+        new_inode.bump_generation();
 
         if file_type == crate::inode::FileType::Directory {
             let dir_data_block = match Self::alloc_and_zero_block(guard) {
@@ -5565,6 +5592,7 @@ impl DiskManager {
 
         // 5. Update Parent Mtime
         parent_inode.modified_at = now;
+        parent_inode.bump_generation();
         Self::write_inode_internal(guard, parent_inode_id, &parent_inode)?;
 
         // Keep the directory index consistent (only if one exists; otherwise nothing is stale).
@@ -5869,6 +5897,7 @@ impl DiskManager {
         let mut new_inode = Inode::new(crate::inode::FileType::File);
         new_inode.created_at = now;
         new_inode.modified_at = now;
+        new_inode.bump_generation();
         new_inode.filter_typesize = filter_config.typesize;
         new_inode.filter_delta = filter_config.delta;
         new_inode.filter_shuffle = filter_config.shuffle;
@@ -5944,6 +5973,7 @@ impl DiskManager {
         };
 
         parent_inode.modified_at = now;
+        parent_inode.bump_generation();
         Self::write_inode_internal(&mut guard, parent_inode_id, &parent_inode)?;
 
         Self::dir_cache_record_insert(
@@ -6095,6 +6125,7 @@ impl DiskManager {
         let mut new_inode = Inode::new(crate::inode::FileType::File);
         new_inode.created_at = now;
         new_inode.modified_at = now;
+        new_inode.bump_generation();
         new_inode.filter_typesize = filter_config.typesize;
         new_inode.filter_delta = filter_config.delta;
         new_inode.filter_shuffle = filter_config.shuffle;
@@ -6192,6 +6223,7 @@ impl DiskManager {
         let sim = sim_opt.expect("sim_opt initialized above");
 
         parent_inode.modified_at = now;
+        parent_inode.bump_generation();
 
         let new_inode_image = Self::build_inode_post_image(guard, new_inode_id, &new_inode)?;
         let parent_image = Self::build_inode_post_image(guard, parent_inode_id, &parent_inode)?;
@@ -8075,6 +8107,87 @@ impl DiskManager {
         )
     }
 
+    /// Returns the persistent optimistic-concurrency generation of `inode_id`.
+    ///
+    /// The generation starts at `0` for legacy records, becomes `1` on
+    /// creation, and advances by one on every content/metadata mutation.
+    /// Pair with [`Self::write_if_unchanged`] / [`Self::set_xattr_if_unchanged`]
+    /// for lost-update-free read-modify-write cycles.
+    pub fn inode_generation(&self, inode_id: u64) -> Result<u64, DiskManagerError> {
+        let guard = self.inner.read().unwrap();
+        Ok(Self::read_allocated_inode_internal(&guard, inode_id)?.generation)
+    }
+
+    /// Atomic generation check used by CAS entry points. `None` disables the check.
+    #[inline]
+    pub(crate) fn check_expected_generation(
+        inode_id: u64,
+        expected: Option<u64>,
+        inode: &Inode,
+    ) -> Result<(), DiskManagerError> {
+        if let Some(expected) = expected
+            && expected != inode.generation
+        {
+            return Err(DiskManagerError::GenerationConflict {
+                inode_id,
+                expected,
+                found: inode.generation,
+            });
+        }
+        Ok(())
+    }
+
+    /// Conditional write (CAS): applies `data` at `file_offset` only if the
+    /// inode's current generation still equals `expected_generation`.
+    ///
+    /// The check is performed both in Stage 1 (fast fail) and again under
+    /// the Stage-3 exclusive write lock immediately before committing, so
+    /// a concurrent writer cannot slip between check and write. On
+    /// mismatch nothing is written and
+    /// [`DiskManagerError::GenerationConflict`] is returned. On success the
+    /// inode's new generation is returned for the next CAS round.
+    pub fn write_if_unchanged(
+        &self,
+        inode_id: u64,
+        expected_generation: u64,
+        file_offset: u64,
+        data: &[u8],
+        compression_mode: CompressionMode,
+    ) -> Result<u64, DiskManagerError> {
+        self.write_data_with_filters_inner(
+            inode_id,
+            file_offset,
+            data,
+            compression_mode,
+            crate::filters::FilterConfig::none(),
+            false,
+            Some(expected_generation),
+        )?;
+        self.inode_generation(inode_id)
+    }
+
+    /// Filter-configured variant of [`Self::write_if_unchanged`].
+    pub fn write_if_unchanged_with_filters(
+        &self,
+        inode_id: u64,
+        expected_generation: u64,
+        file_offset: u64,
+        data: &[u8],
+        compression_mode: CompressionMode,
+        filter_config: crate::filters::FilterConfig,
+    ) -> Result<u64, DiskManagerError> {
+        self.write_data_with_filters_inner(
+            inode_id,
+            file_offset,
+            data,
+            compression_mode,
+            filter_config,
+            false,
+            Some(expected_generation),
+        )?;
+        self.inode_generation(inode_id)
+    }
+
     /// Fast path for fresh multi-block writes from offset 0 (`inode.blocks == [0; 12]`).
     ///
     /// Allocates all payload blocks + indirect pointer blocks in ONE contiguous bitmap
@@ -8478,6 +8591,7 @@ impl DiskManager {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
+        inode.bump_generation();
 
         // 2. Free blocks the new layout no longer references (retaining active leaf
         //    blocks in `used` AND any indirect pointer blocks still covering `0..needed_logical`).
@@ -8689,9 +8803,11 @@ impl DiskManager {
             compression_mode,
             filter_config,
             false,
+            None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_data_with_filters_inner(
         &self,
         inode_id: u64,
@@ -8700,6 +8816,7 @@ impl DiskManager {
         compression_mode: CompressionMode,
         filter_config: crate::filters::FilterConfig,
         truncate_to_write_end: bool,
+        expected_generation: Option<u64>,
     ) -> Result<(), DiskManagerError> {
         let t0 = self.metrics.start_timer();
         if self.is_read_only() {
@@ -8723,6 +8840,7 @@ impl DiskManager {
                 compression_mode,
                 filter_config,
                 truncate_to_write_end,
+                expected_generation,
             ) {
                 Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
                     if attempt == 0 && self.try_auto_grow_on_nospace(est_blks, 0)? =>
@@ -8740,6 +8858,7 @@ impl DiskManager {
         Err(DiskManagerError::Allocator(AllocatorError::NoSpace))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_data_with_filters_once(
         &self,
         inode_id: u64,
@@ -8748,6 +8867,7 @@ impl DiskManager {
         compression_mode: CompressionMode,
         filter_config: crate::filters::FilterConfig,
         truncate_to_write_end: bool,
+        expected_generation: Option<u64>,
     ) -> Result<(), DiskManagerError> {
         // --- STAGE 1: Single Shared Read-Lock Inspection ---
         // Merges seekable routing + Stage 1 preparation under ONE `inner.read()` lock.
@@ -8770,6 +8890,8 @@ impl DiskManager {
         let stage1 = {
             let guard = self.inner.read().unwrap();
             let inode = Self::read_inode_internal(&guard, inode_id)?;
+
+            Self::check_expected_generation(inode_id, expected_generation, &inode)?;
 
             if inode.mode != crate::inode::FileType::File {
                 return Err(DiskManagerError::Io(std::io::Error::other(
@@ -8896,6 +9018,7 @@ impl DiskManager {
                     level,
                     compress,
                     stage1,
+                    expected_generation,
                 );
             }
             Stage1Prep::Standard {
@@ -8948,6 +9071,10 @@ impl DiskManager {
             )));
         }
         let mut inode = Self::read_inode_internal(&guard, inode_id)?;
+
+        // CAS commit-point check: re-verify the generation under the
+        // exclusive write lock, immediately before any mutation.
+        Self::check_expected_generation(inode_id, expected_generation, &inode)?;
 
         if inode.mode != crate::inode::FileType::File {
             return Err(DiskManagerError::Io(std::io::Error::other(
@@ -9062,6 +9189,7 @@ impl DiskManager {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
+        inode.bump_generation();
         Self::write_inode_internal(&mut guard, inode_id, &inode)?;
 
         let sync_res = if guard.durability_mode().is_range_based() {
@@ -9146,11 +9274,28 @@ impl DiskManager {
     /// byte-identical output. Format v1 keeps the historical behaviour of overlaying
     /// only the `bincode` prefix on top of the slot's existing bytes, so an
     /// unmigrated image is never rewritten in a way that differs from before.
+    /// Returns a copy of `inode` with [`crate::inode::INODE_FLAG_LARGE_DIR`]
+    /// set when a directory spans more than
+    /// [`crate::inode::LARGE_DIR_BLOCK_THRESHOLD`] blocks. Sticky: the flag
+    /// is never cleared here, so once a directory has been large it stays
+    /// in indexed mode (cold promotion after reopen stays immediate).
+    #[inline]
+    fn large_dir_adjusted(inode: &Inode) -> Inode {
+        let mut stored = *inode;
+        if matches!(stored.mode, crate::inode::FileType::Directory)
+            && Self::dir_num_blocks(&stored) > crate::inode::LARGE_DIR_BLOCK_THRESHOLD
+        {
+            stored.flags |= crate::inode::INODE_FLAG_LARGE_DIR;
+        }
+        stored
+    }
+
     fn encode_inode_slot(
         guard: &DiskManagerInner,
         inode_id: u64,
         inode: &Inode,
     ) -> Result<[u8; crate::inode_format::INODE_SLOT_SIZE], DiskManagerError> {
+        let inode = &Self::large_dir_adjusted(inode);
         let mut slot = [0u8; crate::inode_format::INODE_SLOT_SIZE];
 
         let version = guard.superblock.inode_record_version_for(inode_id);
@@ -9308,7 +9453,8 @@ impl DiskManager {
         guard.backing.write_all_at(offset as u64, &slot)?;
 
         // Update in-memory inode cache & invalidate decoded payload caches.
-        guard.cache_inode(inode_id, *inode);
+        // Cache the flag-adjusted record so the cached copy matches disk.
+        guard.cache_inode(inode_id, Self::large_dir_adjusted(inode));
         guard.invalidate_payload_caches(inode_id);
         guard.bump_inode_gen(inode_id);
         Ok(())
@@ -10142,6 +10288,7 @@ impl DiskManager {
             &file_inode,
         );
         parent_inode.modified_at = unix_now_secs();
+        parent_inode.bump_generation();
         let parent_image = Self::build_inode_post_image(guard, parent_inode_id, &parent_inode)?;
 
         // Emit ops in canonical phase order (SetInodeBitmap -> SetDataBitmapRange ->
@@ -10283,6 +10430,7 @@ impl DiskManager {
         // Update Parent Mtime
         let now = unix_now_secs();
         parent_inode.modified_at = now;
+        parent_inode.bump_generation();
         Self::write_inode_internal(guard, parent_inode_id, &parent_inode)?;
 
         if guard.durability_mode().is_range_based() {
@@ -10890,8 +11038,10 @@ impl DiskManager {
 
         let now = unix_now_secs();
         old_parent.modified_at = now;
+        old_parent.bump_generation();
         if let Some(np) = new_parent_opt.as_mut() {
             np.modified_at = now;
+            np.bump_generation();
         }
 
         if journaled {
@@ -11530,6 +11680,34 @@ impl DiskManager {
         value: &[u8],
         flags: u32,
     ) -> Result<(), DiskManagerError> {
+        self.set_xattr_inner(inode_id, name, value, flags, None)
+            .map(|_| ())
+    }
+
+    /// Conditional xattr write (CAS): sets `[name]` only if the inode's
+    /// generation still equals `expected_generation`; otherwise returns
+    /// [`DiskManagerError::GenerationConflict`] without changing anything.
+    /// On success returns the inode's new generation.
+    pub fn set_xattr_if_unchanged(
+        &self,
+        inode_id: u64,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+        expected_generation: u64,
+    ) -> Result<u64, DiskManagerError> {
+        self.set_xattr_inner(inode_id, name, value, flags, Some(expected_generation))
+            .and_then(|()| self.inode_generation(inode_id))
+    }
+
+    fn set_xattr_inner(
+        &self,
+        inode_id: u64,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+        expected_generation: Option<u64>,
+    ) -> Result<(), DiskManagerError> {
         let t0 = self.metrics.start_timer();
         if self.is_read_only() {
             self.metrics.record_metadata(t0);
@@ -11556,6 +11734,7 @@ impl DiskManager {
                     name,
                     value,
                     flags,
+                    expected_generation,
                     &mut block_payload_overflow,
                 )
             };
@@ -11588,6 +11767,7 @@ impl DiskManager {
         name: &str,
         value: &[u8],
         flags: u32,
+        expected_generation: Option<u64>,
         block_payload_overflow: &mut bool,
     ) -> Result<(), DiskManagerError> {
         guard.ensure_writable()?;
@@ -11601,6 +11781,9 @@ impl DiskManager {
         }
 
         let mut inode = Self::read_allocated_inode_internal(guard, inode_id)?;
+        // CAS check: this runs entirely under the caller's exclusive write
+        // lock, so the generation cannot change between check and commit.
+        Self::check_expected_generation(inode_id, expected_generation, &inode)?;
         let mut xb = Self::load_xattr_block_internal(guard, inode_id, &inode)?;
         if let Err(e) = xb.set(name, value, flags) {
             if matches!(e, DiskManagerError::Allocator(AllocatorError::NoSpace)) {
@@ -11620,6 +11803,7 @@ impl DiskManager {
 
         let now = unix_now_secs();
         inode.modified_at = now;
+        inode.bump_generation();
         let journaled = guard.superblock.has_journal_layout();
         let existing_xb = inode.xattr_block;
 
@@ -11768,6 +11952,7 @@ impl DiskManager {
 
         let now = unix_now_secs();
         inode.modified_at = now;
+        inode.bump_generation();
         let journaled = guard.superblock.has_journal_layout();
 
         if xb.is_empty() {
@@ -11931,6 +12116,7 @@ impl DiskManager {
             compression_mode,
             filter_config,
             true,
+            None,
         )
     }
 
@@ -12078,6 +12264,7 @@ impl DiskManager {
             inode.size = plan.new_size;
             inode.compressed_size = plan.new_compressed_size;
             inode.modified_at = now;
+            inode.bump_generation();
             if let Some(nonce) = plan.encryption_nonce {
                 inode.encrypted = true;
                 inode.encryption_nonce = nonce;
@@ -12132,6 +12319,7 @@ impl DiskManager {
 
             inode.size = new_size;
             inode.modified_at = now;
+            inode.bump_generation();
 
             if guard.superblock.has_journal_layout() {
                 let post_image = Self::build_inode_post_image(guard, inode_id, &inode)?;
@@ -12313,6 +12501,7 @@ impl DiskManager {
 
         inode.size = new_size;
         inode.modified_at = now;
+        inode.bump_generation();
 
         if guard.superblock.has_journal_layout() {
             let post_image = Self::build_inode_post_image(guard, inode_id, &inode)?;

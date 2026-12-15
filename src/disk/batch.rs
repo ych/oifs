@@ -2105,6 +2105,7 @@ fn execute_batch_loop<B: BatchBackend>(
                 let mut new_inode = Inode::new(FileType::File);
                 new_inode.created_at = now;
                 new_inode.modified_at = now;
+                new_inode.bump_generation();
 
                 let step_res = (|| -> Result<(), DiskManagerError> {
                     match payload {
@@ -2172,6 +2173,7 @@ fn execute_batch_loop<B: BatchBackend>(
                         stored_hash,
                     )?;
                     parent_inode.modified_at = now;
+                    parent_inode.bump_generation();
                     backend.write_inode(guard, new_inode_id, new_inode)?;
                     backend.write_inode(guard, parent_inode_id, parent_inode)?;
                     Ok(())
@@ -2193,6 +2195,7 @@ fn execute_batch_loop<B: BatchBackend>(
                 let mut new_dir = Inode::new(FileType::Directory);
                 new_dir.created_at = now;
                 new_dir.modified_at = now;
+                new_dir.bump_generation();
 
                 let step_res = (|| -> Result<(), DiskManagerError> {
                     let dir_blk = backend.alloc_empty_dir_block(guard)?;
@@ -2209,6 +2212,7 @@ fn execute_batch_loop<B: BatchBackend>(
                         stored_hash,
                     )?;
                     parent_inode.modified_at = now;
+                    parent_inode.bump_generation();
                     backend.write_inode(guard, new_inode_id, new_dir)?;
                     backend.write_inode(guard, parent_inode_id, parent_inode)?;
                     backend.touch_dir(new_inode_id);
@@ -2244,6 +2248,7 @@ fn execute_batch_loop<B: BatchBackend>(
                 backend.touch_dir(parent_inode_id);
 
                 parent_inode.modified_at = now;
+                parent_inode.bump_generation();
                 backend.write_inode(guard, parent_inode_id, parent_inode)?;
             }
             PreparedBatchOp::Rename {
@@ -2326,9 +2331,11 @@ fn execute_batch_loop<B: BatchBackend>(
                 }
 
                 old_parent.modified_at = now;
+                old_parent.bump_generation();
                 backend.write_inode(guard, old_parent_inode_id, old_parent)?;
                 if let Some(mut np) = new_parent_opt {
                     np.modified_at = now;
+                    np.bump_generation();
                     backend.write_inode(guard, new_parent_inode_id, np)?;
                 }
                 backend.touch_dir(old_parent_inode_id);

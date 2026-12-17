@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:38a9af83d13353bdc5e8ed33c2c758f3cc6d277a77cde4de89b10447dae81494",
+  "pageVersion": "sha256:590a2d27133b2e7dada3705a44f29c30f822aec2daae91560fdfe81e94e68497",
   "claims": [
     {
       "id": "claim_e845d187861a403f8d664437f6a7bf03",
@@ -27,7 +27,7 @@
       "statement": "Kani formal proofs verify SuperBlock layout ordering guarantees superblock(0) < inode_bitmap(1) < data_bitmap(2) < inode_table <= data_block_start and that data never overruns the image.",
       "evidence": [
         {
-          "resource": "repo://src/superblock.rs#L974-L1004",
+          "resource": "repo://src/superblock.rs#L983-L1013",
           "version": "repo-lines-v1:sha256:a9419f833497fc4cf3f387925c70f1ff190bedee598878807bd5e7ef34654ee8:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyZTZkMTBjMTFkNmJiM2M4NGY1YzRiMjVmZjcxNTI5ODk4NzA2ZDk1MWEzZWMzMzFmNjdhMDMzZjBlN2E4NzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3NjI4Y2FhZDg0OWZjYmE0MDAzNTkwZDhhM2MyYjYwNzg4ZjVmOGUyMzgwZDc1MjY5ZDg1ZmUxNjMyMGVmMDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzMjU4NmExYmQzYWU3YzVjZTU0NjBiMjMxNjk3NTRjY2ZmY2Q4MDgxODQyMmEwYjg1YmQwMzM1NGFhZjA0NjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM4NTI0NTBjODYxMjQwZTQ0M2ExOTQ2YTMwMGU3OTdmNTMyNmY0ZWE2NjVkN2NhZWE2NWI5YzU5YWFmZTBmNzIifQ"
         }
       ]
@@ -51,8 +51,8 @@
       "statement": "SuperBlock::validate performs exhaustive bounds, geometry, and alignment checks against the mapped image size. It verifies magic, block size, minimum block count, block count vs mapped file size, fixed bitmap block positions (legacy) or derived bitmap spans (v3), region ordering and non-overlap, data block availability, inode count limits, table capacity vs data area, root inode bounds, format version support, migration cursor bounds, and encryption version consistency.",
       "evidence": [
         {
-          "resource": "repo://src/superblock.rs#L589-L983",
-          "version": "repo-lines-v1:sha256:22720b40004540569f3ca7454b209ea02d9afe3c2123a3da9022d72a16e3f88a:eyJzZWxlY3RlZExpbmVDb3VudCI6Mzk1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlNmIwNDQ5MTQ2OTcyMmU4MzYzYTk0ZTQwNDQ1MzhlMDEzYTJhMjE3ZTM2YjFlNTY4YmE2MGFjYjdiNGM4ZjJlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI0Yjc2MDllYWU1ZTZmZGExNmFhM2ViNWQwZDE1N2I3ZGQ3OWNlYWFiOTRkYjViODY1MWVlZjU5NzczNjU5MjQ0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmMmFhYzhlNTBhZGU1YTU3MjE2YWQyYWMxYTc0ODQ1ZWYyNGQ4OTk1NDU4OGQ2N2U3NmRhZWMwNzMzMTM4NWMwIn0"
+          "resource": "repo://src/superblock.rs#L589-L992",
+          "version": "repo-lines-v1:sha256:fb6d45d781cb93499cb716e4215361a047222976d9ce8ce5cf5d3b101e80b105:eyJzZWxlY3RlZExpbmVDb3VudCI6NDA0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlNmIwNDQ5MTQ2OTcyMmU4MzYzYTk0ZTQwNDQ1MzhlMDEzYTJhMjE3ZTM2YjFlNTY4YmE2MGFjYjdiNGM4ZjJlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI0Yjc2MDllYWU1ZTZmZGExNmFhM2ViNWQwZDE1N2I3ZGQ3OWNlYWFiOTRkYjViODY1MWVlZjU5NzczNjU5MjQ0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmMmFhYzhlNTBhZGU1YTU3MjE2YWQyYWMxYTc0ODQ1ZWYyNGQ4OTk1NDU4OGQ2N2U3NmRhZWMwNzMzMTM4NWMwIn0"
         }
       ]
     },
@@ -145,7 +145,7 @@
       "statement": "The migration_cursor field enables crash-safe in-place format upgrades: during migration, format_version still reads legacy (1) while inode IDs < migration_cursor hold v2 records; readers dispatch per-inode via inode_record_version_for(), and cursor is persisted after each rewritten inode (slot flushed, cursor advanced, superblock persisted, block 0 flushed). On completion, format_version updates to 2 (FORMAT_VERSION_FIXED_INODE) and cursor clears to 0.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L70-L96",
+          "resource": "repo://src/disk/maintenance.rs#L109-L135",
           "version": "repo-lines-v1:sha256:3ec49b12c13d1476f7ecaecef79d289e24a55c7e79acf8fcc73fe2cf04f5d5ef:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFjN2I5ZTc5OTI4Yjk1YTI0N2ZlYTc0YTE5YmQyZWNmYTY5ODBhNDUyMjllZjc3YmQxOWExODQ5YjFiZGYyNzYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRjYzYwNjcxYjhhZjVjZWYyMmIwYzk3Y2FhN2VhMjRlYjU0ODA5NTZhMmZiMTRkM2E5NGY2YTc3NGExOWYyMWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNmZDZjZjZmOTZmMmUzZWZjM2VlYzVkY2MyMWU2YWMwZWQ5MDQ4YzQ5ZjJiNzg5Y2JlYTczZTJhOWQzMjM3MjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjEzODVhZGZhOGI2ZDRlZDM0MTM5MzJkMWIwNjg0ZGQ0MzcyYjQxYTk2ZWM3YTBjY2QxOTY0NjM3ZTg5MTg0MjIifQ"
         },
         {
@@ -157,6 +157,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-15T15:14:14.331Z"
+    "at": "2026-12-17T14:42:28.745Z"
   }
 }

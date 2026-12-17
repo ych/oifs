@@ -1,11 +1,11 @@
 ---
 type: "Reference"
 title: "Encryption & Key Hierarchy"
-description: "Argon2id KDF, BLAKE2b-512 subkeys, XChaCha20-Poly1305 and C2SP XAES-256-GCM AEAD for data, 192-bit SIV and AES-256-GCM-SIV for filenames, and key management."
-tags: ["encryption", "cryptography", "security", "argon2id", "xchacha20-poly1305", "xaes-256-gcm", "aes-256-gcm-siv", "siv", "blake2b", "ipc"]
+description: "Argon2id KDF, BLAKE2b-512 subkey derivation, XChaCha20-Poly1305 and C2SP XAES-256-GCM AEAD for data, 192-bit SIV and AES-256-GCM-SIV for filenames, and keyslot management with O(1) password change."
+tags: ["encryption", "cryptography", "security", "argon2id", "xchacha20-poly1305", "xaes-256-gcm", "aes-256-gcm-siv", "siv", "blake2b", "keyslot"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T15:14:14.331Z
+    at: 2026-12-17T14:42:28.745Z
 sources:
   - id: openwiki-source-01ceb1b2a92015c2306721dc
     resource: repo://src/disk/chunked.rs
@@ -17,7 +17,7 @@ sources:
     resource: repo://src/ipc.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
 ---
 
 ## Responsibility and ownership
@@ -68,344 +68,248 @@ flowchart TD
 
 ### Memory hygiene with ZeroizeOnDrop
 
-[`EncryptionKey`](repo://src/encryption.rs#L50-L111) wraps the master key and all nine subkeys plus pre-expanded AES state with `zeroize` macros:
+[`EncryptionKey`](repo://src/encryption.rs#L50-L111) wraps the master key and all nine subkeys plus pre-expanded AES state with `zeroize` macros. The `Drop` impl calls `zeroize()` which overwrites all key material, expanded key schedules, and CMAC subkeys before deallocation. A `const` assertion at module load verifies `ZeroizeOnDrop` is implemented for `EncryptionKey`, `Aes256`, and `XChaCha20Poly1305`.
 
-```rust
-#[derive(Clone)]
-pub struct EncryptionKey {
-    /// Master 256-bit key derived from Argon2id (or supplied directly)
-    key: [u8; 32],
-    /// v2: Domain-separated 256-bit subkey for file and seekable-chunk XChaCha20-Poly1305 payloads
-    payload_key: [u8; 32],
-    /// v2: Domain-separated 256-bit subkey for filename SIV BLAKE2b-512 synthetic nonce derivation
-    filename_siv_key: [u8; 32],
-    /// v2: Domain-separated 256-bit subkey for filename XChaCha20-Poly1305 AEAD encryption
-    filename_cipher_key: [u8; 32],
-    /// v3: Domain-separated 256-bit subkey for file and chunk C2SP XAES-256-GCM payloads
-    aes_payload_key: [u8; 32],
-    /// Pre-expanded AES-256 cipher schedule for C2SP XAES-256-GCM subkey derivation
-    aes_payload_cipher: Aes256,
-    /// Precomputed C2SP XAES-256-GCM CMAC doubling constant K1 for aes_payload_key
-    aes_payload_k1: [u8; 16],
-    /// v3: Domain-separated 256-bit subkey for filename RFC 8452 AES-256-GCM-SIV encryption
-    aes_filename_key: [u8; 32],
-    /// Pre-expanded AES-256-GCM-SIV cipher instance for deterministic v3 filenames
-    aes_filename_cipher: Aes256GcmSiv,
-    /// Domain separation label: see [`KDF_CONTEXT_IPC_AUTH`].
-    /// Domain-separated 256-bit subkey for IPC challenge-response authentication
-    ipc_auth_key: [u8; 32],
-    /// Domain-separated 256-bit subkey for `SuperBlock::header_mac` anti-downgrade MAC
-    superblock_mac_key: [u8; 32],
-    /// Domain-separated 256-bit subkey for Block 0 `KeyslotTable::table_mac` integrity authentication
-    keyslot_mac_key: [u8; 32],
-}
+### Argon2id passphrase hashing
+
+The default key derivation uses OWASP / RFC 9106 hardened Argon2id parameters: `m = 64 MiB` (65,536 KiB), `t = 3` iterations, `p = 4` parallel lanes ([`ARGON2_M_COST_KIB`](repo://src/encryption.rs#L19), [`ARGON2_T_COST`](repo://src/encryption.rs#L21), [`ARGON2_P_COST`](repo://src/encryption.rs#L23)). The `derive_key` function hashes the password directly into a zeroized stack buffer, avoiding any intermediate `Output` buffer that could retain the master key. Per-keyslot parameters are persisted in the Keyslot table and validated on load (minimum `m_cost_kib >= 8 * p_cost`, maximum `m_cost_kib = 1 GiB`, `t_cost ≤ 32`, `p_cost ≤ 16`).
+
+### Domain-separated subkey derivation
+
+The master key is never reused directly. Instead, [`derive_subkey`](repo://src/encryption.rs#L60-L73) produces a cryptographically isolated 256-bit subkey per usage domain:
+
+```
+BLAKE2b-512("OIFS-BLAKE2B-SUBKEY-KDF-V2" || len(context) || context || master_key)[:32]
 ```
 
-- When an `EncryptionKey` instance goes out of scope, `ZeroizeOnDrop` automatically executes volatile memory zeroization on all key arrays and pre-expanded state.
-- `Aes256` and `Aes256GcmSiv` implement `ZeroizeOnDrop` upstream, scrubbing their expanded round-key schedules.
-- Stack buffers used during key derivation (e.g., Argon2id output, intermediate MACs) are wrapped in `Zeroizing` or manually `.zeroize()`'d before returning.
+The nine domain separation labels are constants in `encryption.rs`:
 
-### Argon2id parameters
+| Subkey | Constant | Purpose |
+|--------|----------|---------|
+| `payload_key` | `KDF_CONTEXT_PAYLOAD` | XChaCha20-Poly1305 file/chunk payloads (v2) |
+| `filename_siv_key` | `KDF_CONTEXT_FILENAME_SIV` | BLAKE2b-512 synthetic nonce for SIV filenames (v2) |
+| `filename_cipher_key` | `KDF_CONTEXT_FILENAME_CIPHER` | XChaCha20-Poly1305 filename AEAD (v2) |
+| `aes_payload_key` | `KDF_CONTEXT_PAYLOAD_XAES256GCM` | C2SP XAES-256-GCM payloads (v3) |
+| `aes_filename_key` | `KDF_CONTEXT_FILENAME_AES256GCMSIV` | AES-256-GCM-SIV filenames (v3) |
+| `ipc_auth_key` | `KDF_CONTEXT_IPC_AUTH` | IPC challenge-response BLAKE2b-MAC |
+| `superblock_mac_key` | `KDF_CONTEXT_SUPERBLOCK_MAC` | Superblock anti-downgrade MAC |
+| `keyslot_mac_key` | `KDF_CONTEXT_KEYSLOT_MAC` | Keyslot table integrity MAC |
+| `keyslot_wrap_key` | `KDF_CONTEXT_KEYSLOT_WRAP` | KEK→DEK wrap (C2SP XAES-256-GCM) |
 
-The default password KDF uses RFC 9106 / OWASP recommended parameters:
+### C2SP XAES-256-GCM precomputation
 
-| Parameter | Constant | Value | Rationale |
-|-----------|----------|-------|-----------|
-| Memory cost | `ARGON2_M_COST_KIB` | 65,536 KiB (64 MiB) | Limits ASIC/GPU parallelism |
-| Time cost | `ARGON2_T_COST` | 3 iterations | Sequential work factor |
-| Parallelism | `ARGON2_P_COST` | 4 lanes | Utilizes 4 CPU cores |
+For v3 images, `EncryptionKey::from_bytes` pre-expands the AES-256 key schedule and derives the CMAC doubling constant `K1` once ([`xaes256gcm_derive_k1`](repo://src/encryption.rs#L170-L192)). This avoids per-encryption AES key expansion overhead. The pre-expanded `Aes256` and `k1` are stored in `EncryptionKey` and zeroized on drop.
 
-Custom parameters may be persisted per keyslot ([`Argon2Params`](repo://src/keyslot.rs#L24-L54)), validated against safety bounds (`m_cost_kib >= 8 * p_cost`, `m_cost_kib ≤ 1 GiB`, `t_cost ≤ 32`, `p_cost ≤ 16`).
+## Key hierarchy: master key → file/data keys → per-chunk nonces
 
-### BLAKE2b-512 domain-separated subkey derivation
+The system uses a **single stable Data Encryption Key (DEK)** per filesystem image, wrapped by one or more Key Encryption Keys (KEKs) in the Keyslot table. File and chunk encryption keys are derived **per-operation** from the DEK's `payload_key` (v2) or `aes_payload_key` (v3) subkey combined with a unique nonce.
 
-```rust
-pub fn derive_subkey(master_key: &[u8; 32], context: &[u8]) -> [u8; 32] {
-    let mut hasher = Blake2b512::new();
-    hasher.update(b"OIFS-BLAKE2B-SUBKEY-KDF-V2");
-    hasher.update([context.len() as u8]);
-    hasher.update(context);
-    hasher.update(master_key);
-    // first 32 bytes of 512-bit output
-}
+```
+Master Key (Argon2id output or supplied)
+    │
+    ├── derive_subkey → payload_key (v2) ──► XChaCha20-Poly1305 ──► per-file nonce (24B)
+    │                                           └──► per-chunk nonce (24B)
+    │
+    ├── derive_subkey → aes_payload_key (v3) ──► C2SP XAES-256-GCM ──► per-file nonce (24B)
+    │                                               └──► per-chunk nonce (24B)
+    │
+    ├── derive_subkey → filename_siv_key ──► BLAKE2b-512 ──► 192-bit synthetic nonce
+    │                                           └──► filename_cipher_key ──► XChaCha20-Poly1305
+    │
+    └── derive_subkey → aes_filename_key ──► AES-256-GCM-SIV (deterministic, nonce = "OFN3" || parent_inode)
 ```
 
-Nine contexts are registered:
+**No per-file key derivation occurs.** The DEK is constant; uniqueness comes from nonces (random for whole files, synthetic SIV for filenames, and per-chunk nonces derived from a batch seed). This design enables O(1) password change: the DEK never changes, only the KEK-wrapped copy in the Keyslot table is replaced.
 
-| Constant | Label | Use |
-|----------|-------|-----|
-| `KDF_CONTEXT_PAYLOAD` | `oifs.kdf.v2.payload.xchacha20poly1305` | v2 file/chunk payloads |
-| `KDF_CONTEXT_FILENAME_SIV` | `oifs.kdf.v2.filename.siv.blake2b` | v2 filename SIV MAC |
-| `KDF_CONTEXT_FILENAME_CIPHER` | `oifs.kdf.v2.filename.aead.xchacha20poly1305` | v2 filename AEAD |
-| `KDF_CONTEXT_PAYLOAD_XAES256GCM` | `oifs.kdf.v3.payload.xaes256gcm` | v3 payload key |
-| `KDF_CONTEXT_FILENAME_AES256GCMSIV` | `oifs.kdf.v3.filename.aes256gcmsiv` | v3 filename key |
-| `KDF_CONTEXT_IPC_AUTH` | `oifs.kdf.v2.ipc.auth.blake2b` | IPC challenge-response |
-| `KDF_CONTEXT_SUPERBLOCK_MAC` | `oifs.kdf.v3.superblock.mac.blake2b` | Superblock MAC |
-| `KDF_CONTEXT_KEYSLOT_WRAP` | `oifs.kdf.v4.keyslot.wrap.xaes256gcm` | KEK→DEK wrap |
-| `KDF_CONTEXT_KEYSLOT_MAC` | `oifs.kdf.v4.keyslot.mac.blake2b` | Keyslot table MAC |
+## Data payload AEAD: XChaCha20-Poly1305 (v2) and C2SP XAES-256-GCM (v3)
 
-## File payload AEAD
+### Whole-file encryption
 
-### XChaCha20-Poly1305 (v1/v2)
+A regular (non-seekable) encrypted file stores a single AEAD ciphertext: `[24-byte nonce | ciphertext | 16-byte tag]`. The nonce is generated once via `OsRng` at file creation and stored in `inode.encryption_nonce`. The associated data binds the ciphertext to the inode:
 
-- Nonce: 192-bit (24 bytes) from OS CSPRNG (`generate_nonce`).
-- Ciphertext layout: `[24-byte nonce | ciphertext | 16-byte Poly1305 tag]`.
-- AAD binds:
-  - **Whole-file** (`AAD_KIND_FILE = 0x01`): `inode_id` (20 bytes on stack via `file_aad_stack`).
-  - **Seekable chunk** (`AAD_KIND_CHUNK = 0x02`): `inode_id`, `chunk_idx`, `flags` (29 bytes on stack via `chunk_aad_stack`).
-  - **Legacy v1** (`encryption_version < 2`): empty AAD — no context binding.
+```rust
+// file_aad_stack(inode_id) → [AAD_KIND_FILE(0x01) | "OIFS-AAD-v1" | inode_id_le]
+```
 
-### C2SP XAES-256-GCM (v3, default)
+The `encryption_version` in the SuperBlock selects the cipher suite:
+- `1` (`ENCRYPTION_SCHEME_LEGACY`): XChaCha20-Poly1305 with empty AAD (read-only compatibility).
+- `2` (`ENCRYPTION_SCHEME_CONTEXT_BOUND`): XChaCha20-Poly1305 with context-bound AAD.
+- `3` (`ENCRYPTION_SCHEME_AES256_GCM_V3`, default): C2SP XAES-256-GCM with context-bound AAD.
 
-Per `c2sp.org/XAES-256-GCM` — a single-pass AES-256-GCM with a 192-bit nonce:
-
-1. Derive per-message `(Kx, Nx)` from `(key, k1, nonce)` using CMAC-based PRF:
-   ```
-   M1 = 0x00 || 0x01 || 'X' || 0x00 || nonce[0..12]  ⊕ K1
-   M2 = 0x00 || 0x02 || 'X' || 0x00 || nonce[0..12]  ⊕ K1
-   Kx || _ = AES-256(M1) || AES-256(M2)
-   Nx = nonce[12..24]  (last 8 bytes of 24-byte nonce)
-   ```
-2. Encrypt with `AES-256-GCM(Kx, Nx, AAD, plaintext)`.
-
-Key properties:
-- **Batch encryption optimization**: `PrecomputedBatchAead` pre-derives `Kx` once per write batch from `batch_seed[0..12]`. Only `nonce[12..24]` (last 8 bytes) varies per chunk via `derive_batch_chunk_nonce`, avoiding repeated AES key schedule expansion ([`PrecomputedBatchAead::new`](repo://src/encryption.rs#L578-L640)).
-- Pre-expanded `aes_payload_cipher: Aes256` and `aes_payload_k1: [u8; 16]` are computed once at `EncryptionKey` construction.
+C2SP XAES-256-GCM derives a per-nonce AES-256-GCM key `Kx` and 96-bit nonce `Nx` from the 24-byte nonce and the pre-expanded `Aes256` + `k1` ([`xaes256gcm_derive_subkey_with_cipher`](repo://src/encryption.rs#L194-L232)). This provides AES-NI accelerated AEAD with a 192-bit nonce space.
 
 ### Seekable 64 KiB chunk encryption
 
-Implemented in [`DiskManager::prepare_chunk_payload`](repo://src/disk/chunked.rs#L420-L490) and [`read_single_chunk_into`](repo://src/disk/chunked.rs#L492-L620):
+When `INODE_FLAG_SEEKABLE_64K` is set (`0x0001`, defined in [`inode.rs`](repo://src/inode.rs#L78-L82)), the file is split into 64 KiB logical chunks. Each chunk is encrypted independently:
 
-- Each 64 KiB logical chunk encrypts independently with a fresh 24-byte nonce.
-- AAD binds: `inode_id` (u64), `chunk_idx` (u64), `flags` (u8: `FLAG_EMPTY=0`, `FLAG_COMPRESSED=1`, `FLAG_RAW=2`).
-- Ciphertext layout stored in the chunk's block run: `[24-byte nonce | ciphertext | 16-byte tag]`.
-- Decryption verifies AAD before returning plaintext, preventing:
-  - **Chunk reordering**: wrong `chunk_idx` in AAD → auth failure.
-  - **Rollback**: AAD includes `inode_id`; cannot transplant chunk to different file.
-  - **Cross-file injection**: AAD binds file identity.
-- On encrypted filesystems, seekable files must have `inode.encrypted=true`; otherwise reads fail with `DecryptionFailed`.
+- **Nonce**: 24-byte (192-bit) unique per chunk. For a write batch, a random `batch_seed` is generated; chunk `i` uses `derive_batch_chunk_nonce(batch_seed, i)` which varies only the last 8 bytes, keeping `nonce[0..12]` identical so C2SP XAES-256-GCM can reuse one derived `Kx` across the batch.
+- **AAD**: [`chunk_aad_stack(inode_id, chunk_idx, flags)`](repo://src/encryption.rs#L811-L828) → `[AAD_KIND_CHUNK(0x02) | "OIFS-AAD-v1" | inode_id_le | chunk_idx_le | flags]` where `flags` is `FLAG_EMPTY=0`, `FLAG_COMPRESSED=1`, or `FLAG_RAW=2` (from [`ChunkEntry`](repo://src/inode.rs#L107-L155)).
+- **Ciphertext layout on disk**: `[24-byte nonce | ciphertext | 16-byte tag]` stored in the chunk's block run.
+- **Decryption** verifies AAD before returning plaintext, preventing chunk reordering, rollback, or cross-file injection.
 
-## Deterministic filename encryption
+**Batch encryption optimization**: [`PrecomputedBatchAead`](repo://src/encryption.rs#L578-L640) pre-derives the AES-256-GCM key schedule (or constructs the XChaCha20Poly1305 instance) once per write batch, varying only the nonce suffix per chunk. This eliminates per-chunk `OsRng` syscalls and repeated key setup.
 
-Two versions coexist; the on-disk `SuperBlock::encryption_version` selects the active scheme.
+On encrypted filesystems, seekable files **must** have `inode.encrypted=true`; otherwise reads fail with `DecryptionFailed`.
 
-### v2 (ENCRYPTION_SCHEME_CONTEXT_BOUND = 2)
+## Filename encryption: deterministic SIV constructions
 
-Synthetic IV (SIV) construction:
+Directory entries store encrypted filenames as ASCII strings prefixed with `_e_` followed by unpadded Base64URL-encoded ciphertext.
 
-1. **SIV nonce (24 bytes)**: `BLAKE2b-512("OIFS_SIV_FILENAME_V2_XCHACHA20" || filename_siv_key || parent_inode_le || filename_bytes)[0..24]` ([`derive_filename_siv_nonce`](repo://src/encryption.rs#L1077-L1090)).
-2. **AEAD**: XChaCha20-Poly1305 with `filename_cipher_key`, nonce from step 1, AAD = `filename_aad_stack(parent_inode)` (`AAD_KIND_FILENAME = 0x03` + `OIFS-AAD-v1` + `parent_inode`).
-3. **Verification**: On decrypt, recompute SIV nonce from candidate plaintext; constant-time compare with embedded nonce. This binds ciphertext to plaintext (SIV property) and to `parent_inode` via both the nonce derivation and the AEAD AAD.
-4. **Format**: Unpadded Base64URL of `[24-byte nonce | ciphertext | 16-byte tag]` prefixed with `"_e_"`. Even inputs literally starting with `"_e_"` are encrypted.
+### Version 2 (encryption_version = 2): 192-bit SIV + XChaCha20-Poly1305
 
-### v3 (ENCRYPTION_SCHEME_AES256_GCM_V3 = 3, default)
+[`encrypt_filename`](repo://src/encryption.rs#L1137-L1221):
 
-RFC 8452 AES-256-GCM-SIV (deterministic AEAD):
+1. **Synthetic nonce** (SIV): `BLAKE2b-512("OIFS_SIV_FILENAME_V2_XCHACHA20" || filename_siv_key || parent_inode_le || plaintext)[:24]`
+2. **AAD**: `filename_aad_stack(parent_inode)` → `[AAD_KIND_FILENAME(0x03) | "OIFS-AAD-v1" | parent_inode_le]`
+3. **AEAD**: XChaCha20-Poly1305 with `filename_cipher_key`, synthetic nonce, and AAD.
+4. **Output**: `_e_` + Base64URL(`nonce || ciphertext || tag`).
 
-- **Nonce (12 bytes)**: `"OFN3" || parent_inode_le` ([`filename_aes_gcmsiv_nonce`](repo://src/encryption.rs#L1223-L1230)).
+Decryption ([`decrypt_filename_authenticated`](repo://src/encryption.rs#L1320-L1480)) re-derives the expected SIV nonce from the candidate plaintext and compares in constant time. A legacy v1 fallback (12-byte ChaCha20Poly1305 nonce, `OIFS_SIV_FILENAME_V1`) is supported only for `encryption_version < 2`.
+
+### Version 3 (encryption_version = 3): RFC 8452 AES-256-GCM-SIV
+
+[`encrypt_filename_for_scheme`](repo://src/encryption.rs#L1223-L1318):
+
+- **Nonce**: Deterministic 12-byte `filename_aes_gcmsiv_nonce(parent_inode)` → `"OFN3" || parent_inode_le[8]`.
 - **AAD**: Same `filename_aad_stack(parent_inode)` as v2.
-- **Ciphertext**: `[ciphertext | 16-byte tag]` — **no stored nonce** (SIV deterministically derives internal IV from plaintext + AAD).
-- **Format**: Unpadded Base64URL of `[ciphertext | tag]` prefixed with `"_e_"`. More compact than v2 (saves 24 bytes per filename).
+- **AEAD**: AES-256-GCM-SIV (misuse-resistant, deterministic) with `aes_filename_key`.
+- **Output**: `_e_` + Base64URL(`ciphertext || tag`) — **no nonce stored**, since it's derived from `parent_inode`.
 
-### Legacy v1 fallback
+AES-256-GCM-SIV provides nonce-misuse resistance: even if the same `(key, nonce)` pair encrypts two different plaintexts, confidentiality is preserved (only equality of plaintexts leaks). The `parent_inode` binding in both nonce and AAD prevents directory traversal attacks.
 
-When `encryption_version < 2`, a 12-byte ChaCha20Poly1305 format (`OIFS_SIV_FILENAME_V1`) is supported as a read-only fallback ([`decrypt_filename_legacy_v1`](repo://src/encryption.rs#L1248-L1285)). Write path never produces v1.
+## Keyslot architecture: KEK → DEK with O(1) password change
 
-## Keyslot architecture (KEK → DEK)
+The Keyslot table lives in Block 0 `[256..4096)` ([`keyslot.rs`](repo://src/keyslot.rs#L19-L25)). It authenticates the DEK under multiple independent KEKs:
 
-### Overview
+### Structure
 
-Block 0 `[256..4096)` (3,840 bytes) stores an authenticated **KeyslotTable** (`"OIFSKS01"` magic, version 1) after the `SuperBlock` ([`keyslot.rs`](repo://src/keyslot.rs#L1-L1263)). Up to 8 slots (TLV-encoded):
+- **Header** (48 bytes): magic `OIFSKS01`, version, flags, slot count, reserved, used_bytes, `table_mac` (32-byte BLAKE2b-MAC).
+- **TLV slots** (max 8): each has `slot_id(u16)`, `kind(u8)`, `flags(u8)`, `payload_len(u16)`, payload.
+- **Slot kinds**:
+  - `Argon2idPassword` (1): salt(16) + params(12) + wrap_nonce(24) + wrapped_dek(48) = 100 bytes.
+  - `RawKey256` (2): key_id(16) + wrap_nonce(24) + wrapped_dek(48) = 88 bytes.
+  - `XWingMlKem768X25519` (3): recipient_key_id(16) + kem_ciphertext(1120) + wrap_nonce(24) + wrapped_dek(48) = 1208 bytes.
 
-| Kind | Value | Purpose |
-|------|-------|---------|
-| `Argon2idPassword` | 1 | Password-derived KEK wrapping DEK |
-| `RawKey256` | 2 | Explicit 256-bit recovery key / hardware token |
-| `XWingMlKem768X25519` | 3 | Post-quantum hybrid KEM (extensibility hook) |
+### KEK derivation and DEK wrapping
 
-Each slot stores:
-- Per-slot salt (Argon2id) or key identifier (RawKey, X-Wing).
-- Per-slot Argon2id parameters (`m_cost_kib`, `t_cost`, `p_cost`).
-- 24-byte wrap nonce + 48-byte C2SP XAES-256-GCM wrapped DEK.
-- AAD binds: slot ID, kind, salt/key_id, Argon2id params (for password slots).
+For password slots, the KEK is derived via the slot's persisted `Argon2Params` and salt. For raw key slots, the provided 32-byte key is used directly. For X-Wing slots, the KEM shared secret is the KEK. In all cases, a domain-separated wrap key is derived:
+
+```
+wrap_key = derive_subkey(KEK, KDF_CONTEXT_KEYSLOT_WRAP)  // "oifs.kdf.v4.keyslot.wrap.xaes256gcm"
+```
+
+The DEK (32-byte master key) is wrapped with **C2SP XAES-256-GCM** under `wrap_key` ([`xaes256gcm_wrap_dek`](repo://src/encryption.rs#L119-L138)), using a fresh 24-byte nonce and AAD that binds `slot_id`, `kind`, and kind-specific parameters (salt+params for Argon2, key_id for raw, recipient_key_id+kem_ciphertext_digest for X-Wing).
+
+### Table integrity MAC
+
+`table_mac` is a keyed BLAKE2b-256 over:
+- Domain separator `"OIFS-KEYSLOT-TABLE-MAC-V1"`
+- `dek.keyslot_mac_key()`
+- `superblock.header_mac_canonical_bytes()`
+- Header fields + all slot TLVs
+
+The MAC is verified on every unlock ([`verify_mac`](repo://src/keyslot.rs#L674-L682)) and recomputed after any mutation ([`recompute_mac`](repo://src/keyslot.rs#L664-L672)). Non-zero MAC is mandatory; zero MAC rejects the table.
 
 ### O(1) password change
 
-[`KeyslotTable::replace_password_slot`](repo://src/keyslot.rs#L430-L457):
+[`replace_password_slot`](repo://src/keyslot.rs#L430-L457) locates the slot matching the old password (by unwrapping and constant-time comparing the DEK), then replaces **only that slot** with a fresh salt, Argon2 params, wrap nonce, and DEK wrapped under the new KEK. The stable DEK means **no file data re-encryption** is needed. The table MAC is updated atomically.
 
-1. Locate the slot matching the old password by unwrapping with its KEK.
-2. Generate fresh salt, derive new KEK from new password + new Argon2id params.
-3. Re-wrap the **same DEK** with new KEK, new nonce, new AAD.
-4. Replace the single TLV entry in the table.
-5. Recompute `table_mac` (BLAKE2b over header + all TLVs + `superblock_mac_key` + `SuperBlock` canonical bytes).
-6. Write updated Block 0.
+### Unlock flow
 
-**File data is never re-encrypted** — only the 48-byte wrapped DEK in one slot changes.
+[`unlock_key_from_block0`](repo://src/encryption.rs#L1077-L1113):
+1. If Keyslot table exists in Block 0: try each Argon2id slot with the provided password (with DoS budget `MAX_IPC_ARGON2_TOTAL_MEM_ITER_KIB = 4 GiB*iter`), verify `table_mac`, then verify `superblock.header_mac`.
+2. Else (legacy direct-KDF): `derive_key(password, sb.encryption_salt)`, verify `superblock.header_mac` if present.
 
-### Unlocking from Block 0
+## Context-bound AAD construction
 
-[`unlock_key_from_block0`](repo://src/encryption.rs#L1100-L1130):
+All AEAD operations (file, chunk, filename, xattr) use stack-allocated AAD with a kind byte and domain separator:
 
-1. If Keyslot table present: try each password slot with supplied password (bounded total Argon2id work `MAX_IPC_ARGON2_TOTAL_MEM_ITER_KIB = 4 GiB*iter` to prevent DoS).
-2. Fallback: legacy direct `derive_key(password, salt)` if no table.
-3. Verify `SuperBlock::header_mac` (if `encryption_version ≥ 3` or MAC present) and `KeyslotTable::table_mac`.
-
-### Integrity
-
-- `table_mac` binds all slots to the `SuperBlock` canonical bytes and the DEK's `keyslot_mac_key`.
-- Zero-padded tail region verified on decode; non-zero padding rejected.
-- Single-bit tamper in any slot or MAC causes `verify_mac` to fail in constant time.
-
-## IPC challenge-response authentication
-
-Located in [`src/ipc.rs`](repo://src/ipc.rs#L600-L800) and [`spawn_client_worker`](repo://src/ipc.rs#L1901-L2100).
-
-### Key material
-
-- Dedicated subkey: `ipc_auth_key` (BLAKE2b domain `oifs.kdf.v2.ipc.auth.blake2b`).
-- For encrypted images: client derives KEK from password + salt; IPC auth key is `combine_auth_keys(session_secret, dek.ipc_auth_key)`.
-- For unencrypted images: client uses 32-byte session secret from `.image.master` rendezvous file.
-
-### Handshake flow
-
-```
-Client → Master: AuthChallenge { client_nonce, has_password, client_secret_mac }
-Master → Client: AuthChallenge { server_nonce, server_secret_mac, salt, encrypted, keyslot_blob }
-Client → Master: AuthResponse { client_mac }
-Master → Client: AuthVerify { server_mac }
+```rust
+const AAD_DOMAIN: &[u8] = b"OIFS-AAD-v1";
+const AAD_KIND_FILE: u8     = 0x01;
+const AAD_KIND_CHUNK: u8    = 0x02;
+const AAD_KIND_FILENAME: u8 = 0x03;
+const AAD_KIND_XATTR: u8    = 0x04;
 ```
 
-### Transcript structure (keyed BLAKE2b-MAC, `AUTH_DOMAIN = b"oifs-ipc-auth-v1"`)
+| Context | AAD layout (stack) | Binds |
+|---------|-------------------|-------|
+| Whole file | `[kind(1) | domain(11) | inode_id(8)]` = 20B | inode identity |
+| Seekable chunk | `[kind(1) | domain(11) | inode_id(8) | chunk_idx(8) | flags(1)]` = 29B | inode, chunk index, compression state |
+| Filename | `[kind(1) | domain(11) | parent_inode(8)]` = 20B | parent directory |
+| Xattr block | `[kind(1) | domain(11) | inode_id(8)]` = 20B | owning inode |
 
-| Message | Transcript (direction byte first) |
-|---------|-----------------------------------|
-| Client secret proof | `0 || client_nonce || has_password` |
-| Server challenge | `1 || client_nonce || server_nonce || salt || encrypted_flag || keyslot_digest` |
-| Client verification | `0 || client_nonce || server_nonce || salt` (under combined key) |
-| Server verification | `1 || client_nonce || server_nonce || salt` (under combined key) |
-
-### Security properties
-
-- **Password never travels on wire** — only `has_password` flag and KEK-derived MAC.
-- **Direction byte (0/1)** prevents tag reflection between client→server and server→client transcripts.
-- **Constant-time tag comparison** (`ct_eq_slice`) prevents timing side channels.
-- **10-second handshake timeout** (`AUTH_HANDSHAKE_TIMEOUT`) prevents Slowloris attacks.
-- **Pre-auth rate limits**: `MAX_PRE_AUTH_REQUESTS = 8`, `MAX_PRE_AUTH_FAILURES = 3` before disconnect.
-- **Authenticated streams are pooled** to avoid repeated handshakes.
-- **Keyslot blob digest** in server challenge binds the handshake to the specific keyslot table (prevents downgrade to older slot configuration).
-
-### Encryption version negotiation
-
-- `keyslot_blob` in `AuthChallenge` response contains the compact Keyslot table (if encrypted).
-- Client selects matching slot, derives KEK, unwraps DEK, derives `ipc_auth_key` for mutual verification.
+Legacy `encryption_version = 1` uses empty AAD for backward compatibility. Schemes `≥ 2` enforce context-bound AAD.
 
 ## Superblock anti-downgrade MAC
 
-[`compute_superblock_mac`](repo://src/encryption.rs#L1092-L1108) / [`verify_superblock_mac`](repo://src/encryption.rs#L1110-L1118):
+`SuperBlock::header_mac` (32-byte BLAKE2b-256) covers the 94-byte canonical header (all fields before `header_mac`) ([`header_mac_canonical_bytes`](repo://src/superblock.rs#L430-L460)). The MAC key is `superblock_mac_key` derived from the DEK. Computation:
 
-- BLAKE2b-256 over `OIFS-SUPERBLOCK-MAC-V1 || superblock_mac_key || SuperBlock::header_mac_canonical_bytes()`.
-- Result guaranteed non-zero so `header_mac == [0u8; 32]` unambiguously marks pre-MAC legacy headers.
-- Required for `encryption_version ≥ 3`; optional but verified if present for v2.
-
-## Block 0 extension MAC
-
-[`compute_block0_ext_mac`](repo://src/encryption.rs#L1120-L1143) / [`verify_block0_ext_mac`](repo://src/encryption.rs#L1145-L1156):
-
-- Domain-separated 28-byte BLAKE2b MAC for `FeatureFlagsHeader` and `MasterFencingSlot`.
-- Binds `payload_36` to container identity via `SuperBlock::header_mac_canonical_bytes()`.
-
-## Extension hooks
-
-- **Post-quantum KEM**: `KemWrapper` / `KemUnwrapper` traits in `keyslot.rs` for `X-Wing = ML-KEM-768 + X25519` (1,120-byte ciphertext + 32-byte shared secret). Not implemented in-tree; available for downstream integration.
-- **Hardware tokens**: `RawKey256` slot kind accepts externally supplied 256-bit KEKs (e.g., TPM-sealed, HSM-backed).
-
-## Configuration and operations
-
-### Creating an encrypted image
-
-```rust
-use oifs::{DiskManager, EncryptionCipher};
-
-// Default (v3: XAES-256-GCM + AES-256-GCM-SIV)
-let dm = DiskManager::create_encrypted(path, "password", None)?;
-
-// Explicit cipher selection
-let dm = DiskManager::create_encrypted(path, "password", Some(EncryptionCipher::XChaCha20Poly1305))?;
+```
+BLAKE2b-256("OIFS-SUPERBLOCK-MAC-V1" || superblock_mac_key || header_canonical_bytes)
 ```
 
-### Changing password (O(1))
+Verification is mandatory for `encryption_version = 3` and for any v2 image that has a non-zero MAC. A zero MAC on an encrypted image is rejected. This prevents:
+- Version downgrade (changing `encryption_version` from 3→2)
+- Salt tampering (changing `encryption_salt` to force a known key)
+- Format/geometry tampering (changing `block_count`, `inode_table_block`, etc.)
 
-```rust
-dm.change_password("old_password", "new_password")?;
-```
-Internally calls `KeyslotTable::replace_password_slot` — only Block 0 is rewritten.
+## IPC challenge-response authentication
 
-### Adding a recovery key
+A dedicated subkey `ipc_auth_key` (derived via `KDF_CONTEXT_IPC_AUTH`) is used for mutual authentication between OIFS processes. The protocol computes a keyed BLAKE2b-256 MAC over a transcript containing:
+- Direction byte (`0`=client→server, `1`=server→client)
+- Client nonce (32B)
+- Server nonce (32B)
+- Filesystem salt (16B from SuperBlock)
 
-```rust
-let recovery_key: [u8; 32] = generate_recovery_key();
-dm.add_raw_key_slot(&recovery_key)?;
-```
+This binds the authentication to the specific filesystem instance and prevents cross-mount replay.
 
-### Mounting
+## Encryption version negotiation and defaults
 
-```rust
-// Interactive (password prompt)
-let dm = DiskManager::open(path)?;
+- `EncryptionCipher::Aes256Gcm` (v3) is the default for new encrypted images ([`ENCRYPTION_SCHEME_DEFAULT`](repo://src/encryption.rs#L606)).
+- Users can select `XChaCha20Poly1305` (v2) via `EncryptionCipher::parse("xchacha20-poly1305")`.
+- Mount automatically detects the version from `SuperBlock::encryption_version` and uses the matching cipher suite.
+- v1 (legacy, no AAD) is read-only compatible.
 
-// Programmatic
-let dm = DiskManager::open_with_password(path, "password")?;
-
-// IPC (requires session secret from .image.master or password)
-let client = IpcClient::connect(&path)?;
-let dm = client.authenticate("password")?;
-```
-
-## Invariants and failure modes
+## Invariants and failure semantics
 
 | Invariant | Enforcement |
 |-----------|-------------|
-| Master key never used directly | All operations use domain-separated subkeys via `derive_subkey` |
-| No nonce reuse | 192-bit nonces from `OsRng` (24 bytes = 192 bits, collision probability negligible); batch nonces vary last 8 bytes deterministically |
-| Context binding | AAD includes inode_id, chunk_idx, flags, parent_inode per operation |
-| Keyslot table authenticity | `table_mac` verified before DEK unwrapping; zero MAC rejected |
-| Superblock authenticity | `header_mac` verified on unlock; zero MAC rejected |
-| Memory hygiene | All key material `ZeroizeOnDrop`; stack intermediates manually zeroized |
-| Argon2id DoS bounds | Per-slot params validated; cumulative work budget enforced during IPC unlock |
-| SIV nonce determinism | v2: BLAKE2b-512 over `(filename_siv_key, parent_inode, plaintext)`; v3: RFC 8452 internal IV derivation |
+| Master key never used directly | All operations use domain-separated subkeys |
+| Nonce reuse prevention | Random nonces for files; SIV for filenames; batch seed + counter for chunks |
+| DEK stability across password changes | Keyslot wraps DEK; `replace_password_slot` re-wraps only the changed slot |
+| Keyslot table integrity | `table_mac` verified on every unlock; zero MAC rejected |
+| Superblock integrity | `header_mac` verified on unlock; zero MAC rejected on encrypted images |
+| Argon2 DoS bounds | Per-slot params validated on load; cumulative `m*t` budget enforced during unlock |
+| Constant-time secret comparison | `ct_eq_slice` used for MAC verification, DEK comparison, SIV nonce verification |
+| Memory hygiene | `ZeroizeOnDrop` on `EncryptionKey`, `KeyslotEntry`, `KeyslotTable`, key schedules |
 
-### Failure modes
+## Extension points
 
-| Error | Cause |
-|-------|-------|
-| `DecryptionFailed` | AEAD tag mismatch (wrong key, corrupted data, context mismatch, nonce reuse) |
-| `KeyDerivationFailed` | Argon2id parameter validation failure or work budget exceeded |
-| `InvalidKey` | Zero master key, wrong subkey length, cipher init failure |
-| `EncryptionFailed` | AEAD encrypt error (should not occur with valid inputs) |
-| `PasswordRequired` | Encrypted image accessed without unlocking |
+- **Post-quantum KEM**: `KeyslotKind::XWingMlKem768X25519` with `KemWrapper`/`KemUnwrapper` traits for hybrid ML-KEM-768 + X25519 encapsulation (1120-byte ciphertext).
+- **Custom Argon2 parameters**: Per-slot `Argon2Params` persisted in the keyslot, validated against hardened bounds.
+- **Additional cipher suites**: `EncryptionCipher` enum and `scheme` parameter in AEAD functions allow future suites.
+- **External key sources**: `EncryptionKey::from_bytes` accepts any 256-bit master key (HSM, KMS, etc.).
 
-## Tests and verification
+## Configuration and operations
 
-### Representative tests
+| Operation | Entry point | Key detail |
+|-----------|-------------|------------|
+| Create encrypted image | `DiskManager::create_encrypted` / `format_encrypted` | Generates DEK, derives master key from password, creates Keyslot table, writes SuperBlock v3 |
+| Mount encrypted image | `DiskManager::open_encrypted` | `unlock_key_from_block0` → Keyslot or legacy KDF → verify MACs |
+| Change password | `DiskManager::change_password` | `KeyslotTable::replace_password_slot` (O(1), no data re-encryption) |
+| Add recovery key | `KeyslotTable::add_raw_key_slot` | Raw 32-byte KEK with 16-byte `key_id` |
+| Add post-quantum slot | `KeyslotTable::add_kem_slot` | Requires `KemWrapper` implementation |
+| List slots | `KeyslotTable::list_info` | Returns `KeyslotInfo` without secrets |
+| Remove slot | `KeyslotTable::remove_slot` | Refuses removing last slot; updates `table_mac` |
 
-| File | Test | Coverage |
-|------|------|----------|
-| `encryption.rs` | `test_xaes256gcm_roundtrip` | v3 payload AEAD |
-| `encryption.rs` | `test_filename_v2_siv_roundtrip` | v2 filename SIV |
-| `encryption.rs` | `test_filename_v3_gcm_siv_roundtrip` | v3 AES-256-GCM-SIV filenames |
-| `encryption.rs` | `test_encrypt_decrypt_chunk_aad` | Chunk AAD context binding |
-| `keyslot.rs` | `test_keyslot_password_rawkey_and_xwing_roundtrip_plus_tamper_guards` | Keyslot table, MAC, O(1) password change, tamper detection |
-| `keyslot.rs` | `test_argon2_params_validation_bounds` | Argon2id parameter safety bounds |
-| `ipc.rs` | `test_ipc_auth_handshake` | Challenge-response, direction binding, timeout |
-| `chunked.rs` | `test_chunked_encryption_reordering_protection` | Chunk AAD prevents reordering/rollback |
+## Testing highlights
 
-### Formal verification (Kani)
+- **Kani proofs** for `Argon2Params::validate` bounds, keyslot header/TLV parsing panic-freedom, AAD domain separation injectivity ([`keyslot.rs`](repo://src/keyslot.rs#L1070-L1140)).
+- **Round-trip tests** for password, raw key, and X-Wing slots with tamper guards (bit-flip in MAC/params fails verification) ([`keyslot.rs`](repo://src/keyslot.rs#L950-L1030)).
+- **Block path exhaustive proofs** for inode pointer tree (direct/single/double/triple) including 511-slot CRC layout ([`inode.rs`](repo://src/inode.rs#L280-L420)).
+- **Short-message fast path** validation for XChaCha20-Poly1305 scalar implementation matching NEON output byte-for-byte ([`encryption.rs`](repo://src/encryption.rs#L736-L830)).
 
-- `keyslot.rs`: `proof_argon2_params_validation_bounds` — exhaustively validates Argon2id parameter boundary logic.
-- Property tests for ChunkEntry bit-packing roundtrips (`inode.rs` L457-L531).
+---
 
-## Related pages
-
-- [Disk Manager & Persistence](../architecture/disk_manager_and_persistence.md) — chunked write/read pipeline integration
-- [Inode & Directory](../architecture/inode_and_directory.md) — ChunkEntry layout, INODE_FLAG_SEEKABLE_64K
-- [Encrypted Workflows](../workflows/encrypted_workflows.md) — operational procedures
+**Related pages**: [Inode & Directory](../architecture/inode_and_directory.md), [Journal & WAL](../architecture/journal.md), [Superblock & Layout](../architecture/superblock_and_layout.md), [Encrypted Workflows](../workflows/encrypted_workflows.md)

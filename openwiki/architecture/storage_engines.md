@@ -5,7 +5,7 @@ description: "OIFS dual storage backends—Mmap (zero-copy MAP_SHARED/PROT_READ)
 tags: ["storage", "mmap", "fileio", "backend", "architecture"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T15:14:14.331Z
+    at: 2026-12-17T14:42:28.745Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -15,12 +15,12 @@ sources:
     resource: repo://src/disk/caches.rs
   - id: openwiki-source-62eef0b8799186dd9e2faae9
     resource: repo://src/storage.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
 ---
 
 # Dual Storage Engine: Mmap and FileIo
 
-OIFS provides **two distinct storage backends** that operate over the **exact same on-disk format**. The choice of backend is made at mount time and affects performance characteristics, failure modes, and operational constraints—but not the on-disk layout.
+OIFS provides **three distinct storage backends** that operate over the **exact same on-disk format**. The choice of backend is made at mount time and affects performance characteristics, failure modes, and operational constraints—but not the on-disk layout.
 
 ## Storage Mode Selection
 
@@ -50,11 +50,11 @@ if cli.no_mmap {
 When opening an image read-only (`open_read_only*` APIs), the backing is **always** memory-mapped with `PROT_READ` (`MmapReadOnly`) when `StorageMode::Mmap` is selected, regardless of the file's permissions. This works on `0444` images and provides true zero-copy slicing.
 
 ```rust
-// src/storage.rs:1003-1012
+// src/storage.rs:2378-2386
 StorageMode::Mmap => {
-    // SAFETY: caller holds shared advisory lock (F_RDLCK) on file
+    // SAFETY: caller holds shared advisory lock (`F_RDLCK`) on `file` and validates geometry.
     let mmap = unsafe { MmapOptions::new().map(file)? };
-    Ok(Self::MmapReadOnly(mmap))
+    Ok(Self::MmapReadOnly(TrackedReadOnlyMmap::new(mmap)))
 }
 ```
 
@@ -77,7 +77,7 @@ flowchart TD
     end
 
     subgraph MmapVariants["Mmap Variants"]
-        MmapMut["MmapMut (RW, MAP_SHARED)"]
+        MmapMut["Mmap (RW, MAP_SHARED)"]
         MmapRO["MmapReadOnly (RO, PROT_READ)"]
     end
 
@@ -105,16 +105,16 @@ flowchart TD
 The `ImageBacking` enum unifies the three backing variants behind a single interface that the `DiskManager` uses for all storage operations:
 
 ```rust
-// src/storage.rs:1831-1835
+// src/storage.rs:2248-2252
 pub(crate) enum ImageBacking {
-    Mmap(TrackedMmap),          // Read-write mmap (MAP_SHARED)
-    MmapReadOnly(Mmap),         // Read-only mmap (PROT_READ)
-    File(Box<FileBacking>),     // Pure pread/pwrite
+    Mmap(TrackedMmap),            // Read-write mmap (MAP_SHARED)
+    MmapReadOnly(TrackedReadOnlyMmap),  // Read-only mmap (PROT_READ)
+    File(Box<FileBacking>),       // Pure pread/pwrite
 }
 ```
 
 - **`Mmap(TrackedMmap)`**: Wraps `memmap2::MmapMut` with optional metrics for `storage_sync` timing. Used for read-write mounts under `StorageMode::Mmap`.
-- **`MmapReadOnly(Mmap)`**: Wraps `memmap2::Mmap` (`PROT_READ`). Used for **all** read-only mounts when `StorageMode::Mmap` is selected—even on `0444` files.
+- **`MmapReadOnly(TrackedReadOnlyMmap)`**: Wraps `memmap2::Mmap` (`PROT_READ`). Used for **all** read-only mounts when `StorageMode::Mmap` is selected—even on `0444` files.
 - **`File(Box<FileBacking>)`**: Pure `pread`/`pwrite` with write-through mirrors, a 16-shard `MetadataBlockCache` (4 MiB), and a configurable 64-shard `DataPageCache`. Used for `StorageMode::FileIo` (both read-write and read-only).
 
 All three variants implement the same `ImageBacking` methods (`read_data_cached`, `write_all_at`, `with_block`, `journal_region_mut`, etc.), with behavior branching on the variant.
@@ -204,7 +204,7 @@ Mirrors are `LazyBitmapMirror` instances that load on demand via 4 KiB pages thr
 ### Read Path: `read_data_cached`
 
 ```rust
-// src/storage.rs:2470-2550
+// src/storage.rs:2658-2735
 pub(crate) fn read_data_cached(&self, offset: u64, dst: &mut [u8]) -> io::Result<()> {
     // Mmap/MmapReadOnly: direct memcpy
     // FileIo:

@@ -1,14 +1,16 @@
 ---
 type: architecture
 title: Compression & Pre-Compression Filters
-description: Seekable 64 KiB chunked compression (Zstd), ZstdContextPool with persistent scoped worker pool, SIMD pre-compression filters (Delta, ByteShuffle, BitShuffle, TruncPrecision), and two read-acceleration caches (ChunkReadCache for seekable chunks, DecodedBlobCache for whole-file blobs).
+description: Seekable 64 KiB chunked compression (Zstd), ZstdContextPool with persistent scoped worker pool, SIMD pre-compression filters (Delta, ByteShuffle, BitShuffle, TruncPrecision), filter recommendation CLI, and two read-acceleration caches (ChunkReadCache for seekable chunks, DecodedBlobCache for whole-file blobs).
 tags: [compression, zstd, filters, blosc2, entropy, cow, zero-copy, seekable-64k, caching, thread-pool, simd]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T15:14:14.331Z
+    at: 2026-12-17T14:42:28.745Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
+  - id: openwiki-source-c91c74d83af85a9fc32352c6
+    resource: repo://src/disk/batch.rs
   - id: openwiki-source-fd65460dcd62d8e13b82908b
     resource: repo://src/disk/caches.rs
   - id: openwiki-source-01ceb1b2a92015c2306721dc
@@ -17,11 +19,13 @@ sources:
     resource: repo://src/disk/maintenance.rs
   - id: openwiki-source-7d8517379a7d69084d77cf05
     resource: repo://src/disk/resize.rs
+  - id: openwiki-source-815458f7d1f1606424d91844
+    resource: repo://src/disk/transfer.rs
   - id: openwiki-source-388414179b3b4a07da1a42a4
     resource: repo://src/filters.rs
   - id: openwiki-source-cf4646d1b98d2e5c392cf784
     resource: repo://src/zstd_pool.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
 ---
 
 ## Responsibility and ownership
@@ -89,7 +93,40 @@ Delta decode uses a **parallel prefix scan** (Blelloch-style) that reduces the l
 
 Convenience constructors: `none()`, `numeric(typesize)` (Delta+Shuffle), `delta_only`, `shuffle_only`, `bitshuffle_only`, `custom`.
 
-`recommend_filters(data)` ([`src/filters.rs#L1236-L1360`]) evaluates 13 candidate configurations plus a raw baseline using multi-window stride sampling (head/middle/tail 64KB each for files >256KB) and Rayon-parallel simulation across the persistent Zstd worker pool. It returns a `FilterRecommendation` with the best config by projected compressed size, entropy metrics, and space-savings percentages.
+`recommend_filters(data)` ([`src/filters.rs#L1197-L1360`]) evaluates 13 candidate configurations plus a raw baseline using multi-window stride sampling (head/middle/tail 64KB each for files >256KB) and Rayon-parallel simulation across the persistent Zstd worker pool. It returns a `FilterRecommendation` with the best config by projected compressed size, entropy metrics, and space-savings percentages.
+
+#### Filter recommendation CLI (`filter-analyze`)
+
+The `oifs` CLI exposes a `filter-analyze` subcommand ([`src/bin/oifs.rs#L1126-L1442`]) that:
+1. Reads a host file from the local filesystem
+2. Runs `recommend_filters` on its contents
+3. Prints a human-readable table (or JSON with `--json`) showing:
+   - Baseline raw Zstd entropy and compressed size
+   - Each candidate pipeline's entropy, compressed size, compression ratio, and space savings %
+   - The recommended pipeline marked with `[*RECOMMENDED*]`
+   - A rationale explaining *why* that filter was chosen
+   - Equivalent Blosc2 filter constants for portability
+   - The exact `oifs put` command to import with the recommended filter
+
+Example output:
+```
+=== OIFS Filter Recommendation Report for "data.bin" ===
+Original Size:        1048576 bytes
+Baseline Zstd Size:   524288 bytes (Entropy: 4.213 bits/byte)
+
+Filter Pipeline              Entropy   Zstd Size    Ratio   Savings
+--------------------------------------------------------------------------------
+None (Raw Zstd)              4.213        524288    2.00x     50.0%
+Delta (typesize=8, u64)      3.102        312451    3.36x     70.2% [*RECOMMENDED*]
+Shuffle (typesize=8, u64)    3.891        412102    2.54x     60.7%
+...
+Recommendation Rationale: Data displays strong linear/temporal correlation; first-order delta collapses dynamic range, shrinking entropy.
+Recommended Blosc2 Filter(s): ["blosc2::Filter::Delta", "blosc2::Filter::ByteShuffle"]
+Command to import with recommended filter:
+  oifs -i <image.img> put "data.bin" --filter both --typesize 8
+```
+
+Automatic filter selection can be triggered at write time by passing `FilterConfig::auto()` (not yet exposed in CLI) or by using the `--filter auto` flag which runs `recommend_filters` on the input data before writing.
 
 ## ZstdContextPool and persistent scoped worker pool
 
@@ -98,158 +135,154 @@ Convenience constructors: `none()`, `numeric(typesize)` (Delta+Shuffle), `delta_
 `zstd_pool.rs` ([`src/zstd_pool.rs`]) maintains per-thread caches of Zstd `CCtx`/`DCtx` objects to eliminate per-call allocation overhead on hot paths (one frame per append, one frame per 64 KiB chunk):
 
 - **Compressors**: one per compression level in thread-local `HashMap<i32, Compressor>`. On thread exit, contexts return to a global pool capped at **32 per level** (`MAX_GLOBAL_COMPRESSORS_PER_LEVEL`).
-- **Decompressors**: single thread-local `DCtx`, returned to a global pool capped at **32 total** (`MAX_GLOBAL_DECOMPRESSORS`).
-- **Dictionary contexts**: dedicated TLS slots for `CDict`/`DDict` compression/decompression so dictionary state never leaks into non-dict calls.
-- **Streaming decoder**: dedicated TLS `DCtx` with 64 KiB scratch buffer for concatenated multi-frame Zstd streams.
+- **Decompressor**: single pooled `Decompressor` per thread, returned to a global pool capped at **32 total** (`MAX_GLOBAL_DECOMPRESSORS`).
+- **Dictionary contexts**: dedicated thread-local `CCtx`/`DCtx` for `CDict`/`DDict` so dictionary state never leaks into non-dict calls.
+- **Streaming decoder**: thread-local `DCtx` + 64 KiB scratch buffer + loaded dictionary fingerprint for concatenated multi-frame Zstd streams; reloads dictionary only when `dict_id` or content hash changes.
 
-### Persistent scoped worker pool (`par_for_index`)
+All context acquisition uses `zstd::bulk::Compressor/Decompressor` (single-frame API) for minimum overhead. `compress_frame`, `decompress_frame_into`, `decompress_frame_to_vec` are the primary entry points.
 
-Beyond thread-local contexts, `zstd_pool` provides a **persistent scoped worker pool** ([`src/zstd_pool.rs#L680-L930`]) used for parallel chunk preparation and filter recommendation:
+### ZstdDictRegistry
 
-- **Worker threads**: `available_parallelism() - 1` threads (clamped to 1..15), named `oifs-chunk-w{idx}`, started once at first use.
-- **Work stealing**: caller thread participates inline via dynamic work-stealing (`AtomicUsize::fetch_add` on `task.next`).
-- **Dispatch guard**: a `Mutex<()>` (`dispatch_lock`) prevents re-entrant `par_for_index` calls and oversubscription — if another thread is already driving the pool, the caller falls back to inline sequential execution.
-- **Synchronization**: `Condvar` wake/notify for task dispatch; `remaining_workers` counter with `done_cv` for join. No external dependencies (Rayon, crossbeam, etc.).
-- **Panic handling**: worker panics are caught, `task.panicked` flag is set, remaining work is cancelled, and the panic propagates on join.
+Thread-safe registry of trained Zstd dictionaries keyed by non-zero 32-bit `dict_id`:
+- Stores raw bytes, `DDict` (decompression), and per-level `CDict` (compression).
+- Lock-free mirrors: `default_dict_id_fast` (`AtomicU32`) and `registered_count` (`AtomicUsize`) for zero-lock empty checks.
+- Caps: 64 raw dicts, 256 `CDict`s.
+- `default_cdict(level)` returns a pooled `CDict` for the active default dictionary; constructs and caches on first use.
+- `is_subset_of(other)` enables fast dictionary equivalence checks during image clone/migration.
 
-**Call sites**:
-- `disk/chunked.rs`: parallel chunk compression during write ([`src/disk/chunked.rs#L794`], [`L850`], [`L1407`]) and read-ahead prefetch ([`src/disk/chunked.rs#L998`]).
-- `filters.rs`: parallel filter candidate simulation in `recommend_filters` ([`src/filters.rs#L1340`]).
-- `disk/batch.rs`: batch write chunk preparation ([`src/disk/batch.rs#L353`]).
+### Persistent scoped worker pool
 
-**Work sizing**: `workers_to_wake(total, num_workers)` ([`src/zstd_pool.rs#L708`]) computes exact workers needed — the calling thread always participates, so at most `total - 1` additional workers are woken. For 4-chunk read-ahead this means ≤3 wakeups, eliminating thundering-herd overhead.
+`zstd_pool::par_for_index(total, |idx| { ... })` ([`src/zstd_pool.rs#L736-L850`]) runs a parallel loop over `0..total` using a **persistent pool of background threads** (core count − 1, clamped to 1..15):
+- Threads are spawned once at first use, named `oifs-chunk-w{idx}`, and park on a `Condvar`.
+- The calling thread **always participates inline**; `workers_to_wake(total, num_workers)` computes the exact number of additional workers to wake (`min(total − 1, num_workers)`), eliminating thundering-herd wakeups on small workloads.
+- Work distribution is a single `AtomicUsize` `next` counter; each worker claims indices via `fetch_add(1)`.
+- Panic propagation: a shared `AtomicBool` `panicked` stops all workers; the caller re-throws on join.
+- Zero external dependencies (no `rayon`, `crossbeam`, etc.) — pure `std` synchronization.
 
-## Read-acceleration caches
+Primary call sites:
+- `read_chunked_64k_internal` (multi-chunk parallel read, `total_chunks >= 3`)
+- `recommend_filters` (parallel candidate evaluation, 13 configurations)
+- `write_chunked_64k_pipeline` (parallel chunk preparation)
 
-Two distinct caches serve different access patterns. Both use 16 shards with lock-free `entry_count` atomic fast-bypass (single atomic load on cache miss for non-chunked workloads).
+## Seekable 64 KiB chunked format
 
-### ChunkReadCache — seekable 64 KiB chunk decompression cache
+Files written with `CompressionMode::Seekable { chunk_size: 65536, level }` (or the `INODE_FLAG_SEEKABLE_64K` inode flag) use a **fixed 64 KiB logical chunk size** with on-disk indexing for O(1) random access.
 
-**Purpose**: Cache individual decoded chunks for `Seekable { chunk_size: 64 KiB }` files to enable O(1) random access and sub-chunk reads.
+### On-disk layout
 
-**Structure** ([`src/disk/caches.rs#L20-L150`]):
-- 16 shards: `CachePadded<RwLock<VecDeque<(ChunkCacheKey, Arc<Vec<u8>>)>>>`
-- `ChunkCacheKey = (inode_id: u64, chunk_idx: usize, raw_entry: u64, valid_len: usize)` — `raw_entry` encodes the on-disk block pointer and compressed length.
-- **Max 4 entries per shard** (`MAX_PER_SHARD = 4`), eviction is FIFO (pop front).
-- `entry_count: AtomicUsize` — fast bypass; if zero, cache miss returns immediately without shard lock.
-- `copy_slice_if_hit` serves sub-chunk reads directly under shared read lock, copying only the requested slice from the cached `Arc<Vec<u8>>`.
+- **Chunks**: logical 64 KiB regions, each compressed independently into 1+ physical blocks (4 KiB each).
+- **ChunkEntry** ([`src/inode.rs`]): 64-bit packed value storing `start_block` (40 bits), `block_count` (8 bits), `flags` (8 bits: RAW/COMPRESSED/ENCRYPTED), `compressed_len` (16 bits for compressed chunks).
+- **Index tree**: same direct/single/double/triple indirect block layout as regular inodes, but indexed by *chunk index* instead of block index. Up to `DIRECT_BLOCKS` (10) chunks inline, then single/double/triple indirect blocks of block pointers.
+- **Dictionary support**: optional per-file Zstd dictionary via `ZstdDictRegistry.default_cdict(level)`; dictionary ID is embedded in each chunk's frame header.
 
-**Sequential read-ahead** ([`src/disk/chunked.rs#L947-L1040`]):
-- Detected on cache miss at `in_chunk_offset == 0` with previous chunk (`chunk_idx - 1`) present in cache.
-- Triggers parallel prefetch of up to **4 subsequent chunks** via `par_for_index`.
-- Prefetched chunks are decoded in parallel using the persistent worker pool and inserted into the cache.
+### Partial-write upgrade to Seekable 64K
 
-**Tradeoff**: Small per-entry footprint (64 KiB max), optimized for random/sequential access on large seekable files. Does not cache whole-file payloads.
+`write_data` ([`src/disk.rs#L8901-L8960`]) transparently upgrades eligible files to the chunked format:
+- **Encrypted partial upgrade**: non-seekable encrypted Format-v2+ files with partial writes (non-zero offset or short overwrite) upgrade to per-chunk AEAD, turning O(N²) whole-file decrypt+splice+re-encrypt into O(1) COW updates.
+- **Compressed partial upgrade**: stream-compressed Format-v2+ files ≥ 128 KiB (2 chunks) with partial writes upgrade to Seekable 64K unless `CompressionMode::Never` is explicit.
+- Both upgrades require no active filters (`filter_config.is_active() == false`).
 
-### DecodedBlobCache — whole-file decoded blob cache
+### Chunk payload preparation
 
-**Purpose**: Eliminate the $O(\text{calls} \times \text{file\_size})$ full-file decode cliff on `read_at` for non-seekable compressed/encrypted files (stream-compressed, filtered, or encrypted files that must be decoded in one shot).
+`prepare_chunk_payload` / `prepare_chunk_payload_with_batch` ([`src/disk/chunked.rs#L384-L470`]):
+1. **Compress** (if enabled) via pooled `compress_frame` or `compress_frame_with_cdict`.
+2. **Size check**: keep compressed only if post-AEAD size `< chunk_valid_len` and `≤ 65535`.
+3. **Encrypt** (if key present) with XChaCha20-Poly1305; AAD binds `inode_id`, `chunk_idx`, `flags`, and encryption scheme.
+4. **Output**: `(payload: Vec<u8>, flag: u8, comp_len: u16, blocks_needed: usize)`.
 
-**Structure** ([`src/disk/caches.rs#L170-L300`]):
-- 16 shards: `CachePadded<RwLock<VecDeque<(DecodedBlobKey, Arc<Vec<u8>>)>>>`
-- `DecodedBlobKey = (inode_id: u64, size: u64, compressed_size: u64, first_block: u64, nonce: [u8; 24])` — binds to exact on-disk content.
-- **Max 2 entries per shard** (`MAX_ENTRIES_PER_SHARD = 2`), **16 MiB per entry** (`MAX_ENTRY_BYTES`), **32 MiB total** (`MAX_TOTAL_BYTES`).
-- Global memory cap enforced across shards without ever holding two shard locks simultaneously.
-- Eviction is LRU-ish (pop front) with per-shard and global byte-count tracking.
+### Random read path
 
-**Tradeoff**: Larger entries, higher memory ceiling (32 MiB vs ChunkReadCache's ~4 MiB worst-case). Optimized for repeated `read_at` on the same non-seekable file. Does not help with seekable chunked files (those use ChunkReadCache).
+`read_single_chunk_into` ([`src/disk/chunked.rs#L473-L700`]) decodes a single chunk directly into a caller-provided buffer:
+- Resolves `ChunkEntry` via the indirect block tree.
+- Reads compressed/encrypted blocks contiguously (mmap slice or cached read).
+- Decrypts → decompresses (with dictionary fallback via `frame_dict_id`) → copies into `dst`.
+- Thread-local scratch buffers (`TL_CIPHER_SCRATCH`, `TL_DECOMP_SCRATCH`, `TL_IO_SCRATCH`) avoid per-call allocations; `WipeRefMutOnDrop` zeroes plaintext on drop.
 
-### Cache invalidation
+`read_chunked_64k_internal` ([`src/disk/chunked.rs#L700-L800`]) reads the full file:
+- For ≥3 chunks, dispatches parallel per-chunk decoding via `par_for_index` into disjoint slices of a pre-allocated output buffer.
+- For <3 chunks, sequential loop (overhead of worker wakeup not worth it).
 
-`invalidate_payload_caches(inode_id)` ([`src/disk.rs#L867-L872`]) clears **both** caches for a given inode:
-```rust
-pub(crate) fn invalidate_payload_caches(&mut self, inode_id: u64) {
-    self.chunk_read_cache.invalidate_inode(inode_id);
-    self.decoded_blob_cache.invalidate_inode(inode_id);
-}
-```
+### Truncation and write variants
 
-`clear_payload_caches()` ([`src/disk.rs#L874-L878`]) clears **all** entries in both caches (used during migration, defragmentation, resize).
+`truncate_chunked_64k` ([`src/disk/chunked.rs#L2180-L2350`]) handles growing/shrinking:
+- **Growing**: zero-fills the tail chunk, prepares new payload, allocates new blocks, frees old, updates `compressed_size` incrementally.
+- **Shrinking**: frees chunks beyond `new_size`, skips unallocated indirect subtrees to bound work, updates `compressed_size` via delta.
 
-**Invalidation sites** (representative, not exhaustive):
-- **Write paths**: all chunked write variants in `disk/chunked.rs` ([`L1704`], [`L2030`], [`L2164`], [`L2216`], [`L2245`], [`L2255`], [`L2513`], [`L2725`]); legacy write in `disk.rs` ([`L4743`], [`L5737`], [`L8959`], [`L9869`], [`L10620`]).
-- **Truncate**: `truncate_chunked_64k` in `chunked.rs` ([`L2275`], [`L2772`]).
-- **Delete**: journal replay in `disk.rs` ([`L2783`]).
-- **Migration v1→v2**: `maintenance.rs` ([`L111`] — `guard.clear_payload_caches()`).
-- **Defragmentation**: safe mode ([`L777`], [`L895`] — `clear_payload_caches`), in-place ([`L1918`] — `clear_payload_caches`).
-- **Resize**: `resize.rs` ([`L1422`] — `clear_payload_caches`).
-- **Batch/transfer**: `batch.rs` ([`L1149`], [`L1155`], [`L1661`]), `transfer.rs` (multiple sites).
+`write_chunked_64k_pipeline` ([`src/disk/chunked.rs#L1600-L1800`]) performs out-of-lock parallel chunk preparation, then acquires exclusive lock only for block allocation and inode commit.
 
-> **Note**: The original claim conflated `invalidate_payload_caches(inode_id)` (per-inode) with `clear_payload_caches()` (global). Maintenance, defrag, and resize use the global clear; write/truncate/delete use per-inode invalidate.
+## DecodedBlobCache and ChunkReadCache interaction
 
-## Compression pipeline flow diagram
+Two independent sharded caches in `DiskManagerInner` ([`src/disk/caches.rs`]) accelerate reads:
 
-```mermaid
-flowchart TB
-    subgraph WritePath["Write Pipeline (file_offset == 0)"]
-        A["Raw Payload"] --> B["apply_filters_cow<br/>(FilterConfig → FilterPipeline)"]
-        B --> C{"CompressionMode"}
-        C -->|Always/Auto/Stream/Seekable| D["zstd_pool::compress_frame<br/>(thread-local CCtx)"]
-        C -->|Never| E["Pass through unchanged"]
-        D --> F{"Encryption Key?"}
-        E --> F
-        F -->|Yes| G["XChaCha20-Poly1305<br/>(fresh nonce per file)"]
-        F -->|No| H["Write to disk"]
-        G --> H
-    end
+### ChunkReadCache (seekable files)
+- **Key**: `(inode_id, chunk_idx, raw_entry, valid_len)` — includes physical `raw_entry` so cache auto-invalidates on COW block relocation.
+- **Value**: `Arc<Vec<u8>>` of fully decompressed (and decrypted) 64 KiB chunk.
+- **Sharding**: 16 shards, Fibonacci hash of `(inode_id, chunk_idx)`.
+- **Capacity**: 4 entries per shard (LRU via `VecDeque`).
+- **Fast bypass**: `entry_count` `AtomicUsize` — single atomic load on miss when empty.
+- **Invalidation**: `invalidate_inode(inode_id)` scans all shards, removes matching entries, decrements `entry_count`.
 
-    subgraph ReadPath["Read Pipeline"]
-        I["Read from disk"] --> J{"Encrypted?"}
-        J -->|Yes| K["XChaCha20-Poly1305 Decrypt"]
-        J -->|No| L["Pass through"]
-        K --> M{"Compressed?"}
-        L --> M
-        M -->|Yes| N["zstd_pool::decompress_frame_into<br/>(thread-local DCtx)"]
-        M -->|No| O["Pass through"]
-        N --> P["unapply_filters_cow<br/>(FilterPipeline.reverse())"]
-        O --> P
-        P --> Q["Return logical payload"]
-    end
+### DecodedBlobCache (non-seekable compressed/encrypted files)
+- **Key**: `(inode_id, size, compressed_size, first_block, nonce)` — binds to exact file content version.
+- **Value**: `Arc<Vec<u8>>` of fully decoded file payload.
+- **Sharding**: 16 shards, Fibonacci hash of `inode_id`.
+- **Capacity**: 2 entries per shard, 16 MiB per entry, 32 MiB global budget (enforced cross-shard on insert).
+- **Fast bypass**: `entry_count` + `total_bytes` atomics.
+- **Invalidation**: `invalidate_inode(inode_id)` removes only the target inode's shard entries.
 
-    subgraph SeekableChunked["Seekable 64 KiB Chunked Path"]
-        R["Random read_at(offset)"] --> S["Resolve chunk_idx = offset / 64KiB"]
-        S --> T{"ChunkReadCache hit?"}
-        T -->|Yes| U["copy_slice_if_hit<br/>(sub-chunk, zero alloc)"]
-        T -->|No| V["Read chunk blocks from disk"]
-        V --> W["zstd_pool parallel decompress<br/>(par_for_index if prefetch)"]
-        W --> X["Insert into ChunkReadCache"]
-        X --> U
-        U --> Y["Return slice"]
-    end
+### Cache invalidation API (two distinct functions)
 
-    subgraph FilterRecommendation["Filter Recommendation (recommend_filters)"]
-        Z["Input data"] --> AA{"size > 256KB?"}
-        AA -->|Yes| AB["Multi-window sample:<br/>Head 64KB + Mid 64KB + Tail 64KB"]
-        AA -->|No| AC["Use full data"]
-        AB --> AD["13 filter candidates + raw baseline"]
-        AC --> AD
-        AD --> AE["par_for_index across<br/>persistent Zstd worker pool"]
-        AE --> AF["Compress each candidate<br/>(thread-local CCtx)"]
-        AF --> AG["Score by projected compressed size"]
-        AG --> AH["Return FilterRecommendation"]
-    end
-```
+| Function | Scope | Called from |
+|----------|-------|-------------|
+| `invalidate_payload_caches(inode_id)` | Per-inode | All write paths (chunked writes in [`src/disk/chunked.rs#L1704`], [`src/disk/chunked.rs#L2030`], [`src/disk/chunked.rs#L2164`], [`src/disk/chunked.rs#L2216`], [`src/disk/chunked.rs#L2245`], [`src/disk/chunked.rs#L2255`], [`src/disk/chunked.rs#L2513`], [`src/disk/chunked.rs#L2725`]; legacy writes in [`src/disk.rs#L4743`], [`src/disk.rs#L5737`], [`src/disk.rs#L8959`], [`src/disk.rs#L9869`], [`src/disk.rs#L10620`]); truncate ([`src/disk/chunked.rs#L2275`], [`src/disk/chunked.rs#L2772`]); delete (journal replay [`src/disk.rs#L2783`]); batch/transfer ops |
+| `clear_payload_caches()` | Global (all entries) | Migration v1→v2 ([`src/disk/maintenance.rs#L111`]); defrag safe mode ([`src/disk/maintenance.rs#L777`], [`src/disk/maintenance.rs#L895`]); in-place defrag ([`src/disk/maintenance.rs#L1918`]); resize ([`src/disk/resize.rs#L1422`]) |
 
-## Extension points
+Both functions clear **both** `ChunkReadCache` and `DecodedBlobCache` for their respective scope.
 
-- **Custom filters**: `FilterPipeline::then` chains arbitrary `FilterType` variants. Add new `FilterType` enum variants and implement encode/decode in `filters.rs`.
-- **Compression modes**: Extend `CompressionMode` enum and handling in `plan_write_prepared` / `read_at_with_inode`.
-- **Dictionary registration**: `ZstdDictRegistry::register` / `set_default` for trained Zstd dictionaries (CDict/DDict pooled in `zstd_pool`).
-- **Cache tuning**: `ChunkReadCache::MAX_PER_SHARD`, `DecodedBlobCache::MAX_ENTRIES_PER_SHARD`, `MAX_ENTRY_BYTES`, `MAX_TOTAL_BYTES` are `pub(crate) const` — adjustable without API breakage.
-- **Worker pool sizing**: `workers_to_wake` logic and `num_workers` clamp (1..15) in `worker_pool()` initialization.
+### Interaction with chunked reads
+
+- Seekable chunked reads **first check `ChunkReadCache`** via `has_chunk` / `copy_slice_if_hit` before issuing I/O.
+- Non-seekable (stream) compressed/encrypted reads **first check `DecodedBlobCache`** via `get(inode_id, inode)`; on miss, full-file decode occurs and result is inserted.
+- The caches are **independent** — a file cannot be both seekable-chunked and non-seekable at the same time.
+- COW block relocation on chunked writes changes `raw_entry` in the `ChunkReadCache` key, causing automatic cache miss and re-decode (no explicit invalidation needed for that chunk). Per-inode invalidation still runs on commit to clear any stale entries for other chunks.
+
+## C-Blosc2 native wrapper (feature-gated)
+
+When `blosc2` feature is enabled, `filters.rs` provides:
+- `blosc2_compress(data, typesize, filters, codec, clevel)` — arbitrary C-Blosc2 filter pipeline + codec.
+- `blosc2_decompress(compressed)` — frame decompression.
+
+This enables direct compatibility with Blosc2 ecosystems and the filter recommendation's `blosc_equivalents` output.
+
+## Extension points and configuration
+
+| Knob | Location | Effect |
+|------|----------|--------|
+| `CompressionMode` enum | [`src/disk.rs#L66-L78`] | Select stream vs seekable vs auto vs never |
+| `INODE_FLAG_SEEKABLE_64K` | [`src/inode.rs`] | Per-file seekable-chunked flag |
+| `FilterConfig` on inode | [`src/filters.rs#L140`] | Pre-compression pipeline (delta/shuffle/bitshuffle + typesize) |
+| Zstd dictionary | `ZstdDictRegistry::register` / `set_default` | Shared dictionary for chunked files |
+| `DurabilityMode` | [`src/disk.rs`] | Sync behavior (affects cache flush ordering) |
+| `OIFS_PASSWORD` / CLI flags | [`src/bin/oifs.rs`] | Encryption key derivation |
 
 ## Invariants and failure semantics
 
-- **Filter metadata consistency**: `WriteCase::rewrites_filter_metadata()` guarantees that any write rebuilding the whole payload (FullOverwrite, Recompress) also persists the effective `FilterConfig` into the inode. Missing this leaves filtered payload with raw-read expectations → silent corruption.
-- **Cache coherence**: Every mutation that changes on-disk payload (write, truncate, delete, migrate, defrag, resize) invalidates the corresponding cache entries. Per-inode invalidate for targeted ops; global clear for bulk ops.
-- **Worker pool re-entrancy**: `dispatch_lock` try-lock ensures at most one `par_for_index` driver at a time. Nested calls fall back to inline execution — no deadlock, no oversubscription.
-- **Panic safety**: Worker panics set `task.panicked`, cancel remaining work via `task.next = total`, and the panic is observed on `WaitGuard` drop. The calling thread's work completes or panics inline.
-- **Zstd context lifecycle**: Thread-local contexts return to global pools on thread exit (`Drop` impls). Global pools have hard caps (32/level compressors, 32 decompressors) — excess contexts are dropped, not leaked.
-- **BitShuffle involution**: `transpose_8x8_u64` is its own inverse — encode and decode share the exact same routine, eliminating drift risk.
+- **Filter reversibility**: Delta/Shuffle/BitShuffle are exact inverses; TruncPrecision is lossy (unapply = no-op).
+- **Zero-copy guarantee**: `apply_filters_cow` / `unapply_filters_cow` return `Cow::Borrowed` when inactive or unsupported typesize.
+- **Cache coherence**: `invalidate_payload_caches(inode_id)` is called **after** inode commit (under exclusive lock or in journal commit closure), guaranteeing no stale reads post-write.
+- **Dictionary safety**: `frame_dict_id` checked at decompress time; missing dictionary → `MissingDictionary` error.
+- **Worker pool panic**: any worker panic stops all workers; caller receives `PanicError` and pool remains usable for next call.
+- **Compression upgrade**: once upgraded to Seekable 64K, the `INODE_FLAG_SEEKABLE_64K` flag persists; downgrades do not occur.
 
-## Focused tests
+## Tests and verification
 
-- `filters.rs`: Kani proofs for round-trip correctness of Delta, Shuffle, BitShuffle, full pipeline, unaligned tails, wrapping extremes ([`src/filters.rs#L1400-L1500`]).
-- `chunked.rs`: Bugfix reproduction tests for chunked read/write/truncate edge cases ([`src/disk/chunked.rs#L2780`]).
-- `zstd_pool.rs`: `par_for_index` integration tested implicitly via chunked write/read and filter recommendation paths.
-- `caches.rs`: Cache hit/miss/eviction metrics exposed via `metrics_snapshot()` for observability.
+- `src/filters.rs`: Kani proofs for delta roundtrip (`proof_delta_roundtrip_u32`).
+- `src/disk/chunked.rs`: `bugfix_repro_tests` module with storage trace verification for truncate sync ranges, COW extent swap, and partial write upgrades.
+- `src/zstd_pool.rs`: `par_for_index` stress tests with panic propagation.
+- `src/disk/caches.rs`: metrics snapshot/reset, shard isolation, eviction ordering.
+
+## Related pages
+
+- [Disk Manager & Persistence](../architecture/disk_manager_and_persistence.md) — overall DiskManager architecture, locking, journaling
+- [Storage Engines](../architecture/storage_engines.md) — engine abstraction and format versions
+- [Compression Workflows](../workflows/compression_workflows.md) — end-to-end write/read flows with diagrams

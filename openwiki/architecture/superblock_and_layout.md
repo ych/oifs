@@ -1,11 +1,11 @@
 ---
 type: "Reference"
 title: "Superblock & On-Disk Layout"
-description: "Comprehensive documentation of the OIFS superblock structure, format versioning (v1/v2/v3), block layout geometry, journal region placement, encryption fields, and migration cursor mechanics for in-place format upgrades."
-tags: ["superblock", "on-disk-format", "layout", "journal", "encryption", "migration", "fsck"]
+description: "Comprehensive documentation of the OIFS superblock structure, format versioning (v1/v2/v3), block layout geometry, journal region placement, encryption fields, feature flags, and migration cursor mechanics for in-place format upgrades."
+tags: ["superblock", "on-disk-format", "layout", "journal", "encryption", "migration", "fsck", "feature-flags"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T15:14:14.331Z
+    at: 2026-12-17T14:42:28.745Z
 sources:
   - id: openwiki-source-115024023ade9f243c6b4ec3
     resource: repo://src/disk/maintenance.rs
@@ -15,14 +15,14 @@ sources:
     resource: repo://src/journal.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
 ---
 
 ## Responsibility and ownership
 
 The superblock subsystem ([`src/superblock.rs`](../../src/superblock.rs)) defines the foundational on-disk geometry and physical layout of an OIFS image.
 
-The [`SuperBlock`](../../src/superblock.rs#L21-L72) resides at **Block 0** (byte offset `0..4096`) of the container image. It acts as the root configuration header, storing filesystem identification, block metrics, physical offsets to metadata regions (bitmaps and inode tables), encryption parameters, root directory references, and format versioning state.
+The [`SuperBlock`](../../src/superblock.rs#L21-L72) resides at **Block 0** (byte offset `0..4096`) of the container image. It acts as the root configuration header, storing filesystem identification, block metrics, physical offsets to metadata regions (bitmaps and inode tables), encryption parameters, root directory references, format versioning state, feature flags, and a master writer fencing token.
 
 ## The SuperBlock structure
 
@@ -61,16 +61,16 @@ The filesystem is identified by a 4-byte magic number ([`SuperBlock::MAGIC = 0x4
 | `magic` | Fixed value `0x4F494653` (`"OIFS"` in ASCII) used to validate the filesystem type. |
 | `block_size` | Uniform filesystem block size in bytes (set to [`BLOCK_SIZE = 4096`](../../src/lib.rs#L17)). |
 | `block_count` | Total physical block capacity of the container image (`file_size / 4096`). |
-| `inode_bitmap_block` | Block ID where the inode bitmap starts (legacy: fixed Block `1`; v3: variable). |
-| `data_bitmap_block` | Block ID where the data bitmap starts (legacy: fixed Block `2`; v3: variable). |
-| `inode_table_block` | Block ID where the inode table starts (legacy/journaled: fixed; v3: calculated). |
+| `inode_bitmap_block` | Block ID where the inode bitmap starts (legacy v1/v2: fixed Block `1`; v3: variable, computed). |
+| `data_bitmap_block` | Block ID where the data bitmap starts (legacy v1/v2: fixed Block `2`; v3: variable, follows inode bitmap). |
+| `inode_table_block` | Block ID where the inode table starts (legacy: fixed; journaled: after journal; v3: computed after data bitmap + optional journal). |
 | `inode_count` | Total number of allocated inode slots in the inode table. |
 | `data_block_start` | First block number assigned for file and directory data payloads. |
 | `root_inode` | Index of the root directory inode (always `0`). |
 | `encrypted` | Boolean flag indicating if cryptographic AEAD encryption is active. |
 | `encryption_salt` | 16-byte random salt used by Argon2id to derive the master key. |
-| `encryption_version` | Cryptographic suite version (`1` = legacy XChaCha20-Poly1305 without AAD, `2` = context-bound with associated data, `3` = C2SP XAES-256-GCM + AES-256-GCM-SIV for filenames). |
-| `format_version` | On-disk format version. Determines the inode encoding layout and bitmap sizing strategy. Must remain the last field before `migration_cursor` to preserve backward compatibility. |
+| `encryption_version` | Cryptographic suite version: `1` = legacy XChaCha20-Poly1305 without AAD (`ENCRYPTION_SCHEME_LEGACY`), `2` = context-bound with associated data (`ENCRYPTION_SCHEME_CONTEXT_BOUND`), `3` = C2SP XAES-256-GCM + AES-256-GCM-SIV for filenames (`ENCRYPTION_SCHEME_AES256_GCM_V3`). |
+| `format_version` | On-disk format version. Determines the inode encoding layout and bitmap sizing strategy. Must remain the last field before `migration_cursor` to preserve backward compatibility (see below). |
 | `migration_cursor` | During format migration, indicates which inode IDs have been converted to the new format. Zero means no migration in progress. |
 | `header_mac` | BLAKE2b-256 keyed authentication MAC over the canonical 94-byte header (fields preceding `header_mac`). Zero on unencrypted images and legacy pre-MAC encrypted images; always non-zero and mandatory on v3 (`ENCRYPTION_SCHEME_AES256_GCM_V3`) and newly created/updated v2 encrypted images to prevent silent version-downgrade and salt/format tampering attacks. |
 
@@ -99,243 +99,249 @@ pub fn inode_record_version_for(&self, inode_id: u64) -> u32 {
 }
 ```
 
-## On-Disk Layout Diagram
+## Block 0 extension slots
 
-```mermaid
-flowchart TB
-    subgraph Layout_v3["v3 Layout (FORMAT_VERSION_V3_LAYOUT = 3)"]
-        SB["Block 0: SuperBlock (4 KB)"]
-        IB["Inode Bitmap\nN blocks (N = ceil(inode_count / 32768))"]
-        DB["Data Bitmap\nM blocks (M = ceil(data_blocks / 32768))"]
-        JR["Journal Region (optional)\n33 blocks: 1 header + 32 ring"]
-        IT["Inode Table\nT blocks (≤ 2048, 16 inodes/block)"]
-        DA["Data Area\nRemaining blocks"]
-    end
+Beyond the core `SuperBlock` (bytes `[0..126)`), Block 0 reserves two 64-byte extension slots at fixed offsets:
 
-    subgraph Layout_Legacy["Legacy Layout (format_version ≤ 2)"]
-        SB_L["Block 0: SuperBlock"]
-        IB_L["Block 1: Inode Bitmap (1 block = 32,768 inodes max)"]
-        DB_L["Block 2: Data Bitmap (1 block = 32,768 data blocks max)"]
-        IT_L["Block 3+: Inode Table (128-byte records = 32/block)"]
-        DA_L["Data Area"]
-    end
+| Slot | Offset | Size | Magic | Purpose |
+|------|--------|------|-------|---------|
+| [`FeatureFlagsHeader`](../../src/superblock.rs#L725) | 128 | 64 | `OIFX` | ext4/ZFS-style `compat`/`ro_compat`/`incompat` feature bitmasks |
+| [`MasterFencingSlot`](../../src/superblock.rs#L850) | 192 | 64 | `OFEN` | Monotonic writer fencing token (epoch, timestamp, owner ID) |
 
-    SB --> IB --> DB --> JR -.-> IT --> DA
-    SB_L --> IB_L --> DB_L --> IT_L --> DA_L
+Both slots are CRC32C-protected and, on encrypted images, carry a 28-byte keyed MAC keyed by the volume master key to prevent tampering.
 
-    style Layout_v3 fill:#e8f5e9,stroke:#2e7d32
-    style Layout_Legacy fill:#fff3e0,stroke:#ef6c00
+### FeatureFlagsHeader
+
+```rust
+pub struct FeatureFlagsHeader {
+    pub ext_version: u16,
+    pub compat_flags: u64,
+    pub ro_compat_flags: u64,
+    pub incompat_flags: u64,
+}
 ```
 
-### Layout constants (v3)
+The three flag sets follow the ext4/ZFS compatibility model evaluated in strict priority order:
+1. **`incompat_flags`** — Unknown bits → **reject mount** (fail-closed).
+2. **`ro_compat_flags`** — Unknown bits → **force read-only** mount.
+3. **`compat_flags`** — Unknown bits → **mount read-write** (ignored).
 
-| Constant | Value | Meaning |
-|----------|-------|---------|
-| `BITMAP_BLOCK_BITS` | 32,768 | Bits tracked per bitmap block (4096 bytes × 8) |
-| `INODE_SLOTS_PER_BLOCK` | 16 | 256-byte inode records per 4096-byte block |
-| `MAX_TRACKED_INODES` | 32,768 | Maximum inodes the bitmap can address (1 block × 32,768 bits) |
-| `MAX_TABLE_BLOCKS` | 2,048 | Maximum inode table blocks (32,768 inodes / 16) |
-| `JOURNAL_RESERVED_BLOCKS` | 33 | 1 header block + 32 ring blocks for WAL |
+Currently defined `incompat` flag:
+- `FEATURE_INCOMPAT_METADATA_CRC` (`1 << 0`) — Enables CRC32C trailers on indirect pointer blocks (`OIND` magic) and directory blocks (`ODIR` magic).
 
-## v3 Layout Changes
+`compat_flags` and `ro_compat_flags` are reserved for future use (`SUPPORTED_COMPAT_FLAGS = 0`, `SUPPORTED_RO_COMPAT_FLAGS = 0`).
 
-### Multi-block bitmaps
+### MasterFencingSlot
 
-The v3 layout (`format_version = 3`) introduces **multi-block bitmaps** sized to image capacity, removing the hard 128 MiB / 32K inode caps imposed by single-block bitmaps in v1/v2:
+```rust
+pub struct MasterFencingSlot {
+    pub slot_version: u16,
+    pub master_epoch: u64,
+    pub updated_at_ms: u64,
+    pub owner_id: [u8; 8],
+}
+```
 
-- **Inode bitmap span**: `ceil(inode_count / 32,768)` blocks (minimum 1)
-- **Data bitmap span**: `ceil(data_blocks / 32,768)` blocks (minimum 1)
+The active writer (FUSE/NFS server) atomically increments `master_epoch` on startup and writes the slot. A concurrent opener seeing a newer epoch treats the image as **stale** and refuses to become master, preventing dual-writer corruption without an external lock manager.
 
-Bitmap spans are **implicit** in the recorded block offsets and validated by `SuperBlock::validate()` rather than stored as explicit fields. This allows the layout to scale to arbitrarily large images while keeping the superblock structure fixed.
+## Layout geometry
 
-### Layout geometry computation
+### Legacy v1/v2 layout (single-block bitmaps)
 
-`SuperBlock::new_v3(total_blocks, journaled)` computes the layout in a single deterministic pass:
+```
+Block 0:          SuperBlock
+Block 1:          Inode Bitmap (1 block, 32,768 bits → max 32,768 inodes)
+Block 2:          Data Bitmap (1 block, 32,768 bits → max 32,768 data blocks = 128 MiB)
+Block 3..3+T-1:   Inode Table (T blocks, 256-byte records → 16 inodes/block)
+Block 3+T..N-1:   Data Region
+```
+
+Constraints:
+- `T ≤ 1024` blocks (historical cap)
+- `inode_count ≤ 16,384` (256-byte records) or `32,768` (legacy 128-byte bincode)
+- Data area capped at 128 MiB by single data bitmap block
+
+### Journaled v1/v2 layout
+
+Same as legacy, but `JOURNAL_RESERVED_BLOCKS = 33` blocks (1 header + 32 ring blocks) inserted after data bitmap:
+```
+Block 0:          SuperBlock
+Block 1:          Inode Bitmap
+Block 2:          Data Bitmap
+Block 3..35:      Journal Region (header + ring)
+Block 36..36+T-1: Inode Table
+Block 36+T..N-1:  Data Region
+```
+
+### v3 layout (multi-block bitmaps, variable geometry)
+
+```
+[superblock][inode bitmap: N blocks][data bitmap: M blocks][journal: J blocks][inode table: T blocks][data area]
+```
+
+Where:
+- `N = ceil(inode_count / 32,768)` — inode bitmap blocks (≥1)
+- `M = ceil(data_blocks / 32,768)` — data bitmap blocks (≥1)
+- `J = 33` if journaled, else `0`
+- `T = data_block_start - inode_table_block` — inode table blocks (≤ 1024)
+- `inode_count = T * 16` (256-byte records, 16/block)
+- `data_blocks = block_count - data_block_start`
+
+The v3 layout removes the 128 MiB data area cap by allowing the data bitmap to span multiple blocks. The geometry is **derived** from the superblock offsets rather than assumed fixed, enabling in-place grow/shrink within a computed range without relocating metadata.
+
+### v3 layout computation
+
+[`SuperBlock::new_v3`](../../src/superblock.rs#L226-L293) computes the layout in a single pass (no iterative fixed-point, which would blow up formal verification):
 
 ```text
-[superblock][inode bitmap: N][data bitmap: M][journal: J][inode table: T][data area]
+metadata_blocks = 1 (superblock) + 1 (inode bitmap placeholder) + 1 (data bitmap placeholder) + J
+inode_table_blocks = min(1024, max(1, (total_blocks - metadata_blocks - 1) / 4))
+inode_count = inode_table_blocks * 16
+inode_bitmap_blocks = max(1, ceil(inode_count / 32768))
+data_blocks = total_blocks - (1 + inode_bitmap_blocks + 1 + J + inode_table_blocks)
+data_bitmap_blocks = max(1, ceil(data_blocks / 32768))
+inode_bitmap_block = 1
+data_bitmap_block = 1 + inode_bitmap_blocks
+inode_table_block = data_bitmap_block + data_bitmap_blocks + J
+data_block_start = inode_table_block + inode_table_blocks
 ```
 
-1. `N = ceil(inode_count / BITMAP_BLOCK_BITS)` where `inode_count = T × 16`
-2. `T = min(1024, available_space / 4)` capped at 2048 blocks (historical 1024 default)
-3. `M = ceil((total - 1 - N - 1 - J - T) / BITMAP_BLOCK_BITS)`
-4. All offsets derived from these spans; journal region sits between data bitmap and inode table when `journaled=true`
+### Journal region placement
 
-### In-place resize bounds
+- **Legacy/journaled v1/v2**: Fixed at Block 3 (`JOURNAL_HEADER_BLOCK`), 33 blocks reserved.
+- **v3**: Immediately after the data bitmap (`data_bitmap_block + data_bitmap_blocks()`), 33 blocks if `has_journal_layout()` returns true.
 
-`SuperBlock::in_place_block_count_range()` returns `(min_blocks, max_blocks)` within which `block_count` can be modified **without relocating any metadata region**:
+[`SuperBlock::journal_header_block()`](../../src/superblock.rs#L432-L444) returns the correct header block for either layout.
 
-- `min_blocks`: smallest image that keeps all current metadata offsets and at least 1 data block
-- `max_blocks`: largest image whose data area still fits in the current data bitmap span (`M × 32,768`)
+## Feature flags (incompat/ro_compat/compat)
 
-Changing `block_count` inside this range updates only the superblock; no data movement required. This enables O(1) online grow/shrink for v3 images.
+The `FeatureFlagsHeader` at Block 0 `[128..192)` provides an extensible mechanism to advertise optional on-disk features. The three flag sets enforce a clear compatibility contract:
 
-## SuperBlock Validation
+| Flag set | Current bits | Semantics on unknown bit |
+|----------|--------------|--------------------------|
+| `incompat_flags` | `FEATURE_INCOMPAT_METADATA_CRC` (bit 0) | **Reject mount** — writer would produce metadata the reader cannot verify |
+| `ro_compat_flags` | (none) | **Force read-only** — reader can understand metadata but not safely modify it |
+| `compat_flags` | (none) | **Mount read-write** — purely informational, safe to ignore |
 
-`SuperBlock::validate(mmap_len)` performs exhaustive bounds, geometry, and alignment checks against the mapped image size. It verifies:
+### Defined incompat features
 
-1. **Magic & basics**: `magic == 0x4F494653`, `block_size == 4096`, `block_count ≥ 5`
-2. **Image bounds**: `block_count × 4096 ≤ mmap_len`
-3. **Region anchoring**: For legacy formats, `inode_bitmap_block == 1` and `data_bitmap_block == 2`. For v3, the data bitmap must immediately follow the inode bitmap (`data_bitmap_block == inode_bitmap_block + inode_bitmap_blocks()`).
-4. **Region ordering**: `inode_table_block > data_bitmap_block`, `inode_table_block ≤ data_block_start ≤ block_count`, at least 1 data block
-5. **Inode limits**: `inode_count > 0`, `inode_count ≤ MAX_TRACKED_INODES (32,768)`
-6. **Table fit**: usable inode IDs (bounded by bitmap, table capacity, and `inode_count`) must fit before `data_block_start`
-7. **Root inode**: `root_inode < usable_inode_count`
-8. **Format version**: `format_version ≤ FORMAT_VERSION_V3_LAYOUT (3)`
-9. **Migration cursor**: `migration_cursor ≤ usable_inode_count`
-10. **Encryption consistency**:
-    - Unencrypted: `encryption_version == 0`, `header_mac == 0`
-    - Encrypted: version ∈ {1, 2, 3}; v3 **requires** non-zero `header_mac`
-11. **v3 geometry derivation** (when `format_version ≥ 3`):
-    - Data bitmap immediately follows inode bitmap
-    - Inode table follows data bitmap + journal (if present) exactly
-    - Data area ≤ `data_bitmap_blocks × BITMAP_BLOCK_BITS`
+| Bit | Constant | Description |
+|-----|----------|-------------|
+| 0 | `FEATURE_INCOMPAT_METADATA_CRC` | CRC32C trailers on indirect pointer blocks (`[4088..4096)`, 511×u64 + `OIND` magic) and directory blocks (4088 bytes data + `ODIR` magic). Enables end-to-end metadata integrity verification. |
 
-```rust
-// Key validation logic excerpt (src/superblock.rs#L589-L681)
-if self.is_v3_layout() {
-    let inode_bitmap_end = self.inode_bitmap_block + self.inode_bitmap_blocks();
-    if self.data_bitmap_block != inode_bitmap_end {
-        return Err("Data bitmap does not follow the inode bitmap");
-    }
-    let Some(m) = self.exact_v3_data_bitmap_blocks() else {
-        return Err("Inode table does not match v3 data bitmap geometry");
-    };
-    let data_bitmap_end = self.data_bitmap_block + m;
-    let journal_blocks = if self.has_journal_layout() { JOURNAL_RESERVED_BLOCKS } else { 0 };
-    if self.inode_table_block != data_bitmap_end + journal_blocks {
-        return Err("Inode table does not follow the data bitmap");
-    }
-    // ...
-}
-if data_blocks > data_bitmap_blocks.saturating_mul(Self::BITMAP_BLOCK_BITS) {
-    return Err("Data area exceeds data bitmap capacity");
-}
-```
+### Interaction with other features
 
-## Journal Region Placement
+| Feature | Requires incompat flag? | Notes |
+|---------|-------------------------|-------|
+| Encryption (v1/v2/v3) | No | Signaled by `SuperBlock.encrypted` + `encryption_version` |
+| Journaling | No | Signaled by layout geometry (`has_journal_layout()`) |
+| Chunked compression (seekable 64KB) | No | Signaled by `INODE_FLAG_SEEKABLE_64K` in inode flags |
+| Large directories (indexed) | No | Signaled by `INODE_FLAG_LARGE_DIR` in inode flags |
+| Extended attributes | No | Signaled by `Inode.xattr_block ≠ 0` + `INODE_V2_RECORD_VERSION_XATTR` |
 
-Journaling is **geometry-detected**, not superblock-flagged. A journaled image reserves 33 blocks (1 header + 32 ring) between the data bitmap and inode table.
+Future features that change on-disk metadata encoding in a way that a legacy reader could silently corrupt should set an `incompat` bit. Features that only add optional data readable by legacy code should use `ro_compat` or `compat`.
 
-| Layout | Journal Header Block | Inode Table Block |
-|--------|---------------------|-------------------|
-| Legacy non-journaled | N/A | 3 |
-| Legacy journaled | 3 | 3 + 33 = 36 |
-| v3 non-journaled | N/A | `1 + N + M` |
-| v3 journaled | `1 + N + M` | `1 + N + M + 33` |
+## Encryption integration
 
-Detection:
-```rust
-pub fn has_journal_layout(&self) -> bool {
-    if self.is_v3_layout() {
-        let without_journal = 1 + self.inode_bitmap_blocks() + self.data_bitmap_blocks();
-        self.inode_table_block == without_journal + JOURNAL_RESERVED_BLOCKS
-    } else {
-        crate::journal::is_journaled_layout(self)
-    }
-}
-```
+The superblock carries encryption parameters directly:
 
-Where `is_journaled_layout` checks `sb.inode_table_block >= JOURNAL_INODE_TABLE_BLOCK` (i.e., `>= 36`).
+| Field | Purpose |
+|-------|---------|
+| `encrypted` | Master enable flag; when `true`, all metadata and file data are encrypted |
+| `encryption_salt` | 16-byte Argon2id salt for password-based key derivation |
+| `encryption_version` | Selects cryptographic suite: `1`=legacy, `2`=context-bound (AAD), `3`=C2SP XAES-256-GCM + AES-256-GCM-SIV |
+| `header_mac` | BLAKE2b-256 keyed MAC over the 94-byte canonical header (prevents downgrade/tampering) |
 
-The journal header block is located via `journal_header_block()`:
-- Legacy: fixed at Block 3 (`JOURNAL_HEADER_BLOCK`)
-- v3: `data_bitmap_block + data_bitmap_blocks()` (right after the data bitmap)
+On v3 encrypted images (`ENCRYPTION_SCHEME_AES256_GCM_V3`), `header_mac` is **mandatory**. Legacy v1/v2 encrypted images may have zero `header_mac` (backward compatibility), but any mutation upgrades it.
 
-## Encryption Feature Flag Matrix
+The `FeatureFlagsHeader` and `MasterFencingSlot` slots also carry their own 28-byte keyed MACs when the filesystem is encrypted, bound to the superblock via `compute_block0_ext_mac`.
 
-| Field | Legacy (v1) | Context-Bound (v2) | C2SP XAES-256-GCM (v3) |
-|-------|-------------|---------------------|------------------------|
-| `encryption_version` | 1 | 2 | 3 |
-| `EncryptionCipher` variant | `XChaCha20Poly1305` | `XChaCha20Poly1305` | `Aes256Gcm` |
-| Payload AEAD | XChaCha20-Poly1305 (no AAD) | XChaCha20-Poly1305 (with AAD) | C2SP XAES-256-GCM (AAD) |
-| Filename encryption | Same as payload | Same as payload | RFC 8452 AES-256-GCM-SIV |
-| AAD binding | None | File/chunk context | File/chunk context + deterministic filenames |
-| `header_mac` required | No | Optional | **Yes** (mandatory) |
-| `has_header_mac()` | false | false/true | true |
-| Default for new images | — | — | **Yes** |
+## Migration path (v1 → v2 → v3)
 
-### Header MAC scope
+### Inode format migration (v1 → v2)
 
-The 94-byte canonical header (all fields up to but excluding `header_mac`) is authenticated via BLAKE2b-256 keyed with the master key. This binds:
-- `format_version`, `migration_cursor`, `encryption_version`
-- All geometry offsets (`inode_bitmap_block`, `data_bitmap_block`, `inode_table_block`, `data_block_start`)
-- `block_count`, `inode_count`, `root_inode`
-- `encryption_salt`
+The `migrate` command ([`DiskManager::migrate`](../../src/disk/maintenance.rs#L86-L205)) rewrites inodes from the legacy `bincode` encoding (v1) to the fixed 256-byte layout (v2) **in place**, one inode at a time:
 
-Any tampering with these fields on an encrypted v3 image is detected on mount.
+1. **Checkpoint journal** first — prevents a pending `WriteInode` in the old format from replaying over a rewritten slot.
+2. **Snapshot inode bitmap** — determines which slots are allocated.
+3. **Iterate cursor** from `migration_cursor` to `inode_count`:
+   - Decode slot using **outgoing format** (v1 for slots ≥ cursor).
+   - Encode to v2 format (256-byte explicit layout).
+   - Write slot, flush range.
+   - Advance `migration_cursor` and persist superblock.
+4. **Finalize**: set `format_version = FORMAT_VERSION_FIXED_INODE`, clear `migration_cursor`, flush superblock.
 
-## Migration Cursor Mechanics
+**Crash safety**: An interrupted migration leaves a readable image — the superblock still reports `format_version = 1` (legacy), but `migration_cursor` marks how far v2 records extend. Readers decode per-slot using [`inode_record_version_for`](../../src/superblock.rs#L110-L116). The migration is idempotent and resumable.
 
-The `migration_cursor` enables **in-place, resumable, crash-safe format upgrades**:
+CLI: `oifs -i <image> migrate`
 
-- **0**: No migration in progress (image fully in one format)
-- **>0**: Migration in progress; inodes with `id < migration_cursor` are in v2 format, `id ≥ migration_cursor` remain in v1 (`bincode`) format
-- **Per-inode decode**: `inode_record_version_for(inode_id)` selects decoder based on cursor position
-- **Superblock stays legacy**: During migration `format_version` remains 1 so interrupted migrations stay readable
-- **Completion**: When `migration_cursor == usable_inode_count`, superblock flips to `format_version = 2` (or 3) and `migration_cursor = 0`
+### Layout migration (v1/v2 → v3)
 
-```rust
-pub fn is_migration_in_progress(&self) -> bool {
-    self.is_legacy_inode_format() && self.migration_cursor > 0
-}
-```
+The v3 layout is a **new image creation** option (`new_v3` / `new_journaled`), not an in-place conversion of an existing v1/v2 image. An existing image can be migrated by:
+1. Creating a new v3 image of the same or larger size.
+2. Copying files via mount/rsync.
+3. Swapping the image file.
 
-The migration process (in `DiskManager::migrate`) is idempotent and crash-safe:
-1. Checkpoint the journal to prevent stale WAL ops from overwriting rewritten slots
-2. Rewrite inodes one at a time, advancing `migration_cursor` only after the slot is flushed
-3. On completion, clear the cursor and bump `format_version`
+The v3 layout is **not** backward compatible — a v1/v2 reader cannot mount a v3 image because the bitmap positions and spans differ. The `format_version = 3` gate enforces this.
 
-## Inode Table Capacity vs. Bitmap Capacity
+### Encryption version upgrade
 
-A critical invariant: **usable inode IDs must fit within the inode table** (i.e., not overlap the data area).
+Upgrading `encryption_version` (e.g., v1 → v2 → v3) requires re-encrypting all data with the new scheme. This is performed by the `keyslot` subsystem when adding a new keyslot with a newer `EncryptionCipher`; the DEK is re-wrapped but the data encryption version is a property of the cipher used. See [`src/keyslot.rs`](../../src/keyslot.rs) and [`src/encryption.rs`](../../src/encryption.rs).
 
-```rust
-pub fn inode_table_capacity(&self) -> u64 {
-    let table_blocks = self.data_block_start.saturating_sub(self.inode_table_block);
-    table_blocks.saturating_mul(Self::INODE_SLOTS_PER_BLOCK)  // 16 per block
-}
+## SuperBlock validation
 
-pub fn usable_inode_count(&self) -> u64 {
-    self.inode_count
-        .min(self.inode_table_capacity())
-        .min(Self::MAX_TRACKED_INODES)  // 32,768
-}
-```
+[`SuperBlock::validate`](../../src/superblock.rs#L589-L680) performs exhaustive bounds, geometry, and alignment checks against the mapped image size. It verifies:
 
-This three-way minimum bounds the actual allocatable inode IDs by:
-1. What the superblock claims (`inode_count`)
-2. What the table physically holds (256-byte records)
-3. What the bitmap can address (32,768 max)
+| Check | Error condition |
+|-------|-----------------|
+| Magic | `magic != 0x4F494653` |
+| Block size | `block_size != 4096` |
+| Minimum blocks | `block_count < 5` |
+| Mapped size | `block_count * 4096 > mmap_len` |
+| Legacy bitmap positions (v1/v2) | `inode_bitmap_block != 1` or `data_bitmap_block != 2` |
+| Region ordering | Overlaps or wrong order (superblock < inode bitmap < data bitmap ≤ inode table ≤ data start) |
+| Data block availability | `data_block_start >= block_count` or `data_block_start == block_count` |
+| Inode count | `inode_count == 0` or `inode_count > MAX_TRACKED_INODES (32,768)` |
+| Table capacity vs data area | Inode table would overlap data region |
+| Root inode bounds | `root_inode >= usable_inode_count()` |
+| Format version | `format_version > 3` |
+| Migration cursor | `migration_cursor > usable_inode_count()` |
+| Encryption version consistency | Unknown `encryption_version` or v3 without `header_mac` |
+| Unencrypted sanity | `encrypted == false` but `encryption_version != 0` or `header_mac != 0` |
+| v3 bitmap geometry | Data bitmap must follow inode bitmap; inode table must follow data bitmap + journal; data bitmap capacity must cover data area |
 
-## Compatibility Guarantees
+The v3 geometry checks derive `data_bitmap_blocks` by solving the layout equations (trying both `journal_blocks = 0` and `JOURNAL_RESERVED_BLOCKS`) and verifying the computed `inode_table_block` matches the stored value. This ensures the on-disk offsets and the derived spans are always consistent.
 
-| Source Image | Reads as | Writes as | Migration |
-|--------------|----------|-----------|-----------|
-| Pre-versioning (v1, no `format_version`) | v1 (`format_version=0`) | v1 | Manual upgrade |
-| `format_version = 1` | v1 | v1 | Manual upgrade |
-| `format_version = 2` | v2 | v2 | — |
-| `format_version = 3` | v3 | v3 | — |
-| `format_version ≥ 4` (future) | v2 (forward-compat) | v2 | — |
+## In-place grow/shrink bounds
 
-**Key invariant**: The `format_version` field is **append-only**. New versions are added at the end so old binaries read zero (legacy) and new binaries treat unknown versions as current family (`≥ 2`).
+[`SuperBlock::in_place_block_count_range`](../../src/superblock.rs#L377-L410) returns the `(min_blocks, max_blocks)` range that preserves current metadata region offsets, allowing O(1) online resize without relocating bitmaps, inode table, or data blocks:
 
-## CBMC/Kani Verification
+- **v3**: Range derived from current `N, M, J, T` spans. `max_blocks = base + M * 32,768` (data bitmap at current span covers max data area). `min_blocks` ensures data bitmap doesn't shrink below what current data blocks need.
+- **Legacy**: `min = data_block_start + 1`, `max = data_block_start + 32,768` (single data bitmap block).
 
-The layout logic is formally verified via CBMC proofs in [`superblock.rs`](../../src/superblock.rs#L1200-L1724):
+## Constants reference
 
-- `proof_superblock_layout_ordering`: `new()` always produces valid region ordering
-- `proof_superblock_large_fs_full_inodes`: Large FS fills table correctly (16,384 inodes in 1024 blocks)
-- `proof_usable_inode_count_fits_the_table`: Usable IDs never exceed table capacity
-- `proof_in_place_resize_bounds_sound`: `in_place_block_count_range` yields valid layouts throughout
-- `proof_new_v3_with_min_inodes_valid`: `new_v3_with_min_inodes` produces non-overlapping layouts
-- `proof_journaled_layout_non_overlapping`: Journal region never overlaps bitmaps/table
-- `proof_superblock_validate_soundness`: Valid superblocks always pass validation
-- `proof_superblock_header_mac_validation_policy`: MAC validation rejects downgrades/tampering
+| Constant | Value | Location |
+|----------|-------|----------|
+| `MAGIC` | `0x4F494653` | `superblock.rs:77` |
+| `BLOCK_SIZE` | `4096` | `lib.rs:17` |
+| `FORMAT_VERSION_LEGACY` | `1` | `superblock.rs:83` |
+| `FORMAT_VERSION_FIXED_INODE` | `2` | `superblock.rs:88` / `inode_format.rs:INODE_FORMAT_V2` |
+| `FORMAT_VERSION_V3_LAYOUT` | `3` | `superblock.rs:345` |
+| `MAX_TRACKED_INODES` | `32,768` (4096×8) | `superblock.rs:334` |
+| `INODE_SLOTS_PER_BLOCK` | `16` (4096/256) | `superblock.rs:337` |
+| `BITMAP_BLOCK_BITS` | `32,768` | `superblock.rs:348` |
+| `JOURNAL_RESERVED_BLOCKS` | `33` | `journal.rs` |
+| `FEATURE_FLAGS_OFFSET` | `128` | `superblock.rs:672` |
+| `FEATURE_FLAGS_LEN` | `64` | `superblock.rs:674` |
+| `MASTER_FENCING_OFFSET` | `192` | `superblock.rs:680` |
+| `MASTER_FENCING_LEN` | `64` | `superblock.rs:682` |
 
-## Related Pages
+## Related pages
 
-- [Block Allocation](./block_allocation.md) — Bitmap management and allocation algorithms
-- [Inode & Directory](./inode_and_directory.md) — Inode record format and directory structure
-- [Storage Engines](./storage_engines.md) — Storage backends and durability modes
-- [Overview](../architecture/overview.md) — System architecture summary
+- [Block Allocation](block_allocation.md) — bitmap management, allocator internals
+- [Inode & Directory](inode_and_directory.md) — inode record encoding, directory layouts
+- [Journal](journal.md) — WAL design, recovery, journal region geometry
+- [Encryption](encryption.md) — schemes, key hierarchy, AEAD constructions
+<!-- openwiki: broken internal link [workflows/basic_operations.md] file "workflows/basic_operations.md" does not exist. Fix the href or restore the target, then delete this comment. -->
+- [Basic Operations](workflows/basic_operations.md) — create, mount, migrate, fsck workflows

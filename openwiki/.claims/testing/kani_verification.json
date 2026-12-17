@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:dc145250d0420991abbd50d69f49a6b9a37627968260099564eebabfffb96a83",
+  "pageVersion": "sha256:783f78b8ecf7cd436e1e5e8528ed603208d82791a4a4a308c8b1077e6f1b5183",
   "claims": [
     {
       "id": "claim_9808e460c6314de5ada2d5186d40afe4",
@@ -25,11 +25,11 @@
           "version": "repo-lines-v1:sha256:ea0da894dae9a493c52618f77e878e453a7e00d9c690f7b4183263368f15af51:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQ4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5MzNlNjU3MDQ2ZmE5YzM0ZTQ5YzBhMDM0MWIyMjE0YTlmZTdkYWQzNWVhMmQwMWVkMzJmMjhjMWQwZjNmODFkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
         },
         {
-          "resource": "repo://src/directory.rs#L741-L1133",
-          "version": "repo-lines-v1:sha256:f966b433924396305bedfe47c5fb078952088a8c0219f2c6a78e954b95a3cbda:eyJzZWxlY3RlZExpbmVDb3VudCI6MzkzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4MDZjY2E5MWZhZTZiNGM4M2Y0NjU0MjhiOTg4ZDU3YTg5MDkwMjllZmU1YjdhN2JlNmUwYTYzOGMyNDFjMTE3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+          "resource": "repo://src/directory.rs#L799-L1226",
+          "version": "repo-lines-v1:sha256:0596eee674bf869ac1c30b165e5b5fb4851e91aca59b60964918285598750f70:eyJzZWxlY3RlZExpbmVDb3VudCI6NDI4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4MDZjY2E5MWZhZTZiNGM4M2Y0NjU0MjhiOTg4ZDU3YTg5MDkwMjllZmU1YjdhN2JlNmUwYTYzOGMyNDFjMTE3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
         },
         {
-          "resource": "repo://src/disk.rs#L13457-L14019",
+          "resource": "repo://src/disk.rs#L14160-L14722",
           "version": "repo-lines-v1:sha256:864298e6687c6492ad1401ac735324e6e1aaf1974f5612a989fa71365b3607eb:eyJzZWxlY3RlZExpbmVDb3VudCI6NTYzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiMjE5YzE2NzFlNTY1ZmY0OGQxZGQ2OTQzOGFlNmQzMDIxMDdkYTdkNWFkZGQzYzUxNjQ0MTQ0ZGQwM2Q3NTRmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1YWQyMzI5Yzg4MWEwMGQyMzdhMzQ2YzNmODliYjBiYTZiMzZkYWJjYzZlYTM0N2Y0NGQ1NDM1YzFmM2VjN2M3In0"
         },
         {
@@ -37,26 +37,26 @@
           "version": "repo-lines-v1:sha256:4bdf2c011a4afb876837ce10e09502be447973281747bf2c906ac6ec8d474274:eyJzZWxlY3RlZExpbmVDb3VudCI6MjE5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4ZjM0ODk2YjRhNWIxYTRlM2Q0MGNkNjc3YjI0MTdlNzUyMDBmYTFkZmMyMGVhMGE5ZTg1MzEyNGUzMGZlYzc3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
         },
         {
-          "resource": "repo://src/inode.rs#L309-L598",
-          "version": "repo-lines-v1:sha256:2d9685371fa34d21239929acc60ee31ec565dc8dfa0b3d9abb11a609ef75094d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjkwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmM2I3YWNiZjMwNWY0NjNiMTBiZjEwNDljZDhiM2ZmMGJlOGY1MjcxOWIyY2I2ZDhiOGQyOTNkODQ1MjNiN2QyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyNGE3N2JkNGQwZTFmYjFkYzE2MjA4NDYxOGI0MDZiNDI1MzQyMmNiOTAxZDJjN2Q5NmRmMGMzMDdmZTRmZGI3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+          "resource": "repo://src/inode.rs#L466-L812",
+          "version": "repo-lines-v1:sha256:e667b25e444ffaecaa50e2d5e2f717310d1521df8f487ccd45a1e23156ac55d3:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQ3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmM2I3YWNiZjMwNWY0NjNiMTBiZjEwNDljZDhiM2ZmMGJlOGY1MjcxOWIyY2I2ZDhiOGQyOTNkODQ1MjNiN2QyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyNGE3N2JkNGQwZTFmYjFkYzE2MjA4NDYxOGI0MDZiNDI1MzQyMmNiOTAxZDJjN2Q5NmRmMGMzMDdmZTRmZGI3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
         },
         {
           "resource": "repo://src/journal.rs#L2087-L2947",
           "version": "repo-lines-v1:sha256:43469e0ba97843499531ee32a31299d04c8df248c72413fb17b5606e172963cc:eyJzZWxlY3RlZExpbmVDb3VudCI6ODYxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxMDMxYmIyOWQ1ZTU2OTczZTNiYmU3NWFkY2ZjZDYxNjhlOTBjMGM4ZTRhZjE3M2UyYzRhMDEyMmZjMzhhNDU3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJjOWE1NWI5OTIzMWZkOTJkNDNkNTI1Yzg3OWE4MDhmOTExMzBhYjYxMTUyN2U2MTliYWQwNDNmNTMxOTJiMjgxIn0"
         },
         {
-          "resource": "repo://src/superblock.rs#L978-L1226",
+          "resource": "repo://src/superblock.rs#L987-L1235",
           "version": "repo-lines-v1:sha256:9cdf404526c55cee33019ebcc8c3fcc06c1b675196e9e8bd5ab99042a5c28a20:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQ5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzZGY2Yzg2ODE3ODJjNWMzNzE0NTI0MDQwOWFlYmMwZWFjODdlYjk2NzhkYmJiZDMyMGQxNGQ3NmRmM2I5MmE4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2YjBhZTZmMzFkMDU4ZDg0NTZhYjJhNjFiNjU4YmU4MzIxYzFmZmRiODIxMjk2ZjViMWUyMzkwZjFmMGE1Mzg5In0"
         }
       ]
     },
     {
       "id": "claim_9115e715f48546468fb6278a9d128626",
-      "statement": "All 142 Kani proofs can be executed in parallel with 'cargo kani --lib -j 8 --output-format=terse' and individual harnesses can be targeted with 'cargo kani --lib --harness <name> --enable-unstable' for CI integration.",
+      "statement": "All 172 Kani proofs can be executed in parallel with 'cargo kani --lib -j 8 --output-format=terse' and individual harnesses can be targeted with 'cargo kani --lib --harness <name> --enable-unstable' for CI integration.",
       "evidence": [
         {
-          "resource": "repo://docs/formal_verification/README.md#L35-L45",
-          "version": "repo-lines-v1:sha256:18e07a49318cbc43a05aa38b4242a98bf29db9192dbc26320b6f26ffb392c8e8:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzZTZiZjJkMjk0YmY5ZDk3ZTZjYTA4YjIyYjcxNTlhM2FjN2E2YjQ0NjMyNDA0NTI1M2E4ZjFlNTNlNTYxZTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkzMDk0NzU0YjY2YWRkNGQzNmMyNTczNGFkNjhkYWQzNTY3YzI1ZjE0ODkyNjI1ZjA5MWIxNjRlZTU0NjRjZTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI3NWNhY2VjMDZkNTRlODU4M2UzMDhlZWY5NWFlZDFhM2YxZDQxNDlmOWYyMGE4MTQ3ZmFmOGMzYjU4MmExZjkifQ"
+          "resource": "repo://docs/formal_verification/README.md#L42-L51",
+          "version": "repo-lines-v1:sha256:bd2ce59c936255132412e9292aae33451aaf75f00e278735744a72d14ddb24aa:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJmMzUyMTA1NTBkMWU2ZjhhNmI5ZTVmYzJiMTc3MzZlODVjZWM1MTcwZDgyZjhmYTAxNDhmOTE5MTIzOGFlMGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjExMzE5ZTc1OWM2ZTVmYTNiNTQzYjY3NzFjNjY4ZmU3YzUxYTcwMzJhZTVhNGVkZTZlNTFiYTQ3NmFmNWEwN2MiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg5NWRhNDg1OWU3ZDI1YTM1OWY5YzUxYzdmYWQyNmQ0YWE5YTI2YjA3ZDcwMTRiYzQwZTMwYzFjOGZjNzJmMzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQzYWExOTRiOTQxOTBjYTUzNWYzOTUzMTc4YjA1ZDgyNjFlMzdiZGIxMmRkODZkNjk3M2VjNDVmN2E0MDgzN2UifQ"
         }
       ]
     },
@@ -72,11 +72,11 @@
     },
     {
       "id": "claim_f2c5974ae5a74f02a26521527eb4fa97",
-      "statement": "The inode.rs module contains 9 Kani proofs covering complete logical block index coverage (262,144 indices), tier boundary validation for direct/single/double/triple indirect pointers, zero-initialization guarantees, ChunkEntry bitfield roundtrip and field isolation, and state predicate mutual exclusivity.",
+      "statement": "The inode.rs module contains 10 Kani proofs covering complete logical block index coverage (262,144 indices), tier boundary validation for direct/single/double/triple indirect pointers, zero-initialization guarantees, ChunkEntry bitfield roundtrip and field isolation, and state predicate mutual exclusivity.",
       "evidence": [
         {
-          "resource": "repo://src/inode.rs#L309-L598",
-          "version": "repo-lines-v1:sha256:2d9685371fa34d21239929acc60ee31ec565dc8dfa0b3d9abb11a609ef75094d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjkwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmM2I3YWNiZjMwNWY0NjNiMTBiZjEwNDljZDhiM2ZmMGJlOGY1MjcxOWIyY2I2ZDhiOGQyOTNkODQ1MjNiN2QyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyNGE3N2JkNGQwZTFmYjFkYzE2MjA4NDYxOGI0MDZiNDI1MzQyMmNiOTAxZDJjN2Q5NmRmMGMzMDdmZTRmZGI3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+          "resource": "repo://src/inode.rs#L472-L711",
+          "version": "repo-lines-v1:sha256:39567aee0431e863cf32e27ddee5dfdd540d74d49c2de889268703e02bbf5b66:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0MmU2ZDEwYzExZDZiYjNjODRmNWM0YjI1ZmY3MTUyOTg5ODcwNmQ5NTFhM2VjMzMxZjY3YTAzM2YwZTdhODczIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwZTk2YTcyMWNhZTBhY2MwZjM3MmI1YjE4OTBhNzQ3NzZmZjQzYWIxYTYzZjliNDFmODExN2JjNWQ5YjEwNWI2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2MzI1ODZhMWJkM2FlN2M1Y2U1NDYwYjIzMTY5NzU0Y2NmZmNkODA4MTg0MjJhMGI4NWJkMDMzNTRhYWYwNDYyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyODA1NmIzMTg2NTNjNTc2NjIwYTAyYzhmYmQ1NDY4MWQxOWFlNTcwYTVjZDFlN2NlZTdlNDQ5YTIwNmYxZWEwIn0"
         }
       ]
     },
@@ -159,24 +159,24 @@
       "statement": "The Superblock module (`src/superblock.rs`) provides 11 proofs covering layout ordering (superblock < inode bitmap < data bitmap < inode table < data area), root inode at block 0, minimum data block availability, inode count scaling (256-byte records → 16,384 inodes max), journaled layout non-overlapping, validation acceptance, usable inode count fits table capacity, in-place resize bounds soundness, and header MAC validation policy.",
       "evidence": [
         {
-          "resource": "repo://src/superblock.rs#L978-L1226",
+          "resource": "repo://src/superblock.rs#L987-L1235",
           "version": "repo-lines-v1:sha256:9cdf404526c55cee33019ebcc8c3fcc06c1b675196e9e8bd5ab99042a5c28a20:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQ5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzZGY2Yzg2ODE3ODJjNWMzNzE0NTI0MDQwOWFlYmMwZWFjODdlYjk2NzhkYmJiZDMyMGQxNGQ3NmRmM2I5MmE4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2YjBhZTZmMzFkMDU4ZDg0NTZhYjJhNjFiNjU4YmU4MzIxYzFmZmRiODIxMjk2ZjViMWUyMzkwZjFmMGE1Mzg5In0"
         }
       ]
     },
     {
       "id": "claim_796714b99f4f463b8351c6ca321623e2",
-      "statement": "The Inode module (`src/inode.rs`) provides 9 proofs covering complete logical block index coverage (262,144 indices), exact invertibility of BlockPath, tier boundary validation (direct/single/double/triple indirect), zero-initialization of new inodes, ChunkEntry bitfield serialization roundtrip, field isolation, and state predicate mutual exclusivity.",
+      "statement": "The Inode module (`src/inode.rs`) provides 10 proofs covering complete logical block index coverage (262,144 indices), exact invertibility of BlockPath, tier boundary validation (direct/single/double/triple indirect), zero-initialization of new inodes, ChunkEntry bitfield serialization roundtrip, field isolation, and state predicate mutual exclusivity.",
       "evidence": [
         {
-          "resource": "repo://src/inode.rs#L321-L496",
-          "version": "repo-lines-v1:sha256:05404f88f54ef4ed6fefd04244f509eb0c108c66f6066036d32e70c70935eb2a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyODZiNDI2MTk1MWU2YWExZmQ3NmU4NmU3NGNlMzY5MDkyYTY0OTE0NjljZGI5NzE5MGUwYWMxZGMxZGEyNzU5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxZDllZDlhOGNlMGFkMzFmMzgxOGZhMWI2MDVlYjQ2MmUxNDI4ZGI1OTIyZDg4YmViNGM4NTIxMzU5MDU5MTQ1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2N2M0YjAzNmU5OTE3ZTE5OWU2ZDYyMTVjY2Q4NTBjMTlhMDMzMTU1ZGUyZDBjMmRhODBlYzQ0MWZlNjY1ZWY3In0"
+          "resource": "repo://src/inode.rs#L472-L711",
+          "version": "repo-lines-v1:sha256:39567aee0431e863cf32e27ddee5dfdd540d74d49c2de889268703e02bbf5b66:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0MmU2ZDEwYzExZDZiYjNjODRmNWM0YjI1ZmY3MTUyOTg5ODcwNmQ5NTFhM2VjMzMxZjY3YTAzM2YwZTdhODczIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwZTk2YTcyMWNhZTBhY2MwZjM3MmI1YjE4OTBhNzQ3NzZmZjQzYWIxYTYzZjliNDFmODExN2JjNWQ5YjEwNWI2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2MzI1ODZhMWJkM2FlN2M1Y2U1NDYwYjIzMTY5NzU0Y2NmZmNkODA4MTg0MjJhMGI4NWJkMDMzNTRhYWYwNDYyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyODA1NmIzMTg2NTNjNTc2NjIwYTAyYzhmYmQ1NDY4MWQxOWFlNTcwYTVjZDFlN2NlZTdlNDQ5YTIwNmYxZWEwIn0"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-15T15:14:14.331Z"
+    "at": "2026-12-17T14:42:28.745Z"
   }
 }

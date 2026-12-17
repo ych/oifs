@@ -1,7 +1,7 @@
 # Files
 
 - [Basic Filesystem Operations](basic_operations.md) - End-to-end workflows: create/mount image, file/directory CRUD, read/write, metadata ops, unmount. Covers CLI, FUSE, NFS, and FFI paths.
-- [Compression Workflows](compression_workflows.md) - Guide for compression usage: filter analysis, mode selection (auto/always/never/stream/seekable), numerical data optimization, and performance tuning.
+- [Compression Workflows](compression_workflows.md) - Guide for stream vs seekable 64 KiB chunked compression: when to use each, filter recommendation (filter-analyze), dictionary training, DecodedBlobCache tuning, and CLI flags (--compress, --chunked, --filter, --typesize, --dict).
 - [Defragmentation Workflow](defragmentation_workflow.md) - Step-by-step guide to analyzing filesystem fragmentation, executing safe defragmentation, running in-place WAL-atomic defragmentation, and configuring the background auto-defrag coordinator while maintaining data integrity.
 - [Encrypted Filesystem Workflows](encrypted_workflows.md) - Step-by-step guide for creating, opening, and using encrypted OIFS images including password management, key derivation, context-bound AEAD, filename encryption (SIV), IPC authentication, keyslot management (password/raw key/KEM slots), and the key hierarchy.
 - [FFI Usage Workflow](ffi_workflow.md) - Step-by-step guide to using the C FFI interface for integrating OIFS with C/C++ applications, covering version handshake, lifecycle management, file/directory operations, error handling, encryption, I/O backend configuration, session reuse, async I/O, zero-copy reads, cross-image transfers, SIMD filters, diagnostics, and FUSE frame dispatch.

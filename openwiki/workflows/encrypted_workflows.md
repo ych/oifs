@@ -5,7 +5,7 @@ description: Step-by-step guide for creating, opening, and using encrypted OIFS 
 tags: [encryption, workflow, cli, security, key-derivation, aead, siv, keyslot]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-17T14:42:28.745Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -23,7 +23,7 @@ sources:
     resource: repo://src/session.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
 ---
 
 # Encrypted Filesystem Workflows
@@ -74,7 +74,7 @@ When you create an encrypted image with `--encrypt`:
    - `aes_filename_key` → filename RFC 8452 AES-256-GCM-SIV AEAD (v3)
    - `superblock_mac_key` → SuperBlock header MAC anti-downgrade protection
    - `keyslot_mac_key` → Keyslot table MAC authentication
-5. **Keyslot Initialization**: A Block 0 `KeyslotTable` is created containing the initial Argon2id password slot wrapping the DEK (data encryption key). The table is authenticated with a BLAKE2b-256 MAC bound to the DEK and superblock header.
+5. **DEK Generation & Keyslot Initialization**: A random 256-bit **DEK (Data Encryption Key)** is generated. A Block 0 `KeyslotTable` is created containing the initial Argon2id password slot wrapping the DEK under C2SP XAES-256-GCM with domain-separated AAD. The table is authenticated with a BLAKE2b-256 MAC bound to the DEK and superblock header.
 6. **Scheme Selection**: New images default to **hardware-accelerated AEAD** (`encryption_version = 3`, C2SP XAES-256-GCM + AES-256-GCM-SIV). Use `--cipher xchacha20-poly1305` for **context-bound XChaCha20-Poly1305** (`encryption_version = 2`). The legacy scheme (`encryption_version = 1`, empty AAD) is readable but not created.
 7. **Filesystem Initialization**: The image is created with the derived keys and encryption enabled.
 
@@ -135,26 +135,32 @@ oifs -i myimage.img --json --password mysecret ls
 
 ### Keyslot-Based Unlock
 
-The Block 0 `KeyslotTable` (if present) is decoded first. The CLI tries each Argon2id password slot with the provided password; if one unwraps the DEK successfully and the table MAC verifies, the image opens. If no keyslot table exists (legacy direct-KDF images), the password is hashed directly with the superblock salt (`derive_key(password, salt)`).
+The Block 0 `KeyslotTable` (if present) is decoded first. The CLI tries each Argon2id password slot with the provided password; if one unwraps the DEK successfully and the table MAC verifies, the image opens. The cumulative Argon2id work budget (`sum(m_cost_kib × t_cost)` across tried password slots) is capped at **4 GiB·iter** per authentication attempt (`MAX_IPC_ARGON2_TOTAL_MEM_ITER_KIB`). If no keyslot table exists (legacy direct-KDF images), the password is hashed directly with the superblock salt (`derive_key(password, salt)`).
 
 ### IPC Authentication Handshake (Client Mode)
 
 When running in **Local** or **Network** session mode (not Standalone), the client authenticates with the master process via a **challenge-response protocol** — the password **never travels over the wire**:
 
-1. Client generates random `client_nonce`, sends `AuthChallenge { client_nonce, has_password }`
-2. Master responds with `AuthChallenge { server_nonce, salt, encrypted }` indicating whether it expects a password (`encrypted = true`) or session secret (`encrypted = false`)
-3. Client derives the appropriate subkey:
-   - If `has_password = true`: derives `ipc_auth_key` from password + salt via Argon2id
-   - If `has_password = false`: uses the published session secret directly
-4. Client computes `client_mac = BLAKE2b(ipc_auth_key, transcript(0, client_nonce, server_nonce, salt))` and sends `AuthResponse { client_mac }`
-5. Master verifies `client_mac`, computes its own `server_mac = BLAKE2b(ipc_auth_key, transcript(1, ...))`, and responds with `AuthVerify { server_mac }`
-6. Client verifies `server_mac` — mutual authentication complete
+1. Client generates random `client_nonce`, sends `AuthChallenge { client_nonce, has_password, client_secret_mac }`
+2. Master responds with `AuthChallenge { server_nonce, salt, encrypted, keyslot_blob }`:
+   - `encrypted = true` → master expects filesystem password (encrypted image)
+   - `encrypted = false` → master expects session secret (unencrypted image)
+   - `keyslot_blob` = compact encoding of the Block 0 KeyslotTable (if encrypted)
+   - Master proves knowledge of `auth_secret` (published session secret) via `server_secret_mac`
+3. Client **verifies `server_secret_mac` BEFORE running any KDF** — detects impostor masters
+4. Client derives the authentication key:
+   - If `has_password = true`: uses `keyslot_blob` to unwrap DEK (bounded by 4 GiB·iter budget), extracts `ipc_auth_key`, combines with session secret via `combine_auth_keys`
+   - If `has_password = false`: uses published session secret directly
+5. Client computes `client_mac = BLAKE2b(ipc_auth_key, transcript(0, client_nonce, server_nonce, salt))` and sends `AuthResponse { client_mac }`
+6. Master verifies `client_mac`, computes `server_mac = BLAKE2b(ipc_auth_key, transcript(1, ...))`, and responds with `AuthVerify { server_mac }`
+7. Client verifies `server_mac` — mutual authentication complete
 
 **Critical properties**:
 - **Mutual authentication**: Client verifies it talks to the genuine master; master verifies client knows the credential
 - **No password exposure**: Only MACs transit; the password stays client-side
 - **Encrypted vs plain images**: Master rejects password for unencrypted images, rejects session secret for encrypted images
 - **DoS protection**: Cumulative Argon2id `sum(m_cost_kib × t_cost)` across all password slots is bounded to 4 GiB·iter per authentication attempt
+- **Master proves identity first**: Client verifies `server_secret_mac` before any KDF execution
 
 ---
 
@@ -338,13 +344,14 @@ oifs -i secure.img keyslot remove 2
 - **Atomic updates**: `add_password_slot`, `remove_slot`, `replace_password_slot` recompute the table MAC under the DEK
 - **DoS bounds**: On unlock, cumulative `sum(m_cost_kib × t_cost)` across tried password slots ≤ 4 GiB·iter
 - **Legacy fallback**: Images without a keyslot table (created before keyslot support) unlock via direct `derive_key(password, superblock_salt)` and are fully readable
+- **Block 0 layout**: Keyslot table lives at offset 256 within Block 0 (after SuperBlock at 0..126 and reserved area), magic `OIFSKS01`, max 8 slots, 3840-byte region
 
 ### Key Rotation
 
 **The DEK itself is immutable** once the image is created. Rotation is achieved by:
 - Adding new keyslots (`keyslot add-password`, raw key, or KEM)
 - Removing compromised keyslots (`keyslot remove`)
-- Replacing a password slot's password and/or parameters (`replace_password_slot` — programmatic only)
+- Replacing a password slot's password and/or parameters (`replace_password_slot` — programmatic only; `oifs passwd` CLI command)
 
 There is **no re-encryption of file data** during keyslot changes because the DEK remains constant.
 
@@ -352,59 +359,26 @@ There is **no re-encryption of file data** during keyslot changes because the DE
 
 ## Key Hierarchy
 
-```
-Password (per-slot)
-   │
-   ▼
-Argon2id (per-slot m/t/p) + 16-byte salt (per-slot)
-   │
-   ▼
-KEK (256-bit) ──▶ derive_subkey(KEK, "oifs.kdf.v4.keyslot.wrap.xaes256gcm") ──▶ wrap_key
-   │                                                                          │
-   │                                                                          ▼
-   │                                                                  C2SP XAES-256-GCM
-   │                                                                  (24-byte nonce, AAD)
-   │                                                                  │
-   ▼                                                                  ▼
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                         MASTER KEY (256-bit) [from slot unwrap]             │
-│           (32-byte DEK unwrapped from selected keyslot)                      │
-└──────────────────────────────────────────────────────────────────────────────┘
-   │
-   ├─── derive_subkey(master, "oifs.kdf.v2.payload.xchacha20poly1305") ──▶ payload_key (256-bit)
-   │                                                                         │
-   │                                                                         ├─── XChaCha20-Poly1305 file payloads (v2)
-   │                                                                         └─── XChaCha20-Poly1305 chunk payloads (v2)
-   │
-   ├─── derive_subkey(master, "oifs.kdf.v2.filename.siv.blake2b") ──────▶ filename_siv_key (256-bit)
-   │                                                                         │
-   │                                                                         └─── BLAKE2b-512 synthetic nonce for SIV (v2)
-   │
-   ├─── derive_subkey(master, "oifs.kdf.v2.filename.aead.xchacha20poly1305") ─▶ filename_cipher_key (256-bit)
-   │                                                                         │
-   │                                                                         └─── XChaCha20-Poly1305 filename AEAD (v2)
-   │
-   ├─── derive_subkey(master, "oifs.kdf.v2.ipc.auth.blake2b") ──────────▶ ipc_auth_key (256-bit)
-   │                                                                         │
-   │                                                                         └─── BLAKE2b IPC challenge-response
-   │
-   ├─── derive_subkey(master, "oifs.kdf.v3.payload.xaes256gcm") ─────────▶ aes_payload_key (256-bit)
-   │                                                                         │
-   │                                                                         ├─── Pre-expanded AES-256 cipher schedule
-   │                                                                         ├─── Precomputed CMAC K1 constant
-   │                                                                         └─── C2SP XAES-256-GCM file/chunk payloads (v3)
-   │
-   ├─── derive_subkey(master, "oifs.kdf.v3.filename.aes256gcmsiv") ──────▶ aes_filename_key (256-bit)
-   │                                                                         │
-   │                                                                         └─── Pre-expanded AES-256-GCM-SIV cipher (v3)
-   │
-   ├─── derive_subkey(master, "oifs.kdf.v3.superblock.mac.blake2b") ─────▶ superblock_mac_key (256-bit)
-   │                                                                         │
-   │                                                                         └─── SuperBlock header MAC anti-downgrade
-   │
-   └─── derive_subkey(master, "oifs.kdf.v4.keyslot.mac.blake2b") ────────▶ keyslot_mac_key (256-bit)
-                                                                             │
-                                                                             └─── Keyslot table MAC authentication
+<!-- openwiki: mermaid parse failed and this diagram was converted to a text fence so it does not break rendering. Fix the diagram source and restore the mermaid fence. Parser error: Parse error on line 4: ...ot.wrap.xaes256gcm\") → wrap_key"] W Expecting 'SQE', 'DOUBLECIRCLEEND', 'PE', '-)', 'STADIUMEND', 'SUBROUTINEEND', 'PIPE', 'CYLINDEREND', 'DIAMOND_STOP', 'TAGEND', 'TRAPEND', 'INVTRAPEND', 'UNICODE_TEXT', 'TEXT', 'TAGSTART', got 'STR' -->
+```text
+graph TD
+    %% Key hierarchy from password to subkeys
+    Password["Password (per-slot)"] --> Argon2id["Argon2id (per-slot m/t/p) + 16-byte salt (per-slot)"]
+    Argon2id --> KEK["KEK (256-bit)"]
+    KEK --> WrapKey["derive_subkey(KEK, \"oifs.kdf.v4.keyslot.wrap.xaes256gcm\") → wrap_key"]
+    WrapKey --> XAES["C2SP XAES-256-GCM (24-byte nonce, AAD)"]
+    XAES --> DEK["DEK (256-bit) unwrapped from selected keyslot"]
+
+    DEK --> MasterKey["MASTER KEY (256-bit) = DEK"]
+    
+    MasterKey --> payload_key["payload_key → XChaCha20-Poly1305 (v2) / XAES-256-GCM (v3)"]
+    MasterKey --> filename_siv_key["filename_siv_key → BLAKE2b-512 SIV nonce (v2)"]
+    MasterKey --> filename_cipher_key["filename_cipher_key → XChaCha20-Poly1305 filename AEAD (v2)"]
+    MasterKey --> ipc_auth_key["ipc_auth_key → BLAKE2b IPC challenge-response"]
+    MasterKey --> aes_payload_key["aes_payload_key → C2SP XAES-256-GCM (v3)"]
+    MasterKey --> aes_filename_key["aes_filename_key → AES-256-GCM-SIV filename AEAD (v3)"]
+    MasterKey --> superblock_mac_key["superblock_mac_key → SuperBlock header MAC"]
+    MasterKey --> keyslot_mac_key["keyslot_mac_key → Keyslot table MAC"]
 ```
 
 ### Key Derivation Function
@@ -441,9 +415,9 @@ fn derive_subkey(master_key: &[u8; 32], context: &[u8]) -> [u8; 32] {
 | Create / Open | `--password` | `OIFS_PASSWORD` | Prompt (+ confirm on create) | Required explicit |
 | Create / Open | `--password-file` | — | — | Supported |
 | Create / Open | `--password-fd` (Unix) | — | — | Supported |
-| Keyslot add | `--new-password` | `OIFS_NEW_PASSWORD` | Prompt (+ confirm) | Required explicit |
-| Keyslot add | `--new-password-file` | — | — | Supported |
-| Keyslot add | `--new-password-fd` (Unix) | — | — | Supported |
+| Keyslot add / passwd | `--new-password` | `OIFS_NEW_PASSWORD` | Prompt (+ confirm) | Required explicit |
+| Keyslot add / passwd | `--new-password-file` | — | — | Supported |
+| Keyslot add / passwd | `--new-password-fd` (Unix) | — | — | Supported |
 
 ### Best Practices
 
@@ -506,6 +480,7 @@ flowchart TD
     Client["Local/Network: IPC Client"]
     AuthHandshake["Challenge-Response Handshake\n(no password on wire)"]
     Success["OifsSession ready\nAll ops transparent"]
+    Err["Error: password required via --password, --password-file, --password-fd, or OIFS_PASSWORD"]
 
     Start --> TryOpen
     TryOpen --> Detected
@@ -518,7 +493,7 @@ flowchart TD
     GetPwd --> Env
     GetPwd --> Prompt
     Prompt --> JSONMode
-    JSONMode -- Yes --> Err["Error: password required via --password, --password-file, --password-fd, or OIFS_PASSWORD"]
+    JSONMode -- Yes --> Err
     JSONMode -- No --> Derive
     Flag --> Derive
     File --> Derive
@@ -620,6 +595,10 @@ oifs -i secure.img keyslot add-password --new-password archival_pass \
 
 # Remove a compromised/lost keyslot (cannot remove the last one)
 oifs -i secure.img keyslot remove 2
+
+# Rotate password on an existing slot (requires current password)
+oifs -i secure.img passwd --old-password oldpass --new-password newpass \
+  --argon2-mem-kib 131072 --argon2-time 4 --argon2-lanes 8
 ```
 
 ### Automated Backup Script

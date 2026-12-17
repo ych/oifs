@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:efe55361e298f64db0ea81cf127c2b11f9cc96b4597f9aeaf978625204584f27",
+  "pageVersion": "sha256:efbe43716773bb23645c322a2b33f93c7b8d6f8751d4a76fc2cfed50226b8e16",
   "claims": [
     {
       "id": "claim_b41d3ddcf5224bbe8a8b154bb6e354e7",
       "statement": "IoBackend defines three selectable payload reading mechanisms — Mmap (default memory-map copies), Pread (positional pread(2) per extent), and IoUring (asynchronous kernel submission via pooled io_uring rings) — while metadata and mutations consistently remain on the shared memory map.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L3677-L3710",
+          "resource": "repo://src/disk.rs#L3762-L3795",
           "version": "repo-lines-v1:sha256:74bd595fe2149f3dcdea0a587daf4c3cb8acaafa4ab208770e1cbcdf4f395954:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU4YjBmYWJjZjZkNGM3MWJlYmJiNjY2NWExMTgyMWZhZDZlY2M5MjdiYzBhZDk2ZDdiYTc4MGE2YzY4MTg3MTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRhNjc1NTRmMDhmNGU3NjQwMGJjNGRmZmMwNzM1ZTUzNjA5NDZiYzMwZTI3MjQzZThkZmVmYjIyNWMzMWY2MTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ2YmMwODcwM2U2ZTY5MWYzODFjNjYxOTkyZjI2YjIzNTdhYThiYWY1YzkwODAxZjQ0OWYzMjYwMjI5NjM0YTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ2YmMwODcwM2U2ZTY5MWYzODFjNjYxOTkyZjI2YjIzNTdhYThiYWY1YzkwODAxZjQ0OWYzMjYwMjI5NjM0YTcifQ"
         },
         {
@@ -67,7 +67,7 @@
       "statement": "DiskManager::read_at_batch processes multiple concurrent ReadRequests under a single read lock, gathering extents into batched I/O engine targets for high-throughput parallel execution.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L7325-L7378",
+          "resource": "repo://src/disk.rs#L7685-L7738",
           "version": "repo-lines-v1:sha256:b1d648728192b0dbd7710b36b6435f47974cf55f286ffad3683ca6462a8eec7e:eyJzZWxlY3RlZExpbmVDb3VudCI6NTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZhZTIxMDFiZTk2NTY2YTM3NGI0NTBkNzkwZmRjNjAyYWNlYTA1MTNhYjVlZDg5YzkyODdlNTEyZjRiMDcwMjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMxNTMwMGU2NzNmZmNjMWI3MzcyYzNhYjczY2VmNzUzMWNlYzVhNDllNzNlMTZmMTJlMTI1ZDNkM2QzOTc2OTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNhYjM3Y2EyMjU0ZDBkOTgyZmM2ZjE4MjdiMDYwYzIyYTA0OWQwZWY5ZTQxYTA1YzA3N2RlMDdjOTc0Zjc5ZDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM2ODZjN2IxNzM1M2UyODNkZDMyMzJkYjEzZjJlYzQyNWNjN2UzNTc3MDc5YzAwYmE1MTQwYTg3MzUxMTI5NDQifQ"
         }
       ]
@@ -77,11 +77,11 @@
       "statement": "Async read engine provides an Inline Fast-Path that completes immediately on the calling thread for Mmap, DataPageCache, ChunkReadCache, and DecodedBlobCache hits, without thread context switches or heap allocation.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L13070-L13269",
+          "resource": "repo://src/disk.rs#L13773-L13972",
           "version": "repo-lines-v1:sha256:4c8870ceeeaf5b353cb28e67431bd766150781c78fa6473b92e5f6b6114bc7cf:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxNzI3MDAxN2U2NGU1YmY0MzhmYTczY2M0NTIxNzE3M2UwYWJhY2E0NzZhMzEwMmNmZmJlMjk4NTliYjA3ODQyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJkYjI3YTJmM2EyODVmZDBiODEzMGI3NjI3M2RhNWE1MTZjOWZiMzFkNWQ0NzY0YjNlYjE1NjhjOTk5YmJiZTk2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4NDgxZGM4ZTI2ZTEwOWQ3NDBkN2U1YTNmYWIwZjJjNzc4MGQ4OGVjMTExZmI5OTI3MGQwODFhNjA4M2NiYmMyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiZWM0ODU0YTcyMzk2MDM4ZWI3OTJlZmFkZTM3NjA1ZTdhMTI4OTlhMTM0NjJlNjJjYzcxOGE2MzVkOTRiZDJlIn0"
         },
         {
-          "resource": "repo://src/disk.rs#L13296-L13399",
+          "resource": "repo://src/disk.rs#L13999-L14102",
           "version": "repo-lines-v1:sha256:209a2aa32fa6c448a04a16e3a0d5183180cc82cc4e65d4692c6c8c5fb3bfb827:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNWRjZjQ5YmFiZGUzYmQ4ZDY4MmYwNmNhNTk5MmM1NWQxOTdkNzJmZTAxZWE5NzUyMjc2ZTVmOTNkYjA0ZWRjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMGYzMGJjOGFlNmJjNWRkN2I5MTE0YzIwMGUxYTI0NWU3MGE1Yjg2ZDYzMDcwMWM4MGY0MDM1Y2Q0NDdkMjU1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5YjgxOWUwMTJjMDgyM2U0ZmYwMTY0ZGU5NDBkNDBjY2Y5M2RjYzBjZmQyMGM2NTM1N2E3ZTRjY2YxMTNkODgxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiOWNmMjIyMzg5NzQ3ZjVkOTljM2FiN2ZlMjA5NzMzNmRiNDE0MTQzNzY2OTk0MWIzMjA2ZTNmZTQ5MzgxZGIzIn0"
         }
       ]
@@ -91,8 +91,8 @@
       "statement": "Async write engine implements group commit for DurabilityMode::Strict: a dedicated worker thread batches up to 128 concurrent write operations, defers individual flush() barriers via DeferStrictSyncGuard, then issues one flush per distinct DiskManager before notifying completions.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L12870-L13069",
-          "version": "repo-lines-v1:sha256:79f981f90dc95daafb9ecef05ed5aeccbdfef4892f759556a0bd6a89662a02ea:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4YWIyMDIxZWJjZWFlYmNiYzBjNDdhY2M1MDY4YzI2MzZmN2JmMmRmYmYwNWEzZjVkNDdhYzcxNGNkNWM0ZDI4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlMTM5YjUyMzY4MTlmYTMwZWMzYTNhYjdiMmNjZTI5ODJlNTY1ZDgzZGFiNjEwNmU2YjM2NmQwNzYzYjA2M2RlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyYzNiNDI3ZjQ2YWEwZmQxM2M4MGQ2Yzk2ZWFjYzg4MWJjNDQ5OWU0MmQ4MGIzOTIwZjUwZmYxMTk5OWY3YjkzIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4M2UxZjNjOTNjZTBlZDNkMTM5MTg1YTJmYTViOGQwNzA3NjgwYzIzNGY4MDFmNjI5MjMxOWQ4MDVhNzlkNGU4In0"
+          "resource": "repo://src/disk.rs#L13572-L13772",
+          "version": "repo-lines-v1:sha256:4e4a28534ea4d9ffe3dcac674f86e035a0a2afd944e65e28215d30925a7f3d7d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4YWIyMDIxZWJjZWFlYmNiYzBjNDdhY2M1MDY4YzI2MzZmN2JmMmRmYmYwNWEzZjVkNDdhYzcxNGNkNWM0ZDI4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlMTM5YjUyMzY4MTlmYTMwZWMzYTNhYjdiMmNjZTI5ODJlNTY1ZDgzZGFiNjEwNmU2YjM2NmQwNzYzYjA2M2RlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyYzNiNDI3ZjQ2YWEwZmQxM2M4MGQ2Yzk2ZWFjYzg4MWJjNDQ5OWU0MmQ4MGIzOTIwZjUwZmYxMTk5OWY3YjkzIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4M2UxZjNjOTNjZTBlZDNkMTM5MTg1YTJmYTViOGQwNzA3NjgwYzIzNGY4MDFmNjI5MjMxOWQ4MDVhNzlkNGU4In0"
         }
       ]
     },
@@ -101,7 +101,7 @@
       "statement": "OIFSAsyncFuture wraps OifsAsyncTask with a drop barrier (wait_on_drop) that blocks oifs_async_free until background reads finish writing into caller buffers, preventing use-after-free.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L12799-L12806",
+          "resource": "repo://src/disk.rs#L13501-L13508",
           "version": "repo-lines-v1:sha256:13e52a9442373fa9acdd2ed5aa5d917f689de647f4051bb2661c2f5d6438a2b5:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzhjNjhhZjllODA3NzU2NWIyMzA1YzYyOThkNjBlYjBmOTk0ODM0NDVkZTQ5YTMyYjZjOWJlODA1ODdiOGY0ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTllNzYzNTVjZjExOTk0ODBjM2Y5OTgzNmIxNDg2Yzg0MWQ4OTFmYWFkOTA0YzYwOGUwOTMwMjJkMzc1N2FlZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTcwNDg2YTRkODZkY2I5ZGQ2YTM4YWMxZDBkYjljMTZlODQzOWQ4ZWRkMjMwMDk5NTQ0ZTEwMjhkNzA5ZWViNSJ9"
         },
         {
@@ -119,11 +119,11 @@
       "statement": "ReadSession holds the filesystem's shared read lock once for its entire lifetime, allowing batched lookups, inode stats, directory listings, and positional reads without per-call RwLock acquisition.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L12172-L12188",
+          "resource": "repo://src/disk.rs#L12874-L12890",
           "version": "repo-lines-v1:sha256:4fb9a2e5f99807a6fcdbeaadbe6a106212bc9506fb22e175a91597d584800894:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNjNjc3ZDQzYWY3ZDUyYjVjNzA3YmYxZGZmOGYwNDZhYjlmMzhmYjlhNjI1NDdmZDg4MDhlNzA1YzU2NDA3ZjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJiZTVhZjdmNDUwYWYyYWFiOTlhNmU3ZjllMmE4OGQ5NTFhNGU2Zjk2MzVkYjlkZjQzMGU2Njc4Y2Q5M2RmNmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ1YWM5MTJiMDQ5NDU2YTkzZDM2ZDk3NmQ2ZmViMjkxYzRhZTg3YzkzYWE4ZmVlYWIxYzFkZjQ1NjkyOGU2YjMifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L12189-L12270",
+          "resource": "repo://src/disk.rs#L12891-L12972",
           "version": "repo-lines-v1:sha256:f9bcceecc4ec5a379c9572bb7f170872e58da141510e1887c61f5e71884ede06:eyJzZWxlY3RlZExpbmVDb3VudCI6ODIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlhYTM0ZDUzNTJmYWU0MmRlY2U5YTJhMzhlNGQ0NzEyYWZkMTljZjE5MTczN2UwOTg1YTNjNmJlNzYwMTJmZmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY4NGY0OGI1ZDkyOTE5MWI3MTkwNTFlNDVkZWM0MmNmZjQ3MWFmNzRkNzZmMjMwNzg5N2Y0NGM1Yzk3NDI5NjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxZjUxODkwMThiYmQ2MDUwMmE3YzAzOWJkNTkyNWY0MTM4Yjk3OWEwN2FkOWVkNjRlMGQ3MTdhNjBjMGUyNzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjliYTAyMzc5ODdkNmIxYWNkN2Y0ZTI2NzMxNGU3OTdjZjg5MWEwODAwNjdhNTU3NjM4ZTg1ZGJhMjY1ZTRmODUifQ"
         }
       ]
@@ -133,11 +133,11 @@
       "statement": "FileReadHandle pins a validated regular file inode within a ReadSession, eliminating both outer RwLock acquisition and BoundedInodeCache lookups for repeated reads, and provides a single-block fast path for raw uncompressed files under both StorageMode::Mmap and StorageMode::FileIo.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L12279-L12305",
+          "resource": "repo://src/disk.rs#L12981-L13007",
           "version": "repo-lines-v1:sha256:1a680b471f5d9d7c8ab3a7349c242d4f644f11a6fbe5a3cad9860a5b9844632b:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjljZjJjZGNmZGIyNzJmZTA4YmY5MjQwMjljYzVmMjAzOWZmZWM4ZDY3NjcxZDk3MDc4ZmI3MzcwNGZkYmI5ZTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUyY2RjYWIxODMxM2EzNTVlNWU5ODNlNDUzZDFkNWZhNmE1NTJhYTM4YTg5MGVjOGU1NDI2NTVhZjgxOGFjNWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzNzNhNTQwODgxZTNjMWM2NGI1ZTZmOWQ5MGNmYjEwMGY3ODM1OTU2OGJkZjUyYzIyMmFlMDE2NjJmM2ZjNDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRmZWJkYzQ5MzgwNTcxNDYxYjI2YTUwM2M5NTUwYTk0NDU0MzEyYjA0NjdmMjFkOTFmN2IzMmY2MmMzYjZkMjEifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L12520-L12570",
+          "resource": "repo://src/disk.rs#L13222-L13272",
           "version": "repo-lines-v1:sha256:48b517074c14ed7ef00a862bc0e6424d3a12437c15a0432227a324b077f37617:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY1MGMyODkxN2E2MTk2OWMzNmUyNjc2Mzg2Nzg5MzhlOTdlOGZjZWZiZWIyM2ZiM2YxYjA1NmUxZmUwNzlkMDQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2MTg1ZTIxNDNkMTU0ZWJjZWQ5ODliYWY5MGU3MGE5MWM1MDk2YzU1ZTQ2OGNiYTI0YTY1MTkzYTNiNjE4NDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNkZmRmYWI2MTUxZDM0NjQzNDk5ZjU4OWI4OGYxNzk3MDg2YTFiY2IyZTU0MzM4YzAxMjMxZTFjNTdhYjI4NjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg1OTQ2OWU4NWRkMDQyZTBkZDZiYjU3YTM4YjZlYzY4YzI1YTRiMWIxODkyNDE3YTBhMzdlNGQzYTQyY2M1YjgifQ"
         }
       ]
@@ -147,7 +147,7 @@
       "statement": "FileReadHandle::mmap_slice returns a zero-copy slice into the mmap when the file is raw (uncompressed, unencrypted, non-seekable, no filters), the filesystem uses StorageMode::Mmap, and the requested range is physically contiguous with no sparse holes.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L12440-L12495",
+          "resource": "repo://src/disk.rs#L13142-L13197",
           "version": "repo-lines-v1:sha256:d19c016b25fc80b09fa08107b35571f12bb6577513fb6627fa168577fffad522:eyJzZWxlY3RlZExpbmVDb3VudCI6NTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzNzg2YjUxMjAyNWIyZDJlYTA4NzQxNTdmYTRjNzMyNDgyMWQ1ZjM1ZjdhNjE4M2IwMjk5YWNiYzU4NGVjYmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg0ZGMyYWVhYWQwYWQ3MDVhNDc4MjdkMTc3NGM4NDAwYTcyOWQ4ZmFlZWNjMTY2YjlmMWYxYzQyODgyYjBiNzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ5YjU3YWYyNzM2NGM4YjllZTBlNDA3MTA2OTExMjM2NjQ2ZWEzZTA1YmJkNDdmYmRiNTkyZDdkYWMyNmRjMjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU5OTJmMjE1YTc5OWU1M2RlMWYyOGQ4ODZlNzY2ZmYwZTY0NTQzNzMyZWNhN2MzOTI3YmZkZmJiMzIzOWIxODMifQ"
         }
       ]
@@ -157,11 +157,11 @@
       "statement": "The Inline Fast-Path for async reads probes Mmap, DataPageCache, ChunkReadCache, and DecodedBlobCache under a non-blocking try_read() lock, completing via OifsAsyncTask::ready in ~50ns with zero heap allocation and no thread context switch.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L13070-L13269",
+          "resource": "repo://src/disk.rs#L13773-L13972",
           "version": "repo-lines-v1:sha256:4c8870ceeeaf5b353cb28e67431bd766150781c78fa6473b92e5f6b6114bc7cf:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxNzI3MDAxN2U2NGU1YmY0MzhmYTczY2M0NTIxNzE3M2UwYWJhY2E0NzZhMzEwMmNmZmJlMjk4NTliYjA3ODQyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJkYjI3YTJmM2EyODVmZDBiODEzMGI3NjI3M2RhNWE1MTZjOWZiMzFkNWQ0NzY0YjNlYjE1NjhjOTk5YmJiZTk2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4NDgxZGM4ZTI2ZTEwOWQ3NDBkN2U1YTNmYWIwZjJjNzc4MGQ4OGVjMTExZmI5OTI3MGQwODFhNjA4M2NiYmMyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiZWM0ODU0YTcyMzk2MDM4ZWI3OTJlZmFkZTM3NjA1ZTdhMTI4OTlhMTM0NjJlNjJjYzcxOGE2MzVkOTRiZDJlIn0"
         },
         {
-          "resource": "repo://src/disk.rs#L13296-L13399",
+          "resource": "repo://src/disk.rs#L13999-L14102",
           "version": "repo-lines-v1:sha256:209a2aa32fa6c448a04a16e3a0d5183180cc82cc4e65d4692c6c8c5fb3bfb827:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNWRjZjQ5YmFiZGUzYmQ4ZDY4MmYwNmNhNTk5MmM1NWQxOTdkNzJmZTAxZWE5NzUyMjc2ZTVmOTNkYjA0ZWRjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMGYzMGJjOGFlNmJjNWRkN2I5MTE0YzIwMGUxYTI0NWU3MGE1Yjg2ZDYzMDcwMWM4MGY0MDM1Y2Q0NDdkMjU1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5YjgxOWUwMTJjMDgyM2U0ZmYwMTY0ZGU5NDBkNDBjY2Y5M2RjYzBjZmQyMGM2NTM1N2E3ZTRjY2YxMTNkODgxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiOWNmMjIyMzg5NzQ3ZjVkOTljM2FiN2ZlMjA5NzMzNmRiNDE0MTQzNzY2OTk0MWIzMjA2ZTNmZTQ5MzgxZGIzIn0"
         }
       ]
@@ -171,7 +171,7 @@
       "statement": "OifsAsyncTask implements Future for zero-dependency .await, while also providing is_ready(), try_take(), wait_for_completion(), and wait() for synchronous polling and blocking.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L12677-L12869",
+          "resource": "repo://src/disk.rs#L13379-L13571",
           "version": "repo-lines-v1:sha256:8c151f88b992b83d2e1df180dd4a294a06907d7807e5fdfc02c2a8c8ca3bc787:eyJzZWxlY3RlZExpbmVDb3VudCI6MTkzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzNDJmNjlmYTgzMTE1NTdjOGQwOTc4MTliZDZiZTI2YzhlMTA3YWE5YjJjM2QyMzhmYjFhZGVhZmQzM2UyMzE1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiMzljODdiYzdmYjE2NzMwYzFlMGM4NzAzOWRhMjM1YmE5NjM4ZTI4MzRmOWRjMmNlN2U5NmQ1NWNhZjJlMjBmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3MmE4ZGVmYzczMDk2ZmIwOWViOGFhNDJmZWU4YWIwMzIwMDZlMGRjYThmYzE0YzE1YTRiNWM2NWMzZjBkYTMyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5YTk5MDQ4YzgyZWU5ZTEwYzhmNmM5MjFkNzUzYzNhNjg2YjYyN2M0MDE2NTUyNjlhNDgxMzU1NWQxN2M3NzkxIn0"
         }
       ]
@@ -197,6 +197,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-15T15:14:14.331Z"
+    "at": "2026-12-17T14:42:28.745Z"
   }
 }

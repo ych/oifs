@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:8cf2bf12c6b5b00a4cd7be4e2602c15866ef9cb1c8438a1c69b12bdfba89abf1",
+  "pageVersion": "sha256:cb19617213f7df9472f440f2a4b98eaabca31d71cdb54e534696bc37414365d1",
   "claims": [
     {
       "id": "claim_4240674eefe249339b66289673b2e37b",
@@ -41,16 +41,12 @@
       "statement": "DiskManager::rename performs the entire rename under the inner write lock and commits a single atomic WAL transaction on journaled images containing SetInodeBitmap/SetDataBitmapRange for overwritten destination, WriteBlockSlice for modified directory blocks, and WriteInode for both parent directories.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L10089-L10172",
-          "version": "repo-lines-v1:sha256:980c2bf48cf2946d31dbbed678ac9b0909b1ef74c3c267c60ebf0d99bd7cbbaa:eyJzZWxlY3RlZExpbmVDb3VudCI6ODQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjljYjFmYzBmZTk1NDQzMjMwMThkNzVhN2IxM2RmYzQwN2RiZjlkNTRmYWQxZGJjYTdmZWM1YmEyNWQyMDVkMjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjNjQ3OWNjMjMwNDQwZmQ0MWU4MjI0MjE4Njc5Njk4NTU5ZDI4OTNiZDY3YjQzODBhZmFiODExYjM4YTU1YWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdkYWZjNjRkYmZjZmM4OGM1ZGI0MjQyYWYxOGU1YjUzZDYzNDI1MWM2OWI5MThlMmE2MGM1MTA0OTE3NWE1ZTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE1Y2NjYjcyZDdjYWVmNTY5ZGY3OWY2NGVhZjFiZThhZDQwZDQ5Mjk0MmZmODExNzFiODYyNmUwZjI1YWYyOTEifQ"
+          "resource": "repo://src/disk.rs#L10755-L10830",
+          "version": "repo-lines-v1:sha256:d325a2b2a23b87c7dfeae6feb115d7d2344ff57a5ec32a7b576121ae3a77b853:eyJzZWxlY3RlZExpbmVDb3VudCI6NzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ3NGQ1ZmVlYTkzN2I0OTZmZTRhZjBmZGExNmZiYWY0Y2NhNGE4NWQ4YzY0MTAwYjY4NWZlZTdkNjVlNGYyYWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlZmJmNGY4Yjk3MzdmMTdkNDgyNzgxYWY2NzBkMjE1YTk0OThkZjU2YjRmZDk5OTNhOWQ2MDQzZGI1NTAzMTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZmMGQ3NTk1MGRmMGZmOWEzZWU5NjYzOWRjYzhmZjVlYWVkYjQwZDY4MmJlYTkyNjIyYjUyMGRkODg3ZDkzZTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE1NTY5YzE3NTMyNzY3MmM3NDEzMDY1MjIxYmMyMWM3NTU3MDBjOTAxNDg1NTE1ZjI4MDY3YjY1YWJiYWFiNjIifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L10196-L10267",
-          "version": "repo-lines-v1:sha256:4a7fd08ed4453278a0a2cd1a4f655b3c1f01b153a4b4734a1e71e045f0d95e23:eyJzZWxlY3RlZExpbmVDb3VudCI6NzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ3NGQ1ZmVlYTkzN2I0OTZmZTRhZjBmZGExNmZiYWY0Y2NhNGE4NWQ4YzY0MTAwYjY4NWZlZTdkNjVlNGYyYWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5M2ZjOTc4OTQxNDA2MjMwOTZjYTlkYjcxNTQ0MjJkNDA0NGNkZGJmYzk1YWQ0MGRhYTc4NWY5YjkzNDJjZmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZmMGQ3NTk1MGRmMGZmOWEzZWU5NjYzOWRjYzhmZjVlYWVkYjQwZDY4MmJlYTkyNjIyYjUyMGRkODg3ZDkzZTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhhZjc0M2IwMDczZmVjZDhlN2I2MjA2NDAyMjY1MmE2ZjM2YjJjZWRjNDMwODNiNDJiM2Y3YWM3MjhmNmJjN2YifQ"
-        },
-        {
-          "resource": "repo://src/disk.rs#L10456-L10498",
-          "version": "repo-lines-v1:sha256:99c3cc85ff6f07c7bce1d2d9f160d872f21d2598095a9f87d62131e640e05622:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkOTllN2M0OTcxM2MzMzc2Njc3MTI5MWRiY2NjMzc2NGM0OTk1N2U5N2U0NjgyN2U3ODIxMzliM2FiZjk5NDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMwMzU5MzBmZmEzMjQ4MmFiMGFiZDQyYzQ4M2FiNWNmMjI3MGY5YTVmYjAzNjg0MzI5NDQzMjM5NGRiNmE2NWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJkNTM3NzIxMjBhMmQzNWRiYzgxNjM2NWNiNGZjOWFkMmVkZWQxYTliNDdlN2ViODMwZjE5MmRmMGY5OTAzODUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ0MGFlOGQxOGRlMDJjMWIwOGYwNDU5NTI2YjZhYzUzN2E2YWNkMGY1MjcyYTI0M2I0OTliYTdjNTMyNTU3ZDkifQ"
+          "resource": "repo://src/disk.rs#L11000-L11150",
+          "version": "repo-lines-v1:sha256:a79c2c9eeafe3dd9285abfe89c7ef4040cee30be281d5a48997af3b1e58b2d02:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4MGFiOTU3NDVjY2YwMjkyMTNjMTI1NTNlYTcyYzg5MWUxMmIzNzg2MDNhYTJkNDBlODcyNTBmMTI0Y2Y3YjdhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiMzk5NTg0ODlhYTgwNzlmMDJhZTA1ZWM1OGM0ZTc5ODk0ZTg1ZWFlNzJjOWIzZTVlMjE4NmY2ODI3Zjk1Y2ZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4MWI0MWRhMDA4YTkzYWU0MDZlNDA1MDdiY2U1ZmVmNGI1ODM4ODdiNjVjYWI1MDQyMGQwOTUyNDllNmExOTJhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJhZDQ0OTYwNzg5ZDY2NzFmYzNiODM0ZDkzNGUzNWQ2MDIzZTc1NzNlY2JlMjUyNTg1Yzk5YjRkMzRhZWM0MjRlIn0"
         }
       ]
     },
@@ -59,11 +55,11 @@
       "statement": "On encrypted filesystems, cross-directory moves require SIV filename re-encryption because the SIV nonce binds parent_inode_id; stored_filename() recomputes the ciphertext for the new parent directory while payload blocks remain unchanged (bound to inode_id).",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L3304-L3321",
+          "resource": "repo://src/disk.rs#L3389-L3406",
           "version": "repo-lines-v1:sha256:ceec6881a88ca651789cce5829d4f11e5fbf3b4ba3c6a6829ae76b1701009411:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY1NWY5MzY1YmNlMzUxZTkwMTU1MTVmMzk0YjNjMTQwMzM1YWI4YjczNzBiY2ZhMGQzOGIxMTNmNDE5ODQ2ODQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlYTNjZjU1ZmJmZDhiODNjMGQ2Nzg5NDcxNTFhY2ZiMmFmZmY3MjE2MTA0ZWQ1YTBiMTMzZDFjNjU1ZjAwZTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcxYTY5YzU0OGY0ZjhmZmNkMWI3MmU5ZGEzMzg0NTQ2NTY4NTExMDIwOThiOWQ1YTBmNGE4YTI3MTMyZTc0NzciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZjMDhhNmQ2Zjc3ZTZiYjQ1MDQ1OTg5OWZkYjFjOGZjZjVjNjg3NjVjZDRkNzVkZGQzNGU1NDBlNGVlMmNkY2EifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L10214-L10215",
+          "resource": "repo://src/disk.rs#L10773-L10774",
           "version": "repo-lines-v1:sha256:3138fcc89621a1fab6244d30eda80f62c0319a0cf50a9253e83bbbf2cefa46bb:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODY5ODI1MTc5MjRmZThkM2UxNTY2NzExNWIxZjVhMjAxOGUwZDU1Y2U1YTAwMWIxZTJkNWUzMWI4YjI0MTIyYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzZiYWM5MjljYThkOTQyNDRkZTEwOGQ1Zjc4NmNmYjk5MDgxNDc4NzcxOTcyNDhlNDQ5MDc4YzlkMTQyMGI2NSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDlhODE4YjBkMzIwOGE1MTZlYjZjMTAzYmY1MWU0MTNhNTYyNDE0ZjAzYmI3YWI1MjZjODg2ZjEzZTQ5MDNjNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWUzNzY2ZjQ4YTk2OTQwMjI0MTczY2M4MjhkZTYzZjk4N2MwMjhiZTg1MDQ4ZmRlMzI1NWFiZmMyMTk1MWY5NiJ9"
         },
         {
@@ -77,8 +73,8 @@
       "statement": "create_file_with_data is a single WAL transaction under DurabilityMode::Strict, staging SetInodeBitmap, payload blocks (inlined as WriteBlockSlice for <=8 KiB), directory entry WriteBlockSlice, and WriteInode for new inode and parent directory, all committed with one fsync barrier.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L5797-L5926",
-          "version": "repo-lines-v1:sha256:fc6150843a478f4f755f4797c1ab18116bad9c6edf22b66c83644fe979d11d58:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxNGU0NWY3MGQ1NTNiYjk3Y2Q3NjRjZTJjN2U5YTk3OGUwYWVlMTI0NDIyYjZjODJlMjdjMTRmNDgyNjJjOGU2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1MDE1YmI4ZGI4NDNlMjIxZGQyMGZjNDViZGNlOWVkMjczN2M1Njg5MTc4OGNhN2Q0NzdkOTc2ZmNkMjMzZTkzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4NjczMjNjZDBjMzczZDhiZGZkNWY5N2FlOWNiY2IyNGQ1ODYyYWUzNzg1Y2VhNjU5NzYyZjc3MmNiNmQxMTc3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxY2UzNjYxNTdhMzFiMjJhMDBiMmE2NjBjZDZhMTI4MGNjMmNkOWI4Mjc0YWM1MmZjN2JkZTBjNjBjNzNmMWM1In0"
+          "resource": "repo://src/disk.rs#L5701-L5926",
+          "version": "repo-lines-v1:sha256:77bbca1710b1b480ff3912c81214b4e40b61491432fca8da15c7f8c3f0af30d2:eyJzZWxlY3RlZExpbmVDb3VudCI6MjI2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlZjMyZTBkZGZmYTMyYjUyNzNhZGU1M2Q2ZDZjZmE1OGU5YmEzNTc0YmJkMjYzNzYxMDZjYjA4MDU4Yzc5ZjBiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjMGNiZGJjMjk2YTQ5YjUyYWE5N2I5Mjc0M2FmNzMzODg3ZjYxZmYxYmFiYzYyMjhlNjIyNmVmODA1NjQ5ZjRhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmMjVjNGEyZDIwODQ4MmIyMTM5ZWZiOGNmYzM5MGU0YmFiNzZlYTcyYzQ2MjhlNzRkZDIyZDdjNDUzYTVlZmRiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5NzZkMTBlZTNjODI3ZTc4MWJjYzY0NzlhM2M1M2MyMDM1ZmJhOGUzM2JkMjYxNzUwMGM1YmU2YTAyOThjNDAzIn0"
         }
       ]
     },
@@ -101,12 +97,12 @@
       "statement": "The rename WAL transaction follows canonical phase order: SetInodeBitmap for victim inode, SetDataBitmapRange for victim blocks, WriteBlockSlice for all modified directory blocks, WriteInode for parent directories.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L10456-L10498",
-          "version": "repo-lines-v1:sha256:99c3cc85ff6f07c7bce1d2d9f160d872f21d2598095a9f87d62131e640e05622:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkOTllN2M0OTcxM2MzMzc2Njc3MTI5MWRiY2NjMzc2NGM0OTk1N2U5N2U0NjgyN2U3ODIxMzliM2FiZjk5NDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMwMzU5MzBmZmEzMjQ4MmFiMGFiZDQyYzQ4M2FiNWNmMjI3MGY5YTVmYjAzNjg0MzI5NDQzMjM5NGRiNmE2NWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJkNTM3NzIxMjBhMmQzNWRiYzgxNjM2NWNiNGZjOWFkMmVkZWQxYTliNDdlN2ViODMwZjE5MmRmMGY5OTAzODUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ0MGFlOGQxOGRlMDJjMWIwOGYwNDU5NTI2YjZhYzUzN2E2YWNkMGY1MjcyYTI0M2I0OTliYTdjNTMyNTU3ZDkifQ"
+          "resource": "repo://src/disk.rs#L11040-L11130",
+          "version": "repo-lines-v1:sha256:d29c82838fe4c9725ff59cfab3555d29adb2fa5e83927accf25ebb7116e08fc8:eyJzZWxlY3RlZExpbmVDb3VudCI6OTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVkNTZiMWNiYTIzN2Q1OTUxNWRiZjYyZjdlMGI0ZjBjMDY4NTg1YjQxMGMxYjRjMGUzMDJjNzI0OGQzZGQ4NWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhkYjMzOWMxN2Q0Y2M1NGU3MGM0ZmNmZWNiNjExYmI5ZTdkMzYzZjI1YjE4ZTA5MjNhMWQzMDZjYzk1OTI0ZTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM3MjMwYzQ4M2M3NDJjNGIwZjE3NGQzNmE1MjUwMTY1OWQyZTYxNGJjZTUxYTMwODk2Mzc4ODU3N2NlNTFiZWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI0MGNjNjZiZWRlOTRlMDA5OGEwNGU3NDU2ZDg0ODNiODI3MmJiZGFiN2RiN2RiMjcxZjU4ODRjMmY1MWY1NTEifQ"
         },
         {
-          "resource": "repo://src/journal.rs#L824-L856",
-          "version": "repo-lines-v1:sha256:d38f81ed5876eb84eb9e2d4561a475ef7a74f96d06209076e255a2cfcdc38e36:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEwM2EyZWJiZGMwYmZlNDEwMGE2YzFjNWM5MjU1MjQ5NDIwOGU1MWY1MDUyNzJmNTJkNzM2ZmE1Y2M5NzY5NWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhkYjMzOWMxN2Q0Y2M1NGU3MGM0ZmNmZWNiNjExYmI5ZTdkMzYzZjI1YjE4ZTA5MjNhMWQzMDZjYzk1OTI0ZTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc0YTYzMjUyYWRiMDZmY2EyYzBmODViYjhmNDc0ZjhjOTBjMjY5NTJjMTk0Mjc0MzkyMDc2Y2M3OGE4NjM2YjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI5NDEyMzNlNTUzN2IxYmFmZDExYmJjNDlmYzE5ZGU2OGQyM2ExYjcwYWQ5MDMzMjg2MjE2ZTI4OTMyZWNkNTMifQ"
+          "resource": "repo://src/journal.rs#L821-L860",
+          "version": "repo-lines-v1:sha256:c60247b548f29965c74cf792454053b35daa65f1cff5d873b2fe76d29b24b6f3:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk3YjUzNmM4NjQ5ZWQxNDYwZDU3MjE3ZTVjYzBiMmVkNjEyNDdmMmUwMDE0MjI2NGZhN2EwMjFiY2Q4MDU5OGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImEyN2I1YjFhNDFmYTU1ZmUxYzIxNTM0NDM0OGMyNjc5NGIzNmRkZDU0ZWI4MWE3M2Q5Y2NmNmYwYmE2NTU1YzciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg2NjBiNjQ5MmIzYzgzNmU0ZWE4Mzc0ODZhYzcwMzY3YmFmNWQxZWE0NmU4YTgzNzVjNjI4MzAwNzc5NDc4ZWYifQ"
         }
       ]
     },
@@ -115,12 +111,8 @@
       "statement": "rename_internal validates POSIX overwrite semantics: file→file atomic replace, directory→empty directory replace, directory→non-empty directory rejected, type mismatches rejected, and cycle prevention via BFS ancestor check.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L10242-L10267",
-          "version": "repo-lines-v1:sha256:2394a7cebd84a3876d30e7bb5b2a5b0710bf5f32ade3fe9efbbb8355f0bafacd:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhkOTc3NWIxZjYyNzdmNGQ1YzgxNmIwMGIwMmJkNWM3NWRlODFmNGM2YWIyNmUxY2Q3ZWQ5ZjJiODllMTliY2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5M2ZjOTc4OTQxNDA2MjMwOTZjYTlkYjcxNTQ0MjJkNDA0NGNkZGJmYzk1YWQ0MGRhYTc4NWY5YjkzNDJjZmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFhNjVlZDlkZWU2YjgwNDJiZDY5MDBkYmY4ZTU0NjAzZmYzYTJlZWE1M2IxMGY3OWFiZjE5Y2RhMzFkOWEzZjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhhZjc0M2IwMDczZmVjZDhlN2I2MjA2NDAyMjY1MmE2ZjM2YjJjZWRjNDMwODNiNDJiM2Y3YWM3MjhmNmJjN2YifQ"
-        },
-        {
-          "resource": "repo://src/disk.rs#L10269-L10317",
-          "version": "repo-lines-v1:sha256:60d094049a10cac9f1ac96b12be5b0a0017eda942fc5a4f36ea2c25599b8038c:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVkNmY3Mzk0YjlkMzg0MTIxODgxYTM0NDZiNzQ0Yjc1NWRiYzIyMmU0M2I0YmNmY2ZlNzljNjY1Yjg3MjdlYzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRkMDBkYTRmODlkYjNhYjY3Zjk2MmE5YThhMzcyMTAyNzg5NTQ2NmRlODA1M2Q2ZmNmMDNkMmRiMTBmZmY0NzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNjMmE1Y2Y5ZGI0MzgyMzc2M2YzMmYzOTYzYTdjOWJiYjZhOWJhY2M0ODIwN2U0ZmY1YWMxMzI5NmQzYjgyMzgifQ"
+          "resource": "repo://src/disk.rs#L10826-L10870",
+          "version": "repo-lines-v1:sha256:1f27a80ec8f3b2c8ab147534b2263380bba7c046ef933b64706a50bf2ae6c2bd:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5M2ZjOTc4OTQxNDA2MjMwOTZjYTlkYjcxNTQ0MjJkNDA0NGNkZGJmYzk1YWQ0MGRhYTc4NWY5YjkzNDJjZmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk3YjUzNmM4NjQ5ZWQxNDYwZDU3MjE3ZTVjYzBiMmVkNjEyNDdmMmUwMDE0MjI2NGZhN2EwMjFiY2Q4MDU5OGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRhMzBlZjRmNjBmMGViODk4MmU3OWZlMjUzOWUxZDAxZTQ3NzU2ZGRmMGI4ZjViODFhNmFlYjE1ZDM0ZWEwNzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVlNTBhNTY2N2Q0NDg2MDhjMjJkODY5MTUyMjNkYzg0NzJmYmUzMzgzYzNkNGE4ZWI4ZDkyZTA3ODY1YTVmNmYifQ"
         }
       ]
     },
@@ -143,11 +135,11 @@
       "statement": "On encrypted filesystems, cross-directory rename re-encrypts the filename using SIV bound to the new parent inode ID: stored_filename calls encrypt_filename_for_scheme with the target parent inode, producing deterministic XChaCha20-Poly1305 (v1/v2) or AES-256-GCM-SIV (v3) ciphertexts; payload blocks are not re-encrypted because AEAD is bound to inode_id which remains unchanged.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L10210-L10220",
+          "resource": "repo://src/disk.rs#L10769-L10779",
           "version": "repo-lines-v1:sha256:faa0175054a4e8e5900281070a427c884040e950f42bc49cdbc8dbb54344bda0:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM1MTg0MjUwODNkMTdjOTNiN2EyMGY5MGMwNzhmYTk1YmY2MDM0ODBhMTIyZWYyMzIwNTY0ZDhjOWRkZGZhMjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA5YTRlYzYwZDg4MWRiMGRlNzVjODc4OWNhNDZkMjI4N2U0NjFhNTg1OTBjNzdiZWQ3MDc2ODc3NjE1ZWJhMDEifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L3874-L3883",
+          "resource": "repo://src/disk.rs#L3955-L3964",
           "version": "repo-lines-v1:sha256:ed9f507c2ca41f29119d71e56620ef45c4e98dfceda631c963f42adaef0c7fed:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVlMzMzN2YzOGRlMDE2MWRlYjE5M2QxNmYyMDVkYzQxMmY3YWQ5ZDc3NjM5ZTU5NTk4ZTU3MDhjNTExMmIzNDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJhYzU3ZTQ5ZTc3MjFmOGMzNzVkMzQ5NWFhYjIxZDdkNzhiMGMxMTIyOGMwZjhiODE3ODNhMTJjMWRmZGYyY2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkyNmYzMjQzYThhMDliYTJmNTAzYWJkZDVjNTJhNDIxYjRmYTk4ZTM4ZjI4NDgwZjk2NzYyNDU4NzkxY2NmMmYifQ"
         },
         {
@@ -181,6 +173,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-15T15:14:14.331Z"
+    "at": "2026-12-17T14:42:28.745Z"
   }
 }

@@ -1,11 +1,11 @@
 ---
 type: architecture
-title: Inode Layout and Multi-Block Directories
-description: Detailed specification of OIFS's 256-byte inode structure (format v2), directory entry format with filename encryption, block pointer hierarchy (BlockPath), multi-block directory structure with SipHash-2-4 indexing, and directory cache interactions.
-tags: [inode, directory, directory-entry, block-pointers, filetype, kani-verified, chunked-compression, encryption]
+title: Inodes & Directories
+description: Detailed specification of OIFS's 256-byte inode v3 layout (format v5), directory entry format with SIV-encrypted filenames, BlockPath addressing (direct/indirect/double/triple), multi-block directories with SipHash-2-4 indexing, sharded directory cache (32 shards), and promotion logic.
+tags: [inode, directory, block-pointers, directory-entry, encryption, kani-verified, chunked-compression, xattr]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T15:14:14.331Z
+    at: 2026-12-17T14:42:28.745Z
 sources:
   - id: openwiki-source-577ab4c8720ea065ae15ce27
     resource: repo://src/directory.rs
@@ -19,27 +19,27 @@ sources:
     resource: repo://src/fuse.rs
   - id: openwiki-source-bc305a37042018e1ebd6d860
     resource: repo://src/inode.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
 ---
 
 ## Responsibility and ownership
 
 The inode and directory subsystem defines the structural foundation of the OIFS filesystem across these modules:
 
-- [`src/inode.rs`](repo://src/inode.rs): Defines the 256-byte fixed-size [`Inode`](repo://src/inode.rs#L33-L69) struct, the [`FileType`](repo://src/inode.rs#L10-L15) discrimination model, block pointer tiers, encryption nonces, filter flags, chunked compression support, `ChunkEntry` bit layout, and `BlockPath` addressing.
-- [`src/inode_format.rs`](repo://src/inode_format.rs): Implements deterministic on-disk encoding/decoding for the **format v2** 256-byte inode record (`INODE_SLOT_SIZE = 256`), including the frozen field layout `[0..166)`, `record_version` at offset 166, `flags` (u32) at offset 167, CRC32C at offset 171, and zero-filled padding to byte 256. Legacy v1 (`bincode`) decoding is retained for backward compatibility.
+- [`src/inode.rs`](repo://src/inode.rs): Defines the 256-byte fixed-size [`Inode`](repo://src/inode.rs#L19-L96) struct, the [`FileType`](repo://src/inode.rs#L10-L15) discrimination model, block pointer tiers, encryption nonces, filter flags, chunked compression support, `ChunkEntry` bit layout, `BlockPath` addressing, and the `generation` field for optimistic concurrency.
+- [`src/inode_format.rs`](repo://src/inode_format.rs): Implements deterministic on-disk encoding/decoding for the **format v5** 256-byte inode record (`INODE_SLOT_SIZE = 256`), including the frozen field layout `[0..166)`, `record_version` at offset 166, `flags` (u32) at offset 167, CRC32C at offset 171, `xattr_block` at offset 175 (v4), `generation` at offset 183 (v5), and zero-filled padding to byte 256. Legacy v1 (`bincode`) decoding is retained for backward compatibility.
 - [`src/directory.rs`](repo://src/directory.rs): Defines the on-disk variable-length [`DirectoryEntry`](repo://src/directory.rs#L5-L10) record format, streaming [`DirectoryIterator`](repo://src/directory.rs#L84-L93), and zero-allocation lookup algorithms ([`find_entry_in_block`](repo://src/directory.rs#L211-L232), [`find_entry_in_block_with_hash`](repo://src/directory.rs#L170-L208), [`find_insert_offset_in_block`](repo://src/directory.rs#L234-L250)). Also provides SipHash-2-4 filename hashing for fast filtering.
 - [`src/disk/caches.rs`](repo://src/disk/caches.rs): Defines [`DirIndex`](repo://src/disk/caches.rs#L301-L328) with `stored` (on-disk ciphertext) and `plain` (plaintext) maps, cold-scan promotion threshold (`DIR_INDEX_BUILD_AFTER_SCANS = 8`), `may_have_holes` and `tail_offset` for O(1) inserts, and the 32-shard [`ShardedDirCache`](repo://src/disk/caches.rs#L353-L395) using Fibonacci hashing.
-- [`src/encryption.rs`](repo://src/encryption.rs): Implements deterministic filename encryption via 192-bit SIV nonce (`derive_filename_siv_nonce`), XChaCha20-Poly1305 AEAD with `parent_inode` bound in AAD (`filename_aad_stack`), and Base64URL `_e_` prefix encoding. Legacy v1 (12-byte nonce) fallback is supported only on pre-v2 images. Encryption v3 uses RFC 8452 `AES-256-GCM-SIV` with deterministic 12-byte nonce (`"OFN3"` + parent_inode) and the same AAD, with no fallback to legacy schemes.
+- [`src/encryption.rs`](repo://src/encryption.rs): Implements deterministic filename encryption via 192-bit SIV nonce (`derive_filename_siv_nonce`) with XChaCha20-Poly1305 AEAD (v2) and RFC 8452 AES-256-GCM-SIV (v3), both with `parent_inode` bound in AAD (`filename_aad_stack`), and Base64URL `_e_` prefix encoding. Legacy v1 (12-byte nonce) fallback is supported only on pre-v2 images.
 - [`src/fuse.rs`](repo://src/fuse.rs): Implements UTF-8 NFD→NFC filename normalization for macOS FUSE compatibility, filtering macOS metadata filenames (`._*`, `.DS_Store`, etc.), and providing the FUSE VFS layer backed by `DiskManager`.
-- [`src/superblock.rs`](repo://src/superblock.rs): Manages filesystem layout, format versioning (`format_version`), and inode table placement. Controls whether inodes use legacy v1 or fixed v2 format via `inode_record_version_for()`.
+- [`src/superblock.rs`](repo://src/superblock.rs): Manages filesystem layout, format versioning (`format_version`), and inode table placement. Controls whether inodes use legacy v1 or fixed v2+ format via `inode_record_version_for()`.
 - [`src/disk.rs`](repo://src/disk.rs): Implements inode lookup (`dir_lookup`), directory index building (`build_dir_index`), insertion slot finding (`find_dir_insert_slot`), and journaled entry creation (`create_entry_journaled`).
 
 ---
 
-## The 256-byte Inode structure (format v2)
+## The 256-byte Inode structure (format v5)
 
-Every file and directory in OIFS is represented by an [`Inode`](repo://src/inode.rs#L33-L69) stored within the contiguous Inode Table starting at `superblock.inode_table_block`. The on-disk format is **format v2**: a deterministic 256-byte record (`INODE_SLOT_SIZE = 256`) with frozen field offsets `[0..166)`, a `record_version` byte at offset 166, `flags` (u32) at offset 167, CRC32C at offset 171, and zero padding to byte 256. The in-memory `#[repr(C)]` struct mirrors this layout.
+Every file and directory in OIFS is represented by an [`Inode`](repo://src/inode.rs#L19-L96) stored within the contiguous Inode Table starting at `superblock.inode_table_block`. The on-disk format is **format v5**: a deterministic 256-byte record (`INODE_SLOT_SIZE = 256`) with frozen field offsets `[0..166)`, a `record_version` byte at offset 166, `flags` (u32) at offset 167, CRC32C at offset 171, `xattr_block` at offset 175 (v4+), `generation` at offset 183 (v5), and zero padding to byte 256. The in-memory `#[repr(C)]` struct mirrors this layout.
 
 ```rust
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
@@ -78,11 +78,17 @@ pub struct Inode {
     /// Triple indirect block pointer for files > 1GB (supports up to 513GB)
     pub triple_indirect: u64,
 
-    /// Extended inode flags (e.g. INODE_FLAG_SEEKABLE_64K)
+    /// Extended inode flags (e.g. INODE_FLAG_SEEKABLE_64K, INODE_FLAG_LARGE_DIR)
     pub flags: u32,
 
     /// Optional 4 KiB extended-attribute metadata block pointer (`0` = no xattrs)
     pub xattr_block: u64,
+
+    /// Persistent optimistic-concurrency generation, advanced on every
+    /// content/metadata mutation of this inode (paired with `modified_at`
+    /// updates). `0` on legacy records that predate the field. Backs the
+    /// CAS APIs (`write_if_unchanged` / `set_xattr_if_unchanged`).
+    pub generation: u64,
 }
 ```
 
@@ -103,14 +109,27 @@ pub struct Inode {
 | 156    | 1    | `filter_shuffle` | Byte shuffle applied |
 | 157    | 1    | `filter_bitshuffle` | Bit shuffle applied |
 | 158–165| 8    | `triple_indirect` | Triple-indirect block pointer |
-| 166    | 1    | `record_version` | On-disk format revision (2 = no CRC, 3 = CRC32C, 4 = xattr) |
-| 167–170| 4    | `flags` | Extended inode flags (e.g. `INODE_FLAG_SEEKABLE_64K`) |
-| 171–174| 4    | `crc32c` | CRC32C checksum over bytes `[0..171)` (v3+) or `[0..171)` + `[175..183)` (v4) |
-| 175–255| 81   | *reserved* | Zero-filled padding (v3) or `xattr_block` at 175–182 (v4) + zero padding |
+
+### Versioned tail layout (offsets `[166..256)`)
+
+| Offset | Size | Field | record_version |
+|--------|------|-------|----------------|
+| 166    | 1    | `record_version` | On-disk format revision |
+| 167–170| 4    | `flags` | Extended inode flags (e.g. `INODE_FLAG_SEEKABLE_64K`, `INODE_FLAG_LARGE_DIR`) |
+| 171–174| 4    | `crc32c` | CRC32C checksum (coverage varies by version) |
+| 175–182| 8    | `xattr_block` | Extended-attribute block pointer (v4+) |
+| 183–190| 8    | `generation` | Optimistic-concurrency counter (v5+) |
+| 191–255| 65   | *reserved* | Zero-filled padding |
+
+**CRC32C coverage**:
+- v2 (no CRC): no checksum
+- v3: CRC over bytes `[0..171)`
+- v4: CRC over bytes `[0..171)` + `[175..183)` (includes `xattr_block`)
+- v5: CRC over bytes `[0..171)` + `[175..191)` (includes `xattr_block` + `generation`)
 
 ### Block pointer hierarchy (`BlockPath`)
 
-Logical block indices are decomposed into a four-tier pointer tree via [`BlockPath`](repo://src/inode.rs#L123-L146):
+Logical block indices are decomposed into a four-tier pointer tree via [`BlockPath`](repo://src/inode.rs#L154-L170):
 
 ```text
 Tier         Slots    Block capacity    Cumulative blocks
@@ -121,11 +140,25 @@ Double       512²     262,144           522..262,665
 Triple       512³     134,217,728       262,666..134,480,393
 ```
 
-`MAX_LOGICAL_BLOCKS = 10 + 512 + 512² + 512³ = 134,480,394` logical blocks ≈ **513 GB** at 4 KiB blocks. The `BlockPath` enum is Kani-verified for round-trip invertibility and bounds safety across all tiers.
+`MAX_LOGICAL_BLOCKS = 10 + 512 + 512² + 512³ = 134,480,394` logical blocks ≈ **513 GB** at 4 KiB blocks. The `BlockPath` enum is Kani-verified for round-trip invertibility and bounds safety across all tiers (both 512-slot and 511-slot CRC layouts).
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockPath {
+    /// `inode.blocks[i]`  (i < 10)
+    Direct(usize),
+    /// `inode.blocks[10]` → slot `i`  (i < 512)
+    Single(usize),
+    /// `inode.blocks[11]` → slot `a` → slot `b`  (a,b < 512)
+    Double(usize, usize),
+    /// `inode.triple_indirect` → slot `a` → slot `b` → slot `c`  (a,b,c < 512)
+    Triple(usize, usize, usize),
+}
+```
 
 ### Chunked compression (`INODE_FLAG_SEEKABLE_64K`)
 
-When `flags & INODE_FLAG_SEEKABLE_64K != 0`, the file uses seekable 64 KiB chunked compression. Each 64-bit slot in `blocks[0..12]` (and indirect blocks) encodes a [`ChunkEntry`](repo://src/inode.rs#L71-L100) instead of a raw block pointer:
+When `flags & INODE_FLAG_SEEKABLE_64K != 0`, the file uses seekable 64 KiB chunked compression. Each 64-bit slot in `blocks[0..12]` (and indirect blocks) encodes a [`ChunkEntry`](repo://src/inode.rs#L98-L152) instead of a raw block pointer:
 
 ```text
 bits [0..32]   : start_block   (u32, physical start block)
@@ -139,6 +172,14 @@ Empty chunks (`start_block=0`, `flags=FLAG_EMPTY`) represent sparse holes. The `
 ### Extended attributes (`xattr_block`)
 
 Format v4 introduces `xattr_block` at offset 175–182 (u64) pointing to an optional 4 KiB block holding extended-attribute metadata. `record_version` is bumped to 4 and the CRC32C covers `[0..171)` + `[175..183)`. Legacy v2/v3 records decode with `xattr_block = 0`.
+
+### Inode generation (`generation`)
+
+Format v5 introduces `generation` at offset 183–190 (u64), a persistent optimistic-concurrency counter advanced on every content/metadata mutation via `bump_generation()`. This backs the CAS APIs (`write_if_unchanged`, `set_xattr_if_unchanged`). The CRC32C in v5 covers `[0..171)` + `[175..191)`.
+
+### Large directory flag (`INODE_FLAG_LARGE_DIR`)
+
+Format v2+ supports `INODE_FLAG_LARGE_DIR` (bit 0x0002) on directories. When set, the directory has been upgraded to indexed mode (more than `LARGE_DIR_BLOCK_THRESHOLD = 4` directory blocks or `LARGE_DIR_ENTRY_THRESHOLD = 256` entries). This flag is sticky: once set, cold lookups after a reopen promote the in-memory index immediately instead of after repeated transitional scans.
 
 ---
 
@@ -159,7 +200,7 @@ The `hash` field stores `0` for legacy entries (pre-SipHash images); lookup rout
 
 ### Filename validation
 
-`validate_filename` (`src/directory.rs#L14-L37`) rejects:
+`validate_filename` ([`src/directory.rs#L14-L37`](repo://src/directory.rs#L14-L37)) rejects:
 
 - Empty strings
 - `.` and `..` (path traversal)
@@ -230,7 +271,7 @@ pub fn dir_block_count(size: u64, first_block: u64, block_size: u64) -> usize {
 - Modern: `size = num_blocks * BLOCK_SIZE`; each block is a 4 KiB page of packed `DirectoryEntry` records.
 - `MAX_DIR_BLOCKS = 65,536` (256 MiB directory table).
 
-Logical block index → physical block ID is resolved via the inode's block pointer tree (`BlockPath`).
+Logical block index → physical block ID is resolved via the inode's block pointer tree (`BlockPath`). When the `FEATURE_INCOMPAT_METADATA_CRC` feature flag is enabled, directory blocks carry an `ODIR` + CRC32C trailer at offset 4088 (data limit 4088 bytes).
 
 ### SipHash-2-4 fast filtering
 
@@ -240,7 +281,7 @@ Every `DirectoryEntry` stores a 64-bit SipHash-2-4 hash of its plaintext filenam
 pub fn find_entry_in_block_with_hash(slice: &[u8], target_name: &str, target_hash: u64) -> Option<u64>
 ```
 
-The hash filter is **sound**: it never causes a false negative when `stored_hash == 0` (legacy), `target_hash == 0`, or `stored_hash == target_hash`. Kani proofs verify this property.
+The hash filter is **sound**: it never causes a false negative when `stored_hash == 0` (legacy), `target_hash == 0`, or `stored_hash == target_hash`. Kani proofs verify this property ([`src/directory.rs#L479-L500`](repo://src/directory.rs#L479-L500)).
 
 ---
 
@@ -262,7 +303,7 @@ pub(crate) struct DirIndex {
 
 ### `ShardedDirCache` (32 shards)
 
-- **Sharding**: 64-bit Fibonacci hashing: `shard = (dir_inode_id * 0x517CC1B727220A95) >> (64 - 5)`.
+- **Sharding**: 64-bit Fibonacci hashing: `shard = (dir_inode_id * 0x517CC1B727220A95) >> (64 - 5)` (i.e., multiply and take top 5 bits).
 - **Concurrency**: Each shard is an independent `RwLock<FxHashMap<u64, DirIndex>>`; operations on different directories never contend.
 - **Metrics**: Per-shard hit/miss/eviction counters (`CacheShardCounters`).
 
@@ -270,7 +311,7 @@ pub(crate) struct DirIndex {
 
 ## Directory lookup and promotion logic
 
-The complete lookup algorithm (`dir_lookup` in `src/disk.rs#L3900-L4030`):
+The complete lookup algorithm (`dir_lookup` in [`src/disk.rs#L3970-L4130`](repo://src/disk.rs#L3970-L4130)):
 
 ```text
 dir_lookup(parent_id, name):
@@ -303,6 +344,7 @@ dir_lookup(parent_id, name):
   7. **Promotion to complete index** happens when:
      - **Negative lookup** (entry not found after scan), OR
      - **Cold scan threshold**: `cold_scans + 1 >= DIR_INDEX_BUILD_AFTER_SCANS` (8).
+     - **Large directory optimization**: If `parent.is_large_dir()` or `dir_num_blocks > 4`, promote immediately instead of waiting for 8 scans.
      - When promoted: `build_dir_index()` runs **outside** the shard write lock, then results are installed atomically.
   
   8. Cache maintenance:
@@ -384,17 +426,19 @@ pub(super) fn dir_cache_record_remove(
 
 The following components have exhaustive Kani proofs:
 
-- **`BlockPath`** (`src/inode.rs#L154-L210`): Round-trip invertibility for all `usize` indices, tier boundary correctness, slot bounds safety.
-- **`ChunkEntry`** (`src/inode.rs#L212-L260`): Field isolation, state predicate exclusivity, round-trip encoding.
-- **`Inode::new`** (`src/inode.rs#L262-L290`): Zero-initialization for both file and directory modes.
-- **Directory lookups** (`src/directory.rs` Kani module): Memory safety on corrupt blocks, hash filter soundness, `dir_block_count` correctness, SipHash panic-freedom.
-- **`ParentIndex`** (`src/directory.rs` Kani): Fast-slot collision safety, epoch-gated stale observation rejection, fallback preservation.
-- **Caches** (`src/disk/caches.rs` Kani): Shard index bounds, `CachePadded` alignment (128-byte).
+- **`BlockPath`** ([`src/inode.rs#L154-L210`](repo://src/inode.rs#L154-L210)): Round-trip invertibility for all `usize` indices, tier boundary correctness, slot bounds safety (both 512 and 511 fanout).
+- **`ChunkEntry`** ([`src/inode.rs#L212-L260`](repo://src/inode.rs#L212-L260)): Field isolation, state predicate exclusivity, round-trip encoding.
+- **`Inode::new`** ([`src/inode.rs#L262-L290`](repo://src/inode.rs#L262-L290)): Zero-initialization for both file and directory modes.
+- **Directory lookups** ([`src/directory.rs`](repo://src/directory.rs) Kani module): Memory safety on corrupt blocks, hash filter soundness, `dir_block_count` correctness, SipHash panic-freedom.
+- **`ParentIndex`** ([`src/directory.rs`](repo://src/directory.rs) Kani): Fast-slot collision safety, epoch-gated stale observation rejection, fallback preservation.
+- **Caches** ([`src/disk/caches.rs`](repo://src/disk/caches.rs) Kani): Shard index bounds, `CachePadded` alignment (128-byte).
 
 ---
 
 ## Cross-references
 
-- [Disk Manager and Persistence](../architecture/disk_manager_and_persistence.md) — journaled mutations, block allocation, cache invalidation.
-- [Encryption](../architecture/encryption.md) — master key hierarchy, Argon2id KDF, payload encryption schemes.
+- [Block Allocation](../architecture/block_allocation.md) — `get_or_alloc_block`, `try_resolve_logical_block_id`, bitmap management.
+- [Compression and Filters](../architecture/compression_and_filters.md) — seekable 64K chunked compression pipeline, filter flags.
+- [Encryption](../architecture/encryption.md) — master key hierarchy, Argon2id KDF, payload encryption schemes, filename SIV.
 - [Superblock and Layout](../architecture/superblock_and_layout.md) — filesystem geometry, format versioning, inode table placement.
+- [Disk Manager and Persistence](../architecture/disk_manager_and_persistence.md) — journaled mutations, block allocation, cache invalidation.

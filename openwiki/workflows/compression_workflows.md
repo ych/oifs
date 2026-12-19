@@ -1,11 +1,11 @@
 ---
 type: "Reference"
 title: "Compression Workflows"
-description: "Guide for compression usage: filter analysis, mode selection (auto/always/never/stream/seekable), numerical data optimization, and performance tuning."
+description: "Guide for stream vs seekable 64 KiB chunked compression: when to use each, filter recommendation (filter-analyze), dictionary training, DecodedBlobCache tuning, and CLI flags (--compress, --chunked, --filter, --typesize, --dict)."
 tags: ["compression", "zstd", "filters", "blosc2", "entropy", "seekable-64k", "cli", "performance", "numerical-data", "workflow"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T15:14:14.331Z
+    at: 2026-12-17T14:42:28.745Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -21,7 +21,7 @@ sources:
     resource: repo://tests/compression_modes_test.rs
   - id: openwiki-source-403ff6f20e4743988c888cbe
     resource: repo://tests/seekable_chunked_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
 ---
 
 # Compression Workflows
@@ -36,6 +36,7 @@ This guide covers:
 - Numerical data patterns: delta, shuffle, bitshuffle for telemetry/ML
 - Zstd level tuning and context pool sizing
 - Compression + encryption interaction
+- Zstd dictionary training and registration
 
 ---
 
@@ -217,6 +218,7 @@ Each 64 KiB chunk maps to one logical block pointer (`ChunkEntry`), a `u64` pack
 - For each chunk: checks `ChunkReadCache` (16-shard lock-free, keyed by `(inode_id, chunk_idx, raw_entry, valid_len)`).
 - On miss: reads compressed/encrypted blocks → decrypts (thread-local scratch with wipe-on-drop) → decompresses (pooled DCtx/DDict) → caches result → copies requested slice.
 - Cross-chunk reads iterate sequentially; cache hits on adjacent chunks are common.
+- Parallel fast path for reads ≥ 192 KiB spanning ≥ 3 chunks via `zstd_pool::par_for_index`.
 
 ### COW Extent Swap on Partial Overwrites
 
@@ -281,14 +283,59 @@ On read: decrypt (verify AAD) → if `FLAG_COMPRESSED`, decompress → unapply f
 
 Custom Zstd dictionaries can be trained from sample data and registered at mount time (`--dict file.zst`) or via the `Dict` CLI subcommand.
 
-- **Training**: `oifs dict train --dir /samples --output dict.zst --max-size 112640`
-- **Registration**: First `--dict` file becomes the default compressor; additional dictionaries are available for decompression.
-- **Pooling**: 
-  - `ZstdDictRegistry` caches raw dictionaries (max 64), `DDict`s (max 64, one per `dict_id`), and `CDict`s (max 256, keyed by `(dict_id, level)`). Eviction is LRU-like within each bucket.
-  - Thread-local single-frame compressors/decompressors are pooled per compression level (max 32 global compressors per level, 32 global decompressors). Dictionary-aware contexts (`DICT_COMPRESSOR`, `DICT_DECOMPRESSOR`, `FAST_VEC_DECOMPRESSOR`, `STREAM_DECOMPRESSOR`) are kept separate to avoid dictionary leakage.
-- **Auto mode threshold**: With a default dictionary registered, `should_compress_payload` returns `true` for any non-empty payload (threshold = 1 byte).
+### Training
+
+```bash
+oifs -i img.img dict train --dir /logs --output logs.zst --max-size 112640 --max-samples 256
+```
+
+- Samples up to `max_samples` regular files from the specified directory tree.
+- Concatenates file contents and trains a dictionary up to `max_size` bytes (256–16 MiB).
+- Output is a standard Zstd dictionary with a non-zero `dict_id` header.
+
+### Registration
+
+- First `--dict` file becomes the **default compressor** for new writes.
+- Additional dictionaries are available for decompression (looked up by `dict_id` in frame headers).
+- Registration API: `ZstdDictRegistry::register(bytes) -> dict_id`, then `set_default(Some(dict_id))`.
+
+### Pooling & Eviction
+
+- **Raw dictionaries**: max 64 cached.
+- **DDicts** (decompression): max 64, one per `dict_id`.
+- **CDicts** (compression): max 256, keyed by `(dict_id, level)`.
+- Eviction is LRU-like within each bucket when limits are exceeded.
+- Thread-local single-frame compressors/decompressors are pooled per compression level (max 32 global compressors per level, 32 global decompressors).
+- Dictionary-aware contexts (`DICT_COMPRESSOR`, `DICT_DECOMPRESSOR`, `FAST_VEC_DECOMPRESSOR`, `STREAM_DECOMPRESSOR`) are kept separate to avoid dictionary leakage.
+
+### Auto Mode Threshold
+
+With a default dictionary registered, `should_compress_payload` returns `true` for any non-empty payload (threshold = 1 byte).
 
 **Source**: [`src/zstd_pool.rs` lines 18–19](repo://src/zstd_pool.rs#L18-L19) (global context limits); [`src/zstd_pool.rs` lines 194–195](repo://src/zstd_pool.rs#L194-L195) (dictionary registry limits); [`src/zstd_pool.rs` lines 200–350](repo://src/zstd_pool.rs#L200-L350) (`ZstdDictRegistry` implementation).
+
+---
+
+## Read-Acceleration Caches
+
+### ChunkReadCache (Seekable 64K Files)
+
+- 16-shard lock-free cache keyed by `(inode_id, chunk_idx, raw_entry, valid_len)`.
+- **Entry limit**: 4 per shard (64 total entries).
+- **Eviction**: FIFO within shard; records metrics (hits/misses/evictions).
+- **Fast bypass**: `entry_count` atomic — non-chunked workloads pay a single atomic load on invalidation.
+- Used by `read_at_chunked_64k` and `read_single_chunk_into` for decompressed chunk payloads.
+
+### DecodedBlobCache (Stream Files)
+
+- 16-shard lock-free cache for full-file decoded payloads.
+- Keyed by `DecodedBlobKey`: `(inode_id, size, compressed_size, first_block, nonce)`.
+- **Entry limit**: 2 per shard (32 total).
+- **Size limits**: 16 MiB per entry, 32 MiB global budget.
+- Eviction enforces both per-shard count and global byte budget without holding two shard locks simultaneously.
+- Eliminates the `O(calls × file_size)` full-file decode cliff for repeated `read_at` on compressed/encrypted stream files.
+
+**Source**: [`src/disk/caches.rs` lines 1–400](repo://src/disk/caches.rs#L1-L400) (both cache implementations).
 
 ---
 
@@ -321,7 +368,7 @@ oifs -i img.img --dict logs.zst put data.bin
 | **Dictionary** | Train on representative samples (≥ 100 files, 100 MB total). Register at mount. Lowers Auto threshold to 1 byte; improves ratio on small chunks. |
 | **Filter selection** | Run `filter-analyze` once per data type. Use `--filter auto` to apply recommendation automatically (not yet implemented; manual `--filter both --typesize N` for now). |
 | **Chunked vs Stream** | Random access → Seekable 64K. Sequential/archival → Auto/Always. |
-| **Cache sizing** | `ChunkReadCache` max 4 entries/shard (64 total). `DecodedBlobCache` similar. Tune via source constants if working set exceeds. |
+| **Cache sizing** | `ChunkReadCache` max 4 entries/shard (64 total). `DecodedBlobCache` 2 entries/shard, 16 MiB/entry, 32 MiB total. Tune via source constants if working set exceeds. |
 
 ---
 

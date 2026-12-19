@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:85225ac53a348e5b95b4a95a6fee8e26a107870964ad187896f685b00c19e1e8",
+  "pageVersion": "sha256:27b2cd9cac8176ba18f045e5066745de81cca6b7186a65fecedfbb04fef2a274",
   "claims": [
     {
       "id": "claim_9973979c3dfb48d4a130186fe2d11d8f",
@@ -137,11 +137,11 @@
       "statement": "Seekable 64 KiB chunks (INODE_FLAG_SEEKABLE_64K) are encrypted independently with per-chunk 24-byte nonces and AAD binding inode_id, chunk_idx, and chunk flags (FLAG_EMPTY=0, FLAG_COMPRESSED=1, FLAG_RAW=2). Chunk ciphertext layout is [nonce | ciphertext | tag] stored in the chunk's block run. Decryption verifies AAD before returning plaintext, preventing chunk reordering, rollback, or cross-file injection. v3 adds batch encryption optimization via PrecomputedBatchAead which pre-derives the AES-256-GCM key schedule for a write batch, varying only the last 8 bytes of the nonce per chunk. On encrypted filesystems, seekable files must have inode.encrypted=true; otherwise reads fail with DecryptionFailed.",
       "evidence": [
         {
-          "resource": "repo://src/disk/chunked.rs#L340-L421",
+          "resource": "repo://src/disk/chunked.rs#L341-L422",
           "version": "repo-lines-v1:sha256:f434a2d0f91e33bc62849afc1aba0ce83b63115be2e8274149698e140c1f0f11:eyJzZWxlY3RlZExpbmVDb3VudCI6ODIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5MTVkZWRjYjlmNWE4ZTI3YTFiODhiNmE3Yzk1NjA5OWZjMmI1NTk2ZGVjNTRkOTI2NTgzZTkyZGU2NmFmNWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjNjQ3OWNjMjMwNDQwZmQ0MWU4MjI0MjE4Njc5Njk4NTU5ZDI4OTNiZDY3YjQzODBhZmFiODExYjM4YTU1YWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZmNzg5ZDAxYjVjYTU1MGI1N2ExZDdiNDI2M2JhMDZjYTc2OGI1NThlNjdmNjkxMzI5N2ZkNWUzOWNhODEwYWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM4NzczYjg1Nzg2YTliNDIyYTU5YzhlZjJjNWFmMmFjMGFmMjg2NmU2ZWM4NzhjZmZiYmJmYWQ2NjcwOWMwNDcifQ"
         },
         {
-          "resource": "repo://src/disk/chunked.rs#L431-L501",
+          "resource": "repo://src/disk/chunked.rs#L432-L502",
           "version": "repo-lines-v1:sha256:1eb274f999825326b5329865b7c5ca63a80ac7c60f269afeca90d35ae2cd2a8b:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjExNDE3MTJmYjVmYmMxMGMwNzY1ZDllN2FiYjRlOGZkOTYyZmMxOWU0NjBiMjEyMWZlZDFkNDU3MmUyYjllMjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkZDk2MjEyMDcxNTgwZWVkMjlmNTUxNGZkODgzNDBmYzRjYTg3YWJlNWM0NGQ0MDg4MDA0MjY1NjAzODEyNGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFhNGYyNzU1NTQwOTNlMjkxNzg3NWI0NWRhY2RhNTdiNWIyZDVlYmFmNjNhMzkxNGRkMGQ5OGFkMzRkMjY2NzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE4MDE1Yjg5YWFkYWYyMWU3MDIwZDM3ZTE3NzQwZWE0MDU4MDE0ZmIyYzhmNDY2NTU0ODJkZmFkMmNkOTU5ZDMifQ"
         },
         {
@@ -153,8 +153,8 @@
           "version": "repo-lines-v1:sha256:d835657288b4d16cab5643bf803337c5c639ce2f12faaf19d79287bdcc7e3a9e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNkOTBiZjhmZTgxODUyY2ExYTYxN2MxYjFiMTAyNmQxOWMzZGQ3YzQ1OWIyZTYwOWUwY2I0ZTdhNmQ1ZjI4MzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRmYTZjMWE4N2FhNzQ1NTdlNmFmYjAwYzJjNDYxOGQ3OGY3NGZjMTBhNTY4OWYwMzkwZWE2NzVkODdlYzQxNWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ5NzdjMzEyNWY0MzVlZDFlMTNkOTcyZDJlYzlhZTA5ZmNmZjM3MzVhNmQzNjdjZjg1YmU2YTdmMzU3YmVlYTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMyMjhjOGY0MTc4MDkwMTc4MWU1NzA5M2U0OGJjZmVjM2QyMWVhZjNmMmI4NDJiZTE3ZTY2MWUxOWVjYjAyYWIifQ"
         },
         {
-          "resource": "repo://src/inode.rs#L78-L82",
-          "version": "repo-lines-v1:sha256:d83bdde48cf19f90301cb10e7bc4462d1353f48975a063f16023124d8b00404b:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODBlYjc0MTBmNWYyZmJiYWQ1ZWQzM2M5ZWIzOGYyZDZmOWQyNzI3ZjMwNmExZTM3Yzc5MTgyMzMwMTE0ODhjYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjM2ZWZlMTQyYTQ1MDBiYmMyMjk5ZjkwMTM0YTliZWFkZmU3NTU0Yzc2ZWY3MjZiNjU1MmVhZjllOTM0NTc1ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjMxMTA3YzI1NDk5YTA3MTc0Y2M3MzUxY2ZlMjMwMjFlNGJiNDI5ZDkyZDYyYjJmMWM1ZGMwMzhiZmViYmRmNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTk3MjM5YjNkYTc0NjI0MWU3Mjc0YmYwNjM0MjExYmNhZWJjMDgxM2E4YWQ5ZjIyNThkZmQwMTVkMzY2ODI4MSJ9"
+          "resource": "repo://src/inode.rs#L84-L101",
+          "version": "repo-lines-v1:sha256:651b7c6d0ca380c3b5d39aeb0e116908d0e991fc95a374d74e41ff051bdbb995:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgwZWI3NDEwZjVmMmZiYmFkNWVkMzNjOWViMzhmMmQ2ZjlkMjcyN2YzMDZhMWUzN2M3OTE4MjMzMDExNDg4Y2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYzNmVmZTE0MmE0NTAwYmJjMjI5OWY5MDEzNGE5YmVhZGZlNzU1NGM3NmVmNzI2YjY1NTJlYWY5ZTkzNDU3NWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIzMTEwN2MyNTQ5OWEwNzE3NGNjNzM1MWNmZTIzMDIxZTRiYjQyOWQ5MmQ2MmIyZjFjNWRjMDM4YmZlYmJkZjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU5NzIzOWIzZGE3NDYyNDFlNzI3NGJmMDYzNDIxMWJjYWViYzA4MTNhOGFkOWYyMjU4ZGZkMDE1ZDM2NjgyODEifQ"
         }
       ]
     },
@@ -213,6 +213,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-15T15:14:14.331Z"
+    "at": "2026-12-17T14:42:28.745Z"
   }
 }

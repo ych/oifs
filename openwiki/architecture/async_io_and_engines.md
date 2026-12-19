@@ -5,7 +5,7 @@ description: "Documents the pluggable I/O engine abstraction (Mmap, Pread, IoUri
 tags: ["architecture", "io", "async", "io-uring", "group-commit", "read-session", "file-read-handle"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T15:14:14.331Z
+    at: 2026-12-17T14:42:28.745Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
@@ -13,7 +13,7 @@ sources:
     resource: repo://src/ffi.rs
   - id: openwiki-source-ea9e30b0c99ad48bf309d4ab
     resource: repo://src/io_engine.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
 ---
 
 # Async I/O & Pluggable Engines
@@ -264,7 +264,7 @@ Returns `Ok(None)` when zero-copy pinning does not apply (multi-block `FileIo`, 
 
 ## 6. OifsAsyncTask: Async Task Handle
 
-`OifsAsyncTask<T>` is the unified handle for all asynchronous OIFS operations. It implements `std::future::Future` for zero-dependency `.await` in any Rust async runtime (`tokio`, `smol`, `futures::executor::block_on`), while also supporting synchronous polling and blocking wait ([src/disk.rs#L12675-L12835](repo://src/disk.rs#L12675-L12835)):
+`OifsAsyncTask<T>` is the unified handle for all asynchronous OIFS operations. It implements `std::future::Future` for zero-dependency `.await` in any Rust async runtime (`tokio`, `smol`, `futures::executor::block_on`), while also supporting synchronous polling and blocking wait ([src/disk.rs#L13377-L13537](repo://src/disk.rs#L13377-L13537)):
 
 ```rust
 pub struct OifsAsyncTask<T> {
@@ -276,24 +276,28 @@ pub struct OifsAsyncTask<T> {
 
 ### Inline Fast-Path
 
-Hot cache-hit and `Mmap` reads complete immediately via `OifsAsyncTask::ready(val)` with **zero heap allocation or thread hop** (~50 ns). `read_at_batch_async`, `create_file_with_data_async`, `write_data_async`, and `flush_async_task` use this when the operation can be satisfied from in-memory caches.
+Hot cache-hit and `Mmap` reads complete immediately via `OifsAsyncTask::ready(val)` with **zero heap allocation or thread hop** (~50 ns). `read_at_async`, `read_data_async`, `read_at_batch_async`, `create_file_with_data_async`, `write_data_async`, and `flush_async_task` use this when the operation can be satisfied from in-memory caches.
+
+The inline path is attempted under a non-blocking `try_read()` lock:
+- For `read_at_async` / `read_data_async`: checks `DecodedBlobCache`, `ChunkReadCache`, `DataPageCache`, and direct `Mmap` ranges ([src/disk.rs#L13999-L14020](repo://src/disk.rs#L13999-L14020)).
+- For `create_file_with_data_async` / `write_data_async`: only when target filesystem is `DurabilityMode::Lazy` (no flush needed) and data is small enough to be applied inline.
 
 ### Background Pool
 
-When the inline path cannot satisfy the request (cold read, write requiring flush), `OifsAsyncTask::spawn(work)` submits `work` to a persistent async read/compute thread pool. The task state uses a `Mutex` + `Condvar` + `AtomicBool` for completion signaling and waker support.
+When the inline path cannot satisfy the request (cold read, write requiring flush), `OifsAsyncTask::spawn(work)` submits `work` to a persistent async read/compute thread pool (`oifs-async-0..N`, sized to `clamp(cpus, 2, 8)`). The task state uses a `Mutex` + `Condvar` + `AtomicBool` for completion signaling and waker support ([src/disk.rs#L13466-L13490](repo://src/disk.rs#L13466-L13490)).
 
 ### Drop Policy
 
-`wait_on_drop=true` (used by FFI async futures) blocks the dropping thread until completion, preventing use-after-free of borrowed buffers. Default is `false` for Rust API callers who are expected to `.await` or `.wait()`.
+`wait_on_drop=true` (used by FFI async futures via `spawn_with_drop_policy`) blocks the dropping thread until completion, preventing use-after-free of borrowed buffers. Default is `false` for Rust API callers who are expected to `.await` or `.wait()`.
 
 ---
 
 ## 7. Group-Commit Write Pipeline
 
-Under `DurabilityMode::Strict`, concurrent async writes (`create_file_with_data_async`, `write_data_async`) share a single physical `flush()` barrier per batch via a dedicated **group-commit thread** (`oifs-group-commit`) ([src/disk.rs#L12890-L13020](repo://src/disk.rs#L12890-L13020)):
+Under `DurabilityMode::Strict`, concurrent async writes (`create_file_with_data_async`, `write_data_async`) share a single physical `flush()` barrier per batch via a dedicated **group-commit thread** (`oifs-group-commit`) ([src/disk.rs#L13621-L13720](repo://src/disk.rs#L13621-L13720)):
 
 1. **Submission**: `submit_group_write_op` enqueues `GroupWriteOp { dm, run, complete }` onto a shared `VecDeque` protected by a `Mutex` + `Condvar`.
-2. **Batching**: The worker thread drains up to 128 ops, yielding once if only one op is present to allow more to arrive.
+2. **Batching**: The worker thread drains up to 128 ops, yielding once (`thread::yield_now()`) if only one op is present to allow more to arrive.
 3. **Deferred Strict Sync**: A thread-local `DeferStrictSyncGuard` disables per-op `flush()` calls while applying operations in memory.
 4. **Execution**: Each op's `run` closure executes under the shared `DeferStrictSyncGuard`, capturing whether its `DiskManager` was in `Strict` mode.
 5. **Deduplicated Flush**: After the batch, the worker deduplicates `Strict` `DiskManager` instances by `Arc` pointer and calls `flush_for_group_commit()` **once per unique filesystem**.
@@ -304,7 +308,9 @@ Under `DurabilityMode::Strict`, concurrent async writes (`create_file_with_data_
 let flush_err = dm.flush_for_group_commit(); // Calls flush_internal(false)
 ```
 
-`flush_for_group_commit` skips the pre-flush WAL-only `msync` on `Mmap` (unlike regular `flush`), retiring the WAL snapshot after `backing.flush()` makes payload + WAL + metadata durable together ([src/disk.rs#L9453-L9510](repo://src/disk.rs#L9453-L9510)).
+`flush_for_group_commit` skips the pre-flush WAL-only `msync` on `Mmap` (unlike regular `flush`), retiring the WAL snapshot after `backing.flush()` makes payload + WAL + metadata durable together ([src/disk.rs#L9972-L10020](repo://src/disk.rs#L9972-L10020)).
+
+The group-commit thread is spawned lazily on first `submit_group_write_op` call and persists for the process lifetime.
 
 ---
 
@@ -322,6 +328,7 @@ let flush_err = dm.flush_for_group_commit(); // Calls flush_internal(false)
 | Idle Ring Cache | `MAX_IDLE_RINGS = 16` | 16 |
 | Group-Commit Batch Size | 128 ops max per batch | 128 |
 | Group-Commit Thread | `oifs-group-commit` (spawned on first submit) | Lazy |
+| Async Pool Workers | `clamp(available_parallelism, 2, 8)` | 2–8 threads |
 
 ---
 

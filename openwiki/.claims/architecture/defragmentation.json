@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:93dbf6919133f02f5702c78f1aefc491a8caf9e15a683d584523c2161de4d2f9",
+  "pageVersion": "sha256:f232a73ff984f3af9e51535ebd303acb9892d4642868181721cc0034d10071c3",
   "claims": [
     {
       "id": "claim_b64f414a380943d6b588686bea26f24e",
       "statement": "DiskManager::analyze_fragmentation uses 64-bit word scanning on the data bitmap with u64::from_le_bytes to count contiguous free runs and compute the fragmentation ratio.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L168-L273",
+          "resource": "repo://src/disk/maintenance.rs#L207-L312",
           "version": "repo-lines-v1:sha256:1967b873f038ad6f3f1d7f7f0b2e290ee06c07bde2fe5c68662d2a72f8189392:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI1ZjIzYmJkMjhkODZjMzM5ZTY4MzE2M2YzYTQ5N2ZjMGQ3OGJjZjBiZDQyZmJiNmVjNGJhNDZiZTZmZmRlNGM3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhNjcyY2ZjZWVkY2FkZjI2NGJjYjY2NTBkOWE0NzM1NDk4MjM2MDU0NWExYjI1Zjk3NzdjMTkyYWMyZmI5MzFjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjODQxYzk1Yzg5NTdjYmQzOWE4OTk2MzBiYmMyMzQwMDBkNTZmMjQzNGExNjI4OGQ0M2VhMzIzNjY4MWExZmEyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1YTg2MzA3ZDc5YjY4ODJhOTMwZTVlNmM1NGEzM2EwOWIxYjhhZGE0OTg3ZWIyZGIyMjJmYzVjYmMyZGU5YmQxIn0"
         }
       ]
@@ -17,8 +17,8 @@
       "statement": "DiskManager::defragment routes to defragment_safe (default) which performs an out-of-place rebuild using plan_physical_relayout: it quiesces WAL, plans contiguous physical compaction for all allocated inodes, creates a temp image, copies Block 0 verbatim, streams coalesced physical data/directory/chunk runs via bounded 1 MiB scratch (copy_relayout_runs), writes rewritten indirect blocks, writes updated inode slots with compacted inode/data bitmaps, writes a clean WAL region if journaled, runs structural fsck on the temp image, and atomically swaps via rename.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L535-L810",
-          "version": "repo-lines-v1:sha256:250c1aba53665e680ac831a53f8c0baab6ee761873364ecfb60d3be475151edf:eyJzZWxlY3RlZExpbmVDb3VudCI6Mjc2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzZGU0N2Y2MjQ0NmE5ZjczZDczMDBjYzdiYzExNzg0MWUwZDRhZjBlNzg1ODZjOWE1ZjdmYThjOWY2MWY2MjhjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxN2JjY2ZkNmM4N2IzYmU3ZGFlYWM3NmU1ZmJjNjBjNmZjOTY0YWY4OWNmMDVlYmNhZDY0NzNlNDljOTRjYzQ1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3YzczNWEzMTFhMmJiNzIyNTgzZjFiMDFiNDkwZWJmOGQ0Y2YwYmU0OTYyMjUyMDg5NzBmNjNkNGRmYTg3OWJkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmNzdjMzUyM2U3ZDM5ZTJjNmZjZWZkN2I5OGNiYmMwNzU4ZGE4NDY0ZTc4ZTAyZTc1MzkxMWI0Y2UwOWZmOTdmIn0"
+          "resource": "repo://src/disk/maintenance.rs#L579-L856",
+          "version": "repo-lines-v1:sha256:0480283f33824e445f8506f6dd8a939fe26ced203b7c7633f14608fecb1606da:eyJzZWxlY3RlZExpbmVDb3VudCI6Mjc4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzZGU0N2Y2MjQ0NmE5ZjczZDczMDBjYzdiYzExNzg0MWUwZDRhZjBlNzg1ODZjOWE1ZjdmYThjOWY2MWY2MjhjIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxN2JjY2ZkNmM4N2IzYmU3ZGFlYWM3NmU1ZmJjNjBjNmZjOTY0YWY4OWNmMDVlYmNhZDY0NzNlNDljOTRjYzQ1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3YzczNWEzMTFhMmJiNzIyNTgzZjFiMDFiNDkwZWJmOGQ0Y2YwYmU0OTYyMjUyMDg5NzBmNjNkNGRmYTg3OWJkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmNzdjMzUyM2U3ZDM5ZTJjNmZjZWZkN2I5OGNiYmMwNzU4ZGE4NDY0ZTc4ZTAyZTc1MzkxMWI0Y2UwOWZmOTdmIn0"
         }
       ]
     },
@@ -27,26 +27,26 @@
       "statement": "DiskManager::defragment_inplace_on performs WAL-atomic in-place defragmentation using round-based copy-on-write: each round selects relocatable units with free targets, copies payload blocks to free space, stages metadata updates (inode pointers, bitmap alloc/free, indirect block pointers, ChunkEntry rewrites) into a single bounded WAL transaction, commits, applies via apply_journal_ops, advances an in-memory allocation bitmap mirror, syncs metadata per DurabilityMode, and checkpoints the WAL ring before the next round.",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L1169-L1911",
-          "version": "repo-lines-v1:sha256:31353f264fa3be211c6ae30b65502f3b9fbf550fca3d4c19e04372f941dfa57c:eyJzZWxlY3RlZExpbmVDb3VudCI6NzQzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5MDk0MGQ0OTAwYWE4MGJmODhmZDdmMTg5ODczZjY1ODNkNDM1ZWMwMDI0MDYyMzcyYWIzNTFlYWE4NTI5NTI3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1NTIyYzQyY2QxOWM2ZDAzZDgwOGM0NTI3MjA1NTI4MjViN2VhMWM1YjQ5MWIyMTg1MTFjYWM3NDE1Y2Y5ZDliIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjMGQzYjE5Y2VkNDZlMmVlMTZiOWFkYzE2MGMzNTVhNWU5MjA1NGM0YWZiNTNiMjFlNGQxYjkzMThlODJlZGU2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlZjg2ZjNmNjlhMDE0M2M0MjAzYzViNDc4MDYxYTQwMTA1ZDk4MTA4ZmZiMjk2MzQxODVlOTQzN2U5MGE0YTFhIn0"
+          "resource": "repo://src/disk/maintenance.rs#L1220-L1996",
+          "version": "repo-lines-v1:sha256:ae16af6e75f5735f85d543007f10a168db4913c870a5f4fed9cb65acf6800239:eyJzZWxlY3RlZExpbmVDb3VudCI6Nzc3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5MDk0MGQ0OTAwYWE4MGJmODhmZDdmMTg5ODczZjY1ODNkNDM1ZWMwMDI0MDYyMzcyYWIzNTFlYWE4NTI5NTI3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1NTIyYzQyY2QxOWM2ZDAzZDgwOGM0NTI3MjA1NTI4MjViN2VhMWM1YjQ5MWIyMTg1MTFjYWM3NDE1Y2Y5ZDliIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjMGQzYjE5Y2VkNDZlMmVlMTZiOWFkYzE2MGMzNTVhNWU5MjA1NGM0YWZiNTNiMjFlNGQxYjkzMThlODJlZGU2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlZjg2ZjNmNjlhMDE0M2M0MjAzYzViNDc4MDYxYTQwMTA1ZDk4MTA4ZmZiMjk2MzQxODVlOTQzN2U5MGE0YTFhIn0"
         },
         {
-          "resource": "repo://src/disk/maintenance.rs#L803-L915",
+          "resource": "repo://src/disk/maintenance.rs#L849-L961",
           "version": "repo-lines-v1:sha256:5192b74baad13c7b8198e550035d91ae2d84ff35c7bda6bb64bf1092098ac604:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmN2Y3NjY4ZGRjZjg0YWVmMzllZTg1NjEyNWUzOGYyZmYwMDAxNjM4OTdiZjBlOGJkMTU3NTY5M2MyYTI0NGE3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhOTYzZDRkNWZiNzJhOWYxMjVjNmIwMTZhNTcwZGFjNzc5NmE3ZDJlZWZiZDQzNjVhOTNkZTBhYmIwNmRkMzBlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2ZjE5MGJhMzJhZjZhMjUxOGJhZjZmNDQ4OWE2OTI4Yzc3ZmUzZjU4MGEzMWVkOWIwMzQ2MDc0YTE3OTg4NTU0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmODM0YjJlODg5NDllMjE2M2EyMmQzMTg0ZDg1ODAzZjgyNmY4NTcwODE1ZGFmZGJiZGEzNDc5YTJlYTc3NDIyIn0"
         }
       ]
     },
     {
       "id": "claim_b227044300734b109d568421dcb5909b",
-      "statement": "Seekable 64K chunked files (INODE_FLAG_SEEKABLE_64K) store packed ChunkEntry values in pointer slots; defragmentation handles them by expanding ChunkEntry into contiguous block runs for target planning, and rewriting the packed value with a new start_block while preserving block_count, flags, and compressed_len — implemented in collect_inode_block_layout (legacy), old_entry_to_new map (legacy), and RelocUnit.chunk_entry with WAL staging (journaled).",
+      "statement": "Seekable 64K chunked files (INODE_FLAG_SEEKABLE_64K) store packed ChunkEntry values in pointer slots; defragmentation handles them by expanding ChunkEntry into contiguous block runs for target planning, and rewriting the packed value with a new start_block while preserving block_count, flags, and compressed_len — implemented in collect_inode_block_layout, and RelocUnit.chunk_entry with WAL staging (journaled).",
       "evidence": [
         {
-          "resource": "repo://src/disk/maintenance.rs#L1043-L1129",
-          "version": "repo-lines-v1:sha256:40740b90a4938029bc497fa6535f45b4938ffc0ee7a55e6edf7a2603164cfd6e:eyJzZWxlY3RlZExpbmVDb3VudCI6ODcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjNjQ3OWNjMjMwNDQwZmQ0MWU4MjI0MjE4Njc5Njk4NTU5ZDI4OTNiZDY3YjQzODBhZmFiODExYjM4YTU1YWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiYmZmYTQxN2IxMjU4YzhiNTFiOGUxZDNlMzQ0MTU5ZTNlZDVlZjFhMGM2OTA4NTUxODRjNmIwOTI1ZjNiYTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUwMGZlNmM5ZDVmY2MxYWQ1MjQxYjY2YTRiZjVhMTdhYmYxMWRhMDM0YWZkYzQ5ODdiNzczNDAyMjJkZTA5ZjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZjNDExODcyMjQwZjJhZmFkMDFjYTk4MDdiZTEzMzUwNDY1NDQ2NThiNjZjOWU3MzQ1MWZhYjk3Y2I2OGQ2NjEifQ"
+          "resource": "repo://src/disk/maintenance.rs#L1100-L1180",
+          "version": "repo-lines-v1:sha256:d550092ed6360330e1969b615c814f35e5194fd34e39e1d90b02bb71ea7ec13a:eyJzZWxlY3RlZExpbmVDb3VudCI6ODEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM1OTUzNTQ5ZDdmNTg0YmRkMjIzNTZkMjViODU2ZTVmMjBhYmNmZjU4NDZmNGZiZGZkMDA3ZTE0OGIwZmIyMjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhkYjMzOWMxN2Q0Y2M1NGU3MGM0ZmNmZWNiNjExYmI5ZTdkMzYzZjI1YjE4ZTA5MjNhMWQzMDZjYzk1OTI0ZTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYzNmZWE2MmUyODk5MThiYTYxYWU2YjY4NjUxZWZhZGYxYTMyY2RhZThlMzZiYzg2YWE4ZjJjMzY5ZGFiN2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE1ZjJjYTJhNmJhZTUzYjgzMjAwMWZjMzJiODRjNWQ3ODg2YTJhZDQwMmFlNTJiMGQ1ZTk4NDhiZTYxMWM4ZjIifQ"
         },
         {
-          "resource": "repo://src/disk/maintenance.rs#L338-L436",
-          "version": "repo-lines-v1:sha256:9c222930912c127a7f598a6be61271294a93e1124ee720b463a0a7ff53073ae9:eyJzZWxlY3RlZExpbmVDb3VudCI6OTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY1NWFiYWI4YzRiY2U0NTMwM2QxZTU0MTA0ZTdjYjIxMTBmMjI1ZWVlM2FhZWYyYzdhM2U0ZDg0MTA2MThhOGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVkNDdlMmM3MmJjZDI4OWEzNTkxMzk5M2ZhZmI0OTUwNDA2ZTVjNTIwNzk2MjE2NTNmNDgxN2UwZGE0MGI0MDUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU2NDg3ZGI5MGQzMThlYjgwZmE2NTc1YTdmZjU0ZGQ2ZjU3ZDQzNmM4MzZjMjNkZWJlM2UxZmYyOWU4MjExNGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhkMjk3YWE5NGIzNzQyMGNkZTZlZjZlYWFiMGZjZmE0N2ZkY2Q4NjAyMDMwYmRlNWU0OWUwNjFlMGM2ODBkMDUifQ"
+          "resource": "repo://src/disk/maintenance.rs#L337-L430",
+          "version": "repo-lines-v1:sha256:508633ee367c350d4ea740d41c60d83bf6de6bc889062b96a4830093f23efe52:eyJzZWxlY3RlZExpbmVDb3VudCI6OTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ2Njg0ZWY1NTdjMDdlMDdmNWM2MjFkYjAzMzMzYWJjNGYxZTAwYmExYWE0MjY4NWZhM2YyZTA5ZWY1YmI3MGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhlZWU2OTY2ZDdiNzc4OTBjMjcwYzdjZWRmYWRjMzg4ZDNkNWE3ZDU1NzVlNGRiZjNhNDQwMWM3NjFiMWNlMWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE4NzlmOTc3MzJhZWJhN2U2N2QxMjAyMDEwZGVmYTU1NmZkOWQ2YTY1ZWRiZWI3NDhjNmM0MjcwODcwNWU4MTQifQ"
         },
         {
           "resource": "repo://tests/defrag_seekable_chunk_test.rs#L55-L135",
@@ -77,15 +77,15 @@
       "statement": "DefragStats returned by both safe and in-place defragmentation includes files_processed (regular files relocated), bytes_moved (payload bytes copied), blocks_freed (reduction in free_runs count), frag_before, and frag_after (typically 0.0 when fully compacted).",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L271-L286",
+          "resource": "repo://src/disk.rs#L289-L304",
           "version": "repo-lines-v1:sha256:d1b669968cea2981ae4b0bf81abc82d4c13f02720b03e4c3102973d0b235584d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzNmEwMWYwZmQ1ZTZhNThmODNmYTA3NTZiMzBmYjg2MjBmM2U3MDgwZjlmMTRkYjRlYTY2MDVlMjYyYjBjMjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY0NDc0YmI0YTRhNDZhMTAzMTA5MDEyNDFkMWI3ZmY1MjUyYjViYzc4Yjk3NGMzNWE4ZTJlMmIyYjc0NjdmYjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJkMGRhYWI4N2IxNzE3NmVmMjFmODI4MDkyODQ0Yzg1MTFiNjk5YTA4NGIxMDJkMzM2NWE1NDMzZmFhNmE1MDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZhMTM3MzY5ZjNjMTlhMTdmZDgwM2E5MWQzNDQ1NjkyN2RiMDA0MTMxZDE5N2Q0ZWI1MWViMDcyNjg1YTM3MTUifQ"
         },
         {
-          "resource": "repo://src/disk/maintenance.rs#L776-L796",
+          "resource": "repo://src/disk/maintenance.rs#L822-L842",
           "version": "repo-lines-v1:sha256:cc4cb4d19849e751ba36e1310e7d951d9af054ace3d867afe56bf0e0d696c0a7:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYxZTY3ZGJiZjIxZmUwZDQzMjQ1MGEwNmQ1MjdhMjlmYjY2Y2Y5M2I3YzY1MDRmMjdkMmQwNzZlYmJlOGZjYzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjliZDFlZmJiZTIzZmUxODAzNzNiMTY3ZWVhYjZjYTdlNDIzNzk1MzhlZTc1YTM2ZjhmNmEyNTQyMTI4NjI1NjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgxODZmZjUwYTFhYmRhNzdmN2JlNDI1Yzg1YmM5ZjRkZTBkOTJkMmQ3ZWNlY2NhMDY0ZmNkYWVhMzU1MmYyMjcifQ"
         },
         {
-          "resource": "repo://src/disk/maintenance.rs#L915-L930",
+          "resource": "repo://src/disk/maintenance.rs#L961-L976",
           "version": "repo-lines-v1:sha256:74e1e69729c7de60ebf4ed7ce2324ef3f172b4f3a8b71907b9facdd2f77c152c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5NjNkNGQ1ZmI3MmE5ZjEyNWM2YjAxNmE1NzBkYWM3Nzk2YTdkMmVlZmJkNDM2NWE5M2RlMGFiYjA2ZGQzMGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjMDNlYjQ4YzAxNWU1ODAwNmI3YWJjOTgwN2YwYmI3N2EyNjI4ZTBjZjI0Mjk0YmQyMjVmODU3ZDg3YmU2M2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU2OTFhODQyNWFmMjFjNjMwYzA0OWQ2MmRlNzMyNjAzYjZiNTI3MTkwYmI0M2RkNjM3YzMzZjkwN2YyNjNjODQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZiMzNjNjU1NGE2OWEzNGUwYTYwZDcwNzZiMGQzMmQ0YzI2NDA5N2U4ZTQxOWQzNTA3Zjk5NmQ2NDY2ZjJjNzMifQ"
         }
       ]
@@ -93,6 +93,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-15T15:14:14.331Z"
+    "at": "2026-12-17T14:42:28.745Z"
   }
 }

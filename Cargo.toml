@@ -8,6 +8,9 @@ license = "Apache-2.0"
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
+[package.metadata.kani.flags]
+unstable = ["function-contracts", "stubbing"]
+
 
 [lib]
 crate-type = ["cdylib", "rlib"]

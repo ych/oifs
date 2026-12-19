@@ -1123,6 +1123,10 @@ fn crc_frame_checksum_v2(tx_seq: u64, master_epoch: u64, payload_len: u32, paylo
 
 /// Returns `true` if a decoded transaction carrying `frame_epoch` should be replayed under
 /// minimum durable epoch `min_epoch` (legacy unfenced frames with `frame_epoch == 0` always replay).
+#[cfg_attr(
+    kani,
+    kani::ensures(|&replay| replay == (frame_epoch == 0 || frame_epoch >= min_epoch))
+)]
 #[inline]
 pub const fn should_replay_frame_epoch(frame_epoch: u64, min_epoch: u64) -> bool {
     frame_epoch == 0 || frame_epoch >= min_epoch
@@ -3075,6 +3079,30 @@ mod kani_proofs {
             base_crc,
             "payload_len must be covered by TX_MAGIC_V2 CRC32C"
         );
+    }
+
+    #[kani::proof_for_contract(should_replay_frame_epoch)]
+    fn contract_should_replay_frame_epoch() {
+        let frame_epoch: u64 = kani::any();
+        let min_epoch: u64 = kani::any();
+        let replay = should_replay_frame_epoch(frame_epoch, min_epoch);
+        kani::cover!(replay && frame_epoch == 0, "legacy epoch 0 replays");
+        kani::cover!(replay && frame_epoch > 0, "current/future epoch replays");
+        kani::cover!(!replay, "stale zombie epoch rejected");
+    }
+
+    #[kani::proof]
+    #[kani::stub_verified(should_replay_frame_epoch)]
+    fn proof_compositional_wal_replay_epoch_fencing() {
+        let stale_epoch: u64 = kani::any();
+        let live_epoch: u64 = kani::any();
+        let min_epoch: u64 = kani::any();
+        kani::assume(stale_epoch > 0 && stale_epoch < min_epoch);
+        kani::assume(live_epoch >= min_epoch);
+
+        assert!(!should_replay_frame_epoch(stale_epoch, min_epoch));
+        assert!(should_replay_frame_epoch(live_epoch, min_epoch));
+        assert!(should_replay_frame_epoch(0, min_epoch));
     }
 }
 

@@ -92,6 +92,13 @@ impl<'a> BitmapRef<'a> {
     ///
     /// The inode bitmap can track more ids than the inode table can
     /// hold, so the search has to be bounded by the table capacity.
+    #[cfg_attr(
+        kani,
+        kani::ensures(|res: &Option<usize>| match *res {
+            Some(bit) => bit < limit && bit < self.data.len() * 8 && !self.get(bit),
+            None => true,
+        })
+    )]
     pub fn find_next_free_bounded(&self, start: usize, limit: usize) -> Option<usize> {
         if limit == 0 {
             return None;
@@ -953,5 +960,34 @@ mod kani_proofs {
         assert!(wrap_limit <= limit);
         kani::cover!(in_new_wrap && idx + count > start, "wrap-around run crosses start hint");
         kani::cover!(wrap_limit < limit, "wrap-around skips redundant tail scan");
+    }
+
+    #[kani::proof_for_contract(BitmapRef::find_next_free_bounded)]
+    #[kani::unwind(10)]
+    fn contract_bitmap_find_next_free_bounded() {
+        let buf: [u8; 8] = kani::any();
+        let start: usize = kani::any();
+        let limit: usize = kani::any();
+        let bm = BitmapRef::new(&buf);
+        let res = bm.find_next_free_bounded(start, limit);
+        kani::cover!(res.is_some(), "free bit found");
+        kani::cover!(res.is_none(), "no free bit in bounded range");
+    }
+
+    #[kani::proof]
+    #[kani::stub_verified(BitmapRef::find_next_free_bounded)]
+    fn proof_compositional_bitmap_bounded_alloc() {
+        let buf: [u8; 8] = kani::any();
+        let hint: usize = kani::any();
+        let table_capacity: usize = kani::any();
+        let bm = BitmapRef::new(&buf);
+        if let Some(id) = bm.find_next_free_bounded(hint, table_capacity) {
+            assert!(id < table_capacity);
+            assert!(id < 64);
+            assert!(!bm.get(id));
+            kani::cover!(id < hint, "wrapped allocation within table capacity");
+        } else {
+            kani::cover!(true, "None capacity exhaustion handled cleanly");
+        }
     }
 }

@@ -108,6 +108,7 @@ pub const LARGE_DIR_ENTRY_THRESHOLD: usize = 256;
 /// - `bits [48..64]`: `compressed_len: u16` (exact compressed byte length <= 65535)
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct ChunkEntry(pub u64);
 
 impl ChunkEntry {
@@ -122,6 +123,16 @@ impl ChunkEntry {
     pub const EMPTY: Self = Self(0);
 
     /// Creates a new `ChunkEntry` encoding the provided fields.
+    #[cfg_attr(
+        kani,
+        kani::ensures(|res: &Self| {
+            res.start_block() == start_block
+                && res.block_count() == block_count
+                && res.flags() == flags
+                && res.compressed_len() == compressed_len
+                && res.is_empty() == (res.0 == 0 || flags == Self::FLAG_EMPTY)
+        })
+    )]
     #[inline]
     pub fn new(start_block: u32, block_count: u8, flags: u8, compressed_len: u16) -> Self {
         let val = (start_block as u64)
@@ -325,6 +336,7 @@ pub fn verify_indirect_block(block: &[u8]) -> bool {
 /// Every index stored in a variant is the slot index *within* the block at that level,
 /// so it is always `< ptrs_per_block` (or `< DIRECT_BLOCKS` for `Direct`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum BlockPath {
     /// `inode.blocks[i]`
     Direct(usize),
@@ -353,6 +365,17 @@ impl BlockPath {
     }
 
     /// Decomposes a logical block index using an explicit `ptrs_per_block` fanout (`512` or `511`).
+    #[cfg_attr(kani, kani::requires(ptrs_per_block <= PTRS_PER_BLOCK))]
+    #[cfg_attr(
+        kani,
+        kani::ensures(|res: &Option<Self>| match *res {
+            Some(path) => {
+                idx < Self::max_logical_blocks(ptrs_per_block)
+                    && path.slots_in_bounds_with_ptrs(ptrs_per_block)
+            }
+            None => idx >= Self::max_logical_blocks(ptrs_per_block),
+        })
+    )]
     #[inline]
     pub fn from_logical_with_ptrs(idx: usize, ptrs_per_block: usize) -> Option<Self> {
         if idx < DIRECT_BLOCKS {
@@ -390,11 +413,22 @@ impl BlockPath {
     }
 
     /// Inverse of [`BlockPath::from_logical_with_ptrs`].
+    #[cfg_attr(kani, kani::requires(ptrs_per_block <= PTRS_PER_BLOCK))]
+    #[cfg_attr(
+        kani,
+        kani::ensures(|res: &Option<usize>| match *res {
+            Some(idx) => {
+                self.slots_in_bounds_with_ptrs(ptrs_per_block)
+                    && idx < Self::max_logical_blocks(ptrs_per_block)
+            }
+            None => !self.slots_in_bounds_with_ptrs(ptrs_per_block),
+        })
+    )]
     #[inline]
     pub fn to_logical_with_ptrs(self, ptrs_per_block: usize) -> Option<usize> {
         match self {
             BlockPath::Direct(i) => (i < DIRECT_BLOCKS).then_some(i),
-            BlockPath::Single(i) => (i < ptrs_per_block).then_some(DIRECT_BLOCKS + i),
+            BlockPath::Single(i) => (i < ptrs_per_block).then(|| DIRECT_BLOCKS + i),
             BlockPath::Double(a, b) => {
                 if a >= ptrs_per_block || b >= ptrs_per_block {
                     return None;
@@ -718,6 +752,73 @@ mod kani_proofs {
         assert_eq!(a.block_count(), b.block_count());
         assert_eq!(a.compressed_len(), b.compressed_len());
         assert_eq!(a == b, fl == new_fl);
+    }
+
+    #[kani::proof_for_contract(ChunkEntry::new)]
+    fn contract_chunk_entry_new() {
+        let start_block: u32 = kani::any();
+        let block_count: u8 = kani::any();
+        let flags: u8 = kani::any();
+        let compressed_len: u16 = kani::any();
+        let entry = ChunkEntry::new(start_block, block_count, flags, compressed_len);
+        kani::cover!(!entry.is_empty(), "non-empty ChunkEntry reachable");
+        kani::cover!(entry.is_empty(), "empty ChunkEntry reachable");
+    }
+
+    #[kani::proof_for_contract(BlockPath::from_logical_with_ptrs)]
+    fn contract_block_path_from_logical_with_ptrs() {
+        let idx: usize = kani::any();
+        let ptrs_per_block: usize = if kani::any() {
+            PTRS_PER_BLOCK
+        } else {
+            PTRS_PER_BLOCK_CRC
+        };
+        let res = BlockPath::from_logical_with_ptrs(idx, ptrs_per_block);
+        kani::cover!(res.is_some(), "Some(BlockPath) branch reachable");
+        kani::cover!(res.is_none(), "None out-of-range branch reachable");
+    }
+
+    #[kani::proof_for_contract(BlockPath::to_logical_with_ptrs)]
+    fn contract_block_path_to_logical_with_ptrs() {
+        let tag: u8 = kani::any();
+        let path = match tag % 4 {
+            0 => BlockPath::Direct(kani::any()),
+            1 => BlockPath::Single(kani::any()),
+            2 => BlockPath::Double(kani::any(), kani::any()),
+            _ => BlockPath::Triple(kani::any(), kani::any(), kani::any()),
+        };
+        let ptrs_per_block: usize = if kani::any() {
+            PTRS_PER_BLOCK
+        } else {
+            PTRS_PER_BLOCK_CRC
+        };
+        let res = path.to_logical_with_ptrs(ptrs_per_block);
+        kani::cover!(res.is_some(), "valid path branch reachable");
+        kani::cover!(res.is_none(), "out-of-bounds slot branch reachable");
+    }
+
+    #[kani::proof]
+    #[kani::stub_verified(BlockPath::from_logical_with_ptrs)]
+    #[kani::stub_verified(BlockPath::to_logical_with_ptrs)]
+    fn proof_compositional_block_path_caller_bounds() {
+        let idx: usize = kani::any();
+        let ptrs = if kani::any() {
+            PTRS_PER_BLOCK
+        } else {
+            PTRS_PER_BLOCK_CRC
+        };
+        if let Some(path) = BlockPath::from_logical_with_ptrs(idx, ptrs) {
+            assert!(path.slots_in_bounds_with_ptrs(ptrs));
+            assert!(idx < BlockPath::max_logical_blocks(ptrs));
+            let mapped = path
+                .to_logical_with_ptrs(ptrs)
+                .expect("in-bounds path must map back under verified contract");
+            assert!(mapped < BlockPath::max_logical_blocks(ptrs));
+            kani::cover!(matches!(path, BlockPath::Triple(..)), "triple path resolved via contract stub");
+        } else {
+            assert!(idx >= BlockPath::max_logical_blocks(ptrs));
+            kani::cover!(true, "out-of-range index rejected via contract stub");
+        }
     }
 }
 

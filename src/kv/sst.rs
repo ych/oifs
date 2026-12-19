@@ -45,9 +45,52 @@ const V2_BLOCK_DATA_AND_RESTARTS_LIMIT: usize = SST_BLOCK_SIZE - SST_V2_BLOCK_TR
 const MAX_SST_FENCE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub(crate) enum SstFormat {
     V1,
     V2PrefixMvcc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub(crate) enum SstFooterErr {
+    UnsupportedV1Version,
+    UnsupportedV2Version,
+    InvalidMagic,
+    CorruptChecksum,
+    EmptyFooter,
+    BloomOffsetOverflow,
+    BloomOffsetMismatch,
+    BloomExceedsBound,
+    FenceOffsetOverflow,
+    FenceOffsetMismatch,
+    FenceExceedsBound,
+    MetaLenOverflow,
+    MetaLenUsizeOverflow,
+    FileSizeOverflow,
+    FileSizeMismatch,
+}
+
+impl SstFooterErr {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnsupportedV1Version => "Unsupported SST v1 version",
+            Self::UnsupportedV2Version => "Unsupported SST v2 version",
+            Self::InvalidMagic => "Invalid SST magic",
+            Self::CorruptChecksum => "Corrupt SST footer CRC32C",
+            Self::EmptyFooter => "Empty SST footer not allowed",
+            Self::BloomOffsetOverflow => "SST bloom offset overflow",
+            Self::BloomOffsetMismatch => "SST bloom offset mismatch",
+            Self::BloomExceedsBound => "SST bloom filter exceeds sanity bound",
+            Self::FenceOffsetOverflow => "SST fence offset overflow",
+            Self::FenceOffsetMismatch => "SST fence offset mismatch",
+            Self::FenceExceedsBound => "SST fence table exceeds sanity bound",
+            Self::MetaLenOverflow => "SST metadata length overflow",
+            Self::MetaLenUsizeOverflow => "SST metadata length overflows usize",
+            Self::FileSizeOverflow => "SST total file size overflow",
+            Self::FileSizeMismatch => "SST file size does not match footer metadata",
+        }
+    }
 }
 
 /// Internal MVCC comparator ordering keys by `(user_key ASC, seq_no DESC)`.
@@ -591,6 +634,7 @@ impl SstBuilder {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub(crate) struct SstFooter {
     pub(crate) format: SstFormat,
     pub(crate) num_blocks: u32,
@@ -604,26 +648,48 @@ pub(crate) struct SstFooter {
 }
 
 impl SstFooter {
-    pub(crate) fn decode(footer: &[u8; SST_FOOTER_SIZE], file_size: u64) -> Result<Self, &'static str> {
+    #[cfg_attr(
+        kani,
+        kani::ensures(|res: &Result<Self, SstFooterErr>| match *res {
+            Ok(f) => {
+                f.num_blocks > 0
+                    && f.entry_count > 0
+                    && (f.bloom_len as usize) <= MAX_BLOOM_SERIALIZED_BYTES
+                    && (f.fence_len as usize) <= MAX_SST_FENCE_BYTES
+                    && (f.num_blocks as u64).checked_mul(SST_BLOCK_SIZE as u64)
+                        == Some(f.bloom_offset)
+                    && f.bloom_offset.checked_add(f.bloom_len as u64) == Some(f.fence_offset)
+                    && f.fence_offset
+                        .checked_add(f.fence_len as u64)
+                        .and_then(|x| x.checked_add(SST_FOOTER_SIZE as u64))
+                        == Some(file_size)
+            }
+            Err(_) => true,
+        })
+    )]
+    pub(crate) fn decode_raw(
+        footer: &[u8; SST_FOOTER_SIZE],
+        file_size: u64,
+    ) -> Result<Self, SstFooterErr> {
         let magic = &footer[0..8];
         let version = u32::from_le_bytes(footer[8..12].try_into().unwrap());
         let format = if magic == SST_MAGIC {
             if version != SST_VERSION {
-                return Err("Unsupported SST v1 version");
+                return Err(SstFooterErr::UnsupportedV1Version);
             }
             SstFormat::V1
         } else if magic == SST_MAGIC_V2 {
             if version != SST_VERSION_V2 {
-                return Err("Unsupported SST v2 version");
+                return Err(SstFooterErr::UnsupportedV2Version);
             }
             SstFormat::V2PrefixMvcc
         } else {
-            return Err("Invalid SST magic");
+            return Err(SstFooterErr::InvalidMagic);
         };
 
         let expected_crc = u32::from_le_bytes(footer[60..64].try_into().unwrap());
         if crc32c(&footer[0..60]) != expected_crc {
-            return Err("Corrupt SST footer CRC32C");
+            return Err(SstFooterErr::CorruptChecksum);
         }
 
         let num_blocks = u32::from_le_bytes(footer[12..16].try_into().unwrap());
@@ -639,38 +705,38 @@ impl SstFooter {
         };
 
         if num_blocks == 0 || entry_count == 0 {
-            return Err("Empty SST footer not allowed");
+            return Err(SstFooterErr::EmptyFooter);
         }
         let expected_bloom_off = (num_blocks as u64)
             .checked_mul(SST_BLOCK_SIZE as u64)
-            .ok_or("SST bloom offset overflow")?;
+            .ok_or(SstFooterErr::BloomOffsetOverflow)?;
         if bloom_offset != expected_bloom_off {
-            return Err("SST bloom offset mismatch");
+            return Err(SstFooterErr::BloomOffsetMismatch);
         }
         if (bloom_len as usize) > MAX_BLOOM_SERIALIZED_BYTES {
-            return Err("SST bloom filter exceeds sanity bound");
+            return Err(SstFooterErr::BloomExceedsBound);
         }
         let expected_fence_off = bloom_offset
             .checked_add(bloom_len as u64)
-            .ok_or("SST fence offset overflow")?;
+            .ok_or(SstFooterErr::FenceOffsetOverflow)?;
         if fence_offset != expected_fence_off {
-            return Err("SST fence offset mismatch");
+            return Err(SstFooterErr::FenceOffsetMismatch);
         }
         if (fence_len as usize) > MAX_SST_FENCE_BYTES {
-            return Err("SST fence table exceeds sanity bound");
+            return Err(SstFooterErr::FenceExceedsBound);
         }
         let total_meta_u32 = bloom_len
             .checked_add(fence_len)
-            .ok_or("SST metadata length overflow")?;
+            .ok_or(SstFooterErr::MetaLenOverflow)?;
         if usize::try_from(total_meta_u32).is_err() {
-            return Err("SST metadata length overflows usize");
+            return Err(SstFooterErr::MetaLenUsizeOverflow);
         }
         let expected_file_size = fence_offset
             .checked_add(fence_len as u64)
             .and_then(|x| x.checked_add(SST_FOOTER_SIZE as u64))
-            .ok_or("SST total file size overflow")?;
+            .ok_or(SstFooterErr::FileSizeOverflow)?;
         if expected_file_size != file_size {
-            return Err("SST file size does not match footer metadata");
+            return Err(SstFooterErr::FileSizeMismatch);
         }
 
         Ok(Self {
@@ -684,6 +750,10 @@ impl SstFooter {
             fence_len,
             meta_crc32c,
         })
+    }
+
+    pub(crate) fn decode(footer: &[u8; SST_FOOTER_SIZE], file_size: u64) -> Result<Self, &'static str> {
+        Self::decode_raw(footer, file_size).map_err(SstFooterErr::as_str)
     }
 
     #[inline]
@@ -2042,6 +2112,29 @@ mod kani_proofs {
             assert_eq!(h.seq_no, 15);
             assert_eq!(h.kind, RecordKind::Tombstone);
             assert_eq!(h.val_len, 0);
+        }
+    }
+
+    #[kani::proof_for_contract(SstFooter::decode_raw)]
+    fn contract_sst_footer_decode() {
+        let footer: [u8; SST_FOOTER_SIZE] = kani::any();
+        let file_size: u64 = kani::any();
+        let res = SstFooter::decode_raw(&footer, file_size);
+        kani::cover!(res.is_ok(), "valid SST footer contract branch reachable");
+        kani::cover!(res.is_err(), "invalid SST footer contract branch reachable");
+    }
+
+    #[kani::proof]
+    #[kani::stub_verified(SstFooter::decode_raw)]
+    fn proof_compositional_sst_footer_layout_bounds() {
+        let footer: [u8; SST_FOOTER_SIZE] = kani::any();
+        let file_size: u64 = kani::any();
+        if let Ok(f) = SstFooter::decode_raw(&footer, file_size) {
+            let bloom_end = f.bloom_offset + (f.bloom_len as u64);
+            let fence_end = f.fence_offset + (f.fence_len as u64);
+            assert_eq!(bloom_end, f.fence_offset);
+            assert_eq!(fence_end + (SST_FOOTER_SIZE as u64), file_size);
+            kani::cover!(f.bloom_len > 0 && f.fence_len > 0, "disjoint non-empty bloom & fence tables");
         }
     }
 }

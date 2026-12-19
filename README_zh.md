@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/badge/release-v1.10.0-blue.svg)](https://github.com/ych/oifs/releases/tag/1.10.0)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024%20%7C%201.85%2B-orange.svg)](Cargo.toml)
-[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-172%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
+[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-186%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
 [![BaaaTON Certified](https://baaaton.com/api/v1/certify/badge/pg_dyn_mcp_mwrq0scq_v6be.svg)](https://baaaton.com/agora/pg_dyn_mcp_mwrq0scq_v6be)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-0ea5e9.svg)](https://deepwiki.com/ych/oifs)
 <!-- [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/ych/oifs) -->
@@ -281,7 +281,7 @@ int main() {
 *   **WAL v2、全鏈路中繼資料 CRC32C 與 Master Fencing**：選配 33 區塊（1 Header + 128 KiB Ring）WAL v2（`WAL2` 含單調遞增 `master_epoch` 防殭屍寫入）、Block 0 `FeatureFlagsHeader`（`OIFX`）與 `MasterFencingSlot`（`OFEN`）、Per-OFD 鎖（`F_OFD_SETLK` / `flock` 並於卸載或 `fork` 前顯式解鎖）、Inode v3/v4 CRC32C + POSIX `xattr` + `SEEK_DATA`/`SEEK_HOLE`、`FEATURE_INCOMPAT_METADATA_CRC` 保護間接塊（`OIND`）與目錄塊（`ODIR`）並支援 `oifs scrub` 深度巡檢與 Prometheus 延遲指標（`oifs metrics`）。
 *   **128B 快取線隔離與 32 分片並行**：32 分片費氏雜湊 `BoundedInodeCache` / `ShardedDirCache`、16/64 分片底層快取、`zstd_pool` 工作竊取計數與 `auto_grow_enabled` 旁路旗標皆以 128-byte `CachePadded` 隔離消除跨核心 False Sharing，搭配鎖外 SIMD 濾鏡／壓縮／加密與非阻塞 `flush()`。
 *   **密碼學縱深防禦與 Block 0 Keyslots（`KEK -> DEK`）**：`"OIFSKS01"` Keyslot 支援持久化 OWASP Argon2id（`64 MiB`, `t=3`, `p=4`）、O(1) 金鑰輪換（`oifs passwd`）、`RawKey256` 與混合後量子 `X-Wing` 擴充、BLAKE2b-512 子金鑰隔離、SuperBlock `header_mac` 防降級驗證、預設硬體加速 C2SP `XAES-256-GCM`＋RFC 8452 `AES-256-GCM-SIV` 檔名（完整相容 `XChaCha20-Poly1305`）、新區塊清零、OOM/解壓炸彈邊界防護與預設僅綁 loopback 的 TCP IPC。
-*   **形式化驗證與測試覆蓋**：**172 項 AWS Kani (CBMC) 數學證明**、確定性故障注入測試（DST）、Bolero 模糊測試、Shuttle 並行排程驗證與 **94 組整合測試套件**（詳見 [`SECURITY.md`](SECURITY.md)）。
+*   **形式化驗證與測試覆蓋**：**186 項 AWS Kani (CBMC) 數學證明**（8 項函式契約＋178 項標準證明，含 5 項組合式 `#[kani::stub_verified]` 證明）、確定性故障注入測試（DST）、Bolero 模糊測試、Shuttle 並行排程驗證與 **94 組整合測試套件**（詳見 [`SECURITY.md`](SECURITY.md)）。
 
 ---
 
@@ -336,7 +336,7 @@ OIFS_STORAGE_MODE=pread cargo test --release --test transfer_test --test rename_
 # 執行真實核心 FUSE 掛載端對端測試與 APFS 對照 benchmark（需 macFUSE 或 /dev/fuse）
 cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
 
-# 平行執行全部 172 項 Kani 數學形式化證明
+# 平行執行全部 186 項 Kani 數學形式化證明
 cargo kani --lib -j 8 --output-format=terse
 
 # 一鍵發布前檢查（fmt、clippy、build、test、shuttle、kani、coverage）

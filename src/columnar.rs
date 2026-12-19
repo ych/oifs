@@ -941,6 +941,7 @@ impl ZoneMap {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 enum HeaderFooterErr {
     FileTooSmall,
     InvalidMagic,
@@ -996,6 +997,7 @@ impl HeaderFooterErr {
 
 /// Decoded 32-byte container header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct ColumnarHeader {
     pub version: u32,
     pub row_group_rows: u32,
@@ -1019,6 +1021,19 @@ impl ColumnarHeader {
         buf
     }
 
+    #[cfg_attr(
+        kani,
+        kani::ensures(|res: &Result<Self, HeaderFooterErr>| match *res {
+            Ok(h) => {
+                h.version == COLUMNAR_VERSION
+                    && h.row_group_rows > 0
+                    && h.num_columns > 0
+                    && (h.num_columns as usize) <= MAX_COLUMNAR_COLS
+                    && file_size >= (COLUMNAR_HEADER_SIZE + COLUMNAR_FOOTER_SIZE) as u64
+            }
+            Err(_) => true,
+        })
+    )]
     #[inline]
     fn decode_raw(raw: &[u8; COLUMNAR_HEADER_SIZE], file_size: u64) -> Result<Self, HeaderFooterErr> {
         if file_size < (COLUMNAR_HEADER_SIZE + COLUMNAR_FOOTER_SIZE) as u64 {
@@ -1067,6 +1082,7 @@ impl ColumnarHeader {
 
 /// Decoded 20-byte container footer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct ColumnarFooter {
     pub meta_offset: u64,
     pub meta_len: u32,
@@ -1085,6 +1101,20 @@ impl ColumnarFooter {
         buf
     }
 
+    #[cfg_attr(
+        kani,
+        kani::ensures(|res: &Result<Self, HeaderFooterErr>| match *res {
+            Ok(f) => {
+                f.meta_offset >= COLUMNAR_HEADER_SIZE as u64
+                    && (f.meta_len as usize) <= MAX_COLUMNAR_META_BYTES
+                    && f.meta_offset
+                        .checked_add(f.meta_len as u64)
+                        .and_then(|x| x.checked_add(COLUMNAR_FOOTER_SIZE as u64))
+                        == Some(file_size)
+            }
+            Err(_) => true,
+        })
+    )]
     #[inline]
     fn decode_raw(raw: &[u8; COLUMNAR_FOOTER_SIZE], file_size: u64) -> Result<Self, HeaderFooterErr> {
         if file_size < (COLUMNAR_HEADER_SIZE + COLUMNAR_FOOTER_SIZE) as u64 {
@@ -2061,6 +2091,44 @@ mod kani_proofs {
                 .checked_add(ftr.meta_len as u64)
                 .and_then(|x| x.checked_add(COLUMNAR_FOOTER_SIZE as u64));
             assert_eq!(end, Some(file_size));
+        }
+    }
+
+    #[kani::proof_for_contract(ColumnarHeader::decode_raw)]
+    fn contract_columnar_header_decode_raw() {
+        let raw: [u8; COLUMNAR_HEADER_SIZE] = kani::any();
+        let file_size: u64 = kani::any();
+        let res = ColumnarHeader::decode_raw(&raw, file_size);
+        kani::cover!(res.is_ok(), "valid header contract branch reachable");
+        kani::cover!(res.is_err(), "invalid header contract branch reachable");
+    }
+
+    #[kani::proof_for_contract(ColumnarFooter::decode_raw)]
+    fn contract_columnar_footer_decode_raw() {
+        let raw: [u8; COLUMNAR_FOOTER_SIZE] = kani::any();
+        let file_size: u64 = kani::any();
+        let res = ColumnarFooter::decode_raw(&raw, file_size);
+        kani::cover!(res.is_ok(), "valid footer contract branch reachable");
+        kani::cover!(res.is_err(), "invalid footer contract branch reachable");
+    }
+
+    #[kani::proof]
+    #[kani::stub_verified(ColumnarHeader::decode_raw)]
+    #[kani::stub_verified(ColumnarFooter::decode_raw)]
+    fn proof_compositional_columnar_metadata_window() {
+        let hdr_raw: [u8; COLUMNAR_HEADER_SIZE] = kani::any();
+        let ftr_raw: [u8; COLUMNAR_FOOTER_SIZE] = kani::any();
+        let file_size: u64 = kani::any();
+        if let (Ok(hdr), Ok(ftr)) = (
+            ColumnarHeader::decode_raw(&hdr_raw, file_size),
+            ColumnarFooter::decode_raw(&ftr_raw, file_size),
+        ) {
+            assert_eq!(hdr.version, COLUMNAR_VERSION);
+            let meta_start = ftr.meta_offset;
+            let meta_end = meta_start.checked_add(ftr.meta_len as u64).unwrap();
+            assert!(meta_start >= COLUMNAR_HEADER_SIZE as u64);
+            assert!(meta_end <= file_size - COLUMNAR_FOOTER_SIZE as u64);
+            kani::cover!(ftr.meta_len > 0, "non-empty verified metadata window");
         }
     }
 }

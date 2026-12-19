@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/badge/release-v1.10.0-blue.svg)](https://github.com/ych/oifs/releases/tag/1.10.0)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024%20%7C%201.85%2B-orange.svg)](Cargo.toml)
-[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-172%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
+[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-186%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
 [![BaaaTON Certified](https://baaaton.com/api/v1/certify/badge/pg_dyn_mcp_mwrq0scq_v6be.svg)](https://baaaton.com/agora/pg_dyn_mcp_mwrq0scq_v6be)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-0ea5e9.svg)](https://deepwiki.com/ych/oifs)
 <!-- [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/ych/oifs) -->
@@ -281,7 +281,7 @@ int main() {
 *   **Transactional WAL v2, End-to-End Metadata CRC32C & Master Fencing**: Opt-in 33-block (1 header + 128 KiB ring) WAL v2 (`WAL2` with monotonic `master_epoch` fencing against stale zombie writes), Block 0 `FeatureFlagsHeader` (`OIFX`) & `MasterFencingSlot` (`OFEN`), per-OFD locking (`F_OFD_SETLK` / `flock` with explicit `unlock_whole_file` across concurrent `fork()`), Inode v3/v4 CRC32C + POSIX `xattr` + `SEEK_DATA`/`SEEK_HOLE`, `FEATURE_INCOMPAT_METADATA_CRC` indirect (`OIND`) & directory (`ODIR`) CRC32C with online `oifs scrub`, and Prometheus runtime latency metrics (`oifs metrics`).
 *   **128B Cache-Line Isolation & 32-Shard Concurrency**: 32-shard Fibonacci-hashed `BoundedInodeCache` & `ShardedDirCache`, 16/64-shard caches and `zstd_pool` workers isolated with 128-byte `CachePadded` alignment against cross-core false sharing, out-of-lock SIMD filter / Zstd / AEAD execution, and non-blocking `flush()`.
 *   **Hardened Cryptography & Keyslots (`KEK -> DEK`)**: Block 0 `"OIFSKS01"` Keyslots with persisted OWASP/RFC 9106 Argon2id (`64 MiB`, `t=3`, `p=4`), O(1) rotation (`oifs passwd`), `RawKey256` & hybrid PQC `X-Wing` hooks, BLAKE2b-512 subkeys, SuperBlock `header_mac` anti-downgrade authentication, default hardware-accelerated C2SP `XAES-256-GCM` + RFC 8452 `AES-256-GCM-SIV` filenames (plus legacy `XChaCha20-Poly1305`), zeroed block reuse, owner-only `0600` files, bounded OOM/bomb protections, and loopback-only default TCP IPC (`--allow-remote-ipc` opt-in).
-*   **Formal Verification & Quality Assurance**: **172 AWS Kani (CBMC) formal proofs**, deterministic fault-injection simulation (DST), Bolero property/fuzz testing, Shuttle DPOR concurrency testing, and **94 integration test suites** (see [`SECURITY.md`](SECURITY.md)).
+*   **Formal Verification & Quality Assurance**: **186 AWS Kani (CBMC) formal proofs** (8 function contracts + 178 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs), deterministic fault-injection simulation (DST), Bolero property/fuzz testing, Shuttle DPOR concurrency testing, and **94 integration test suites** (see [`SECURITY.md`](SECURITY.md)).
 
 ---
 
@@ -336,7 +336,7 @@ OIFS_STORAGE_MODE=pread cargo test --release --test transfer_test --test rename_
 # Run live kernel FUSE mount E2E tests & APFS benchmark (requires macFUSE or /dev/fuse)
 cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
 
-# Run all 172 Kani formal verification proofs in parallel
+# Run all 186 Kani formal verification proofs in parallel
 cargo kani --lib -j 8 --output-format=terse
 
 # One-click pre-release verification (fmt, clippy, build, test, shuttle, kani, coverage)

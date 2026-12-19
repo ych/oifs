@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:cb19617213f7df9472f440f2a4b98eaabca31d71cdb54e534696bc37414365d1",
+  "pageVersion": "sha256:552bbac0d1437227037b378223f920705085eb5833c8f3fe4598334bbbaf4820",
   "claims": [
     {
       "id": "claim_4240674eefe249339b66289673b2e37b",
@@ -157,8 +157,8 @@
       "statement": "MetadataOp journal framing uses five variants (SetInodeBitmap, SetDataBitmap, SetDataBitmapRange, WriteInode, WriteBlockSlice) coalesced into canonical phase order (inode bitmap → data bitmap → block slices → inodes) and encoded into CRC32C-protected WAL frames with commit markers for atomic recovery.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L1060-L1140",
-          "version": "repo-lines-v1:sha256:60f536e71bead3e24968fa647a82292e81c75ad86c36f94083822772a026d6a8:eyJzZWxlY3RlZExpbmVDb3VudCI6ODEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkMjQ4MmUzMjQ2OWE3ZjU4ZjFlMDU5NjEyOGUxOWM1NmM5ZGY0OTRhZmNkZWE0YWUwZWE1MDEwMjgwN2QyNGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU2YjQwOWMxYTE2YWY3ZDU0NWQzMzdmYzJkMmQ3ZmFmZThlZWY0MWIzMzIwNWVlNTVkOGVlODY5NGI4ZjY5ODUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjZGRhYTQ1YWQzOTBjNzkwZmQ3ZjZlZDY0NjI1YzY2ZjQzNjNkYjQ4MmI2Mzc5NmMyNGUwZGI4N2ZlOWE3NDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdmYjI0NTgxZjE1NmIzOGQ0OWVlNTc5NDM5OTRlNDEwODk4NWU5MzI2MGY1MDljNWY3OGVhOTI1YzMzYTBhYTUifQ"
+          "resource": "repo://src/journal.rs#L1060-L1144",
+          "version": "repo-lines-v1:sha256:b45e42c4c12ecd63840ba367633cdd852d8d9688025b26357f0d5c922e09110b:eyJzZWxlY3RlZExpbmVDb3VudCI6ODUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkMjQ4MmUzMjQ2OWE3ZjU4ZjFlMDU5NjEyOGUxOWM1NmM5ZGY0OTRhZmNkZWE0YWUwZWE1MDEwMjgwN2QyNGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU2YjQwOWMxYTE2YWY3ZDU0NWQzMzdmYzJkMmQ3ZmFmZThlZWY0MWIzMzIwNWVlNTVkOGVlODY5NGI4ZjY5ODUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjZGRhYTQ1YWQzOTBjNzkwZmQ3ZjZlZDY0NjI1YzY2ZjQzNjNkYjQ4MmI2Mzc5NmMyNGUwZGI4N2ZlOWE3NDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdmYjI0NTgxZjE1NmIzOGQ0OWVlNTc5NDM5OTRlNDEwODk4NWU5MzI2MGY1MDljNWY3OGVhOTI1YzMzYTBhYTUifQ"
         },
         {
           "resource": "repo://src/journal.rs#L200-L260",
@@ -173,6 +173,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-17T14:42:28.745Z"
+    "at": "2026-12-19T13:40:22.687Z"
   }
 }

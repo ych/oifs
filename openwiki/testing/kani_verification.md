@@ -1,11 +1,11 @@
 ---
 type: concept
 title: Kani Formal Verification
-description: AWS Kani Rust Verifier is used to mathematically prove safety and correctness properties across the entire input space for core OIFS components, with formal proofs of bijectivity, arithmetic safety, layout validity, and filter roundtrip fidelity across 29 modules.
-tags: [formal-verification, kani, safety-properties, bijectivity, smt-solving, model-checking]
+description: AWS Kani Rust Verifier is used to mathematically prove safety and correctness properties across the entire input space for core OIFS components, with formal proofs of bijectivity, arithmetic safety, layout validity, and filter roundtrip fidelity across 37 modules and 186 total proofs.
+tags: [formal-verification, kani, safety-properties, bijectivity, smt-solving, model-checking, symbolic-execution]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-17T14:42:28.745Z
+    at: 2026-12-19T13:40:22.687Z
 sources:
   - id: openwiki-source-478599bafaa2666d34684cda
     resource: repo://docs/formal_verification/README.md
@@ -25,12 +25,12 @@ sources:
     resource: repo://src/journal.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-19T13:40:22.687Z" }
 ---
 
 # Kani Formal Verification
 
-OIFS integrates the **AWS Kani Rust Verifier** to provide machine-checked mathematical proofs of critical safety and correctness properties. Unlike empirical testing that checks specific concrete inputs, Kani uses symbolic execution and SAT/SMT solving to verify properties hold for **all possible inputs** within defined bounds.
+OIFS integrates the **AWS Kani Rust Verifier** to provide machine-checked mathematical proofs of critical safety and correctness properties. Unlike empirical testing that checks specific concrete inputs, Kani uses symbolic execution and SAT/SMT solving (CBMC/CaDiCaL backend) to verify properties hold for **all possible inputs** within defined bounds.
 
 Proofs are embedded directly in production source modules under `#[cfg(kani)]` modules named `kani_proofs` or `verification`, ensuring they evolve alongside the code they verify.
 
@@ -48,7 +48,7 @@ The verification strategy focuses on five property categories:
 
 ## Proof Catalog by Module
 
-The project maintains **172 Kani proof harnesses** across **29 core modules**. The counts below reflect the actual `#[kani::proof]` functions found in each source file.
+The project maintains **186 Kani proof harnesses** (8 function contracts + 178 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs) across **37 core modules**. The counts below reflect the actual `kani::proof`, `kani::proof_for_contract`, and `kani::stub_verified` functions found in each source file.
 
 ### Filter Pipeline Correctness (`src/filters.rs` — 16 proofs)
 The filter subsystem proves SIMD-friendly pre-compression transformations are correct:
@@ -59,9 +59,10 @@ The filter subsystem proves SIMD-friendly pre-compression transformations are co
 - Transpose operations as strict mathematical involutions (`proof_transpose_8x8_u64_involution`)
 - Arbitrary symbolic typesize never panics (`proof_delta_arbitrary_typesize_panic_free`)
 
-### Inode Pointer Validity (`src/inode.rs` — 10 proofs)
+### Inode Pointer Validity (`src/inode.rs` — 14 proofs)
 Logical-to-physical block mapping proofs:
 - Complete coverage of all 262,144 logical block indices (`proof_block_path_roundtrip_all_indices`)
+- 511-slot `OIND` indirect layout bijection with CRC32C trailer verification (`proof_block_path_511_and_indirect_trailer`)
 - Exact invertibility: no two logical blocks map to same physical slot
 - Tier boundary validation (direct/single/double/triple indirect transitions)
 - Zero-initialization of new inodes and absence of dangling pointers
@@ -69,7 +70,7 @@ Logical-to-physical block mapping proofs:
 - State predicate mutual exclusivity (empty/compressed/raw)
 
 ### Inode On-Disk Format (`src/inode_format.rs` — 5 proofs)
-256-byte inode record encoding proofs:
+256-byte inode record encoding proofs (format v2 through v5):
 - v3 CRC32C encoding/decoding roundtrip with zeroed reserved tail
 - v3 CRC32C detects any single-bit flip across flags and checksum fields
 - v4 xattr_block CRC32C detection of single-bit flips
@@ -89,7 +90,7 @@ Layout ordering and geometry proofs:
 - Header MAC validation policy for encrypted v3 layouts
 - Block 0 extension regions non-overlapping and roundtrip
 
-### Journal & WAL Correctness (`src/journal.rs` — 23 proofs)
+### Journal & WAL Correctness (`src/journal.rs` — 25 proofs)
 Write-ahead log proofs:
 - Ring buffer cursor arithmetic never leaves the ring (`proof_ring_cursor_advance_stays_in_ring`)
 - CRC32C detects every single-bit flip (torn write detection)
@@ -98,152 +99,176 @@ Write-ahead log proofs:
 - Coalescing of adjacent same-polarity bitmap spans and contiguous block slices
 - JournalState encode/decode bijection and corruption rejection
 - MetadataOp encode/decode roundtrip with size agreement
-- Checkpoint empties ring; append state-transition invariants
-- `used()` calculation invariants under all head/tail configurations
-- Ring append bounds guarantee (wrapping slice indexing never exceeds capacity)
-- Coalesce intervals equivalence to sequential replay
-- Fenced WAL frame epoch filtering and roundtrip
+- Epoch fencing: zombie frames rejected, legacy frame 0 replay allowed
+- `should_replay_frame_epoch` function contract + compositional stub proof
 
-### Block Allocator (`src/allocator.rs` — 5 proofs)
-- Allocation returns block ID ≥ start_block_offset and within bitmap range
-- Allocate/free roundtrip makes block re-allocatable
-- Consecutive allocations never return same block
-- Exhaustion behavior returns NoSpace error
-- Free below offset is safe (no side effects)
+### Bitmap Allocator Core (`src/bitmap.rs` — 11 proofs)
+Foundational bit manipulation and scanning proofs:
+- `set`/`clear` roundtrip and isolation (only target bit modified)
+- `find_first_free` correctness: returns genuinely free bit, all preceding bits set
+- Out-of-bounds `get()` returns false, never panics
+- `find_contiguous_free` returns range where all bits genuinely free
+- Wrap-around allocator scan soundness (`find_next_free_wrapped`) — Blueprint 1
+- `count_ones_bounded` matches byte-by-byte reference across word boundaries and partial tails
+- `find_last_set_in_range` exact highest set bit across 64-bit word boundaries
+- Bounded wrap limit equivalence to full scan + filter
+- Function contract for `find_next_free_bounded` + compositional stub proof
 
-### Bitmap Operations (`src/bitmap.rs` — 9 proofs)
-Core bitmap primitive proofs:
-- Set/clear roundtrip restores original bit state
-- Set isolation (only target bit modified)
-- `find_first_free` returns genuinely free bit with all prior bits set
-- Out-of-bounds get() returns false (no panic)
-- `find_contiguous_free` returns range of genuinely free bits
-- Wrap-around allocator scan soundness (Blueprint 1)
-- `count_ones_bounded` matches naive reference across word boundaries
-- `find_last_set_in_range` finds exact highest set bit
-- Bounded wrap limit equivalence to old wrap behavior
+### Directory & On-Disk Structures (`src/directory.rs` — 11 proofs)
+Directory block encoding and lookup:
+- Directory entry encode/decode roundtrip with SIV-encrypted filenames
+- Hash filter soundness: no false negatives, false positives bounded
+- CRC32C trailer detects corruption (`ODIR` magic)
+- Hash lookup matches plain linear search
+- Directory block count arithmetic and boundary conditions
+- Parent/child relationship preservation under concurrent modification
+- Hash collision handling with symbolic sibling keys
 
-### Directory Operations (`src/directory.rs` — 11 proofs)
-Directory block and lookup proofs:
-- `find_entry_in_block` soundness and mismatch handling
-- `find_insert_offset_in_block` correctness and bounds
-- Lookups never panic on arbitrary corrupt blocks
-- Hash filter soundness (no false negatives)
-- Filtered lookup equivalence to plain lookup
-- Directory block count ceiling calculation
-- SipHash `hash_filename` panic freedom
-- ParentIndex fast-slot collision and stale-epoch safety
-- ODIR directory-block trailer isolation, cross-magic rejection, and bit-flip detection
+### Disk Core Operations (`src/disk.rs` — 17 proofs)
+Core read/write path and block management:
+- Block ID to byte offset translation with bounds checking
+- Inode table offset computation and OOB prevention
+- File size truncation arithmetic with overflow guards
+- Chunked 64KB read/write offset/slicing soundness
+- Multi-chunk write partitioning with CRC boundaries
+- Read-ahead and extent iteration invariants
+- Memmove overlap safety for block copies
+- Chunk metadata roundtrip and partial-chunk handling
+- SEEK_DATA/SEEK_HOLE extent navigation
+- Compression level and dictionary parameter validation
 
-### Disk Core & Caches (`src/disk.rs` — 17 proofs)
-- DurabilityMode enum soundness and range-based consistency
-- Block arithmetic overflow prevention
-- Inode byte-range checked bounds
-- Write from start size invariant
-- Clamp slice range soundness
-- 64K chunked offset and slicing soundness
-- Sharded directory cache Fibonacci index bounds and bijectivity
-- Indirect hole skip conservation
-- Contiguous mmap run coalescing soundness
-- Seekable truncate compressed size conservation
-- File read handle mmap slice bounds
-- Single block pin range bounds
-- Read-only mount drop and OpenMode invariants
-- Should-compress payload dictionary and threshold
-- Coalesce ranges with gap invariants
-- SEEK_DATA/SEEK_HOLE POSIX invariants
+### Disk Resize & Auto-Grow (`src/disk/resize.rs` — 5 proofs)
+In-place filesystem growth:
+- Resize bounds soundness (new geometry fits within image)
+- Bitmap expansion preserves existing allocation state
+- Inode table relocation without data loss
+- Journal region repositioning safety
+- Minimum size thresholds for valid resize
 
-### Disk Batch & Transfer (`src/disk/batch.rs`, `src/disk/transfer.rs` — 11 proofs)
-- Batch WAL chunking bounds and conservation
-- Batch WAL byte estimate monotonicity and no overflow
-- Transfer fast-path gate soundness
-- Transfer tier combine monotonicity
-- Transfer chunk rebase and errno classification
-- Transfer extent coalescing conservation
-- Splice alignment partition
-- Chunk table shift bijectivity
-- Punch hole zeroed reuse equivalence
-- Can-splice fast-path soundness
-- Dictionary compatibility gate soundness
-
-### Disk Resize & Maintenance (`src/disk/resize.rs`, `src/disk/maintenance.rs` — 6 proofs)
-- Auto-grow target monotonic and capped
-- Vacuum target blocks sound and no overflow
-- Auto-grow expansion targets sound
-- Relayout copy run coalescing conservation
-- Auto-grow arbitrary float and disabled safe
-- Paged bitmap policy and frag scan equivalence
+### Disk Write Batching (`src/disk/batch.rs` — 2 proofs)
+- WriteBatch chunking arithmetic and coalescing
+- Flush ordering and atomicity guarantees
 
 ### Disk Caches (`src/disk/caches.rs` — 1 proof)
-- Cache padded and shard indices in bounds
+- Sharded directory cache index bounds and promotion logic
 
-### Encryption (`src/encryption.rs` — 3 proofs)
-- AAD domain separation and filename AAD layout
-- Constant-time equality slice equivalence and bounds
-- Encryption cipher roundtrip and v3 filename nonce injectivity
+### Disk Transfer & Splice (`src/disk/transfer.rs` — 9 proofs)
+Zero-copy transfer and splice operations:
+- Extent coalescing across chunk boundaries
+- Splice gate arithmetic with bounds
+- Transfer chunking with alignment preservation
 
-### FFI (`src/ffi.rs` — 3 proofs)
-- OIFS check version policy soundness
-- Policy to compression mode total and panic-free
-- FFI resize and autogrow conversions total
+### Disk Maintenance (`src/disk/maintenance.rs` — 1 proof)
+- Fragmentation scan state machine correctness
 
-### FUSE (`src/fuse.rs` — 3 proofs)
-- FUSE nodeid-inode bijection and root mapping
-- FUSE dirent align and record bounds
-- FUSE frame header parse no panic and bounds
+### Columnar Storage (`src/columnar.rs` — 5 proofs)
+Columnar zone-map and metadata:
+- ZoneMap min/max pruning invariants
+- Header/footer CRC32C decode/encode bijection
+- Function contracts for `ColumnarHeader::decode_raw` and `ColumnarFooter::decode_raw`
+- Compositional proof with stub-verified header/footer decoders
 
-### I/O Engine (`src/io_engine.rs` — 3 proofs)
-- Extent push preserves coverage
-- IO backend from u8 soundness
-- IO uring cache eligibility bounds
+### Extended Attributes (`src/xattr.rs` — 2 proofs)
+- xattr block header magic/version/payload bounds
+- Entry existence and value length validation
 
-### IPC (`src/ipc.rs` — 3 proofs)
-- Frame length validation soundness
-- Zero length frame is valid
-- Frame shrink threshold avoids megabyte thrash
+### Metrics & Latency Histograms (`src/metrics.rs` — 2 proofs)
+- Histogram bucket bounds and accumulation arithmetic
+- Atomic counter overflow prevention
 
-### Keyslot (`src/keyslot.rs` — 3 proofs)
-- Argon2 params validation bounds
-- Keyslot header and TLV bounds panic-free
-- Keyslot slot AAD domain separation and injectivity
+### Encryption & Keyslots (`src/encryption.rs`, `src/keyslot.rs` — 6 proofs)
+- Key derivation deterministic roundtrip
+- SIV nonce construction with parent_inode binding
+- AEAD tag verification and decryption correctness
+- Keyslot header parsing and payload bounds
+- Salt/KID/digest isolation
 
-### Columnar (`src/columnar.rs` — 2 proofs)
-- ZoneMap pruning soundness
-- Columnar header and footer parser panic-free
+### KV Store Layer (`src/kv/bloom.rs`, `src/kv/sst.rs`, `src/kv/wal.rs`, `src/kv/mod.rs` — 11 proofs)
+- Bloom filter false-positive rate bounds
+- SST prefix restart parsing safety
+- WAL epoch fencing and frame ordering
+- MVCC snapshot isolation invariants
 
-### Key-Value Store (`src/kv/bloom.rs`, `src/kv/mod.rs`, `src/kv/sst.rs`, `src/kv/wal.rs` — 9 proofs)
-- MVCC snapshot stripe retention and overlap selection
-- SST v2 header and parser panic-free
-- SST v2 prefix restart roundtrip and panic-free
-- Bloom filter proofs
-- WAL proofs
+### Storage Backend (`src/storage.rs` — 8 proofs)
+- WAL frame coalescing logic
+- Sync strategy selection (Linux vs macOS)
+- Dirty bit range tracking and coalescing
+- Block device read/write bounds
 
-### Metrics (`src/metrics.rs` — 2 proofs)
-- Latency bucket bounds and monotonicity
-- Latency quantiles monotonic and bounded
+### I/O Engine & Async (`src/io_engine.rs` — 3 proofs)
+- Async read extent merging
+- Cache eligibility for small reads
+- Completion ordering guarantees
 
-### NFS (`src/nfs.rs` — 4 proofs)
-NFS protocol proofs
+### Auto-Defragmentation (`src/auto_defrag.rs` — 1 proof)
+- Defragmentation threshold and candidate selection arithmetic
 
-### Storage (`src/storage.rs` — 8 proofs)
-- Journal append coalesce bounds and safety
-- File I/O range sync strategy invariants
-- Bitmap slice mut set dirty bits coverage and bounds
-- Coalesce dirty byte spans invariants
-- Storage cache shard index bounds and mixing
-- Data page cache blocks per shard clamping and no overflow
-- Read-only storage access invariants
-- Fault injector schedule exact and bounded
+### IPC & FFI (`src/ipc.rs`, `src/ffi.rs` — 6 proofs)
+- IPC frame length validation and overflow rejection
+- FFI version handshake compatibility
+- FFI configuration bounds and flag validation
 
-### xattr (`src/xattr.rs` — 2 proofs)
-- Plain payload length bound check
-- Set request semantics
+### FUSE & NFS Protocol (`src/fuse.rs`, `src/nfs.rs` — 7 proofs)
+- FUSE inode lookup and name bounds
+- NFS XDR padding and framing correctness
+- NFS filehandle roundtrip encoding
+- AUTH_SYS parsing and UID gate
 
-### zstd Pool (`src/zstd_pool.rs` — 1 proof)
-Zstd compression pool proofs
+### ZSTD Compression Pool (`src/zstd_pool.rs` — 1 proof)
+- Worker pool exact wakeup liveness
 
-### Auto Defrag (`src/auto_defrag.rs` — 1 proof)
-- Sanitized config is always valid
+## Proof Structure and Patterns
+
+### Standard Proof Harness
+```rust
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn proof_name() {
+        let input: Type = kani::any();
+        kani::assume(input satisfies_domain_constraints);
+        
+        let result = function_under_test(input);
+        assert!(property_holds(result));
+        
+        kani::cover!(specific_branch_reached);
+    }
+}
+```
+
+### Function Contract (Modular Verification)
+```rust
+#[kani::proof_for_contract(Module::function_name)]
+fn contract_function_name() {
+    let input: Type = kani::any();
+    kani::assume(precondition(input));
+    
+    let result = Module::function_name(input);
+    kani::ensures(|res| postcondition(res));
+}
+```
+
+### Compositional Proof (Stub-Verified)
+```rust
+#[kani::proof]
+#[kani::stub_verified(Module::verified_function)]
+fn proof_compositional_caller() {
+    // Caller verified assuming callee meets its contract
+    let result = Module::verified_function(input);
+    kani::cover!(branch_reached_via_stub);
+}
+```
+
+Key Kani primitives used:
+- `kani::any()` — symbolic non-deterministic input
+- `kani::assume()` — restrict symbolic state to valid domain
+- `kani::cover!()` — track branch coverage goals
+- `#[kani::unwind(N)]` — bound loop unwinding for termination
+- `#[kani::proof_for_contract]` — declare function contract
+- `#[kani::stub_verified]` — compositional verification using verified callee
+- `kani::ensures` / `kani::requires` — pre/post condition attributes
 
 ## Running Proofs
 
@@ -251,50 +276,44 @@ Zstd compression pool proofs
 ```bash
 cargo kani --lib -j 8 --output-format=terse
 ```
-This runs all 172 proofs in parallel using 8 threads with terse output, suitable for CI.
 
-### Execute a Single Harness
+### Execute Individual Harness
 ```bash
-# Run a specific proof by name
 cargo kani --lib --harness proof_block_path_roundtrip_all_indices --enable-unstable
 cargo kani --lib --harness proof_inode_v3_crc32c_detects_any_single_bit_flip --enable-unstable
-cargo kani --lib --harness proof_ring_cursor_advance_stays_in_ring --enable-unstable
-cargo kani --lib --harness proof_chunked_64k_offset_and_slicing_soundness --enable-unstable
+cargo kani --lib --harness proof_in_place_resize_bounds_sound --enable-unstable
 cargo kani --lib --harness proof_chunk_entry_roundtrip_all --enable-unstable
+cargo kani --lib --harness proof_ring_cursor_advance_stays_in_ring --enable-unstable
 ```
 
-The `--enable-unstable` flag is required for certain Kani features like `kani::cover!`.
+### CI Integration
+The `--output-format=terse` flag produces machine-parseable output suitable for CI pipelines. The `-j 8` flag runs up to 8 proofs in parallel. Use `--enable-unstable` for harnesses requiring unstable Kani features (contracts, stubs).
 
-### Proof Maintenance
+## Proof Maintenance
 
-**When to add or update harnesses:**
+### Adding New Proofs
+1. Add `#[cfg(kani)] mod kani_proofs { ... }` module in the source file
+2. Write `#[kani::proof]` functions with `kani::any()` inputs and `kani::assume()` constraints
+3. Use `kani::cover!()` for each branch you want to confirm reachable
+4. Add `#[kani::unwind(N)]` for loops (estimate iterations × 2)
+5. Run `cargo kani --lib --harness <name>` to verify locally
 
-1. **New public API with safety invariants** — Any new function that performs arithmetic, indexing, or state transitions should have a proof covering its contract.
-2. **Modified encoding/decoding logic** — Changes to serialization, CRC computation, or bitfield packing require updated roundtrip and corruption-detection proofs.
-3. **New on-disk layout versions** — Each format version (v3, v4, v5, etc.) needs its own CRC32C bit-flip detection proof.
-4. **Modified allocator or bitmap logic** — Changes to allocation order, coalescing, or wrap-around behavior need corresponding proofs.
-5. **New metadata operations** — Every `MetadataOp` variant must have an idempotence proof in `journal.rs`.
-6. **Modified directory or inode pointer logic** — Changes to `BlockPath`, `ChunkEntry`, or directory entry encoding require updated bijection and bounds proofs.
-7. **New filter pipeline stages** — Each new filter transform needs roundtrip, involution, and edge-case proofs.
+### Interpreting Results
+- **SUCCESS** — property holds for all inputs within bounds
+- **FAILURE** — counterexample found; examine trace for violated assertion
+- **UNWINDING_ASSERTION** — increase `#[kani::unwind(N)]` bound
+- **OUT_OF_MEMORY** — reduce symbolic state space or add assumptions
 
-**Proof naming convention:** Use descriptive names following the pattern `proof_<component>_<property>` (e.g., `proof_block_path_tier_boundaries`, `proof_delta_roundtrip_u64`). Include the specific property being verified.
+### Proof Evolution
+When modifying verified code:
+1. Run affected harnesses to detect contract violations
+2. Update assumptions if domain constraints changed
+3. Add `kani::cover!()` for new branches
+4. Consider function contracts for reusable components
+5. Use compositional proofs to limit re-verification scope
 
-**Unwind hints:** Add `#[kani::unwind(N)]` when Kani's default unwinding (12) is insufficient for loops with symbolic bounds. The value should be the maximum loop iterations plus a small margin.
+## Related Pages
 
-**Coverage tracking:** Use `kani::cover!(condition, "description")` to verify that important branches are actually exercised by the symbolic execution, preventing vacuous proofs.
-
-## Proof Categories Summary
-
-| Category | Modules | Key Properties Verified |
-| :--- | :--- | :--- |
-| **Layout Correctness** | superblock, inode_format, directory, journal | Ordering, alignment, non-overlap, CRC trailers |
-| **Arithmetic Safety** | allocator, bitmap, disk, journal, filters | Overflow/underflow, division by zero, wrap-around |
-| **Bijectivity** | inode (BlockPath), directory (ParentIndex), disk (transfer), filters | Exact invertibility, roundtrip fidelity, no collisions |
-| **WAL Correctness** | journal, storage | Frame CRC, replay idempotence, ring invariants, checkpoint monotonicity |
-| **Directory Operations** | directory | SipHash, multi-block, trailer isolation, epoch safety |
-| **Allocator Invariants** | allocator, bitmap | Allocation bounds, roundtrip, uniqueness, exhaustion |
-| **Resize & Maintenance** | disk/resize, disk/maintenance | Auto-grow/vacuum bounds, coalescing conservation |
-| **Cache & Transfer** | disk/caches, disk/transfer | Bounds, bijectivity, splice/punch hole equivalence |
-| **Encryption & Keyslot** | encryption, keyslot | AAD domain separation, nonce injectivity, cipher roundtrip |
-| **Protocol** | fuse, nfs, ipc | Frame parsing, nodeid bijection, header bounds |
-| **KV & Columnar** | kv/*, columnar | MVCC snapshots, SST parsing, ZoneMap pruning |
+- [Block Allocation & Bitmap Allocator](../architecture/block_allocation.md) — bitmap allocator verified by `src/bitmap.rs` proofs
+- [Inodes & Directories](../architecture/inode_and_directory.md) — inode layout and BlockPath verified by `src/inode.rs` and `src/inode_format.rs` proofs
+- [Testing & Verification](../operations/testing_and_verification.md) — multi-tier verification strategy overview

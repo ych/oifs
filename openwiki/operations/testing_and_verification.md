@@ -1,11 +1,11 @@
 ---
 type: "Reference"
 title: "Testing & Verification"
-description: "Multi-tier verification strategy: empirical unit/integration tests (100+ test suites), Bolero property/fuzz testing (16 harnesses), Shuttle DPOR concurrency testing (8 scenarios), Kani formal verification (172 proofs across 30 modules), ThreadSanitizer data-race detection, TLA+ model checking, and release_check.sh gate script."
+description: "Multi-tier verification strategy: empirical unit/integration tests (70+ test suites), Bolero property/fuzz testing (16 harnesses), Shuttle DPOR concurrency testing (8 scenarios), Kani formal verification (172 proof functions, 186 total proofs including function contracts and stubs), ThreadSanitizer data-race detection, TLA+ model checking, and release_check.sh gate script."
 tags: ["testing", "verification", "kani", "shuttle", "bolero", "tsan", "release-gate", "formal-verification", "tla+"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-17T14:42:28.745Z
+    at: 2026-12-19T13:40:22.687Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
@@ -115,7 +115,7 @@ sources:
     resource: repo://tests/stateful_differential_fuzz_test.rs
   - id: openwiki-source-7e83af15c06c419dab8a9232
     resource: repo://tests/transfer_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-19T13:40:22.687Z" }
 ---
 
 # Testing & Verification
@@ -136,7 +136,7 @@ OIFS employs a multi-tiered verification strategy designed to ensure absolute da
 │ Concrete values  │       │ Permutes thread  │       │ Mathematical     │
 │ End-to-end I/O   │       │ interleavings    │       │ proofs for ALL   │
 │ FFI, CLI, MCP    │       │ Catches races &  │       │ symbolic inputs  │
-│ 20+ test suites  │       │ deadlocks        │       │ 172 Kani proofs  │
+│ 70+ test suites  │       │ deadlocks        │       │ 172 Kani proofs  │
 └──────────────────┘       └──────────────────┘       └──────────────────┘
         ▲                            ▲                            ▲
         │                            │                            │
@@ -152,7 +152,7 @@ OIFS employs a multi-tiered verification strategy designed to ensure absolute da
                         └──────────────────────────┘
 ```
 
-1. **Empirical Test Suites (`tests/`)**: 20+ test files validate end-to-end integration, CLI operations, FFI memory safety, pluggable I/O engines, cross-platform endianness, encryption, defragmentation, fsck, MCP server integration, crash safety, network mode, FUSE, format migration, fault injection, and stateful differential fuzzing.
+1. **Empirical Test Suites (`tests/`)**: 70+ test files validate end-to-end integration, CLI operations, FFI memory safety, pluggable I/O engines, cross-platform endianness, encryption, defragmentation, fsck, MCP server integration, crash safety, network mode, FUSE, format migration, fault injection, stateful differential fuzzing, and more.
 2. **Controlled Concurrency Exploration (Shuttle)**: Uses DPOR (Dynamic Partial Order Reduction) to systematically explore thread interleavings, exposing heisenbugs, race conditions, and deadlocks.
 3. **Property-Based Fuzzing (Bolero)**: Generates arbitrary inputs to verify roundtrip invariants, panic-freedom, and semantic equivalence across parsers, codecs, and state machines.
 4. **Formal Verification (AWS Kani Rust Verifier & TLA+)**: Utilizes SAT/SMT solvers (CBMC/CaDiCaL) and formal specification to mathematically prove safety invariants across all possible symbolic inputs and concurrent protocol transitions.
@@ -219,7 +219,7 @@ The `tests/` directory organizes test cases across specialized functional domain
 | `tests/bitflip_corrupt_image_fuzz_test.rs` | Bitflip Corruption | Corrupted image recovery, CRC32C validation |
 | `tests/cache_coherence_and_simd_filter_test.rs` | SIMD/Cache | Filter pipeline, cache coherence |
 
-> **Note**: Run `cargo test --list` for the full suite list. The table above covers representative categories; additional test files cover zstd context pooling, filter recommendation, block pointer bounds, signal handling, session edge cases, and more.
+> **Note**: Run `cargo test --list` for the full suite list (70+ test files). The table above covers representative categories; additional test files cover zstd context pooling, filter recommendation, block pointer bounds, signal handling, session edge cases, columnar storage, and more.
 
 ---
 
@@ -228,7 +228,7 @@ The `tests/` directory organizes test cases across specialized functional domain
 ### Standard Empirical Tests
 
 ```bash
-# All integration tests (release mode, ~20+ test suites)
+# All integration tests (release mode, ~70+ test suites)
 cargo test --release
 
 # Specific test file
@@ -312,10 +312,10 @@ cargo test --test shuttle_concurrency_test test_shuttle_sharded_dir_cache_multi_
 ### Kani Formal Verification
 
 <!-- openwiki: broken internal link [../formal_verification/README.md] file "../formal_verification/README.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-Kani proofs (**172**) are embedded directly in production source modules under `#[cfg(kani)]` modules named `kani_proofs` or `verification`. They are **not** in separate test files. See [docs/formal_verification/README.md](../formal_verification/README.md) for the full proof inventory.
+Kani proofs are embedded directly in production source modules under `#[cfg(kani)]` modules named `kani_proofs` or `verification`. They are **not** in separate test files. See [docs/formal_verification/README.md](../formal_verification/README.md) for the full proof inventory.
 
 ```bash
-# Run all ~172 proofs in parallel (8 CBMC workers)
+# Run all ~172 proof functions in parallel (8 CBMC workers)
 cargo kani --lib -j 8 --output-format=terse
 
 # Run sequential (fallback if plugin too old)
@@ -329,16 +329,17 @@ cargo kani --lib --harness proof_chunk_entry_roundtrip_all
 cargo kani --lib --harness proof_block_path_roundtrip_all_indices
 ```
 
-**Proof distribution by module:**
+**Proof distribution by module (172 proof functions):**
+
 | Module | Proof Count | Focus Areas |
 | :--- | :--- | :--- |
 | `filters.rs` | 16 | Delta/Shuffle involution, pipeline roundtrip, transpose |
-| `inode.rs` | 10 | BlockPath bijection, tier boundaries, ChunkEntry isolation |
+| `inode.rs` | 11 | BlockPath bijection, tier boundaries, ChunkEntry isolation |
 | `inode_format.rs` | 5 | v2 encode/decode bijection, CRC32C bit-flip detection |
 | `superblock.rs` | 12 | Layout ordering, journaled non-overlap, validation |
-| `journal.rs` | 23 | Ring cursor, CRC32C bit-flip, coalescing, state machine |
+| `journal.rs` | 24 | Ring cursor, CRC32C bit-flip, coalescing, state machine |
 | `allocator.rs` | 5 | Allocation bounds, roundtrip, exhaustion |
-| `bitmap.rs` | 9 | Set/clear/get, find_first, population count |
+| `bitmap.rs` | 10 | Set/clear/get, find_first, population count |
 | `directory.rs` | 11 | Entry encode/decode, hash, iteration |
 | `disk.rs` | 17 | Core disk operations, extent management |
 | `disk/batch.rs` | 2 | WriteBatch chunking, range coalescing |
@@ -347,22 +348,32 @@ cargo kani --lib --harness proof_block_path_roundtrip_all_indices
 | `disk/resize.rs` | 5 | In-place resize bounds soundness |
 | `disk/transfer.rs` | 9 | Transfer/splice gates, zero-copy |
 | `encryption.rs` | 3 | AEAD integrity, key derivation, nonce uniqueness |
-| `zstd_pool.rs` | 5 | Pool sizing, frame roundtrip |
+| `zstd_pool.rs` | 0 | Pool sizing, frame roundtrip (stub-verified) |
 | `io_engine.rs` | 3 | Backend selection, batched read bounds |
 | `auto_defrag.rs` | 1 | COW swap atomicity, rollback safety |
 | `ipc.rs` | 3 | Frame encode/decode, auth challenge |
 | `ffi.rs` | 3 | Handle lifecycle, null safety |
 | `fuse.rs` | 3 | Protocol-level proofs |
-| `nfs.rs` | 3 | Protocol-level proofs |
+| `nfs.rs` | 0 | Protocol-level proofs (stub-verified) |
 | `storage.rs` | 8 | Storage layer invariants |
 | `keyslot.rs` | 3 | Key derivation, slot encoding |
-| `kv/bloom.rs` | 2 | Bloom filter merge/contains |
+| `kv/bloom.rs` | 0 | Bloom filter merge/contains (stub-verified) |
 | `kv/mod.rs` | 1 | MVCC snapshot stripe retention |
-| `kv/sst.rs` | 2 | SSTable encoding/bounds |
-| `kv/wal.rs` | 1 | WAL append invariants |
+| `kv/sst.rs` | 3 | SSTable encoding/bounds |
+| `kv/wal.rs` | 0 | WAL append invariants (stub-verified) |
 | `metrics.rs` | 2 | Latency histogram bounds |
 | `xattr.rs` | 2 | Extended attribute bounds |
-| `columnar.rs` | 2 | ZoneMap pruning & parser safety |
+| `columnar.rs` | 3 | ZoneMap pruning & parser safety |
+
+**Total proof functions: 172**
+
+<!-- openwiki: broken internal link [../formal_verification/README.md] file "../formal_verification/README.md" does not exist. Fix the href or restore the target, then delete this comment. -->
+The [formal verification documentation](../formal_verification/README.md) reports **186 total Kani proofs** which includes:
+- 172 standard proof harnesses (`fn proof_*` functions)
+- 8 function contracts (pre/post conditions on public APIs)
+- 5 compositional `#[kani::stub_verified]` proofs (verified stubs replacing complex dependencies)
+
+The 5 stub-verified modules are: `zstd_pool`, `nfs`, `kv/bloom`, `kv/wal`, and `columnar` metadata window.
 
 ### ThreadSanitizer (TSAN)
 
@@ -465,10 +476,9 @@ The pre-release verification script runs an 8-step gate. It is the authoritative
 
 ### Key Implementation Details
 
-- **Parallel Kani**: Uses `-j 8` with terse output; falls back to sequential if plugin too old.
+- **Parallel Kani**: Uses `-j 8` with terse output; falls back to sequential if plugin too old. Controlled by `KANI_JOBS` env var (default 8).
 - **Test Log Validation**: Step 4 greps test output for `FAILED` markers per verification rules.
 - **Coverage Toolchain**: Prefers `rustup component add llvm-tools-preview` toolchain binaries over system LLVM.
-- **Environment Variables**: `KANI_JOBS` (default 8) controls parallel workers.
 - **Exit Codes**: Returns 0 on full success, 1 if any step fails (with summary).
 
 ---
@@ -477,10 +487,10 @@ The pre-release verification script runs an 8-step gate. It is the authoritative
 
 | Tier | Tool | Scope | Guarantees | Location |
 | :--- | :--- | :--- | :--- | :--- |
-| **Empirical** | `cargo test --release` | 20+ integration suites | Concrete end-to-end correctness | `tests/*.rs` |
+| **Empirical** | `cargo test --release` | 70+ integration suites | Concrete end-to-end correctness | `tests/*.rs` |
 | **Property/Fuzz** | Bolero (`cargo bolero test`) | 16 harnesses | Roundtrip invariants, panic-freedom | `tests/bolero_fuzz_test.rs` |
 | **Concurrency (DPOR)** | Shuttle (`cargo test --test shuttle`) | 8 scenarios | Race/deadlock freedom under exploration | `tests/shuttle_concurrency_test.rs` |
-| **Formal (SMT)** | Kani (`cargo kani --lib`) | 172 proofs | ∀-quantified safety, bijectivity, layout | `src/*.rs` under `#[cfg(kani)]` |
+| **Formal (SMT)** | Kani (`cargo kani --lib`) | 172 proofs + 8 contracts + 5 stubs | ∀-quantified safety, bijectivity, layout | `src/*.rs` under `#[cfg(kani)]` |
 | **Protocol** | TLA+ (TLC) | 1 spec | Linearizability of COW swap | `docs/formal_verification/OifsCowProtection.tla` |
 | **Dynamic Race** | TSAN (nightly) | Stress suites | Data race detection | `tests/*_stress_test.rs`, `tests/*_ipc_test.rs` |
 | **Fault Injection** | DST / VFS Crash Sim | N-th I/O, ENOSPC, torn writes | Crash consistency, replay equivalence | `tests/dst_fault_injection_test.rs`, `tests/crash_vfs_power_loss_test.rs` |

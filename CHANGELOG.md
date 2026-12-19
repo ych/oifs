@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Miri UB Checking & TCB Audit Matrix**: Added `scripts/miri_check.sh` (Miri over SIMD filters, hardware CRC32C dispatch, `SendRwLock`, worker-pool task hand-off, and the pure-logic bitmap/inode/directory/superblock/KV parsers; x86_64 target by default because Miri cannot interpret aarch64 NEON), `tests/miri_unsafe_test.rs`, `par_for_index` unit tests, and a Verification Coverage / TCB / `unsafe` inventory section in `docs/formal_verification/README.md`.
 - **Embedded KV Engine Upgrades (`740f56b`)**:
   - Added `OIFSSST2` 4 KiB block prefix compression (`RESTART_INTERVAL = 16`, shared/unshared prefix delta encoding with Restart Point binary search, retaining 100% read compatibility for legacy `OIFSSST1`, `OIFSKVM1`, and `KVWL`).
   - Added partial-overlap leveled compaction (`L0`–`L6`, `KvTable::compact_leveled`, triggered automatically on L0 pressure) with compaction/user write amplification telemetry (`kv_write_amplification()`, Prometheus counters).
@@ -29,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Out-of-Bounds Arithmetic Overflow Guard in `BlockPath::to_logical_with_ptrs` (`src/inode.rs`)**: Replaced eager `(i < ptrs_per_block).then_some(DIRECT_BLOCKS + i)` evaluation with lazy `(i < ptrs_per_block).then(|| DIRECT_BLOCKS + i)` (caught by `contract_block_path_to_logical_with_ptrs`), preventing an integer overflow panic on out-of-range inputs such as `BlockPath::Single(usize::MAX)`.
+- **Pointer Provenance in the Zstd Worker Pool (`src/zstd_pool.rs`)**: The dispatcher stored the in-flight `SharedTask` address as a `usize` and cast it back to a pointer in worker threads; found by Miri `-Zmiri-strict-provenance`. The pool now passes a real `*const SharedTask` (`TaskPtr`), preserving provenance with no behaviour change.
 - **Explicit Per-OFD Lock Unlock Across Concurrent `fork() -> execve()` (`5858fcd`, `d3c64bd`)**: Added `DiskManager::unlock_whole_file` (`F_OFD_SETLK(F_UNLCK)` / `flock(LOCK_UN)`) and `HeldFileLock` RAII guard across `DiskManagerInner::drop`, mount early-error paths, and atomic file swaps (`resize_atomic_relayout`, `defragment_safe`), preventing an in-flight concurrent child `fork()` holding an inherited `O_CLOEXEC` descriptor from causing spurious `WouldBlock` on immediate reopen.
 - **Out-of-Bounds Block Pointer Filtering on Delete/Overwrite (`ac6e066`)**: Filtered indirect and leaf/`ChunkEntry` block spans to `data_block_start..block_count` in block reclamation paths so corrupt images cannot stage out-of-bounds `SetDataBitmap` WAL ops while keeping `verify_integrity` unbounded to report `missing_blocks`.
 - **Linux CI Warning Fix (`5858fcd`)**: Removed Linux `unused_mut` warning in `DiskManager::clone_image` (`src/disk/transfer.rs`).

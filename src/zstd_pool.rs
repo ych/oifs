@@ -708,10 +708,21 @@ struct SharedTask {
 // guarantees all workers finish accessing `SharedTask` before `par_for_index` returns.
 unsafe impl Sync for SharedTask {}
 
+/// Pointer to the `SharedTask` currently being dispatched (null when idle).
+///
+/// Kept as a real pointer (not a `usize`) so the pointer's provenance is preserved across
+/// the hand-off to worker threads.
+#[derive(Clone, Copy)]
+struct TaskPtr(*const SharedTask);
+
+// SAFETY: the pointee is `Sync` (see `SharedTask`) and `par_for_index` keeps it alive until
+// every worker that claimed it has finished (`WaitGuard`).
+unsafe impl Send for TaskPtr {}
+
 #[derive(Clone, Copy)]
 struct DispatchState {
     generation: u64,
-    task: usize, // `*const SharedTask as usize`, 0 when idle
+    task: TaskPtr,
     workers_to_claim: usize,
 }
 
@@ -754,7 +765,7 @@ fn worker_pool() -> &'static WorkerPool {
         let inner = Arc::new(WorkerPoolInner {
             state: Mutex::new(DispatchState {
                 generation: 0,
-                task: 0,
+                task: TaskPtr(std::ptr::null()),
                 workers_to_claim: 0,
             }),
             wake_cv: Condvar::new(),
@@ -778,11 +789,11 @@ fn worker_pool() -> &'static WorkerPool {
                             st.workers_to_claim -= 1;
                             st.task
                         };
-                        if task_addr == 0 {
+                        if task_addr.0.is_null() {
                             continue;
                         }
                         // SAFETY: valid for the entire duration until `remaining_workers` reaches 0.
-                        let task = unsafe { &*(task_addr as *const SharedTask) };
+                        let task = unsafe { &*task_addr.0 };
                         loop {
                             let i = task.next.fetch_add(1, Ordering::Relaxed);
                             if i >= task.total {
@@ -897,7 +908,7 @@ where
 
     {
         let mut st = pool.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.task = (&task as *const SharedTask) as usize;
+        st.task = TaskPtr(&task as *const SharedTask);
         st.workers_to_claim = active_workers;
         st.generation = st.generation.wrapping_add(1);
     }
@@ -980,6 +991,40 @@ mod tests {
         assert!(!reg.has_any());
         assert_eq!(reg.default_dict_id(), None);
         assert!(reg.default_cdict(3).is_none());
+    }
+
+    /// Exercises the raw-pointer task hand-off (`SharedTask`, `trampoline`, `WaitGuard`) so
+    /// that every index runs exactly once and the borrowed closure outlives all workers.
+    #[test]
+    fn test_par_for_index_runs_each_index_exactly_once() {
+        for total in [0usize, 1, 2, 3, 8, 33] {
+            let hits: Vec<AtomicUsize> = (0..total).map(|_| AtomicUsize::new(0)).collect();
+            par_for_index(total, |i| {
+                hits[i].fetch_add(1, Ordering::Relaxed);
+            });
+            assert!(
+                hits.iter().all(|h| h.load(Ordering::Relaxed) == 1),
+                "total={total}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_par_for_index_propagates_worker_panic_after_all_workers_return() {
+        let res = std::panic::catch_unwind(|| {
+            par_for_index(16, |i| {
+                if i == 5 {
+                    panic!("boom");
+                }
+            });
+        });
+        assert!(res.is_err());
+        // The pool must stay usable after a panicking task.
+        let sum = AtomicUsize::new(0);
+        par_for_index(8, |i| {
+            sum.fetch_add(i, Ordering::Relaxed);
+        });
+        assert_eq!(sum.load(Ordering::Relaxed), 28);
     }
 }
 

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# OIFS Miri Undefined-Behaviour Check
+# ==============================================================================
+# Runs the pure in-memory subset of the test-suite under Miri to cover the crate's
+# `unsafe` code (SIMD filters, raw-slice reinterpretation, hardware CRC dispatch,
+# worker-pool task hand-off, custom RwLock, parser/bitmap/inode code).
+#
+# Why `--target x86_64-apple-darwin` by default:
+#   Miri cannot interpret aarch64 NEON intrinsics (`llvm.aarch64.neon.*`), so the
+#   NEON filter kernels are unreachable on an aarch64 host. The x86_64 target makes
+#   the SSE2 kernels and the scalar fallbacks interpretable. Override with
+#   MIRI_TARGET=<triple> (e.g. x86_64-unknown-linux-gnu on a Linux CI runner).
+#
+# Not covered (Miri cannot execute them): anything that calls into C (`zstd`, `libc`
+# file locking / `mmap` / `preadv`, FUSE/NFS sockets, `io_uring`). Those are listed
+# as TCB items in docs/formal_verification/README.md.
+#
+# Usage:
+#   ./scripts/miri_check.sh            # core subset (a few minutes)
+#   MIRI_TARGET=x86_64-unknown-linux-gnu ./scripts/miri_check.sh
+#
+# Requires: rustup nightly toolchain with the `miri` and `rust-src` components.
+# ==============================================================================
+
+set -euo pipefail
+
+TARGET="${MIRI_TARGET:-x86_64-apple-darwin}"
+export MIRIFLAGS="${MIRIFLAGS:--Zmiri-strict-provenance}"
+
+echo "==> Miri target: ${TARGET}"
+echo "==> MIRIFLAGS:   ${MIRIFLAGS}"
+
+echo "==> [1/3] unsafe-focused integration tests (filters, crc32c)"
+cargo miri test --target "${TARGET}" --test miri_unsafe_test
+
+echo "==> [2/3] pure-logic library tests (one Miri process per module, in parallel)"
+# Run modules concurrently: wall-clock is bounded by the slowest module (`directory::`,
+# a few minutes) instead of the sum (~25 min sequentially).
+MODULES=(sync:: bitmap:: inode:: inode_format:: xattr:: directory:: allocator::
+         metrics:: superblock:: kv::bloom:: kv::sst:: kv::wal::)
+# Build once so the parallel jobs do not contend on the build lock.
+cargo miri test --target "${TARGET}" --lib --no-run
+PIDS=()
+for m in "${MODULES[@]}"; do
+    # `inode::tests::test_block_path_roundtrip_boundaries_and_sweep` is a 134M-iteration
+    # safe-code sweep, far too slow for Miri.
+    ( cargo miri test --target "${TARGET}" --lib -- "${m}" \
+        --skip test_block_path_roundtrip_boundaries_and_sweep >"/tmp/miri_${m//:/_}.log" 2>&1 \
+      && echo "    ok   ${m}" || { echo "    FAIL ${m} (see /tmp/miri_${m//:/_}.log)"; exit 1; } ) &
+    PIDS+=($!)
+done
+FAILED=0
+for pid in "${PIDS[@]}"; do wait "${pid}" || FAILED=1; done
+[ "${FAILED}" -eq 0 ] || { echo "==> Miri check FAILED"; exit 1; }
+
+echo "==> [3/3] zstd worker-pool task hand-off (par_for_index)"
+# The pool's worker threads are process-lifetime daemons by design, so leak checking
+# (which flags still-running threads at exit) is disabled for this step only.
+MIRIFLAGS="${MIRIFLAGS} -Zmiri-ignore-leaks" \
+    cargo miri test --target "${TARGET}" --lib -- zstd_pool::tests::test_par_for_index
+
+echo "==> Miri check passed."

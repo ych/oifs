@@ -53,3 +53,82 @@ cargo kani --lib --harness proof_in_place_resize_bounds_sound
 cargo kani --lib --harness proof_chunked_64k_offset_and_slicing_soundness
 cargo kani --lib --harness proof_chunk_entry_roundtrip_all
 ```
+
+---
+
+## 4. Verification Coverage & TCB Matrix
+
+This section states what each verification layer **does** and **does not** establish, so the
+strength of the claims can be judged without reading every harness.
+
+### 4.1 Coverage by technique
+
+| Technique | Strength | Scope in OIFS | Known limits |
+| :--- | :--- | :--- | :--- |
+| **Kani function contracts** (`proof_for_contract` + `stub_verified`) | Unbounded in the symbolic inputs of the function (all `2^N` byte arrays / all `u64`) | 8 contracts: `BlockPath::{from,to}_logical_with_ptrs`, `ChunkEntry::new`, `ColumnarHeader/Footer::decode_raw`, `SstFooter::decode_raw`, `should_replay_frame_epoch`, `BitmapRef::find_next_free_bounded` (8 B symbolic bitmap, `unwind(10)`); 5 compositional caller proofs | Only functions with a contract; callers trust the contract once it verifies |
+| **Kani standard harnesses** | Bounded (CBMC unwinding) | 178 harnesses; sizes are deliberately small (e.g. 64 B directory block, 96 B `OIFSSST2` block, 2-element `ZoneMap`, rings `<= 2^20`) | A property holds up to the stated bound; the real 4 KiB scale relies on the bound argument, unit/integration tests and fuzzing |
+| **Miri** (`scripts/miri_check.sh`) | Dynamic UB detection (aliasing, alignment, out-of-bounds, uninitialised reads, data races in the interpreted schedule) on concrete inputs | SIMD filters (SSE2 kernels + scalar tails, aligned/unaligned windows), hardware CRC32C dispatch, `SendRwLock`, worker-pool task hand-off (`par_for_index`), bitmap/inode/inode_format/xattr/directory/superblock/KV parsers | No FFI/syscalls; aarch64 NEON kernels not interpretable (see 4.3); only inputs actually executed |
+| **Shuttle (DPOR)** | Randomised/bounded schedule exploration | `RwLock`, `OpenMode` races (`tests/shuttle_concurrency_test.rs`) | Not exhaustive |
+| **Bolero / DST / differential fuzz** | Statistical | Parsers, crash-image mutation, fault injection | No completeness guarantee |
+| **TLA+ (TLC)** | Exhaustive on the finite model | `OifsCowProtection.tla` (COW pointer swap) | Model, not code; WAL epoch fencing and KV MVCC GC are not yet modelled |
+
+### 4.2 Trusted Computing Base (assumed, not proven)
+
+| Component | Assumption | Mitigation / evidence |
+| :--- | :--- | :--- |
+| `rustc` / LLVM codegen, `std` | Correct compilation and standard-library soundness | Pinned nightly for Kani/Miri; release workflow builds on stable |
+| OS syscalls (`pread`/`pwrite`/`preadv`, `mmap`, `fcntl` OFD locks / `flock`, `fsync`, `ioctl FICLONE*`, `copy_file_range`, `clonefile`) | Kernel honours POSIX/Linux/Darwin semantics; `fsync` really persists | `crash_sim` fault injection, DST, WAL ordered-mode tests; Miri **cannot** run these |
+| `mmap` backing | No other process truncates/mutates the file while mapped | Exclusive/shared per-OFD lock; `FileIo` mode exists as a zero-`mmap` fallback |
+| Hardware (CPU AES/PMULL/CRC32C, SIMD) | Instructions are correct | Software fallbacks are tested; runtime feature detection |
+| Crypto and compression crates (`aes-gcm`, `aes-gcm-siv`, `chacha20poly1305`, `argon2`, `blake2`, `zstd`/`zstd-sys`) | Correct, constant-time where claimed | Pinned in `Cargo.lock`; OIFS proves only how it *uses* them (nonce/AAD binding, size bounds) |
+| FUSE kernel module / `mount_nfs` | Peer follows protocol | Frame parsers are panic-free (Kani) and bounds-checked |
+| C/C++ callers of `include/oifs.h` | Honour documented pointer/length/lifetime contracts | Arc-pinned handles, UAF drop barriers, null/length checks at the FFI boundary |
+
+### 4.3 `unsafe` inventory and checking status
+
+Counts are textual occurrences of `unsafe` in the file (`rg -c unsafe src/`), so they include
+`unsafe fn`, `unsafe impl`, blocks and comments; they are an audit-size indicator, not an exact
+block count.
+
+| File | `unsafe` | What it is | Checked by |
+| :--- | ---: | :--- | :--- |
+| `src/ffi.rs` | 260 | C ABI: raw pointer/slice construction, `Box`/`Arc` into/from raw | Null/length validation at each entry; C/C++ tests (`tests/cpp_api_test.rs`); **not Miri** (needs cdylib + C caller) — gap |
+| `src/filters.rs` | 36 | NEON/SSE2 kernels, raw-slice reinterpretation, `SyncSlots` | Miri (x86_64/SSE2 + scalar), property tests, Kani filter harnesses; **NEON kernels: tests only** |
+| `src/fuse.rs` | 32 | `libc` `socketpair` / `SCM_RIGHTS` `CMSG_*`, `pre_exec`, `geteuid`/`sysconf` | Frame parser Kani + `dispatch_frame` tests; syscalls not Miri-able |
+| `src/bin/oifs.rs` | 16 | CLI `libc` calls (`localtime_r`, daemonize pipe/`fcntl`/`dup`, `termios` password prompt) | CLI integration tests; outside the library TCB |
+| `src/disk.rs` | 11 | `fcntl`/`flock` locking; `SyncSlots` (`UnsafeCell` slots written by disjoint indices) | Locking tests; `SyncSlots` has no dedicated Miri test (it is reached only through Zstd-backed paths) — gap |
+| `src/sync.rs` | 11 | `SendRwLock` (`UnsafeCell` + `Send`/`Sync` impls, guard transmute) | **Miri** + Shuttle + `rwlock_concurrency_test` |
+| `src/disk/transfer.rs` | 10 | `fstat`, `ioctl`, `copy_file_range`, `fclonefileat` | Transfer tests incl. fallback tiers; syscalls not Miri-able |
+| `src/io_engine.rs` | 9 | `from_raw_parts_mut`, `io_uring` submit, `mmap` | Extent-merge Kani; Linux CI for `io_uring`; mmap reads not Miri-able |
+| `src/storage.rs` | 8 | `mmap`/`munmap`, `preadv`, `Arc::new_zeroed` | Storage tests + `crash_sim`; Miri cannot run `mmap` |
+| `src/zstd_pool.rs` | 7 | Type-erased task pointer (`TaskPtr`) for the scoped worker pool | **Miri** (`par_for_index` tests) + Kani wake-up liveness |
+| `src/ipc.rs` | 5 | `geteuid`, `getpeereid`/peer credentials, `poll` | IPC frame tests; syscalls |
+| `src/disk/chunked.rs` | 4 | Disjoint `from_raw_parts_mut` into a shared output buffer for parallel chunk decode | Seekable concurrency tests; Kani chunk-offset proofs; **Miri gap** (needs Zstd FFI) |
+| `src/journal.rs` | 4 | `crc32c_update_{aarch64,sse42}` intrinsics | **Miri** (x86_64) + known-vector test; aarch64 path tests only |
+| `src/nfs.rs`, `src/columnar.rs`, `src/disk/batch.rs` | 2 / 1 / 1 | `geteuid`/`poll` (nfs); raw-slice parallel writes (columnar, batch) | Module tests; `columnar`/`batch` involve Zstd FFI (**Miri gap**) |
+
+### 4.4 Known gaps
+
+1. **aarch64 NEON filter and CRC kernels** cannot be executed by Miri (`llvm.aarch64.neon.*`
+   is unsupported). They are covered by native tests and by the scalar/SSE2 equivalents that
+   Miri does check, but not by UB detection on aarch64 itself.
+2. **Raw-pointer parallel decode in `disk/chunked.rs`, `columnar.rs`, `disk/batch.rs`** depends on
+   the Zstd C library, which Miri cannot run. A future change could abstract the codec behind a
+   trait so these paths can be driven with a stub codec under Miri.
+3. **`src/ffi.rs` (260 occurrences)** is the largest unsafe surface and is verified only through
+   the C/C++ test binaries, not Miri.
+4. **Syscall-level behaviour** (locks, `mmap`, `fsync`) is in the TCB (4.2).
+
+### 4.5 Reproducing
+
+```bash
+# Contracts and bounded proofs
+cargo kani --lib -j 8 --output-format=terse
+
+# UB checks (installs nothing; needs `rustup component add miri`)
+./scripts/miri_check.sh
+MIRI_TARGET=x86_64-unknown-linux-gnu ./scripts/miri_check.sh   # on a Linux host
+```
+
+> Miri on an Apple-silicon host must use an x86_64 target (default in the script) so the
+> SSE2 kernels are interpretable; the first run builds a Miri sysroot and needs network access.

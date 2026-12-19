@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:086879a701b970e1ae3243fca31d10656aa2278486d601bf21c9e1ad4de58b7c",
+  "pageVersion": "sha256:b762ac7fe1f78611c8f4022420baa1797d162650352ff2dad3253fef6d80ad12",
   "claims": [
     {
       "id": "claim_08d98b48f3dd4b16b7eb11ae7f170f4f",
@@ -25,7 +25,7 @@
           "version": "repo-lines-v1:sha256:f059edbcc5087768e6137aed2a476eadf1755018026d5c4204c992f8c87fe080:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzA1ZDlmMTFiY2ZiYjY2ZWEzNjI1NDM4NDA0MGI1NWZhY2Q3NWFjODIxNDNhZDRjNGZlZWY2MmViOTM0MTg2MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODVjZTM4OWMwNDA4YmQ4Nzk5YTljYjY0NWVmNDUyMTQ4MDI2ZjZiZmQ2MDRkMDE0MjNiMWFhYjYwMDA5OTc4NCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiM2FmYzZmMTRhM2YwMTllMTAyMGEyZDBlYWUzNDUzZTlhYTQ2Zjk0MGE4ZGU5NzA2MzkyNDc4ZGNmNTVjNzc4NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjIwZTZjMWMxN2ZjNmViMDM0NjFiNDJlNDUzYTEwZjNkZGQ0ZTNjYjczZjY5NGRhMTc5NWJlMDFlZDE0NWQxZSJ9"
         },
         {
-          "resource": "repo://src/inode.rs#L573-L612",
+          "resource": "repo://src/inode.rs#L607-L646",
           "version": "repo-lines-v1:sha256:4783df06e9ce6da8593a8bfefd7f4b26586fea547493e5ad7d548d656c0eb998:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2NWZjNWU2NmYyYmM5OTc2YjczYzQ2NDFiZGVkZGRlZDlkZmM3NTRkNjEzMDdjNTUxNzY5MzM3YmIwZTY4NjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRkNGU3NDQzMGFmNjRkYmI2Y2EwMGJlMTcxOTJmYmUxNDBlMTkzMTE0ZTE3ZWJlYWMyNmE4ZmJkZWU5YjlkN2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU4MTEzY2QzMjY4MjA1NjhjNDc4Mzg5YzhhNWUzNWE1YjBlMjZlNTg1N2FjOTIwMWRiZDc5YzBkN2I3Mjc5MWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ2NjcxNjg2YzI0OGYzZjJiODNhZTdjZTFjNjhhYjk3MzExODkzMGU0NmZjNWFmMGJhMzA3M2M1NzU4M2U1OGQifQ"
         }
       ]
@@ -35,7 +35,7 @@
       "statement": "The data bitmap uses a bit index mapping where bit_index = block_id - data_block_start, while the inode bitmap uses a direct 0-based index (inode ID == bit index).",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L1352-L1360",
+          "resource": "repo://src/journal.rs#L1356-L1364",
           "version": "repo-lines-v1:sha256:c0d1276583c11578ace8590c13f616ae917573246c73f29b36d6ffbcf8671985:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTFjMWM5N2JkNTAxMDg4MWU0YjgxMmIzOGZmNjc3YzBmODZjMGYxZGY0ZjJlYmUyNDViYzhmYzZhZjg5NGQ5NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMmI3ODZiNWI2NzlmM2YwMTFmYWJkMDY4OGMyNjAyOGE0ZjI5MGRjMTU2MjZmNzU3YjQ5YWFmMmUwOTA1NjI5ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2E3NDM1Njc2NmUyNGNmODZiNTg4NjU5ODkxMjk1NjY5NDVkZDUxZTdhMWNmYjYxMmE3YzI0NDZkNWY4OWJhYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDU5YzEzY2QyNzMzYTA4OTIzYTI2ZDcxMjU3ZjJhOTQyZmUwOWM4MWFhZDM4MjBiY2Y5MTFkZWQ2YjBlNmUwMCJ9"
         },
         {
@@ -49,11 +49,11 @@
       "statement": "AllocSim (src/journal.rs) simulates allocations against in-memory bitmap copies for journaled operations, mirroring SimpleBlockAllocator semantics exactly (same hint handling, same first-free-bit rule) so predicted block IDs match real allocation IDs.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L3961-L3998",
+          "resource": "repo://src/journal.rs#L3989-L4026",
           "version": "repo-lines-v1:sha256:bd6d1fb4c1a9acc2f7981442dd8cfea58bb51d52dd802dc8928511e5a6776635:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjYmQzMzU3YWIzNjM1ODZiMzFlMWFjZTkyOTIyZGI3YWQ4MzlhMzhlMDM0M2UzMGM3MmIxZmZkYWQxYjNiZmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2MmFmMTI3ZmQ0ZDdlMTA1YzU2NmEyMTAyYmRiMzljMjljN2MzM2EyNWYwMTczMjY4MGVkMDU4YTFhYTlkM2MiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM3MjA2Njk5YWY3NGVkN2VlYjljM2MyMzkzMjQ2MTM2YzBiODZkYzY4YjBiODJmYThjODc2Yzg4NTQ3OGVjYWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMyZmU4YmNiNjJlMWJlZWQ5ZGJjM2QwNjkyYzM5MjliZmFhNTFmMTA2NTRlMGNjY2JmZmQ5Y2I1Mzg3YTZkNGMifQ"
         },
         {
-          "resource": "repo://src/journal.rs#L4101-L4150",
+          "resource": "repo://src/journal.rs#L4129-L4178",
           "version": "repo-lines-v1:sha256:7284ef9d56ada43e7973fbc219f41b74ff35ac12649fc8e1b98e701807202a83:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkOGU3NjBmYjk1OWI1M2IwYjQzYTMwYjhkYmJhOTZmZTFlOTMxMWYxZWVkYTFlYzhhNjY2M2NiMzc1ZDk5ZGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdhZWYzYzBmYWM5ZTA1YWQ5NzUzZmE5YjU1ZTBkOTc4NGJhZDk0NGJiMzFmYjMwZTYxNWNiZjdmYmNhNDBiMDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMxZWU2MTI4MjA2NTE0NDMwZjdhZWQwOWZiYWYwYWE0MTQzMDdjZTEyMTdiMmY5MjkxM2Q4MTk4MjM1MjEwMjcifQ"
         }
       ]
@@ -63,15 +63,15 @@
       "statement": "AllocSim uses lazy data-bitmap materialization (new_data_only avoids copying until first allocation/free), tracks fresh blocks with fresh_blocks/fresh_set/unzeroed_fresh, and simulates indirect-block pointer writes via a pointers map without touching the mmap.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L3971-L3988",
+          "resource": "repo://src/journal.rs#L3999-L4016",
           "version": "repo-lines-v1:sha256:8ecc48e58ea0286d356939c82559c39c48aaf4e59f88d2233965cadca4278750:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzYmU2MjA1ZTkwMGYwYzE1MGY4NzZhNGJiMzIyMzU1NmQ5NzliMDZkZmZlZDJjYjY4NDczNDdkNzMyMGIzYTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFiMWEyZTcwNjE1MTc0M2QzNTVjYTkzZTEyNzEzOWIzNDQxNjQ3Nzg1NWU5YWViMTNlYzk5MTNjOTAzOWEzYmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI3OWU3YjNiYWNjMzg5NDBkZTVhNTRiNWVmZTE1MjUwMDA4ODliMmEwMTUwYTAyZDVmMjYzYzUzYWU3OWRkZWYifQ"
         },
         {
-          "resource": "repo://src/journal.rs#L4101-L4150",
+          "resource": "repo://src/journal.rs#L4129-L4178",
           "version": "repo-lines-v1:sha256:7284ef9d56ada43e7973fbc219f41b74ff35ac12649fc8e1b98e701807202a83:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkOGU3NjBmYjk1OWI1M2IwYjQzYTMwYjhkYmJhOTZmZTFlOTMxMWYxZWVkYTFlYzhhNjY2M2NiMzc1ZDk5ZGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdhZWYzYzBmYWM5ZTA1YWQ5NzUzZmE5YjU1ZTBkOTc4NGJhZDk0NGJiMzFmYjMwZTYxNWNiZjdmYmNhNDBiMDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMxZWU2MTI4MjA2NTE0NDMwZjdhZWQwOWZiYWYwYWE0MTQzMDdjZTEyMTdiMmY5MjkxM2Q4MTk4MjM1MjEwMjcifQ"
         },
         {
-          "resource": "repo://src/journal.rs#L4160-L4180",
+          "resource": "repo://src/journal.rs#L4188-L4208",
           "version": "repo-lines-v1:sha256:004d17dc5d3f15c37ac3af2ff2da63c980d6b8a241a172fc566a95e6e0aca030:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIzNGM3OWRiNGU2MTNhMGJhMGZlM2I0ZWExODM3NWRmNmE0MmM4M2RkMTUzYjJlYmRkZmVjNGNhMDIwZmQyMDQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5ODdjOTRiYmRkZDUxYTRmMDY3MTNkMjA1MDIzNjIwZWRkOTU1MTk3ZTMxYWJjNGFhNzQ5ZDJmZGUxZmRiMWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNiOTIxOTA3NmE3ZDI4MTFiMmIwNzJkZGZjOWRlZjIyOTk4ZGQyZWYwNjkyNjYwMDkzNGZlYWFhMWJhODNlYzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI4NDM3MjgyMmFkMWY4YmFhYjdiZGNmMTM5Y2VlMzE0OGEyODM0NGU5MzYwMTExMzRlZDI0ODRiNTEzMDBmNDYifQ"
         }
       ]
@@ -85,7 +85,7 @@
           "version": "repo-lines-v1:sha256:e43f0281887640143a749408fd88c8960f5e6da98120b572ca58df895bd6d738:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMxNjVkOTJmMDFjZDc0M2RhOGU1NTI5MjhkODQ2NGQ5YTU0NDAwODRmMmU3NGNjM2YwMDVlZjY5ZDI4MDViNDgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImViMTM4MmFhOWMwOTVmY2Q2MDE2NWI1OTg1M2Y2MmM4NTZlYWZkOTQwNmQzYWFmMmU5Y2UyMTQ4ZWNjYmUyODIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA4Zjc4ODU5NDZhZDAzZTVjNzFiNDNhYmUxNzQ5ZTQ1NzVlYzEyOWE0N2FlZGY5ZWZlNWFiMTg5YTEzNjUyMWQifQ"
         },
         {
-          "resource": "repo://src/bitmap.rs#L260-L273",
+          "resource": "repo://src/bitmap.rs#L267-L280",
           "version": "repo-lines-v1:sha256:36f2cd33e1cedd841abc46db096a1d4c80d9df46f1f7d3471b00893b9cb8ec8c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY2ZWNjZjM3MDQ5ODRiZjNmZTk3NDk4NDI2MzE3NDk4YTQ2Zjc2Y2U4ZDIyM2U2ZGFhNjgzNGY3ZWUxNDIzMDUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjRiODA5NDJiOGY5MWRhYTJmZThkMzAzZmZhNDQ0NmExMjRiOWQ1MmJmYzAxMjM1MjczODg4Nzc0MjgyMzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk4NTU5NDlkMzY4ZDAyZWM0MzNlMWQxYThhM2NhMjVhMzc0OWUzN2Q1MWM2ZWY2YmRiNmRiZDIzOGJkODNlYjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE2ZDBmOTllNmZmMWI0MjUwNDBhOGE1MjMxYjFhYjQyMzYzZDk0YTk1MzEwNDEwNjMxNzgxMjJlNjM1YWVjZTYifQ"
         },
         {
@@ -99,7 +99,7 @@
       "statement": "Journal bitmap mutations use SetDataBitmap (single bit) and SetDataBitmapRange (contiguous run) ops; coalesce_ops merges adjacent SetDataBitmap ops of the same polarity into SetDataBitmapRange, and applying these ops is strictly idempotent (Kani-verified).",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L2418-L2568",
+          "resource": "repo://src/journal.rs#L2422-L2572",
           "version": "repo-lines-v1:sha256:2c4c6b502221513d4c0cb264e527b7fbf82fd67fec97e5f2f7aec4f3fbe1b499:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhMmY3M2RlNjZlZmUxODVhYTg1YWMyZWNhZWJkYzYyNTljMTg0ZDliMDZjZDViNzNjMDAxMjMyNzFlNGIwY2E3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxMTQxNzEyZmI1ZmJjMTBjMDc2NWQ5ZTdhYmI0ZThmZDk2MmZjMTllNDYwYjIxMjFmZWQxZDQ1NzJlMmI5ZTI3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiZWI4MWNjYWQ1ZGRkN2YwMWZiMWJkNjU4Y2ExNjNhMGFlNDA4YTdjODhkYzk1ZmI5YWMxZGMxMTY1OTY3Yjg4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiZjNlMzdmNjc5Y2Q2NjcwMmI3MWYzZjk4ZDdiMmI2MmUwMDBhMzNhZGI0ODkxNTQ3YzY2YTkyZDQxMjRiMTc5In0"
         },
         {
@@ -131,11 +131,11 @@
       "statement": "Bitmap operations process 64 bits per CPU word using chunks_exact(8); find_first_free_from uses hardware tzcnt via (!masked_word).trailing_zeros(), for_each_set_bit uses word &= word - 1 to iterate only set bits, and analyze_fragmentation special-cases word==0 and word==u64::MAX for constant-time dense region scanning.",
       "evidence": [
         {
-          "resource": "repo://src/bitmap.rs#L29-L98",
-          "version": "repo-lines-v1:sha256:edaaa51bc298cdb71b57fc0d5c14a09adbddf6d35f3d86c7ac1f941f6a465bd6:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxNzE2MWU5OTM5NzFkOTkwZjlmYjNkYTRmOTZlYjA3YTczMjJkYzQwOTkwNGVkZDVlODBkNjk0MTgxYTVjMmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEzMmM0NWNiM2NjMDczYzY4OTU3ZDQ5M2Y1OTI0YmRhZWM4YzNjMmZiMGQ2ZTU2NTE0ODAxODhmYjA1MWJjNjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIwZjAzYWQwMTJiNTlkZmYzYjI1YTA2Y2I1Y2U1NDhmZGY0MWQ1NGQzYjlhYTUwOGJkNDYzZDEwOTc5NTZmZDgifQ"
+          "resource": "repo://src/bitmap.rs#L29-L105",
+          "version": "repo-lines-v1:sha256:c4f23b99715d0704d9f2b168dc19482ad7dfad116840439d453ff89cdc505380:eyJzZWxlY3RlZExpbmVDb3VudCI6NzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxNzE2MWU5OTM5NzFkOTkwZjlmYjNkYTRmOTZlYjA3YTczMjJkYzQwOTkwNGVkZDVlODBkNjk0MTgxYTVjMmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEzMmM0NWNiM2NjMDczYzY4OTU3ZDQ5M2Y1OTI0YmRhZWM4YzNjMmZiMGQ2ZTU2NTE0ODAxODhmYjA1MWJjNjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIwZjAzYWQwMTJiNTlkZmYzYjI1YTA2Y2I1Y2U1NDhmZGY0MWQ1NGQzYjlhYTUwOGJkNDYzZDEwOTc5NTZmZDgifQ"
         },
         {
-          "resource": "repo://src/bitmap.rs#L299-L330",
+          "resource": "repo://src/bitmap.rs#L306-L337",
           "version": "repo-lines-v1:sha256:7be98eb7e2de5d034f613273fd66bb39a4116ea344fc812abf9a6f933badc94a:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY4NzBlZThhOGZhZjkwYjIxNjRhZDM0NDE1Njg2NWM4M2YyMjY5MmY0NmM5NTM1YWRjZjg3OThkNjg3ZTRkMmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE5YWE1ZmVkOWRjNGRiNDZkYmZkNDYzZTBmYjEzZTI2YTQ3M2M4ZWQxMWEyODA3MGMzNzNlMDFjMjk1M2U2NzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI3ZTY5YmNiZDQ5M2UxOThiM2EwNDhmZjI3OTY5MTNjODFiZDQ1YjlhYTAxNTc0NjkyNzM5ZWJmYzI2M2Q2ZGMifQ"
         },
         {
@@ -153,7 +153,7 @@
           "version": "repo-lines-v1:sha256:8ce5fc3a365f1dc5d988590a720b6ceaada00fbce5f52c8402183fd25e4166c7:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk0NTgyNTcyNGI3ZGZkNjg4MjM4MTlmZjE1NTJjM2ExNjk1ZDIyNzE2NzdmMmZlNGMzNzJjNmM1ZWJjNGI2YTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBjNjdlMDdhMmM3OTE1YjMyODliZjAzODMwMDc0ZjBiOTBlNDlmOTRiNzhkOTJiN2FlOGNkN2U2OTliOTU1Y2IiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYxMWU3NTcxMzgxZDg5ODcwZTQwNDEyODg2ZjZiYWJkYWM1MDhkZTBlY2M0ODRjMDNlYjgxN2FjYmYzNDYxYjAifQ"
         },
         {
-          "resource": "repo://src/bitmap.rs#L260-L273",
+          "resource": "repo://src/bitmap.rs#L267-L280",
           "version": "repo-lines-v1:sha256:36f2cd33e1cedd841abc46db096a1d4c80d9df46f1f7d3471b00893b9cb8ec8c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY2ZWNjZjM3MDQ5ODRiZjNmZTk3NDk4NDI2MzE3NDk4YTQ2Zjc2Y2U4ZDIyM2U2ZGFhNjgzNGY3ZWUxNDIzMDUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjRiODA5NDJiOGY5MWRhYTJmZThkMzAzZmZhNDQ0NmExMjRiOWQ1MmJmYzAxMjM1MjczODg4Nzc0MjgyMzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk4NTU5NDlkMzY4ZDAyZWM0MzNlMWQxYThhM2NhMjVhMzc0OWUzN2Q1MWM2ZWY2YmRiNmRiZDIzOGJkODNlYjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE2ZDBmOTllNmZmMWI0MjUwNDBhOGE1MjMxYjFhYjQyMzYzZDk0YTk1MzEwNDEwNjMxNzgxMjJlNjM1YWVjZTYifQ"
         },
         {
@@ -213,22 +213,116 @@
       "statement": "Indirect block allocation uses the same allocate_block/allocate_contiguous path with is_data_block verification ensuring both parent indirect blocks and child blocks reside in the data area, never allocating metadata-region blocks for payload data.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L4096-L4145",
+          "resource": "repo://src/journal.rs#L4124-L4173",
           "version": "repo-lines-v1:sha256:2a626a1fc480dc7b12b264afb0fd186ec2e9e7792dde6c926b154c3b4e352e0f:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdhNDZkYzQ5ZDE3MDY1OWEwOGEyMWZjYTYxYTc0MWU5NWI3OTAyYjM0MmY0MWI1NzBjYzllMTE2Yjg5YWUxMWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjNGEzMGNmODNlYTg5MjI4MGIwYTk5M2IwZGNkNGNkMTA2OWM0MGQxNGJiYTUwNzhmZDJmZDcyMWU0YjdiYTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdhMTc5YTdjYWU1ZjdmM2NjZTMyN2YwMGI3ZTBjYTZhY2ZmMjcyMTNiNmY1MjUxMDg1YjhkMzZlYzJkZjg3MzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBjNWZmZjE2NmEyMzM2MzJmODJjYTkxOGViNTExZTdhMzk4ZmYyYTU1NDI0ZjRkMTJmYjY0YThiZGYyYTg2MTIifQ"
         },
         {
-          "resource": "repo://src/journal.rs#L4346-L4424",
+          "resource": "repo://src/journal.rs#L4374-L4452",
           "version": "repo-lines-v1:sha256:3718a9298a52df5ed6e14100e7f80c3649550464366ae5328e7754d668896948:eyJzZWxlY3RlZExpbmVDb3VudCI6NzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA2YTIyN2UxOTJiNDk4OTk0MmMyOGM4OWY1OWJkZDc1N2RkZTIwOTJiZmRjYWQwOGY2NGUyNGI5M2IzMWYzOTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc1ODNlYjI0MWU2YTJlNTM0OWYyZTU1ZGNjMDFlODYxOWQyZmQxOTY5Y2FmMzYwZTcxZWJjMTA5Yjg1MDEzMjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY3ZTc5YjZkZjg4NmVkMzA4YTk5MjZiNDZmMGZkOGMxOWE4OGNlOWZhZTAxNGY2OWZlN2JmYmRlMWU4ZWY3OTYifQ"
         },
         {
-          "resource": "repo://src/journal.rs#L4560-L4660",
+          "resource": "repo://src/journal.rs#L4588-L4688",
           "version": "repo-lines-v1:sha256:af113177c8fc8e09c67abbdc92aa368fc76d2def40dc7ae0e896276b077206b9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzMmYzNDkzNDA2OWE4MGU2MTJlYzc2M2M3NjJhMDhlNGJlYmVhNjI1MTRkZjAyMGY0NzFiMGI1NjBjNjliNTkwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI3YWQ0MWU5NjczYWQ3MWJmYzU0OGMzNGIwMWIxNzA4YTcxOTY3YzQyZDAzYzU2ZjdkOTdhYzBkNDhkYmU4ODNmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiNmJmYTAzYjgzMzEwOTAzMTBmYzVlNDE4OTVlMmE4Y2YyNjk0ZWFkYTJiYTg1ZmY0ZDVjYzcxNTMwYTUzN2E0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4MDE5MmY4NmExODFlYjU0ODEyYjUwOTdhNjdhOWI3N2VlMzA2ZjM0Y2E5OGI0NGE1NTY2NDBjODBjNDgyOWFmIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_793b989e9ca84a2e9e9493f32ba1edf1",
+      "statement": "The v3 multi-block bitmap layout sizes inode and data bitmaps proportionally to the image: inode_bitmap_blocks = ceil(inode_count / 32768), data_bitmap_blocks = ceil((block_count - data_block_start) / 32768), with the journal region (if present) sitting between the data bitmap and the inode table.",
+      "evidence": [
+        {
+          "resource": "repo://src/superblock.rs#L197-L205",
+          "version": "repo-lines-v1:sha256:4dbb1d7efa179009ca10e9f6dd62bf60f0600c696b9ff28679029ac282685cfa:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzkwNDQ0NGRjOGE4OWI0YTFmODRkZjljMjMyOGY2ZjYwMjU5N2Q3MGY2ZDRhZmNjYjYyY2IwY2VlZjZmMjBkOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTYxZDAyMTBhZGY5MmI5NDBiZDg4ZjNhM2EwMjMyYjEzY2MyMTI1NTM2ZjJhMGRjN2ZjNDM2ZTZhM2E0ZGNjNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiM2QyNzNiMmUzYTAxMWY4NGNhNjBkYzY2ZWVkMjc1ZTM5MmI3ZmY3M2ZlNmEwZDMzYmJlMzJkODI3ODJhYTg3NCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMGVlOTdiODNkYjRkYmI3ZmRlMTExODJjZGFlZjdiY2YwZmUyZGJkZmFjODQxN2MzODY2NDc4YmZlZmM4NWEyYSJ9"
+        },
+        {
+          "resource": "repo://src/superblock.rs#L471-L500",
+          "version": "repo-lines-v1:sha256:40c6587cba68cdd36fec06565dff949d3c692133219e1baf87bf764d311d04c7:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE1YmQ3NDJlMThhNzFjNTA3OTJlYjUyNzZmNmY4YzNiNjkzNDgxMzcxOTY1NDU1MjlkMTI1NDVkNTk5ODAyM2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2YTgxOWNmN2ZjNzBlNTcwOGNkMDYwNGI3MWFhNmRkMDlmMTcxODI5MDk4MzJkYWIzNmRjODdkNTA1NTY3YWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI1N2YyZDhlOTg2NzZiZWY3ZDJhNjg1Yjg0MDlmMjg4OTY3MDBjNDMyNjEzY2ViYmJmMWViOTc2ZmUyNWQxOTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJmMGNmY2YyYjBmOWM5NTlkZmY5MTdhMzgwNjM1NWQ5N2NmZjA5YzkyOGVhZTVjZTFkOWNmNzdlZjY5MDJkZDMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_7ebd1b8f1de24bd5b5d9078f2229564f",
+      "statement": "BitmapRef operations process 64 bits per CPU word using as_chunks::<8>(); find_first_free_from masks the first word with (1u64 << bit_in_chunk) - 1 and uses (!masked_word).trailing_zeros() (hardware tzcnt) to locate the first zero bit; subsequent full words use (!word).trailing_zeros() directly.",
+      "evidence": [
+        {
+          "resource": "repo://src/bitmap.rs#L29-L98",
+          "version": "repo-lines-v1:sha256:dc4fd9836d22826c0d4b57b220f6f5e7751cfd1c3fb5491ae9a927d76ec6f441:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxNzE2MWU5OTM5NzFkOTkwZjlmYjNkYTRmOTZlYjA3YTczMjJkYzQwOTkwNGVkZDVlODBkNjk0MTgxYTVjMmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRiNmU3ODJjM2EzNGQwYmMxMGRhYWZjNWRiNWRmMjZmY2VjZDZlOWY0NjQyZGRkZTYzNzdjNmFkYzVkYjM1ZmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEzMmM0NWNiM2NjMDczYzY4OTU3ZDQ5M2Y1OTI0YmRhZWM4YzNjMmZiMGQ2ZTU2NTE0ODAxODhmYjA1MWJjNjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZiNDY0YTkyZWE3ZWEwM2E4Y2EzZGEzYTA2MzAyNjcyMjljMmFhYzkxMmE3NDBiOTY2MjcyYTY0NjY2MDU4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_2890dbf399f142938d4394dfa9848ca7",
+      "statement": "BitmapRef::for_each_set_bit iterates only set bits using word &= word - 1 to clear the lowest set bit each cycle, and FragmentationScanState::feed_slice special-cases word == 0 (all free) and word == u64::MAX (all used) for constant-time dense region scanning without per-bit branching.",
+      "evidence": [
+        {
+          "resource": "repo://src/bitmap.rs#L299-L330",
+          "version": "repo-lines-v1:sha256:4b089fb8a72759c793969f10fad0886cb8c279bf3467fe70171516058d8d2619:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNjZDcyMjFiODc1OGI4MzA3MGFkYWYzZTM3NDM5OTAyMTQ0MDFiOGQyZDNhNTVkNTlmYjliZmI5Yzc0NjdiZTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjYTdhMmFlZDY1NTQ4NGMyOTdmZWJkZGU0ZDkwZDdkYzAxMDBhOWE1ZjI5ZGMxMjczOWRkOGRlZTcxZGIwODciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU2OWJlYWQxNDZlODEyM2VkZGI3N2MzNzA2OTJlNDc4OTRkZTk0NDViNjYxOTcxYjBmOTJhZjI5MGYzNTFkODgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI4Mzk2MDVmNTBmYmNjNzk2MjNjMjVkZWI3ZGEyMzVjN2E0N2M1ZWQ4ZTMxYjQ0MzNlYjYyZmQzZTk0ODFiNjcifQ"
+        },
+        {
+          "resource": "repo://src/disk/maintenance.rs#L156-L190",
+          "version": "repo-lines-v1:sha256:17ed01537c7bf8294a3e46c3736f75cdd27d1889afea591e81f194b46ef326bd:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUzZjg2ZDE5ZDE1NTc0MjlhMzhmZTQ0ZmU5ZTMwNmFkZDc2NDMzOGIyNzA1N2M5NjMyYTM5ZGU2MzNkZjg3ZmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg2OTgyNTE3OTI0ZmU4ZDNlMTU2NjcxMTViMWY1YTIwMThlMGQ1NWNlNWEwMDFiMWUyZDVlMzFiOGIyNDEyMmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlhMDkxZWNmNmQ1ZDkzMDc4OTBhYWQwMDE1ZGQyNDM0OGY2YzgyOTY1OTRjZWVmZTExMTkwNzZmZmYwODRjOTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRhY2UyZWM2YmUwMDZiMWU0ZmQ2ZWE0N2Y5YjVjMzJjZDEzNmZlNDBiOWRiNDUzMmFhZjM1ZWI3NDNjYTE4MDQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_25ea4f76bad74f59a4cc596d379eeca3",
+      "statement": "DiskManagerInner maintains free_block_hint and free_inode_hint; allocate_block_unzeroed advances free_block_hint = blk + 1 (wrapping to data_block_start), allocate_inode_internal advances free_inode_hint = id + 1 (wrapping to 0), and free_block updates the hint downward when min_freed < free_block_hint.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk.rs#L4260-L4272",
+          "version": "repo-lines-v1:sha256:969bcc8003729f78a20637ecf5a09d87210ff796d03713f01b86732628d4d9ec:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFmOTZkNjI2OGFmNjc4YmMzYWRlODQzMTkwZGQxOGYzMDY5MTliMjE2MTU5NDU3Yjg4OWQ5NWE4NmQ5NDhkMjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE3OWNmYTNjYjhjMDkyMDMxZDNhZTY4NzA4MTIyZDFlMzk5ZWQzZjUzYTk2ZDI0MzQwYzAwZjY5ZDAxOTY5ODQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhODYzZTcwNjQyNzExM2ZkMGMxNWM2YTRhMGI1YTY0NGRjYThkMzBkYjE3ZmU2Y2M5OWE4Njk5NDRhNDYyYWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk0ZjJmNWIxNjM5ZjlhY2QxMTM1MWM4OWRhNzVhNTAwODU1ZjExM2M0OTY0YWQxN2Y1ZTY1OGI0M2UxMTQ2N2UifQ"
+        },
+        {
+          "resource": "repo://src/disk.rs#L4512-L4513",
+          "version": "repo-lines-v1:sha256:668940afc696e186640662bfcc8546f7386b727bd5802c89144482a20a067331:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYzljODVhNWE3MzIyYzYzZTdmNWVkYWVlOGNhZjhhZGIwYzJkOTk2ZWMxN2NlODVmODYzOTZlOGU2YTVjYmVkMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjhkNzllMTM1ODA3MTEwYTFiM2NhZDc4OWFlODdlMjA2MjQ5YTcwNDY4MWQ2ZjY4NWRiNzkyZGQxNTViMGRjYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDA0NDdlNThjNGFiOTI0ZTQ4MTRmMjEwMzJkN2IwYmNjMDc3MDdmOTA2ZDc4ZGUwMThmMWMzZGZlNjAwZjdiNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjM2ZWI5OTkyNzgzYTJiNjA1MTBhZDU4NTJiYTJhYTFjMzhhZWZlNzliZTQ5MDMwY2QwZDNjZTA0ZDJjYWM5YyJ9"
+        },
+        {
+          "resource": "repo://src/disk.rs#L9470-L9483",
+          "version": "repo-lines-v1:sha256:85d8aac35155711e2d93f0194a7ad6a82cf9662e22d2317d8eef0cf59354ed17:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcxYTI2YzYxODYwYjk1NzJhZTBmYjJhOWUzMzUzOGFjNTUwNDVhZWE3NGVmYjNjYzY5OTQyYWMzYjQ2YTAzZWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEyMzc4YmMwNmEzYjIxMTQyOTNmM2ZmMzkzNGM1MTgxYmQ2MDM1MGQ0MmYzMzZjMTZhYTQ1MTIwZDFmNmY0ZjgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRlMjFkNDg0ZDM3NzU4NWMwMzU1MzU2NDVkMmE3Mjc4ZmJkZWNjZGYyODA4NWJiN2RjZDRjZTgwYTVlMzNkYTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA5NTRhYWYxZWI2ZTk0NTE3N2E2MTE2NTlmNjhlMDBkNzJkNTFiNGE5OGMwMDM5YzQxZGEyNmE1MzUyNzQyMWMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_edbc2dd89c3647a9b2f7375a27f28a27",
+      "statement": "SimpleBlockAllocator::allocate_contiguous uses BitmapRef::find_contiguous_free_wrapped which scans 64-bit words, skips entirely used words in O(1), and only inspects mixed words bit-by-bit via find_last_set_in_range to skip past set bits within candidate runs.",
+      "evidence": [
+        {
+          "resource": "repo://src/allocator.rs#L154-L190",
+          "version": "repo-lines-v1:sha256:116504a8e1d883d6db3536e548e8382b78d62a0da48ff7ba3e2c07ab0b38e67b:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3OWZmMjBmOWEzZDNiOGUwMDZkMGI4NmMwNmFkYjI3MWViYTM1NDAzZGExNGRmYWI5OTA4MmVlMDc5N2RiZWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImViMTM4MmFhOWMwOTVmY2Q2MDE2NWI1OTg1M2Y2MmM4NTZlYWZkOTQwNmQzYWFmMmU5Y2UyMTQ4ZWNjYmUyODIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMyNmYyNTU2NjhlYmUyYmExMjIwYzg4YTkyOGI1NWMzODJiYTZmYThlMmQxZjQ5MTUzYmFmODg4ZTEwNjJhMTcifQ"
+        },
+        {
+          "resource": "repo://src/bitmap.rs#L180-L260",
+          "version": "repo-lines-v1:sha256:ba0bf176b29621d504d318b3573659ba035a49bdfde9fbfbb70d897f0cd460c4:eyJzZWxlY3RlZExpbmVDb3VudCI6ODEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjRiODA5NDJiOGY5MWRhYTJmZThkMzAzZmZhNDQ0NmExMjRiOWQ1MmJmYzAxMjM1MjczODg4Nzc0MjgyMzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgzYTZjZWZjMzQ1YzZmMmEzZDYyZWFjMWViZTNmYzAyM2FlYmY5MmJhZDQ4NDI0YmJjZGJjZmMzMWZkN2I5YjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZiODA1NjA0ZTUyZTg1NjA2YjRjOTJiOTQwODk0MTIxNTE2ZGM2Y2JlMGM0MThlODVjMzBkN2I1MzNjNjA3N2MifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_1df30b6a87f6485ca77a576bc2a199db",
+      "statement": "Under StorageMode::FileIo, BitmapSliceMut provides a mutable guard over the in-memory bitmap mirror; callers must call flush_writeback() explicitly to pwrite the dirty byte range to disk, with automatic rollback of the in-memory mirror on pwrite failure.",
+      "evidence": [
+        {
+          "resource": "repo://src/storage.rs#L1729-L1800",
+          "version": "repo-lines-v1:sha256:48c39d247af9b6821a8cbb40383f69d4b34a3f37c51e7118e71783bc008b1c6b:eyJzZWxlY3RlZExpbmVDb3VudCI6NzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI1ZTZmOTVhYTUwOGIyZDZmNzAyZDRiNjRjZTFiYWMyNTZlYWY1ZjQ2NDljZjNiMDhmZjYxMWI5ZjRjZmJkZjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3NDViYzNhNzAyMGM5ZWY3YzFhZTdiNTFiM2U5M2E3YmYzZDQ3Nzg3NzA0MjAxZTgxNDA2MzBkM2E4NjY2NDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhkOGMwNDk5Y2MxYzAwZGNkMmZmYzI1YmQ5ZDA1YzljNGQ1NzYxNmMyNjI0ZWMwYmE2YWZmN2QwMDBhNGM4YjkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQxNmNlNjA0ZjQzYTQxZWJlMzE2NDZjNjYzOTk5OTZjN2NmM2IyNmM0NWZlZGFhNTE2OTc1YWJhNTgwZDQ3ZTAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_25206d1ffa8943fe873bcf6ad3d916d6",
+      "statement": "AllocSim mirrors SimpleBlockAllocator semantics exactly for WAL transactions: it uses lazy data bitmap copy (Option<Vec<u8>>), tracks fresh allocations in fresh_set, only recycles fresh blocks in free_contiguous, and propagates updated free_block_hint/free_inode_hint to DiskManagerInner on commit.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk.rs#L11129-L11135",
+          "version": "repo-lines-v1:sha256:cfa7a8f71ccb3ea34163e7ad2c31875be49da51eed31bb500cbd965604380484:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNmY5MmIyZDZmNjhlZDUwOTI2ODQ2ZjMzMTEwZjM1Yjc1MDQ5MGE2ZmU2NDVjMmEyODljNmY3NjQ4ZWVlYTYzMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDIxZTgzM2I2ODhlNzQwNDMxYzM0ZjJlNzE3MjBlZTU5YWIzOWUyYjNkOTczMjhjNmM5MDkyMDY1NWI4YjMwZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiM2QxNjZiOTUwNTFmODM3MGRmNzI2NTk5MWZlYjA4MmYxZTFmZjJkOGE2ODQ4YjlkYmM0ZGQyYzY1YzM4OTkyYiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjdjMzY4N2ZkYTE0MjIyYjcxY2RhMDA4MWZmYzQ1NDRjMmVkZDhhMGY2MWU0YzllY2JlMjljYjY0ZTViM2YxMiJ9"
+        },
+        {
+          "resource": "repo://src/journal.rs#L3989-L4250",
+          "version": "repo-lines-v1:sha256:1195a042a8286b4a84fcf72afa73ba3db4cfa5e694f821afcb1fc6fe01aef4b2:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI1Y2JkMzM1N2FiMzYzNTg2YjMxZTFhY2U5MjkyMmRiN2FkODM5YTM4ZTAzNDNlMzBjNzJiMWZmZGFkMWIzYmZhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1MzM5OTI1YjJmMmE5YjQ4OTAwNTJjZmZhY2VhNDdkYTg1ZjUwNTdiNGRjNGIyM2YzNzBiY2IyOGI0YzEyNzM5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzNzIwNjY5OWFmNzRlZDdlZWI5YzNjMjM5MzI0NjEzNmMwYjg2ZGM2OGIwYjgyZmE4Yzg3NmM4ODU0NzhlY2FlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJhNzdiZTNjZGZjMDhlN2UwODM4MzkwZmU5MzlmYWNhMjljZmFmM2JlZjQxYmUzZGQ1ZDA5ZjY5YWVjZTBlNjk5In0"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-17T14:42:28.745Z"
+    "at": "2026-12-19T13:40:22.687Z"
   }
 }

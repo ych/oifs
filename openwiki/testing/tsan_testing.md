@@ -5,7 +5,7 @@ description: "Documents ThreadSanitizer-based data race detection in sharded cac
 tags: ["testing", "concurrency", "tsan", "data-races", "ipc", "session", "shuttle"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T15:14:14.331Z
+    at: 2026-12-19T13:40:22.687Z
 sources:
   - id: openwiki-source-886fbb2336c3635ef8adb3c3
     resource: repo://.github/workflows/rust.yml
@@ -33,7 +33,7 @@ sources:
     resource: repo://tests/session_ipc_test.rs
   - id: openwiki-source-5b30823597738f668b07d33c
     resource: repo://tests/shuttle_concurrency_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-19T13:40:22.687Z" }
 ---
 
 ThreadSanitizer (TSan) is a dynamic data race detector used with OIFS to identify memory safety issues arising from concurrent access. The project includes specialized stress tests designed to expose data races, atomicity violations, and other concurrency-related bugs when executed under TSan's instrumentation. **There is no `tsan` Cargo feature and no CI integration for ThreadSanitizer**; tests are run locally using the nightly toolchain with `-Zsanitizer=thread`.
@@ -52,7 +52,7 @@ RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linu
 Alternatively, for specific test binaries:
 
 ```bash
-cargo +nightly test -Zsanitizer=thread --test concurrency_stress
+cargo +nightly test -Zsanitizer=thread --test concurrency_stress_test
 cargo +nightly test -Zsanitizer=thread --test rwlock_concurrency_test
 cargo +nightly test -Zsanitizer=thread --test session_ipc_test
 cargo +nightly test -Zsanitizer=thread --test shuttle_concurrency_test
@@ -102,12 +102,12 @@ These tests deliberately intermix synchronous (`flush()`) and asynchronous (`flu
 ### session_ipc_test.rs
 
 The `session_ipc_test.rs` suite (`tests/session_ipc_test.rs`) stresses multi-process IPC concurrency and transparent failover with tests for:
-- Concurrent client writes
-- Event notification delivery under load
-- Stale socket recovery
-- Encrypted authentication handshake races
-- Network mode proxy behavior
-- Stale rendezvous recovery
+- Concurrent client writes (`test_multi_process_transparent_proxy_and_concurrency`)
+- Event notification delivery under load (`test_event_notification_on_master`)
+- Stale socket recovery (`test_stale_socket_recovery`)
+- Encrypted authentication handshake races (`test_encrypted_auth_handshake_race`)
+- Network mode proxy behavior (`test_network_mode_proxy_through_master`)
+- Stale rendezvous recovery (`test_stale_rendezvous_recovery`)
 
 ### Shuttle Model Checking (shuttle_concurrency_test.rs)
 
@@ -201,7 +201,7 @@ rustup toolchain install nightly --component rust-src
 sudo apt-get install clang llvm
 
 # 3. Run specific test suites under TSAN
-RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linux-gnu -Z build-std --features io_uring --test concurrency_stress 2>&1 | tee tsan-concurrency.log
+RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linux-gnu -Z build-std --features io_uring --test concurrency_stress_test 2>&1 | tee tsan-concurrency.log
 RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linux-gnu -Z build-std --features io_uring --test rwlock_concurrency_test 2>&1 | tee tsan-rwlock.log
 RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linux-gnu -Z build-std --features io_uring --test session_ipc_test 2>&1 | tee tsan-ipc.log
 RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linux-gnu -Z build-std --features io_uring --test shuttle_concurrency_test 2>&1 | tee tsan-shuttle.log

@@ -1,11 +1,11 @@
 ---
 type: workflow
-title: FSCK Workflow
+title: Filesystem Check (fsck) Workflow
 description: Step-by-step guide to running OIFS fsck (CLI and API), interpreting the consistency report (orphan inodes, leaked blocks, missing blocks, cross-linked blocks, corrupted inodes), when manual fsck is needed versus journaled auto-recovery on mount, and the meaning of the is_clean flag.
 tags: [fsck, integrity, verification, diagnostics, journal, recovery]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-08T19:50:59.331Z
+    at: 2026-12-19T13:40:22.687Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -17,7 +17,7 @@ sources:
     resource: repo://src/ipc.rs
   - id: openwiki-source-c1e8d5f8bb6497980a6b4166
     resource: repo://src/session.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-08T19:50:59.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-19T13:40:22.687Z" }
 ---
 
 ## Purpose
@@ -50,6 +50,17 @@ Programmatic access through `OifsSession::verify_integrity()`:
 let report = session.verify_integrity()?;
 // report.is_clean, report.orphan_inodes, etc.
 ```
+
+## Implementation Overview
+
+The verification is implemented as a **single-pass breadth-first traversal** of the directory tree starting from the superblock's `root_inode`. It does not execute discrete "phases" (superblock, inode, directory, bitmap) like traditional fsck tools; instead it builds reachability bitsets during the walk and compares them against the on-disk allocation bitmaps in one final pass.
+
+Key implementation characteristics (from `src/disk/maintenance.rs`):
+
+- **Compact bitsets**: Uses `Vec<u64>` as bitsets for inodes (`ref_inodes`) and data blocks (`seen_data`, `cross_linked_data`) to achieve O(1) marking and testing with minimal memory overhead.
+- **Uncached inode reads**: Uses `read_inode_uncached_parts` to avoid polluting the inode cache with fsck-only traversal data.
+- **Zero-allocation visitors**: Traverses directory entries via `for_each_valid_inode_in_block` and block pointers via `for_each_inode_block_with_reader`, which flatten direct, single-indirect, double-indirect, and triple-indirect pointers and expand contiguous runs for 64K-chunked files.
+- **Out-of-range tracking**: Maintains `FxHashSet` for inode/block references that fall outside the valid ranges declared in the superblock, so they can be reported as missing or cross-linked without panicking.
 
 ## Understanding the fsck Report
 
@@ -125,7 +136,7 @@ Cross-linked blocks are detected during the single-pass BFS traversal of the dir
 - `seen_data`: blocks referenced by ≥1 reachable inode
 - `cross_linked_data`: blocks referenced by ≥2 reachable inodes
 
-For each block pointer visited via `for_each_inode_block` (which flattens direct, single-indirect, double-indirect, and triple-indirect pointers, and expands contiguous runs for 64K-chunked files):
+For each block pointer visited via `for_each_inode_block_with_reader` (which flattens direct, single-indirect, double-indirect, and triple-indirect pointers, and expands contiguous runs for 64K-chunked files):
 
 ```text
 if block in valid range:
@@ -188,6 +199,7 @@ If the report indicates corruption:
 - Run `fsck` after an unclean shutdown before mounting the filesystem (non-journaled images).
 - Use `fsck` to validate the success of data recovery procedures.
 - Combine with fragmentation analysis (`oifs analyze`) to assess overall filesystem health.
+- For a more comprehensive read-only health check including Block 0 headers, inode/indirect/directory/xattr block CRC verification, and embedded KV store validation, use the `scrub` command (`oifs scrub` or `OifsSession::scrub()`).
 
 ## Tests
 

@@ -1,7 +1,7 @@
 # Files
 
 - [Async I/O & Read Engines](async_io_and_engines.md) - Documents the pluggable I/O engine abstraction (Mmap, Pread, IoUring), extent coalescing, async task submission, and the OIFS_IO_BACKEND selection logic. Covers inline fast-path, group-commit write pipeline, OifsAsyncTask, ReadSession, and FileReadHandle.
-- [Block & Inode Allocation](block_allocation.md) - Documents the bitmap-based block allocator (SimpleBlockAllocator), inode allocator, free space tracking, allocation strategies (hints, contiguous runs), multi-block bitmap layout (v3), hardware-accelerated tzcnt scanning, BitmapSliceMut write-through mirrors for FileIo mode, and allocation simulation for WAL transactions.
+- [Block Allocation & Bitmap Allocator](block_allocation.md) - Documents the on-disk block bitmap layout, allocation algorithms, free-space tracking, and allocator invariants used by the bitmap allocator.
 - [Compression & Pre-Compression Filters](compression_and_filters.md) - Seekable 64 KiB chunked compression (Zstd), ZstdContextPool with persistent scoped worker pool, SIMD pre-compression filters (Delta, ByteShuffle, BitShuffle, TruncPrecision), filter recommendation CLI, and two read-acceleration caches (ChunkReadCache for seekable chunks, DecodedBlobCache for whole-file blobs).
 - [Concurrency & Session Model](concurrency_and_session.md) - Explains Master/Proxy session architecture, multi-process IPC (UDS/TCP), session registry, lock ordering, cache coherence, and failover semantics.
 - [Defragmentation](defragmentation.md) - Documents online defragmentation: fragmentation analysis, extent relocation, CoW-aware compaction, and the auto-defrag coordinator.

@@ -5,7 +5,7 @@ description: Documents the atomic POSIX rename implementation with WAL transacti
 tags: [rename, wal, encryption, fuse, journaling, atomic-operations]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-17T14:42:28.745Z
+    at: 2026-12-19T13:40:22.687Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
@@ -15,7 +15,7 @@ sources:
     resource: repo://src/fuse.rs
   - id: openwiki-source-813113339610c0170804687f
     resource: repo://src/journal.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-19T13:40:22.687Z" }
 ---
 
 # Rename & Atomic Operations
@@ -29,7 +29,7 @@ This page documents the atomic POSIX rename implementation in OIFS, covering the
 The legacy `FUSE_RENAME` opcode (value `23` on Linux) carries only `newdir: u64` followed by two NUL-terminated names. The macOS FUSE implementation may extend this to 16 bytes with an optional flags field.
 
 ```rust
-// src/fuse.rs:3734-3762
+// src/fuse.rs:3829-3858
 FuseOpcode::Rename => {
     let Some(newdir) = read_u64_le(payload, 0) else {
         return FuseOutHeader::error_frame(unique, -libc::EINVAL);
@@ -68,7 +68,7 @@ The macOS-specific path parses a 16-byte header (`newdir: u64`, `flags: u32`, `p
 The modern `FUSE_RENAME2` opcode (value `28` on Linux) uses a fixed 16-byte header (`newdir: u64, flags: u32, padding: u32`) followed by the two names. The only flag currently supported is `FUSE_RENAME_NOREPLACE` (bit 0).
 
 ```rust
-// src/fuse.rs:3763-3790
+// src/fuse.rs:3860-3888
 FuseOpcode::Rename2 => {
     let (Some(newdir), Some(raw_flags)) =
         (read_u64_le(payload, 0), read_u32_le(payload, 8))
@@ -96,8 +96,15 @@ FuseOpcode::Rename2 => {
 Flag validation is centralized in `map_rename_flags`:
 
 ```rust
-// src/fuse.rs:2674-2690
+// src/fuse.rs:2725-2745
 fn map_rename_flags(platform: FuseAbiPlatform, raw_flags: u32) -> Result<u32, i32> {
+    // Bit 0: FUSE_RENAME_NOREPLACE (RENAME_EXCL on Linux)
+    // Bits 1+: reserved / RENAME_EXCHANGE (not implemented)
+    if raw_flags & !1 != 0 {
+        return Err(-libc::EINVAL);
+    }
+    Ok(raw_flags)
+}
 ```
 
 Unsupported flags (including `RENAME_EXCHANGE` = bit 1) are rejected with `-EINVAL` — the kernel-side `RENAME_EXCHANGE` atomic swap operation is not implemented.
@@ -169,36 +176,93 @@ During cross-directory rename, `stored_filename` is called for both source and d
 
 On journaled images (`SuperBlock::has_journal_layout()`), the entire rename executes as **one WAL transaction** appended to the journal ring, flushed to stable storage, then applied in place. The transaction is built in `rename_internal` (lines 11000–11150) and committed via `commit_and_sync_journal_tx`.
 
+### MetadataOp Journal Framing
+
+The WAL uses a **canonical phase order** for `MetadataOp` variants, enforced by `coalesce_ops` and validated by `is_already_coalesced`:
+
+| Phase | Variant | Purpose |
+|-------|---------|---------|
+| 1 | `SetInodeBitmap` | Inode allocation bits (allocate new, free victim) |
+| 2 | `SetDataBitmap` / `SetDataBitmapRange` | Data block allocation bits (coalesced into ranges) |
+| 3 | `WriteBlockSlice` | Directory block post-images (deduped, minimal diffs) |
+| 4 | `WriteInode` | Inode record post-images (deduped) |
+
+This ordering guarantees that bitmap frees precede block reuse within the same transaction, and that inode post-images reflect the final state after all block mutations.
+
+**Frame structure:** Each transaction is encoded as a CRC32C-protected frame with a trailing commit marker:
+
+```
+Legacy frame (TX_MAGIC = "WALT"): 20-byte header + payload + 4-byte commit marker
+  magic(4) | tx_seq(8) | payload_len(4) | crc32c(4) | payload... | TX_COMMIT_MARKER(4)
+
+Epoch-fenced frame (TX_MAGIC_V2 = "WAL2"): 28-byte header + payload + 4-byte commit marker
+  magic(4) | tx_seq(8) | master_epoch(8) | payload_len(4) | crc32c(4) | payload... | TX_COMMIT_MARKER(4)
+```
+
+The CRC32C covers `tx_seq || master_epoch(if v2) || payload_len || payload` — exactly the bytes a torn write can corrupt. The magic and checksum field itself are excluded so the checksum can be stored inline. The trailing `TX_COMMIT_MARKER` (`0xDEAD_BEEF`) is written only after the payload is fully written, providing an additional torn-write detection signal.
+
+```rust
+// src/journal.rs:1157-1190 (encode_frame_with_epoch)
+pub fn encode_frame_with_epoch(tx_seq: u64, master_epoch: u64, ops: &[MetadataOp]) -> Vec<u8> {
+    let target_ops = if is_already_coalesced(ops) { ops } else { coalesce_ops(ops.to_vec()) };
+    let hdr_len = if master_epoch > 0 { TX_HEADER_V2_LEN } else { TX_HEADER_LEN };
+    // ... write header, payload, CRC, commit marker
+}
+
+// src/journal.rs:1060-1140 (is_already_coalesced validates canonical phase order)
+pub(crate) fn is_already_coalesced(ops: &[MetadataOp]) -> bool {
+    let mut phase = 0u8;
+    for op in ops {
+        let op_phase = match op {
+            MetadataOp::SetInodeBitmap { .. } => 1,
+            MetadataOp::SetDataBitmap { .. } | MetadataOp::SetDataBitmapRange { .. } => 2,
+            MetadataOp::WriteBlockSlice { .. } => 3,
+            MetadataOp::WriteInode { .. } => 4,
+        };
+        if op_phase < phase { return false; }
+        phase = op_phase;
+    }
+    true
+}
+```
+
+**Epoch fencing:** The v2 frame includes a `master_epoch` tag. On recovery, `should_replay_frame_epoch` discards stale frames whose epoch is less than the minimum durable epoch (`0 < frame_epoch < min_epoch`), while legacy frames (`master_epoch == 0`) always replay. This prevents "zombie" transactions from a previous incarnation of the image from being replayed after a resize or reformat.
+
+```rust
+// src/journal.rs:1123-1131
+pub const fn should_replay_frame_epoch(frame_epoch: u64, min_epoch: u64) -> bool {
+    frame_epoch == 0 || frame_epoch >= min_epoch
+}
+```
+
 ### MetadataOp Variants in Rename Transaction
 
-The transaction contains these `MetadataOp` variants in **canonical phase order**:
-
-1. **`SetInodeBitmap`** — marks victim inode free (if overwriting existing destination).
-2. **`SetDataBitmapRange`** — marks victim data blocks free (coalesced into ranges).
-3. **`WriteBlockSlice`** — post-image of **all modified directory blocks**:
-   - Source directory block (entry removed).
-   - Destination directory block (victim entry removed, if overwriting).
-   - Destination directory block (new entry inserted; may be a freshly allocated block).
-   - Uses `minimal_diff_block_slice_op` to emit only changed byte ranges.
-4. **`WriteInode`** — full 256-byte post-image for **both parent directories** (updated `modified_at`, generation, size if grown).
+The rename transaction builds `journal_ops` in canonical order:
 
 ```rust
 // src/disk.rs:11050-11130 (abridged)
+// 1. SetInodeBitmap — marks victim inode free (if overwriting existing destination)
 if let Some((dst_inode_id, _, ref dst_blocks, _)) = dst_info {
     journal_ops.push(MetadataOp::SetInodeBitmap { inode_id: dst_inode_id, allocated: false });
+    // 2. SetDataBitmapRange — marks victim data blocks free (coalesced into ranges)
     for &blk in dst_blocks {
         push_data_bitmap_op(&mut journal_ops, blk, 1, false);
     }
 }
+// 3. WriteBlockSlice — post-image of all modified directory blocks
 for (&blk_id, blk_data) in &modified_blocks {
-    // WriteBlockSlice for each modified directory block
-    ...
+    if allocated_new_block && blk_id == inserted_phys_blk { ... }
+    else if let Ok(Some(diff_op)) = guard.backing.with_block(blk_id, |old| {
+        minimal_diff_block_slice_op(blk_id, old, blk_data) }) { ... }
+    else { journal_ops.push(MetadataOp::WriteBlockSlice { block_id: blk_id, offset: 0, data: blk_data.clone() }); }
 }
-journal_ops.push(MetadataOp::WriteInode { inode_id: old_parent_inode_id, ... });
-if !same_parent {
-    journal_ops.push(MetadataOp::WriteInode { inode_id: new_parent_inode_id, ... });
+// 4. WriteInode — full 256-byte post-image for both parent directories
+let old_parent_img = Self::build_inode_post_image(guard, old_parent_inode_id, &old_parent)?;
+journal_ops.push(MetadataOp::WriteInode { inode_id: old_parent_inode_id, inode_bytes: Box::new(old_parent_img) });
+if let Some(ref np) = new_parent_opt {
+    let new_parent_img = Self::build_inode_post_image(guard, new_parent_inode_id, np)?;
+    journal_ops.push(MetadataOp::WriteInode { inode_id: new_parent_inode_id, inode_bytes: Box::new(new_parent_img) });
 }
-Self::commit_and_sync_journal_tx(guard, journal_ops, JournalTxSync { ... }, |guard| { ... })?;
 ```
 
 ### Durability Modes
@@ -297,44 +361,4 @@ flowchart TD
     L --> M[Return RenameOutcome]
     J -->|No| N[Abort, no on-disk change]
     N --> O[Return error]
-    
-    style A fill:#e1f5fe
-    style I fill:#fff3e0
-    style K fill:#e8f5e9
-    style M fill:#e8f5e9
-    style N fill:#fce4ec
-    style O fill:#fce4ec
 ```
-
-## Mermaid: Cross-Directory Encrypted Rename
-
-```mermaid
-sequenceDiagram
-    participant App
-    participant DM as DiskManager
-    participant WAL as Journal Ring
-    participant Cache as DirCache
-    participant Disk as Image Backing
-
-    App->>DM: rename(d1, "old", d2, "new")
-    DM->>DM: write lock
-    DM->>DM: stored_filename(d1, "old") → "_e_abc"
-    DM->>DM: stored_filename(d2, "new") → "_e_xyz" (different parent_inode)
-    DM->>DM: Build dir block post-images
-    DM->>WAL: Append MetadataOps (SetInodeBitmap, SetDataBitmapRange, WriteBlockSlice×N, WriteInode×2)
-    DM->>WAL: fsync journal region
-    DM->>Disk: Apply ops in place (dir blocks, inodes, bitmaps)
-    DM->>Cache: Invalidate d1 old entry, insert d2 "_e_xyz"
-    DM->>Cache: Remove victim inode from caches
-    DM-->>App: RenameOutcome { moved_inode_id, overwritten }
-```
-
-## Related Pages
-
-<!-- openwiki: broken internal link [../journal.md] file "../journal.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Journal Architecture](../journal.md) — WAL ring layout, frame encoding, recovery, checkpointing.
-<!-- openwiki: broken internal link [../inode_and_directory.md] file "../inode_and_directory.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Inode & Directory Structure](../inode_and_directory.md) — Inode format, directory block layout, `DirCache` internals.
-<!-- openwiki: broken internal link [../disk_manager_and_persistence.md] file "../disk_manager_and_persistence.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-- [Disk Manager & Persistence](../disk_manager_and_persistence.md) — Durability modes, `commit_and_sync_journal_tx`, `AllocSim`.
-- [Basic Operations Workflow](../workflows/basic_operations.md) — End-to-end create/delete/rename flows with FUSE integration.

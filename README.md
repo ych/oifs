@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024%20%7C%201.85%2B-orange.svg)](Cargo.toml)
 [![Kani Verified](https://img.shields.io/badge/Kani%20Verified-192%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
-[![Verus Verified](https://img.shields.io/badge/Verus%20Verified-188%20Items-teal.svg)](docs/formal_verification/README.md)
+[![Verus Verified](https://img.shields.io/badge/Verus%20Verified-209%20Items-teal.svg)](docs/formal_verification/README.md)
 [![BaaaTON Certified](https://baaaton.com/api/v1/certify/badge/pg_dyn_mcp_mwrq0scq_v6be.svg)](https://baaaton.com/agora/pg_dyn_mcp_mwrq0scq_v6be)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-0ea5e9.svg)](https://deepwiki.com/ych/oifs)
 <!-- [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/ych/oifs) -->
@@ -189,19 +189,16 @@ oifs -i legacy_v1.img migrate    # Upgrades legacy v1 bincode inodes in place to
 ### Self-Contained Rust API Example
 
 ```rust
-use oifs::disk::{CompressionMode, DiskManager};
-use oifs::filters::FilterConfig;
-use oifs::storage::StorageMode;
+use std::io::{Read, Seek, SeekFrom};
+use oifs::prelude::*;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Creates a fresh 16 MiB journaled image (or opens existing) using Mmap or FileIo
-    let dm = DiskManager::open_with_options(
-        "demo.img",
-        16 * 1024 * 1024,
-        None,               // Some("secret") for encrypted container
-        true,               // Enable CRC32C Metadata WAL
-        StorageMode::Mmap,  // Or StorageMode::FileIo (zero mmap)
-    )?;
+    let dm = OpenOptions::new()
+        .size_mb(16)
+        .journal(true)
+        .storage_mode(StorageMode::Mmap) // Or StorageMode::FileIo (zero mmap)
+        .open("demo.img")?;
 
     // Single-transaction create + SIMD Delta/Shuffle + Seekable 64 KiB Zstd write
     let payload: Vec<u8> = (0u32..32_768).flat_map(u32::to_le_bytes).collect();
@@ -216,13 +213,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         FilterConfig::numeric(4),
     )?;
 
-    // Amortized lock-free batch reading via ReadSession + pinned FileReadHandle
+    // Pinned read session + standard library Read/Seek cursor
     let session = dm.begin_read();
     let handle = session.open_file(file_id)?;
-    let mut slice = vec![0u8; 4096];
-    let n = handle.read_at(65_536, &mut slice)?;
-    assert_eq!(&slice[..n], &payload[65_536..65_536 + n]);
-    drop(handle);
+    let mut cursor = handle.cursor();
+    cursor.seek(SeekFrom::Start(65_536))?;
+    let mut slice = [0u8; 4096];
+    cursor.read_exact(&mut slice)?;
+    assert_eq!(&slice, &payload[65_536..65_536 + 4096]);
     drop(session);
 
     // Atomic metadata-only rename, structural fsck & end-to-end metadata scrub
@@ -233,6 +231,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+> **Runnable Examples (`examples/`)**: `cargo run --example basic_fs` · `encrypted_vault` · `shared_disk_pool` · `kv_mvcc` · `columnar_query`
 
 ### Modern C++17 / C++20 Zero-Copy API (`include/oifs.hpp`)
 
@@ -285,7 +285,7 @@ int main() {
 *   **128B Cache-Line Isolation & 32-Shard Concurrency**: 32-shard Fibonacci-hashed `BoundedInodeCache` & `ShardedDirCache`, 16/64-shard caches and `zstd_pool` workers isolated with 128-byte `CachePadded` alignment against cross-core false sharing, out-of-lock SIMD filter / Zstd / AEAD execution, and non-blocking `flush()`.
 *   **Hardened Cryptography & Keyslots (`KEK -> DEK`)**: Block 0 `"OIFSKS01"` Keyslots with persisted OWASP/RFC 9106 Argon2id (`64 MiB`, `t=3`, `p=4`), O(1) rotation (`oifs passwd`), `RawKey256` & hybrid PQC `X-Wing` hooks, BLAKE2b-512 subkeys, SuperBlock `header_mac` anti-downgrade authentication, default hardware-accelerated C2SP `XAES-256-GCM` + RFC 8452 `AES-256-GCM-SIV` filenames (plus legacy `XChaCha20-Poly1305`), zeroed block reuse, owner-only `0600` files, bounded OOM/bomb protections, and loopback-only default TCP IPC (`--allow-remote-ipc` opt-in).
 *   **Daemonless Shared-Disk Multi-Process & Bounded Image Pool (`SharedVolume` / `SharedImagePool`)**: Direct multi-process and multi-threaded access over Local FS, NFSv3/v4, and Lustre with zero sidecar files. Narrows `fcntl` byte-range locks (`F_OFD_SETLK` / `F_SETLK`) to individual 256-byte inode slots (Level 1) and the bitmap/WAL region (Level 2), coalesces same-process readers via a 64-shard `InodeLeaseTable`, uses optimistic CRC32C+`generation` path walks, streams payloads `> 64 KiB` via lock-free 2-Phase CoW with zero-allocation contiguous run coalescing and orphan block reclamation, and manages 1,000+ images inside a bounded 64-shard `SharedImagePool` with Second-Chance Clock eviction and busy-lease protection.
-*   **Formal Verification & Quality Assurance**: **192 AWS Kani (CBMC) formal proofs** (8 function contracts + 184 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs; 34 fast harnesses run in CI), **4 Verus `#![no_std]` production crates** directly linked by `oifs` (**188 verified items, 0 errors**, zero `assume`/`admit`/`external_body`), **3 TLA+ protocol specs** (TLC in CI), ASan/LSan/UBSan/TSan & Miri checking, deterministic fault-injection simulation (DST), Bolero property/fuzz testing, Shuttle DPOR concurrency testing, and **98 integration test suites** (see [`SECURITY.md`](SECURITY.md)).
+*   **Formal Verification & Quality Assurance**: **192 AWS Kani (CBMC) formal proofs** (8 function contracts + 184 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs; 34 fast harnesses run in CI), **5 Verus `#![no_std]` production crates** directly linked by `oifs` (**209 verified items, 0 errors**, zero `assume`/`admit`/`external_body`), **3 TLA+ protocol specs** (TLC in CI), ASan/LSan/UBSan/TSan & Miri checking, deterministic fault-injection simulation (DST), Bolero property/fuzz testing, Shuttle DPOR concurrency testing, and **98 integration test suites** (see [`SECURITY.md`](SECURITY.md)).
 
 ---
 
@@ -341,7 +341,7 @@ OIFS_STORAGE_MODE=pread cargo test --release --test transfer_test --test rename_
 # Run live kernel FUSE mount E2E tests & APFS benchmark (requires macFUSE or /dev/fuse)
 cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
 
-# Run unbounded Verus proofs (4 #![no_std] crates, 188 verified items), Kani fast subset (34), and TLA+ (3 specs)
+# Run unbounded Verus proofs (5 #![no_std] crates, 209 verified items), Kani fast subset (34), and TLA+ (3 specs)
 ./scripts/verus_check.sh
 ./scripts/kani_fast_check.sh fast
 ./scripts/tla_check.sh

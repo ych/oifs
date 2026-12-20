@@ -1001,6 +1001,7 @@ dependencies = [
  "oifs-verified-bitmap",
  "oifs-verified-extents",
  "oifs-verified-journal",
+ "oifs-verified-lock",
  "oifs-verified-sst",
  "poly1305",
  "polyval",
@@ -1032,6 +1033,13 @@ dependencies = [
 
 [[package]]
 name = "oifs-verified-journal"
+version = "0.1.0"
+dependencies = [
+ "verus_builtin_macros",
+]
+
+[[package]]
+name = "oifs-verified-lock"
 version = "0.1.0"
 dependencies = [
  "verus_builtin_macros",

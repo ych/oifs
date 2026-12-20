@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024%20%7C%201.85%2B-orange.svg)](Cargo.toml)
 [![Kani Verified](https://img.shields.io/badge/Kani%20Verified-192%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
-[![Verus Verified](https://img.shields.io/badge/Verus%20Verified-188%20Items-teal.svg)](docs/formal_verification/README.md)
+[![Verus Verified](https://img.shields.io/badge/Verus%20Verified-209%20Items-teal.svg)](docs/formal_verification/README.md)
 [![BaaaTON Certified](https://baaaton.com/api/v1/certify/badge/pg_dyn_mcp_mwrq0scq_v6be.svg)](https://baaaton.com/agora/pg_dyn_mcp_mwrq0scq_v6be)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-0ea5e9.svg)](https://deepwiki.com/ych/oifs)
 <!-- [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/ych/oifs) -->
@@ -189,19 +189,16 @@ oifs -i legacy_v1.img migrate    # 將舊版 v1 bincode Inode 原地升級為固
 ### 可獨立執行的 Rust API 範例
 
 ```rust
-use oifs::disk::{CompressionMode, DiskManager};
-use oifs::filters::FilterConfig;
-use oifs::storage::StorageMode;
+use std::io::{Read, Seek, SeekFrom};
+use oifs::prelude::*;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 建立（或開啟）16 MiB 啟用 WAL 的映像檔，可選 Mmap 或純 FileIo
-    let dm = DiskManager::open_with_options(
-        "demo.img",
-        16 * 1024 * 1024,
-        None,               // 傳入 Some("secret") 即啟用加密容器
-        true,               // 啟用 CRC32C Metadata WAL
-        StorageMode::Mmap,  // 或 StorageMode::FileIo（完全免 mmap）
-    )?;
+    let dm = OpenOptions::new()
+        .size_mb(16)
+        .journal(true)
+        .storage_mode(StorageMode::Mmap) // 或 StorageMode::FileIo（完全免 mmap）
+        .open("demo.img")?;
 
     // 單交易建檔＋SIMD Delta/Shuffle＋Seekable 64 KiB Zstd 壓縮寫入
     let payload: Vec<u8> = (0u32..32_768).flat_map(u32::to_le_bytes).collect();
@@ -216,13 +213,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         FilterConfig::numeric(4),
     )?;
 
-    // 透過 ReadSession + FileReadHandle 攤銷鎖與查表開銷做隨機讀取
+    // 透過 ReadSession + FileReadHandle 搭配標準庫 Read/Seek 游標讀取
     let session = dm.begin_read();
     let handle = session.open_file(file_id)?;
-    let mut slice = vec![0u8; 4096];
-    let n = handle.read_at(65_536, &mut slice)?;
-    assert_eq!(&slice[..n], &payload[65_536..65_536 + n]);
-    drop(handle);
+    let mut cursor = handle.cursor();
+    cursor.seek(SeekFrom::Start(65_536))?;
+    let mut slice = [0u8; 4096];
+    cursor.read_exact(&mut slice)?;
+    assert_eq!(&slice, &payload[65_536..65_536 + 4096]);
     drop(session);
 
     // 原子純 metadata 更名、一致性檢查 (fsck) 與端到端線上 Scrub
@@ -233,6 +231,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+> **可直接執行的範例（`examples/`）**：`cargo run --example basic_fs` · `encrypted_vault` · `shared_disk_pool` · `kv_mvcc` · `columnar_query`
 
 ### Modern C++17 / C++20 零拷貝 API（`include/oifs.hpp`）
 
@@ -285,7 +285,7 @@ int main() {
 *   **128B 快取線隔離與 32 分片並行**：32 分片費氏雜湊 `BoundedInodeCache` / `ShardedDirCache`、16/64 分片底層快取、`zstd_pool` 工作竊取計數與 `auto_grow_enabled` 旁路旗標皆以 128-byte `CachePadded` 隔離消除跨核心 False Sharing，搭配鎖外 SIMD 濾鏡／壓縮／加密與非阻塞 `flush()`。
 *   **密碼學縱深防禦與 Block 0 Keyslots（`KEK -> DEK`）**：`"OIFSKS01"` Keyslot 支援持久化 OWASP Argon2id（`64 MiB`, `t=3`, `p=4`）、O(1) 金鑰輪換（`oifs passwd`）、`RawKey256` 與混合後量子 `X-Wing` 擴充、BLAKE2b-512 子金鑰隔離、SuperBlock `header_mac` 防降級驗證、預設硬體加速 C2SP `XAES-256-GCM`＋RFC 8452 `AES-256-GCM-SIV` 檔名（完整相容 `XChaCha20-Poly1305`）、新區塊清零、OOM/解壓炸彈邊界防護與預設僅綁 loopback 的 TCP IPC。
 *   **無 Daemon 共享磁碟多行程與有界映像檔池（`SharedVolume` / `SharedImagePool`）**：支援 Local FS、NFSv3/v4 與 Lustre 零 sidecar 直接多行程／多執行緒存取；將 `fcntl` 位元組範圍鎖（`F_OFD_SETLK` / `F_SETLK`）縮限至單一 256-byte inode slot（Level 1）與 bitmap/WAL 區段（Level 2），透過 64 分片 `InodeLeaseTable` 合併同行程讀者鎖，採用樂觀式 CRC32C+`generation` 路徑遍歷；大於 `64 KiB` 的檔案走鎖外 2-Phase CoW 連續 run 合併串流寫入與孤兒區塊回收，並以 64 分片 `SharedImagePool`（Second-Chance Clock 逐出＋使用中 lease 保護）安全管理上千顆映像檔。
-*   **形式化驗證與測試覆蓋**：**192 項 AWS Kani (CBMC) 數學證明**（8 項函式契約＋184 項標準證明，含 5 項組合式 `#[kani::stub_verified]` 證明；34 項快速子集於 CI 自動驗證）、**4 個 Verus `#![no_std]` 生產級子 Crate** 直接由 `oifs` 引用（**188 項通過，0 錯誤**，零 `assume`/`admit`/`external_body`）、**3 份 TLA+ 協定規格**（CI TLC 檢查）、ASan/LSan/UBSan/TSan 與 Miri 檢測、確定性故障注入測試（DST）、Bolero 模糊測試、Shuttle 並行排程驗證與 **98 組整合測試套件**（詳見 [`SECURITY.md`](SECURITY.md)）。
+*   **形式化驗證與測試覆蓋**：**192 項 AWS Kani (CBMC) 數學證明**（8 項函式契約＋184 項標準證明，含 5 項組合式 `#[kani::stub_verified]` 證明；34 項快速子集於 CI 自動驗證）、**5 個 Verus `#![no_std]` 生產級子 Crate** 直接由 `oifs` 引用（**209 項通過，0 錯誤**，零 `assume`/`admit`/`external_body`）、**3 份 TLA+ 協定規格**（CI TLC 檢查）、ASan/LSan/UBSan/TSan 與 Miri 檢測、確定性故障注入測試（DST）、Bolero 模糊測試、Shuttle 並行排程驗證與 **98 組整合測試套件**（詳見 [`SECURITY.md`](SECURITY.md)）。
 
 ---
 
@@ -341,7 +341,7 @@ OIFS_STORAGE_MODE=pread cargo test --release --test transfer_test --test rename_
 # 執行真實核心 FUSE 掛載端對端測試與 APFS 對照 benchmark（需 macFUSE 或 /dev/fuse）
 cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
 
-# 執行 Verus 無界證明（4 個 #![no_std] crate，188 項）、Kani 快速子集（34 項）與 TLA+（3 份規格）
+# 執行 Verus 無界證明（5 個 #![no_std] crate，209 項）、Kani 快速子集（34 項）與 TLA+（3 份規格）
 ./scripts/verus_check.sh
 ./scripts/kani_fast_check.sh fast
 ./scripts/tla_check.sh

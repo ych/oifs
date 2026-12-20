@@ -24,9 +24,13 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use crate::disk::{AutoGrowConfig, DiskManagerError, DurabilityMode};
+#[cfg(kani)]
 use crate::inode_format::INODE_SLOT_SIZE;
 use crate::superblock::SuperBlock;
-use crate::{BLOCK_SIZE, CachePadded, FxHashMap};
+use crate::{CachePadded, FxHashMap};
+pub(crate) use oifs_verified_lock::{
+    ByteRange, InodeLeaseState, ReadBeginStep, ReadReleaseStep, WriteBeginStep,
+};
 
 /// Number of cache-line-padded shards for both the per-volume inode lease table
 /// and the process-wide `(st_dev, st_ino)` volume registry.
@@ -111,73 +115,35 @@ impl Default for SharedDiskOptions {
     }
 }
 
-/// Non-empty physical byte range `[start, start + len)` within an image file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ByteRange {
-    pub(crate) start: u64,
-    pub(crate) len: u64,
-}
-
-impl ByteRange {
-    #[cfg(kani)]
-    #[inline]
-    pub(crate) const fn end(self) -> Option<u64> {
-        self.start.checked_add(self.len)
-    }
-
-    #[cfg(kani)]
-    #[inline]
-    pub(crate) fn overlaps(self, other: Self) -> bool {
-        match (self.end(), other.end()) {
-            (Some(a_end), Some(b_end)) => self.start < b_end && other.start < a_end,
-            _ => true,
-        }
-    }
-}
-
 /// Level 1 byte-range lock covering exactly one 256-byte on-disk inode slot.
+///
+/// Delegates to the Verus-verified `#![no_std]` `oifs-verified-lock` crate.
 #[inline]
 pub(crate) fn inode_slot_lock_range(sb: &SuperBlock, inode_id: u64) -> Option<ByteRange> {
-    if inode_id >= sb.usable_inode_count() {
-        return None;
-    }
-    let table_off = sb.inode_table_block.checked_mul(BLOCK_SIZE as u64)?;
-    let slot_off = inode_id.checked_mul(INODE_SLOT_SIZE as u64)?;
-    let start = table_off.checked_add(slot_off)?;
-    let len = INODE_SLOT_SIZE as u64;
-    let end = start.checked_add(len)?;
-    let data_off = sb.data_block_start.checked_mul(BLOCK_SIZE as u64)?;
-    if end > data_off {
-        return None;
-    }
-    Some(ByteRange { start, len })
+    oifs_verified_lock::inode_slot_lock_range_raw(
+        sb.inode_table_block,
+        sb.data_block_start,
+        sb.usable_inode_count(),
+        inode_id,
+    )
 }
 
 /// Level 2 byte-range lock covering the inode bitmap, data bitmap, and WAL region
 /// `[inode_bitmap_block * 4096, inode_table_block * 4096)`.
+///
+/// Delegates to the Verus-verified `#![no_std]` `oifs-verified-lock` crate.
 #[inline]
 pub(crate) fn alloc_wal_lock_range(sb: &SuperBlock) -> Option<ByteRange> {
-    if sb.inode_table_block <= sb.inode_bitmap_block {
-        return None;
-    }
-    let start = sb.inode_bitmap_block.checked_mul(BLOCK_SIZE as u64)?;
-    let end = sb.inode_table_block.checked_mul(BLOCK_SIZE as u64)?;
-    let len = end.checked_sub(start)?;
-    if len == 0 {
-        return None;
-    }
-    Some(ByteRange { start, len })
+    oifs_verified_lock::alloc_wal_lock_range_raw(sb.inode_bitmap_block, sb.inode_table_block)
 }
 
 /// Full-metadata recovery lock covering Block 0 through the end of the inode table
 /// `[0, data_block_start * 4096)`.
+///
+/// Delegates to the Verus-verified `#![no_std]` `oifs-verified-lock` crate.
 #[inline]
 pub(crate) fn recovery_lock_range(sb: &SuperBlock) -> Option<ByteRange> {
-    if sb.data_block_start == 0 {
-        return None;
-    }
-    let len = sb.data_block_start.checked_mul(BLOCK_SIZE as u64)?;
-    Some(ByteRange { start: 0, len })
+    oifs_verified_lock::recovery_lock_range_raw(sb.data_block_start)
 }
 
 /// Sorts and deduplicates `ids` in place into strictly ascending order.
@@ -401,111 +367,8 @@ pub(crate) fn probe_byte_range_locking(
 }
 
 // -----------------------------------------------------------------------------
-// In-process sharded lease state machine (verified by Kani)
+// In-process sharded lease state machine (verified by Verus + Kani)
 // -----------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct InodeLeaseState {
-    readers: u32,
-    has_writer: bool,
-    kernel_busy: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadBeginStep {
-    /// Another thread holds a writer or is performing a `0->1` / `1->0` kernel transition.
-    Wait,
-    /// Shared kernel lock is already held by another thread in this process (0 syscalls).
-    Reused,
-    /// Caller is the first reader and must acquire the kernel `F_RDLCK` outside the shard mutex.
-    AcquireKernel,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadReleaseStep {
-    /// Caller must wait for an in-flight kernel transition before releasing.
-    Wait,
-    /// Other readers remain active in this process (0 syscalls).
-    ReleasedLocal,
-    /// Caller is the last reader and must drop the kernel `F_RDLCK` outside the shard mutex.
-    ReleaseKernel,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WriteBeginStep {
-    /// Another writer, reader, or kernel transition is active.
-    Busy,
-    /// Caller reserved the in-process writer slot and must acquire kernel `F_WRLCK`.
-    AcquireKernel,
-}
-
-impl InodeLeaseState {
-    #[inline]
-    fn is_idle(self) -> bool {
-        self.readers == 0 && !self.has_writer && !self.kernel_busy
-    }
-
-    #[inline]
-    fn try_begin_read(&mut self) -> ReadBeginStep {
-        if self.has_writer || self.kernel_busy {
-            return ReadBeginStep::Wait;
-        }
-        if self.readers > 0 {
-            if let Some(next) = self.readers.checked_add(1) {
-                self.readers = next;
-                return ReadBeginStep::Reused;
-            }
-            return ReadBeginStep::Wait;
-        }
-        self.kernel_busy = true;
-        ReadBeginStep::AcquireKernel
-    }
-
-    #[inline]
-    fn finish_begin_read(&mut self, ok: bool) {
-        debug_assert!(self.kernel_busy);
-        self.kernel_busy = false;
-        if ok {
-            self.readers = 1;
-        }
-    }
-
-    #[inline]
-    fn try_begin_read_release(&mut self) -> ReadReleaseStep {
-        if self.kernel_busy {
-            return ReadReleaseStep::Wait;
-        }
-        debug_assert!(self.readers > 0);
-        if self.readers > 1 {
-            self.readers -= 1;
-            return ReadReleaseStep::ReleasedLocal;
-        }
-        self.readers = 0;
-        self.kernel_busy = true;
-        ReadReleaseStep::ReleaseKernel
-    }
-
-    #[inline]
-    fn finish_read_release(&mut self) {
-        debug_assert!(self.kernel_busy);
-        self.kernel_busy = false;
-    }
-
-    #[inline]
-    fn try_begin_write(&mut self) -> WriteBeginStep {
-        if self.has_writer || self.readers > 0 || self.kernel_busy {
-            return WriteBeginStep::Busy;
-        }
-        self.has_writer = true;
-        WriteBeginStep::AcquireKernel
-    }
-
-    #[inline]
-    fn finish_write_release(&mut self) {
-        debug_assert!(self.has_writer);
-        self.has_writer = false;
-    }
-}
 
 #[derive(Default)]
 struct InodeLeaseEntry {

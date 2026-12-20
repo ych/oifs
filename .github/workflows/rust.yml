@@ -23,7 +23,15 @@ jobs:
     - name: Run tests
       run: cargo test --features mcp --verbose
     - name: Run verified sub-crate tests
-      run: cargo test -p oifs-verified-bitmap -p oifs-verified-sst -p oifs-verified-journal -p oifs-verified-extents --verbose
+      run: cargo test -p oifs-verified-bitmap -p oifs-verified-sst -p oifs-verified-journal -p oifs-verified-extents -p oifs-verified-lock --verbose
+    - name: Check rustdoc (warnings denied)
+      env:
+        RUSTDOCFLAGS: "-D warnings"
+      run: cargo doc --no-deps
+    - name: Run doctests
+      run: cargo test --doc
+    - name: Build examples
+      run: cargo build --examples
 
   verus:
     name: Verus Formal Verification

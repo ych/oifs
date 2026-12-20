@@ -1,0 +1,14 @@
+[package]
+name = "oifs-verified-sst"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Verus-verified #![no_std] OIFSSST2 header/record parser, prefix-restart search, and MVCC fence lookup for OIFS"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)', 'cfg(kani)'] }
+
+[dependencies]
+# Compile-time proc-macro only: strips `verus! { ... }` to pure `#![no_std]` Rust
+# when `cfg(verus_keep_ghost)` is unset, with zero runtime dependency.
+verus_builtin_macros = "0.0.0-2026-12-20-0236"

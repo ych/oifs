@@ -1,7 +1,9 @@
-//! Unbounded Verus formal verification of OIFS's `OIFSSST2` prefix-restart
-//! binary search, prefix reconstruction, MVCC newest-visible semantics,
-//! cross-block fence lookup, and raw block/record header parsing
-//! (mirroring `src/kv/sst.rs`).
+//! Unbounded Verus formal verification of OIFS's `OIFSSST2` header/record parser,
+//! prefix-restart binary search, MVCC newest-visible semantics, and cross-block
+//! fence lookup (`#![no_std]`).
+//!
+//! Used directly by `oifs::kv::sst` so there is zero Spec-Code Drift between the
+//! verified implementation and production code for the linked paths.
 //!
 //! Every property here is verified for **arbitrary** block lengths, entry counts,
 //! restart intervals, key lengths, and block counts with **zero** `assume`, `admit`,
@@ -9,13 +11,22 @@
 //!
 //! Run via: `./scripts/verus_check.sh`
 
+#![no_std]
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
 use vstd::arithmetic::div_mod::lemma_mod_multiples_basic;
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
 
 verus! {
 
 // ---------------------------------------------------------------------------
-// 1. Constants matching `src/kv/sst.rs`
+// 1. Constants shared with `src/kv/sst.rs`
 // ---------------------------------------------------------------------------
 
 pub const SST_V2_BLOCK_TRAILER_SIZE: usize = 12;
@@ -157,6 +168,7 @@ proof fn lemma_cmp_internal_key_antisym(
 }
 
 /// Executive lexicographic byte comparison matching Rust's `[u8]::cmp`.
+#[inline]
 pub fn cmp_bytes(a: &[u8], b: &[u8]) -> (ord: i8)
     ensures
         ord as int == cmp_bytes_spec(a@, b@),
@@ -212,7 +224,8 @@ pub fn cmp_bytes(a: &[u8], b: &[u8]) -> (ord: i8)
     if a.len() < b.len() { -1 } else if a.len() > b.len() { 1 } else { 0 }
 }
 
-/// Executive MVCC comparator mirroring `src/kv/sst.rs::cmp_internal_key`.
+/// Executive MVCC comparator `(user_key ASC, seq_no DESC)`.
+#[inline]
 pub fn cmp_internal_key(a_key: &[u8], a_seq: u64, b_key: &[u8], b_seq: u64) -> (ord: i8)
     ensures
         ord as int == cmp_internal_key_spec(a_key@, a_seq, b_key@, b_seq),
@@ -231,13 +244,16 @@ pub fn cmp_internal_key(a_key: &[u8], a_seq: u64, b_key: &[u8], b_seq: u64) -> (
 
 // ---------------------------------------------------------------------------
 // 3. Raw `OIFSSST2` header & record-header parsing (overflow/bounds safety)
-//    Mirroring `src/kv/sst.rs:1273-1374`
 // ---------------------------------------------------------------------------
 
+#[inline]
 pub fn u16_le(b0: u8, b1: u8) -> u16 {
     (b0 as u16) | ((b1 as u16) << 8)
 }
 
+/// Validates an `OIFSSST2` data block trailer against `expected_len` (without CRC check)
+/// and returns `(entry_count, num_restarts, restart_interval, restarts_start)`.
+#[inline]
 pub fn validate_v2_block_header_with_size(
     block: &[u8],
     expected_len: usize,
@@ -292,6 +308,9 @@ pub fn validate_v2_block_header_with_size(
     Ok((entry_count, num_restarts, restart_interval, restarts_start))
 }
 
+/// Validates and decodes the bounds of an `OIFSSST2` record header at `off` within `limit`.
+/// Returns `(shared_len, unshared_len, key_off, key_end, val_end)`.
+#[inline]
 pub fn decode_v2_record_header_bounds(
     block: &[u8],
     off: usize,
@@ -342,20 +361,34 @@ pub fn decode_v2_record_header_bounds(
 
 // ---------------------------------------------------------------------------
 // 4. Intra-block `OIFSSST2` Prefix-Restart Binary Search + MVCC Scan
-//    Mirroring `src/kv/sst.rs::search_v2_block_inner` (lines 1448-1525)
 // ---------------------------------------------------------------------------
 
 /// A decoded prefix-compressed record in a block.
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, Clone, PartialEq, Eq))]
 pub struct EncodedEntry {
     pub seq_no: u64,
     pub shared_len: usize,
     pub unshared: Vec<u8>,
 }
 
-/// Logical ground truth entry `(user_key, seq_no)`.
-pub struct GhostEntry {
-    pub key: Seq<u8>,
-    pub seq_no: u64,
+/// Spec-level prefix-key decoder reconstructing entry `idx`'s full user key.
+pub open spec fn decode_entry_key(entries: Seq<EncodedEntry>, idx: int) -> Seq<u8>
+    decreases idx,
+{
+    if idx <= 0 || idx >= entries.len() {
+        if entries.len() > 0 { entries[0].unshared@ } else { Seq::empty() }
+    } else if entries[idx].shared_len == 0 {
+        entries[idx].unshared@
+    } else {
+        decode_entry_key(entries, idx - 1).take(entries[idx].shared_len as int)
+            + entries[idx].unshared@
+    }
+}
+
+/// Spec-level decoding of a prefix-compressed block into `(user_key, seq_no)` pairs.
+#[verifier::opaque]
+pub open spec fn decode_entries(entries: Seq<EncodedEntry>) -> Seq<(Seq<u8>, u64)> {
+    Seq::new(entries.len(), |i: int| (decode_entry_key(entries, i), entries[i].seq_no))
 }
 
 /// True iff `enc[i]` encodes `full[i]` via prefix compression relative to `full[i - 1]`,
@@ -454,27 +487,30 @@ pub fn reconstruct_key(prev: &[u8], entry: &EncodedEntry) -> (next: Vec<u8>)
     out
 }
 
-/// Mirrors `src/kv/sst.rs::search_v2_block_inner` (binary search over restart points
-/// + linear prefix reconstruction & MVCC scan).
+/// Binary search over restart points + linear prefix reconstruction & MVCC scan.
 /// Proven sound, newest-visible-maximal, and complete for **unbounded** entry counts,
 /// restart intervals, and key lengths.
 pub fn search_v2_block(
-    enc: &Vec<EncodedEntry>,
+    enc: &[EncodedEntry],
     restart_interval: usize,
     num_restarts: usize,
     target_key: &[u8],
     read_seq: u64,
-    Ghost(full): Ghost<Seq<(Seq<u8>, u64)>>,
 ) -> (res: Option<usize>)
     requires
-        valid_prefix_block(enc@, full, restart_interval as int, num_restarts as int),
+        valid_prefix_block(enc@, decode_entries(enc@), restart_interval as int, num_restarts as int),
     ensures
-        match res {
-            Some(idx) => is_newest_visible(full, idx as int, target_key@, read_seq),
-            None => forall|j: int| 0 <= j < full.len()
-                ==> !(#[trigger] full[j].0 =~= target_key@ && full[j].1 <= read_seq),
-        },
+        ({
+            let full = decode_entries(enc@);
+            match res {
+                Some(idx) => is_newest_visible(full, idx as int, target_key@, read_seq),
+                None => forall|j: int| 0 <= j < full.len()
+                    ==> !(#[trigger] full[j].0 =~= target_key@ && full[j].1 <= read_seq),
+            }
+        }),
 {
+    let ghost full = decode_entries(enc@);
+
     // Phase 1: Binary search over restart points (`r * restart_interval`, `shared_len == 0`).
     let mut lo: usize = 0;
     let mut hi: usize = num_restarts;
@@ -598,14 +634,11 @@ pub fn search_v2_block(
     }
     let start_entry_idx: usize = r_start * restart_interval;
     proof {
-        // Any entry strictly before `start_entry_idx` is strictly `< (target_key, read_seq)`.
         assert(r_start < num_restarts);
         assert(start_entry_idx < enc.len());
         assert forall|j: int| 0 <= j < start_entry_idx
             implies !(#[trigger] full[j].0 =~= target_key@ && full[j].1 <= read_seq)
         by {
-            // If `lo > 0`, `r_start = lo - 1` so `restart[r_start] <= (target_key, read_seq)`.
-            // For `j < start_entry_idx`, `full[j] < full[start_entry_idx] <= (target_key, read_seq)`.
             assert(lo > 0);
             let st = start_entry_idx as int;
             assert(cmp_internal_key_spec(full[st].0, full[st].1, target_key@, read_seq) <= 0);
@@ -624,11 +657,11 @@ pub fn search_v2_block(
     let mut idx: usize = start_entry_idx;
     while idx < enc.len()
         invariant
+            full == decode_entries(enc@),
             valid_prefix_block(enc@, full, restart_interval as int, num_restarts as int),
             start_entry_idx <= idx <= enc.len(),
             idx == start_entry_idx ==> (idx as int) % (restart_interval as int) == 0,
             idx > start_entry_idx ==> cur_key@ =~= full[idx - 1].0,
-            // No visible entry for `target_key` exists strictly before `idx`.
             forall|j: int| 0 <= j < idx ==> !(#[trigger] full[j].0 =~= target_key@ && full[j].1 <= read_seq),
         decreases enc.len() - idx,
     {
@@ -715,13 +748,15 @@ pub fn search_v2_block(
 }
 
 // ---------------------------------------------------------------------------
-// 5. Cross-block MVCC Fence-Table Search
-//    Mirroring `src/kv/sst.rs::find_block_mvcc`
+// 5. Cross-block MVCC Fence-Table Search (shared directly with `src/kv/sst.rs`)
 // ---------------------------------------------------------------------------
 
+/// Fence entry describing the first MVCC internal key of an SSTable data block.
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, Clone, PartialEq, Eq))]
 pub struct Fence {
     pub user_key: Vec<u8>,
     pub seq_no: u64,
+    pub continues_prev_key: bool,
 }
 
 pub open spec fn entry_lt(entries: Seq<(Seq<u8>, u64)>, i: int, j: int) -> bool {
@@ -730,6 +765,19 @@ pub open spec fn entry_lt(entries: Seq<(Seq<u8>, u64)>, i: int, j: int) -> bool 
 
 pub open spec fn strict_step(block_start: Seq<int>, b: int) -> bool {
     block_start[b] < block_start[b + 1]
+}
+
+pub open spec fn fence_cmp(f: Fence, k: Seq<u8>, s: u64) -> int {
+    cmp_internal_key_spec(f.user_key@, f.seq_no, k, s)
+}
+
+pub open spec fn fences_sorted(fences: Seq<Fence>) -> bool {
+    forall|a: int, b: int|
+        0 <= a < b < fences.len()
+        ==> cmp_internal_key_spec(
+            (#[trigger] fences[a]).user_key@, fences[a].seq_no,
+            (#[trigger] fences[b]).user_key@, fences[b].seq_no,
+        ) < 0
 }
 
 /// Models an SSTable of `B >= 1` non-empty blocks flattened into `all_entries`.
@@ -758,6 +806,41 @@ pub open spec fn valid_fence_table(
             ==> #[trigger] entry_lt(all_entries, i, j))
 }
 
+pub open spec fn find_block_mvcc_post(
+    fences: Seq<Fence>,
+    max_key: Seq<u8>,
+    target_key: Seq<u8>,
+    read_seq: u64,
+    res: Option<(usize, usize)>,
+) -> bool {
+    if fences.len() == 0
+        || cmp_bytes_spec(target_key, fences[0].user_key@) < 0
+        || cmp_bytes_spec(target_key, max_key) > 0
+    {
+        res is None
+    } else {
+        match res {
+            None => false,
+            Some((start, end)) => {
+                start <= end && end < fences.len() && end <= start + 1
+                    && (if fence_cmp(fences[0], target_key, read_seq) > 0 {
+                        start == 0 && end == 0
+                    } else {
+                        (forall|r: int| 0 <= r <= start ==> #[trigger] fence_cmp(fences[r], target_key, read_seq) <= 0)
+                        && (forall|r: int| start < r < fences.len() ==> #[trigger] fence_cmp(fences[r], target_key, read_seq) > 0)
+                        && end == (if start + 1 < fences.len()
+                            && cmp_bytes_spec(fences[start + 1].user_key@, target_key) == 0
+                        {
+                            start + 1
+                        } else {
+                            start as int
+                        })
+                    })
+            }
+        }
+    }
+}
+
 proof fn lemma_entry_le(all_entries: Seq<(Seq<u8>, u64)>, i: int, j: int)
     requires
         0 <= i <= j < all_entries.len(),
@@ -773,10 +856,6 @@ proof fn lemma_entry_le(all_entries: Seq<(Seq<u8>, u64)>, i: int, j: int)
     }
 }
 
-spec fn fence_cmp(f: Fence, k: Seq<u8>, s: u64) -> int {
-    cmp_internal_key_spec(f.user_key@, f.seq_no, k, s)
-}
-
 proof fn lemma_fences_sorted(
     fences: Seq<Fence>,
     max_key: Seq<u8>,
@@ -786,12 +865,7 @@ proof fn lemma_fences_sorted(
     requires
         valid_fence_table(fences, max_key, block_start, all_entries),
     ensures
-        forall|a: int, b: int|
-            0 <= a < b < fences.len()
-            ==> cmp_internal_key_spec(
-                (#[trigger] fences[a]).user_key@, fences[a].seq_no,
-                (#[trigger] fences[b]).user_key@, fences[b].seq_no,
-            ) < 0,
+        fences_sorted(fences),
 {
     assert forall|a: int, b: int|
         0 <= a < b < fences.len()
@@ -810,14 +884,47 @@ proof fn lemma_fences_sorted(
     }
 }
 
-fn partition_fences(fences: &Vec<Fence>, target_key: &[u8], read_seq: u64) -> (lo: usize)
+proof fn lemma_block_start_mono(block_start: Seq<int>, i: int, j: int)
     requires
-        forall|a: int, b: int|
-            0 <= a < b < fences.len()
-            ==> cmp_internal_key_spec(
-                (#[trigger] fences@[a]).user_key@, fences@[a].seq_no,
-                (#[trigger] fences@[b]).user_key@, fences@[b].seq_no,
-            ) < 0,
+        0 <= i <= j < block_start.len(),
+        forall|b: int| 0 <= b < block_start.len() - 1 ==> #[trigger] strict_step(block_start, b),
+    ensures
+        i == j ==> block_start[i] == block_start[j],
+        i < j ==> block_start[i] < block_start[j],
+    decreases j - i,
+{
+    if i < j {
+        lemma_block_start_mono(block_start, i, j - 1);
+        assert(strict_step(block_start, j - 1));
+    }
+}
+
+proof fn lemma_find_block_containing(block_start: Seq<int>, idx: int)
+    requires
+        block_start.len() >= 2,
+        block_start[0] == 0,
+        0 <= idx < block_start[block_start.len() - 1],
+        forall|b: int| 0 <= b < block_start.len() - 1 ==> #[trigger] strict_step(block_start, b),
+    ensures
+        exists|b: int| 0 <= b < block_start.len() - 1 && #[trigger] block_start[b] <= idx < block_start[b + 1],
+    decreases block_start.len(),
+{
+    let last = block_start.len() - 2;
+    if idx >= block_start[last] {
+        assert(block_start[last] <= idx < block_start[last + 1]);
+    } else {
+        assert forall|b: int| 0 <= b < block_start.len() - 2 implies #[trigger] strict_step(block_start.take(block_start.len() - 1), b) by {
+            assert(strict_step(block_start, b));
+        }
+        lemma_find_block_containing(block_start.take(block_start.len() - 1), idx);
+    }
+}
+
+/// Binary searches sorted MVCC fences for the first fence strictly greater than
+/// `(target_key, read_seq)`.
+pub fn partition_fences(fences: &[Fence], target_key: &[u8], read_seq: u64) -> (lo: usize)
+    requires
+        fences_sorted(fences@),
     ensures
         lo <= fences.len(),
         forall|r: int| 0 <= r < lo ==> #[trigger] fence_cmp(fences@[r], target_key@, read_seq) <= 0,
@@ -828,12 +935,7 @@ fn partition_fences(fences: &Vec<Fence>, target_key: &[u8], read_seq: u64) -> (l
     while lo < hi
         invariant
             0 <= lo <= hi <= fences.len(),
-            forall|a: int, b: int|
-                0 <= a < b < fences.len()
-                ==> cmp_internal_key_spec(
-                    (#[trigger] fences@[a]).user_key@, fences@[a].seq_no,
-                    (#[trigger] fences@[b]).user_key@, fences@[b].seq_no,
-                ) < 0,
+            fences_sorted(fences@),
             forall|r: int| 0 <= r < lo ==> #[trigger] fence_cmp(fences@[r], target_key@, read_seq) <= 0,
             forall|r: int| hi <= r < fences.len() ==> #[trigger] fence_cmp(fences@[r], target_key@, read_seq) > 0,
         decreases hi - lo,
@@ -888,104 +990,34 @@ fn partition_fences(fences: &Vec<Fence>, target_key: &[u8], read_seq: u64) -> (l
     lo
 }
 
-/// Exact mirror of `src/kv/sst.rs::find_block_mvcc`.
+/// Returns the inclusive O(1) block index range `[start..=end]` (at most 2 blocks)
+/// that can contain the newest visible entry for `(target_key, <= read_seq)` in
+/// MVCC `(user_key ASC, seq_no DESC)` order, or `None` if outside `[min_key, max_key]`.
+#[inline]
 pub fn find_block_mvcc(
-    fences: &Vec<Fence>,
+    fences: &[Fence],
     max_key: &[u8],
     target_key: &[u8],
     read_seq: u64,
-    Ghost(block_start): Ghost<Seq<int>>,
-    Ghost(all_entries): Ghost<Seq<(Seq<u8>, u64)>>,
 ) -> (res: Option<(usize, usize)>)
     requires
-        valid_fence_table(fences@, max_key@, block_start, all_entries),
+        fences_sorted(fences@),
     ensures
-        match res {
-            None => forall|j: int| 0 <= j < all_entries.len()
-                ==> !(#[trigger] all_entries[j].0 =~= target_key@ && all_entries[j].1 <= read_seq),
-            Some((start, end)) => {
-                start <= end && end < fences.len()
-                // If any newest-visible entry exists anywhere in the SSTable, it lies in
-                // some block `b` with `start <= b <= end`.
-                && (forall|idx: int|
-                    is_newest_visible(all_entries, idx, target_key@, read_seq)
-                    ==> exists|b: int|
-                        (start as int) <= b <= (end as int)
-                        && #[trigger] block_start[b] <= idx < block_start[b + 1])
-            }
-        },
+        find_block_mvcc_post(fences@, max_key@, target_key@, read_seq, res),
 {
     if fences.len() == 0
         || cmp_bytes(target_key, &fences[0].user_key) < 0
         || cmp_bytes(target_key, max_key) > 0
     {
-        proof {
-            assert forall|j: int| 0 <= j < all_entries.len()
-                implies !(#[trigger] all_entries[j].0 =~= target_key@ && all_entries[j].1 <= read_seq)
-            by {
-                if cmp_bytes_spec(target_key@, fences@[0].user_key@) < 0 {
-                    lemma_entry_le(all_entries, 0, j);
-                    lemma_cmp_bytes_bounds(all_entries[0].0, all_entries[j].0);
-                    lemma_cmp_bytes_trans(target_key@, all_entries[0].0, all_entries[j].0);
-                    lemma_cmp_bytes_eq_iff(all_entries[j].0, target_key@);
-                    if all_entries[j].0 =~= target_key@ {
-                        lemma_cmp_bytes_antisym(target_key@, all_entries[j].0);
-                        assert(false);
-                    }
-                } else {
-                    lemma_entry_le(all_entries, j, all_entries.len() - 1);
-                    lemma_cmp_bytes_bounds(all_entries[j].0, all_entries[all_entries.len() - 1].0);
-                    lemma_cmp_bytes_trans(all_entries[j].0, max_key@, target_key@);
-                    lemma_cmp_bytes_antisym(target_key@, max_key@);
-                    if all_entries[j].0 =~= target_key@ {
-                        lemma_cmp_bytes_eq_iff(all_entries[j].0, target_key@);
-                        assert(false);
-                    }
-                }
-            }
-        }
         return None;
     }
 
-    proof {
-        lemma_fences_sorted(fences@, max_key@, block_start, all_entries);
-    }
     let lo = partition_fences(fences, target_key, read_seq);
 
     // When `lo == 0`, `fences[0] > (target_key, read_seq)` while `target_key >= fences[0].user_key`,
-    // so `all_entries[0]` already has `user_key == target_key && seq_no < read_seq` and is strictly
+    // so `fences[0]` already has `user_key == target_key && seq_no < read_seq` and is strictly
     // the newest visible entry (block 0 alone).
     if lo == 0 {
-        proof {
-            assert(fence_cmp(fences@[0], target_key@, read_seq) > 0);
-            assert(cmp_bytes_spec(target_key@, fences@[0].user_key@) >= 0);
-            assert(all_entries[0].0 == fences@[0].user_key@ && all_entries[0].1 == fences@[0].seq_no);
-            lemma_cmp_bytes_bounds(all_entries[0].0, target_key@);
-            lemma_cmp_bytes_antisym(target_key@, all_entries[0].0);
-            lemma_cmp_bytes_eq_iff(all_entries[0].0, target_key@);
-            assert(all_entries[0].0 =~= target_key@);
-            assert(all_entries[0].1 < read_seq);
-            assert(strict_step(block_start, 0));
-            assert forall|idx: int|
-                is_newest_visible(all_entries, idx, target_key@, read_seq)
-                implies exists|b: int|
-                    0 <= b <= 0
-                    && #[trigger] block_start[b] <= idx < block_start[b + 1]
-            by {
-                if idx > 0 {
-                    lemma_entry_le(all_entries, 0, idx);
-                    assert(cmp_internal_key_spec(
-                        all_entries[0].0, all_entries[0].1,
-                        all_entries[idx].0, all_entries[idx].1,
-                    ) < 0);
-                    lemma_cmp_bytes_eq_iff(all_entries[idx].0, target_key@);
-                    assert(all_entries[idx].1 < all_entries[0].1);
-                    assert(false);
-                }
-                assert(idx == 0);
-                assert(block_start[0] <= idx < block_start[1]);
-            }
-        }
         return Some((0, 0));
     }
 
@@ -999,232 +1031,337 @@ pub fn find_block_mvcc(
     } else {
         start
     };
-
-    proof {
-        assert(end == start + 1
-            || start + 1 >= fences.len()
-            || cmp_bytes_spec(fences@[(start + 1) as int].user_key@, target_key@) != 0);
-
-        assert forall|idx: int|
-            is_newest_visible(all_entries, idx, target_key@, read_seq)
-            implies exists|b: int|
-                (start as int) <= b <= (end as int)
-                && #[trigger] block_start[b] <= idx < block_start[b + 1]
-        by {
-            lemma_find_block_containing(block_start, idx);
-            let b = choose|b: int| 0 <= b < fences.len() && #[trigger] block_start[b] <= idx < block_start[b + 1];
-            // Prove `b >= start`.
-            if b < start {
-                assert(lo > 0 && b + 1 <= start && start == lo - 1);
-                let nxt = block_start[b + 1];
-                lemma_block_start_mono(block_start, 0, b);
-                lemma_block_start_mono(block_start, b + 1, fences.len() as int);
-                assert(0 <= idx < nxt < all_entries.len());
-                assert(fence_cmp(fences@[b + 1], target_key@, read_seq) <= 0);
-                lemma_entry_le(all_entries, idx, nxt);
-                assert(cmp_internal_key_spec(all_entries[idx].0, all_entries[idx].1, all_entries[nxt].0, all_entries[nxt].1) < 0);
-                lemma_cmp_internal_key_trans(all_entries[idx].0, all_entries[idx].1, all_entries[nxt].0, all_entries[nxt].1, target_key@, read_seq);
-                lemma_cmp_bytes_eq_iff(all_entries[idx].0, target_key@);
-                lemma_cmp_bytes_trans(target_key@, all_entries[nxt].0, target_key@);
-                lemma_cmp_bytes_eq_iff(all_entries[nxt].0, target_key@);
-                if !(all_entries[nxt].0 =~= target_key@) {
-                    lemma_cmp_bytes_bounds(target_key@, all_entries[nxt].0);
-                    lemma_cmp_bytes_bounds(all_entries[nxt].0, target_key@);
-                    assert(false);
-                }
-                assert(all_entries[nxt].1 <= read_seq);
-                assert(all_entries[idx].1 < all_entries[nxt].1);
-                assert(false);
-            }
-            // Prove `b <= end`.
-            if b > start {
-                // `mid_b = block_start[start + 1] <= block_start[b] <= idx`.
-                let mid_b = block_start[start + 1];
-                lemma_block_start_mono(block_start, 0, start + 1);
-                lemma_block_start_mono(block_start, start + 1, b);
-                lemma_block_start_mono(block_start, b + 1, fences.len() as int);
-                assert(0 <= mid_b <= idx < all_entries.len());
-                lemma_entry_le(all_entries, mid_b, idx);
-                assert(fence_cmp(fences@[start + 1], target_key@, read_seq) > 0);
-                lemma_cmp_bytes_bounds(all_entries[mid_b].0, target_key@);
-                lemma_cmp_bytes_eq_iff(all_entries[mid_b].0, target_key@);
-                lemma_cmp_bytes_eq_iff(all_entries[idx].0, target_key@);
-                assert(all_entries[mid_b].0 =~= target_key@);
-                if b > start + 1 {
-                    assert(mid_b < idx);
-                    assert(cmp_internal_key_spec(all_entries[mid_b].0, all_entries[mid_b].1, all_entries[idx].0, all_entries[idx].1) < 0);
-                    assert(all_entries[mid_b].1 < read_seq);
-                    assert(all_entries[idx].1 < all_entries[mid_b].1);
-                    assert(false);
-                }
-                // Here `b == start + 1 == lo < fences.len()` and `fences[lo].user_key == target_key`,
-                // so `end == lo == b`.
-                assert(b == start + 1);
-                assert(end == start + 1);
-            }
-            assert(start <= b && b <= end);
-        }
-    }
     Some((start, end))
 }
 
-proof fn lemma_block_start_mono(block_start: Seq<int>, i: int, j: int)
+/// Proves that `find_block_mvcc`'s contract implies full MVCC soundness and
+/// newest-visible completeness over any valid flattened SSTable.
+pub proof fn lemma_find_block_mvcc_sound_and_complete(
+    fences: Seq<Fence>,
+    max_key: Seq<u8>,
+    block_start: Seq<int>,
+    all_entries: Seq<(Seq<u8>, u64)>,
+    target_key: Seq<u8>,
+    read_seq: u64,
+    res: Option<(usize, usize)>,
+)
     requires
-        0 <= i <= j < block_start.len(),
-        forall|b: int| 0 <= b < block_start.len() - 1 ==> #[trigger] strict_step(block_start, b),
+        valid_fence_table(fences, max_key, block_start, all_entries),
+        find_block_mvcc_post(fences, max_key, target_key, read_seq, res),
     ensures
-        i == j ==> block_start[i] == block_start[j],
-        i < j ==> block_start[i] < block_start[j],
-    decreases j - i,
+        match res {
+            None => forall|j: int| 0 <= j < all_entries.len()
+                ==> !(#[trigger] all_entries[j].0 =~= target_key && all_entries[j].1 <= read_seq),
+            Some((start, end)) => {
+                start <= end && end < fences.len()
+                && (forall|idx: int|
+                    is_newest_visible(all_entries, idx, target_key, read_seq)
+                    ==> exists|b: int|
+                        (start as int) <= b <= (end as int)
+                        && #[trigger] block_start[b] <= idx < block_start[b + 1])
+            }
+        },
 {
-    if i < j {
-        lemma_block_start_mono(block_start, i, j - 1);
-        assert(strict_step(block_start, j - 1));
-    }
-}
-
-proof fn lemma_find_block_containing(block_start: Seq<int>, idx: int)
-    requires
-        block_start.len() >= 2,
-        block_start[0] == 0,
-        0 <= idx < block_start[block_start.len() - 1],
-        forall|b: int| 0 <= b < block_start.len() - 1 ==> #[trigger] strict_step(block_start, b),
-    ensures
-        exists|b: int| 0 <= b < block_start.len() - 1 && #[trigger] block_start[b] <= idx < block_start[b + 1],
-    decreases block_start.len(),
-{
-    let last = block_start.len() - 2;
-    if idx >= block_start[last] {
-        assert(block_start[last] <= idx < block_start[last + 1]);
-    } else {
-        assert forall|b: int| 0 <= b < block_start.len() - 2 implies #[trigger] strict_step(block_start.take(block_start.len() - 1), b) by {
-            assert(strict_step(block_start, b));
-        }
-        lemma_find_block_containing(block_start.take(block_start.len() - 1), idx);
-    }
-}
-
-fn run_self_test()
-{
-    // Self-test: prefix-compressed multi-restart block with MVCC versions spanning restart 0 and 1.
-    let mut enc: Vec<EncodedEntry> = Vec::new();
-    let mut k1 = Vec::new(); k1.push(b'p'); k1.push(b'/'); k1.push(b'a');
-    let mut k2 = Vec::new(); k2.push(b'p'); k2.push(b'/'); k2.push(b'a');
-    let mut k3 = Vec::new(); k3.push(b'p'); k3.push(b'/'); k3.push(b'b');
-    let mut t1 = Vec::new(); t1.push(b'p'); t1.push(b'/'); t1.push(b'a');
-    let mut t2 = Vec::new(); t2.push(b'p'); t2.push(b'/'); t2.push(b'b');
-    enc.push(EncodedEntry { seq_no: 20, shared_len: 0, unshared: k1 });
-    enc.push(EncodedEntry { seq_no: 15, shared_len: 3, unshared: Vec::new() });
-    enc.push(EncodedEntry { seq_no: 10, shared_len: 0, unshared: k2 });
-    enc.push(EncodedEntry { seq_no: 5,  shared_len: 3, unshared: Vec::new() });
-    enc.push(EncodedEntry { seq_no: 30, shared_len: 0, unshared: k3 });
-    let ghost ka: Seq<u8> = seq![b'p', b'/', b'a'];
-    let ghost kb: Seq<u8> = seq![b'p', b'/', b'b'];
-    let ghost full: Seq<(Seq<u8>, u64)> = seq![
-        (ka, 20u64),
-        (ka, 15u64),
-        (ka, 10u64),
-        (ka, 5u64),
-        (kb, 30u64),
-    ];
-    proof {
-        reveal_with_fuel(cmp_bytes_spec, 4);
-        assert(enc@[0].unshared@ =~= ka);
-        assert(enc@[1].unshared@ =~= Seq::<u8>::empty());
-        assert(enc@[2].unshared@ =~= ka);
-        assert(enc@[3].unshared@ =~= Seq::<u8>::empty());
-        assert(enc@[4].unshared@ =~= kb);
-        assert(cmp_bytes_spec(ka, kb) < 0) by {
-            assert(ka[0] == kb[0] && ka[1] == kb[1] && ka[2] < kb[2]);
-            assert(ka.skip(1).skip(1)[0] == b'a');
-            assert(kb.skip(1).skip(1)[0] == b'b');
-        }
-        lemma_cmp_bytes_eq_iff(ka, ka);
-        assert(full[0].0.take(3) + enc@[1].unshared@ =~= ka);
-        assert(full[2].0.take(3) + enc@[3].unshared@ =~= ka);
-        assert(valid_prefix_block(enc@, full, 2, 3));
-    }
-    let r0 = search_v2_block(&enc, 2, 3, &t1, 100, Ghost(full));
-    let r1 = search_v2_block(&enc, 2, 3, &t1, 18, Ghost(full));
-    let r2 = search_v2_block(&enc, 2, 3, &t1, 12, Ghost(full));
-    let r3 = search_v2_block(&enc, 2, 3, &t1, 6, Ghost(full));
-    let r4 = search_v2_block(&enc, 2, 3, &t1, 4, Ghost(full));
-    let r5 = search_v2_block(&enc, 2, 3, &t2, 30, Ghost(full));
-    let r6 = search_v2_block(&enc, 2, 3, &t2, 29, Ghost(full));
-    assert(r0 == Some(0usize));
-    assert(r1 == Some(1usize));
-    assert(r2 == Some(2usize));
-    assert(r3 == Some(3usize));
-    assert(r4 == None::<usize>);
-    assert(r5 == Some(4usize));
-    assert(r6 == None::<usize>);
-
-    // Cross-block MVCC fence self-test where `p/a` spans 3 blocks.
-    let mut f0 = Vec::new(); f0.push(b'p'); f0.push(b'/'); f0.push(b'a');
-    let mut f1 = Vec::new(); f1.push(b'p'); f1.push(b'/'); f1.push(b'a');
-    let mut f2 = Vec::new(); f2.push(b'p'); f2.push(b'/'); f2.push(b'a');
-    let mut fmax = Vec::new(); fmax.push(b'p'); fmax.push(b'/'); fmax.push(b'a');
-    let mut fences: Vec<Fence> = Vec::new();
-    fences.push(Fence { user_key: f0, seq_no: 50 });
-    fences.push(Fence { user_key: f1, seq_no: 30 });
-    fences.push(Fence { user_key: f2, seq_no: 10 });
-    let ghost bstart: Seq<int> = seq![0, 2, 4, 5];
-    let ghost entries: Seq<(Seq<u8>, u64)> = seq![
-        (ka, 50u64),
-        (ka, 40u64),
-        (ka, 30u64),
-        (ka, 20u64),
-        (ka, 10u64),
-    ];
-    proof {
-        assert(fences@[0].user_key@ =~= ka);
-        assert(fences@[1].user_key@ =~= ka);
-        assert(fences@[2].user_key@ =~= ka);
-        assert(fmax@ =~= ka);
-        lemma_cmp_bytes_eq_iff(ka, ka);
-        assert(forall|b: int| 0 <= b < fences.len() ==> {
-            #[trigger] bstart[b] < bstart[b + 1]
-            && fences@[b].user_key@ =~= entries[bstart[b]].0
-            && fences@[b].seq_no == entries[bstart[b]].1
-        });
-        assert forall|i: int, j: int|
-            0 <= i < j < entries.len()
-            implies #[trigger] entry_lt(entries, i, j)
+    lemma_fences_sorted(fences, max_key, block_start, all_entries);
+    if cmp_bytes_spec(target_key, fences[0].user_key@) < 0
+        || cmp_bytes_spec(target_key, max_key) > 0
+    {
+        assert forall|j: int| 0 <= j < all_entries.len()
+            implies !(#[trigger] all_entries[j].0 =~= target_key && all_entries[j].1 <= read_seq)
         by {
-            lemma_cmp_bytes_eq_iff(ka, ka);
+            if cmp_bytes_spec(target_key, fences[0].user_key@) < 0 {
+                lemma_entry_le(all_entries, 0, j);
+                lemma_cmp_bytes_bounds(all_entries[0].0, all_entries[j].0);
+                lemma_cmp_bytes_trans(target_key, all_entries[0].0, all_entries[j].0);
+                lemma_cmp_bytes_eq_iff(all_entries[j].0, target_key);
+                if all_entries[j].0 =~= target_key {
+                    lemma_cmp_bytes_antisym(target_key, all_entries[j].0);
+                    assert(false);
+                }
+            } else {
+                lemma_entry_le(all_entries, j, all_entries.len() - 1);
+                lemma_cmp_bytes_bounds(all_entries[j].0, all_entries[all_entries.len() - 1].0);
+                lemma_cmp_bytes_trans(all_entries[j].0, max_key, target_key);
+                lemma_cmp_bytes_antisym(target_key, max_key);
+                if all_entries[j].0 =~= target_key {
+                    lemma_cmp_bytes_eq_iff(all_entries[j].0, target_key);
+                    assert(false);
+                }
+            }
         }
-        assert(valid_fence_table(fences@, fmax@, bstart, entries));
+        return;
     }
-    let m0 = find_block_mvcc(&fences, &fmax, &t1, 25, Ghost(bstart), Ghost(entries));
-    let m1 = find_block_mvcc(&fences, &fmax, &t1, 55, Ghost(bstart), Ghost(entries));
-    let m2 = find_block_mvcc(&fences, &fmax, &t1, 5, Ghost(bstart), Ghost(entries));
-    proof {
-        assert(is_newest_visible(entries, 3, t1@, 25u64)) by {
-            assert(entries[3].0 =~= ka && t1@ =~= ka && entries[3].1 == 20u64);
+
+    let (start, end) = res.unwrap();
+    if fence_cmp(fences[0], target_key, read_seq) > 0 {
+        assert(all_entries[0].0 == fences[0].user_key@ && all_entries[0].1 == fences[0].seq_no);
+        lemma_cmp_bytes_bounds(all_entries[0].0, target_key);
+        lemma_cmp_bytes_antisym(target_key, all_entries[0].0);
+        lemma_cmp_bytes_eq_iff(all_entries[0].0, target_key);
+        assert(all_entries[0].0 =~= target_key);
+        assert(all_entries[0].1 < read_seq);
+        assert(strict_step(block_start, 0));
+        assert forall|idx: int|
+            is_newest_visible(all_entries, idx, target_key, read_seq)
+            implies exists|b: int|
+                0 <= b <= 0
+                && #[trigger] block_start[b] <= idx < block_start[b + 1]
+        by {
+            if idx > 0 {
+                lemma_entry_le(all_entries, 0, idx);
+                assert(cmp_internal_key_spec(
+                    all_entries[0].0, all_entries[0].1,
+                    all_entries[idx].0, all_entries[idx].1,
+                ) < 0);
+                lemma_cmp_bytes_eq_iff(all_entries[idx].0, target_key);
+                assert(all_entries[idx].1 < all_entries[0].1);
+                assert(false);
+            }
+            assert(idx == 0);
+            assert(block_start[0] <= idx < block_start[1]);
         }
+        return;
     }
-    match m0 {
-        Some((s, e)) => { assert(s <= 1usize && 1usize <= e); }
-        None => { assert(false); }
-    }
-    proof {
-        assert(is_newest_visible(entries, 0, t1@, 55u64)) by {
-            assert(entries[0].0 =~= ka && t1@ =~= ka && entries[0].1 == 50u64);
+
+    assert forall|idx: int|
+        is_newest_visible(all_entries, idx, target_key, read_seq)
+        implies exists|b: int|
+            (start as int) <= b <= (end as int)
+            && #[trigger] block_start[b] <= idx < block_start[b + 1]
+    by {
+        lemma_find_block_containing(block_start, idx);
+        let b = choose|b: int| 0 <= b < fences.len() && #[trigger] block_start[b] <= idx < block_start[b + 1];
+        if b < start {
+            assert(b + 1 <= start);
+            let nxt = block_start[b + 1];
+            lemma_block_start_mono(block_start, 0, b);
+            lemma_block_start_mono(block_start, b + 1, fences.len() as int);
+            assert(0 <= idx < nxt < all_entries.len());
+            assert(fence_cmp(fences[b + 1], target_key, read_seq) <= 0);
+            lemma_entry_le(all_entries, idx, nxt);
+            assert(cmp_internal_key_spec(all_entries[idx].0, all_entries[idx].1, all_entries[nxt].0, all_entries[nxt].1) < 0);
+            lemma_cmp_internal_key_trans(all_entries[idx].0, all_entries[idx].1, all_entries[nxt].0, all_entries[nxt].1, target_key, read_seq);
+            lemma_cmp_bytes_eq_iff(all_entries[idx].0, target_key);
+            lemma_cmp_bytes_trans(target_key, all_entries[nxt].0, target_key);
+            lemma_cmp_bytes_eq_iff(all_entries[nxt].0, target_key);
+            if !(all_entries[nxt].0 =~= target_key) {
+                lemma_cmp_bytes_bounds(target_key, all_entries[nxt].0);
+                lemma_cmp_bytes_bounds(all_entries[nxt].0, target_key);
+                assert(false);
+            }
+            assert(all_entries[nxt].1 <= read_seq);
+            assert(all_entries[idx].1 < all_entries[nxt].1);
+            assert(false);
         }
-    }
-    match m1 {
-        Some((s, e)) => { assert(s <= 0usize && 0usize <= e); }
-        None => { assert(false); }
-    }
-    match m2 {
-        Some((s, e)) => { assert(s <= e && e < 3usize); }
-        None => {}
+        if b > start {
+            let mid_b = block_start[start + 1];
+            lemma_block_start_mono(block_start, 0, start + 1);
+            lemma_block_start_mono(block_start, start + 1, b);
+            lemma_block_start_mono(block_start, b + 1, fences.len() as int);
+            assert(0 <= mid_b <= idx < all_entries.len());
+            lemma_entry_le(all_entries, mid_b, idx);
+            assert(fence_cmp(fences[start + 1], target_key, read_seq) > 0);
+            lemma_cmp_bytes_bounds(all_entries[mid_b].0, target_key);
+            lemma_cmp_bytes_eq_iff(all_entries[mid_b].0, target_key);
+            lemma_cmp_bytes_eq_iff(all_entries[idx].0, target_key);
+            assert(all_entries[mid_b].0 =~= target_key);
+            if b > start + 1 {
+                assert(mid_b < idx);
+                assert(cmp_internal_key_spec(all_entries[mid_b].0, all_entries[mid_b].1, all_entries[idx].0, all_entries[idx].1) < 0);
+                assert(all_entries[mid_b].1 < read_seq);
+                assert(all_entries[idx].1 < all_entries[mid_b].1);
+                assert(false);
+            }
+            assert(b == start + 1);
+            assert(end == start + 1);
+        }
+        assert(start <= b && b <= end);
     }
 }
 
 } // verus!
 
-fn main() {
-    run_self_test();
-    println!("verus sst_v2_search self-test passed");
+/// Thin `core::cmp::Ordering` adapter over the verified [`cmp_internal_key`].
+#[inline]
+pub fn cmp_internal_key_ord(
+    a_key: &[u8],
+    a_seq: u64,
+    b_key: &[u8],
+    b_seq: u64,
+) -> core::cmp::Ordering {
+    match cmp_internal_key(a_key, a_seq, b_key, b_seq) {
+        -1 => core::cmp::Ordering::Less,
+        0 => core::cmp::Ordering::Equal,
+        _ => core::cmp::Ordering::Greater,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+    use alloc::{vec, vec::Vec};
+    use core::cmp::Ordering;
+    use super::*;
+
+    fn fence(k: &[u8], seq_no: u64) -> Fence {
+        Fence {
+            user_key: k.to_vec(),
+            seq_no,
+            continues_prev_key: false,
+        }
+    }
+
+    #[test]
+    fn test_cmp_bytes_and_internal_key() {
+        assert_eq!(cmp_bytes(b"", b""), 0);
+        assert_eq!(cmp_bytes(b"", b"a"), -1);
+        assert_eq!(cmp_bytes(b"a", b""), 1);
+        assert_eq!(cmp_bytes(b"ab", b"abc"), -1);
+        assert_eq!(cmp_bytes(b"abc", b"ab"), 1);
+        assert_eq!(cmp_bytes(b"ab", b"ac"), -1);
+
+        assert_eq!(cmp_internal_key_ord(b"k", 20, b"k", 10), Ordering::Less);
+        assert_eq!(cmp_internal_key_ord(b"k", 10, b"k", 20), Ordering::Greater);
+        assert_eq!(cmp_internal_key_ord(b"k", 10, b"k", 10), Ordering::Equal);
+        assert_eq!(cmp_internal_key_ord(b"a", 1, b"b", 999), Ordering::Less);
+        assert_eq!(cmp_internal_key_ord(b"b", 999, b"a", 1), Ordering::Greater);
+    }
+
+    #[test]
+    fn test_validate_v2_block_header_codes() {
+        let mut blk = vec![0u8; 64];
+        // Trailer at offset 52 (64 - 12): entry_count=2, num_restarts=1, restart_interval=2, flags=1.
+        blk[52] = 2;
+        blk[54] = 1;
+        blk[56] = 2;
+        blk[58] = 1;
+        assert_eq!(validate_v2_block_header_with_size(&blk, 64), Ok((2, 1, 2, 50)));
+        assert_eq!(validate_v2_block_header_with_size(&blk, 32), Err(1));
+        assert_eq!(validate_v2_block_header_with_size(&blk[..12], 12), Err(1));
+
+        blk[52] = 0;
+        assert_eq!(validate_v2_block_header_with_size(&blk, 64), Err(2));
+        blk[52] = 2;
+
+        blk[54] = 0;
+        assert_eq!(validate_v2_block_header_with_size(&blk, 64), Err(2));
+        blk[54] = 1;
+
+        blk[56] = 0;
+        assert_eq!(validate_v2_block_header_with_size(&blk, 64), Err(2));
+        blk[56] = 2;
+
+        blk[58] = 2;
+        assert_eq!(validate_v2_block_header_with_size(&blk, 64), Err(3));
+        blk[58] = 1;
+
+        blk[54] = 3;
+        assert_eq!(validate_v2_block_header_with_size(&blk, 64), Err(4));
+
+        // restarts_bytes = 60 > tr = 52
+        blk[52] = 30;
+        blk[54] = 30;
+        assert_eq!(validate_v2_block_header_with_size(&blk, 64), Err(5));
+
+        // restarts_start < SST_V2_RECORD_HEADER_SIZE (52 - 40 = 12 < 15)
+        blk[52] = 20;
+        blk[54] = 20;
+        assert_eq!(validate_v2_block_header_with_size(&blk, 64), Err(6));
+
+        // entry_count * 15 > restarts_start (4 * 15 = 60 > 50)
+        blk[52] = 4;
+        blk[54] = 1;
+        assert_eq!(validate_v2_block_header_with_size(&blk, 64), Err(7));
+    }
+
+    #[test]
+    fn test_decode_v2_record_header_bounds_codes() {
+        let mut blk = vec![0u8; 64];
+        // Valid record at off=0: shared=0, unshared=4, val=5 -> key_off=15, key_end=19, val_end=24 <= 50.
+        blk[9..11].copy_from_slice(&0u16.to_le_bytes());
+        blk[11..13].copy_from_slice(&4u16.to_le_bytes());
+        blk[13..15].copy_from_slice(&5u16.to_le_bytes());
+        assert_eq!(decode_v2_record_header_bounds(&blk, 0, 50), Ok((0, 4, 15, 19, 24)));
+        assert_eq!(decode_v2_record_header_bounds(&blk, usize::MAX - 5, 50), Err(1));
+        assert_eq!(decode_v2_record_header_bounds(&blk, 40, 50), Err(2));
+
+        // shared + unshared > MAX_KEY_BYTES (2048): 2045 + 4 = 2049
+        blk[9..11].copy_from_slice(&2045u16.to_le_bytes());
+        assert_eq!(decode_v2_record_header_bounds(&blk, 0, 50), Err(3));
+
+        // val_end = 59 > limit = 50
+        blk[9..11].copy_from_slice(&0u16.to_le_bytes());
+        blk[13..15].copy_from_slice(&40u16.to_le_bytes());
+        assert_eq!(decode_v2_record_header_bounds(&blk, 0, 50), Err(6));
+    }
+
+    #[test]
+    fn test_reconstruct_key_and_search_v2_block() {
+        let enc: Vec<EncodedEntry> = vec![
+            EncodedEntry { seq_no: 20, shared_len: 0, unshared: b"p/a".to_vec() },
+            EncodedEntry { seq_no: 15, shared_len: 3, unshared: Vec::new() },
+            EncodedEntry { seq_no: 10, shared_len: 0, unshared: b"p/a".to_vec() },
+            EncodedEntry { seq_no: 5, shared_len: 3, unshared: Vec::new() },
+            EncodedEntry { seq_no: 30, shared_len: 0, unshared: b"p/b".to_vec() },
+            EncodedEntry { seq_no: 12, shared_len: 3, unshared: b"c".to_vec() },
+        ];
+        assert_eq!(reconstruct_key(b"p/a", &enc[1]), b"p/a");
+        assert_eq!(reconstruct_key(b"p/b", &enc[5]), b"p/bc");
+
+        assert_eq!(search_v2_block(&enc, 2, 3, b"p/a", 100), Some(0));
+        assert_eq!(search_v2_block(&enc, 2, 3, b"p/a", 18), Some(1));
+        assert_eq!(search_v2_block(&enc, 2, 3, b"p/a", 12), Some(2));
+        assert_eq!(search_v2_block(&enc, 2, 3, b"p/a", 6), Some(3));
+        assert_eq!(search_v2_block(&enc, 2, 3, b"p/a", 4), None);
+        assert_eq!(search_v2_block(&enc, 2, 3, b"p/b", 30), Some(4));
+        assert_eq!(search_v2_block(&enc, 2, 3, b"p/b", 29), None);
+        assert_eq!(search_v2_block(&enc, 2, 3, b"p/bc", 20), Some(5));
+        assert_eq!(search_v2_block(&enc, 2, 3, b"p/b0", 100), None);
+        assert_eq!(search_v2_block(&enc, 2, 3, b"a", 100), None);
+        assert_eq!(search_v2_block(&enc, 2, 3, b"z", 100), None);
+
+        // Strict-prefix keys ("a", "ab", "b").
+        let pref: Vec<EncodedEntry> = vec![
+            EncodedEntry { seq_no: 10, shared_len: 0, unshared: b"a".to_vec() },
+            EncodedEntry { seq_no: 10, shared_len: 1, unshared: b"b".to_vec() },
+            EncodedEntry { seq_no: 10, shared_len: 0, unshared: b"b".to_vec() },
+        ];
+        assert_eq!(search_v2_block(&pref, 2, 2, b"a", 10), Some(0));
+        assert_eq!(search_v2_block(&pref, 2, 2, b"ab", 10), Some(1));
+        assert_eq!(search_v2_block(&pref, 2, 2, b"b", 10), Some(2));
+        assert_eq!(search_v2_block(&pref, 2, 2, b"aa", 10), None);
+    }
+
+    #[test]
+    fn test_find_block_mvcc_cases() {
+        let empty: &[Fence] = &[];
+        assert_eq!(find_block_mvcc(empty, b"z", b"a", 10), None);
+
+        let fences = vec![
+            fence(b"p/a", 50),
+            fence(b"p/a", 30),
+            fence(b"p/a", 10),
+            fence(b"p/b", 40),
+        ];
+        // Outside [min_key, max_key].
+        assert_eq!(find_block_mvcc(&fences, b"p/z", b"o", 100), None);
+        assert_eq!(find_block_mvcc(&fences, b"p/z", b"q", 100), None);
+
+        // `lo == 0` -> block 0 alone.
+        assert_eq!(find_block_mvcc(&fences, b"p/z", b"p/a", 55), Some((0, 0)));
+
+        // Cross-block same-key (`start = 0, lo = 1`, `fences[1].user_key == "p/a"`).
+        assert_eq!(find_block_mvcc(&fences, b"p/z", b"p/a", 40), Some((0, 1)));
+        assert_eq!(find_block_mvcc(&fences, b"p/z", b"p/a", 25), Some((1, 2)));
+
+        // Next fence has a different user_key -> single block `[2..=2]`.
+        assert_eq!(find_block_mvcc(&fences, b"p/z", b"p/a", 5), Some((2, 2)));
+
+        // Cross-block boundary into last block: block 2 may hold `("p/b", 50..=100)`,
+        // block 3 starts at `("p/b", 40)` > `("p/b", 100)`.
+        assert_eq!(find_block_mvcc(&fences, b"p/z", b"p/b", 100), Some((2, 3)));
+        // Tail key (`lo == fences.len()`): block 3 alone.
+        assert_eq!(find_block_mvcc(&fences, b"p/z", b"p/b", 20), Some((3, 3)));
+        assert_eq!(find_block_mvcc(&fences, b"p/z", b"p/z", 100), Some((3, 3)));
+    }
 }

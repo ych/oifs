@@ -22,6 +22,31 @@ jobs:
       run: cargo build --features mcp --verbose
     - name: Run tests
       run: cargo test --features mcp --verbose
+    - name: Run verified sub-crate tests
+      run: cargo test -p oifs-verified-bitmap -p oifs-verified-sst -p oifs-verified-journal --verbose
+
+  verus:
+    name: Verus Formal Verification
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+    - name: Install Rust 1.100.1 toolchain for Verus
+      run: rustup toolchain install 1.100.1-x86_64-unknown-linux-gnu --profile minimal
+    - name: Install Verus 0.2026.12.13.c2ee748
+      run: |
+        set -euo pipefail
+        VERUS_VER="0.2026.12.13.c2ee748"
+        VERUS_ZIP="verus-${VERUS_VER}-x86-linux.zip"
+        VERUS_SHA256="89abcab3d7c28414c3f6b8a438e67a5d1f45d4432e67a6f565130be60d76e865"
+        mkdir -p "${HOME}/.local/opt/verus"
+        curl -fsSL -o "/tmp/${VERUS_ZIP}" \
+          "https://github.com/verus-lang/verus/releases/download/release/${VERUS_VER}/${VERUS_ZIP}"
+        echo "${VERUS_SHA256}  /tmp/${VERUS_ZIP}" | sha256sum -c -
+        unzip -q "/tmp/${VERUS_ZIP}" -d "${HOME}/.local/opt/verus"
+        rm -f "/tmp/${VERUS_ZIP}"
+    - name: Run Verus unbounded proofs
+      run: ./scripts/verus_check.sh
 
   security-audit:
     name: Security Audit (cargo-audit)

@@ -30,11 +30,11 @@ pub const SST_MAGIC_V2: [u8; 8] = *b"OIFSSST2";
 pub const SST_VERSION_V2: u32 = 2;
 pub const SST_BLOCK_SIZE: usize = crate::BLOCK_SIZE;
 pub const SST_BLOCK_TRAILER_SIZE: usize = 8;
-pub const SST_V2_BLOCK_TRAILER_SIZE: usize = 12;
+pub const SST_V2_BLOCK_TRAILER_SIZE: usize = oifs_verified_sst::SST_V2_BLOCK_TRAILER_SIZE;
 pub const SST_RECORD_HEADER_SIZE: usize = 5;
-pub const SST_V2_RECORD_HEADER_SIZE: usize = 15;
+pub const SST_V2_RECORD_HEADER_SIZE: usize = oifs_verified_sst::SST_V2_RECORD_HEADER_SIZE;
 pub const SST_FOOTER_SIZE: usize = 64;
-pub const MAX_KEY_BYTES: usize = 2048;
+pub const MAX_KEY_BYTES: usize = oifs_verified_sst::MAX_KEY_BYTES;
 pub const BLOB_REF_ENCODED_SIZE: usize = 24;
 pub const MAX_INLINE_RECORD_BYTES: usize = SST_BLOCK_SIZE - SST_BLOCK_TRAILER_SIZE - 2;
 pub const MAX_V2_INLINE_RECORD_BYTES: usize = SST_BLOCK_SIZE - SST_V2_BLOCK_TRAILER_SIZE - 2;
@@ -101,7 +101,7 @@ pub(crate) fn cmp_internal_key(
     b_key: &[u8],
     b_seq: u64,
 ) -> std::cmp::Ordering {
-    a_key.cmp(b_key).then_with(|| b_seq.cmp(&a_seq))
+    oifs_verified_sst::cmp_internal_key_ord(a_key, a_seq, b_key, b_seq)
 }
 
 #[inline]
@@ -114,12 +114,7 @@ fn common_prefix_len(a: &[u8], b: &[u8]) -> usize {
     n
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SstFence {
-    pub(crate) user_key: Vec<u8>,
-    pub(crate) seq_no: u64,
-    pub(crate) continues_prev_key: bool,
-}
+pub(crate) use oifs_verified_sst::Fence as SstFence;
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -986,33 +981,11 @@ impl SstMeta {
     /// contain `(key, <= read_seq)` in MVCC `(user_key ASC, seq_no DESC)` order.
     #[inline]
     pub(crate) fn find_block_mvcc(&self, key: &[u8], read_seq: u64) -> Option<(usize, usize)> {
-        if self.fences.is_empty() || key < self.min_key() || key > self.max_key.as_slice() {
-            return None;
-        }
         if self.format == SstFormat::V1 {
             let b = self.find_block(key)?;
             return Some((b, b));
         }
-        let pp = self.fences.partition_point(|f| {
-            cmp_internal_key(&f.user_key, f.seq_no, key, read_seq) != std::cmp::Ordering::Greater
-        });
-        // When `pp == 0`, `fences[0] > (key, read_seq)` while `key >= fences[0].user_key`,
-        // so `fences[0]` already has `user_key == key && seq_no < read_seq` and is strictly
-        // the newest visible entry (block 0 alone).
-        if pp == 0 {
-            return Some((0, 0));
-        }
-        let start = pp - 1;
-        // Block `start` starts `<= (key, read_seq)`. If the next block `pp` also starts with
-        // `user_key == key`, its fence is `> (key, read_seq)` (i.e. `seq_no < read_seq`), so
-        // block `pp` may hold the newest visible entry if block `start` only had `seq_no > read_seq`,
-        // and no later block `> pp` can hold a newer visible version.
-        let end = if pp < self.fences.len() && self.fences[pp].user_key.as_slice() == key {
-            pp
-        } else {
-            start
-        };
-        Some((start, end))
+        oifs_verified_sst::find_block_mvcc(&self.fences, &self.max_key, key, read_seq)
     }
 
     /// Returns the first block index whose entries may intersect `user_key >= start`.
@@ -1275,31 +1248,17 @@ fn validate_v2_block_header_with_size(
             return Err("Corrupt SST v2 data block CRC32C");
         }
     }
-    let tr = expected_len - SST_V2_BLOCK_TRAILER_SIZE;
-    let entry_count = u16::from_le_bytes([block[tr], block[tr + 1]]) as usize;
-    let num_restarts = u16::from_le_bytes([block[tr + 2], block[tr + 3]]) as usize;
-    let restart_interval = u16::from_le_bytes([block[tr + 4], block[tr + 5]]) as usize;
-    let block_flags = u16::from_le_bytes([block[tr + 6], block[tr + 7]]);
-    if entry_count == 0 || num_restarts == 0 || restart_interval == 0 {
-        return Err("Invalid zero count in SST v2 block trailer");
-    }
-    if block_flags != 1 {
-        return Err("Unsupported SST v2 block flags");
-    }
-    if num_restarts > entry_count {
-        return Err("SST v2 num_restarts exceeds entry_count");
-    }
-    let restarts_bytes = num_restarts * 2;
-    let restarts_start = tr
-        .checked_sub(restarts_bytes)
-        .ok_or("SST v2 restart array exceeds block capacity")?;
-    if restarts_start < SST_V2_RECORD_HEADER_SIZE {
-        return Err("SST v2 restart array overlaps records");
-    }
-    if entry_count.saturating_mul(SST_V2_RECORD_HEADER_SIZE) > restarts_start {
-        return Err("SST v2 entry_count exceeds block record capacity");
-    }
-    Ok((entry_count, num_restarts, restart_interval, restarts_start))
+    oifs_verified_sst::validate_v2_block_header_with_size(block, expected_len).map_err(|code| {
+        match code {
+            1 => "Invalid SST v2 data block size",
+            2 => "Invalid zero count in SST v2 block trailer",
+            3 => "Unsupported SST v2 block flags",
+            4 => "SST v2 num_restarts exceeds entry_count",
+            5 => "SST v2 restart array exceeds block capacity",
+            6 => "SST v2 restart array overlaps records",
+            _ => "SST v2 entry_count exceeds block record capacity",
+        }
+    })
 }
 
 /// Validates a 4 KiB `OIFSSST2` data block trailer and returns
@@ -1327,37 +1286,24 @@ fn decode_v2_record_header(
     off: usize,
     limit: usize,
 ) -> Result<V2RecordHeader, &'static str> {
-    let hdr_end = off
-        .checked_add(SST_V2_RECORD_HEADER_SIZE)
-        .ok_or("SST v2 record header overflow")?;
-    if hdr_end > limit {
-        return Err("SST v2 record header out of bounds");
-    }
+    let (shared_len, _unshared_len, key_off, key_end, val_end) =
+        oifs_verified_sst::decode_v2_record_header_bounds(block, off, limit).map_err(|code| {
+            match code {
+                1 => "SST v2 record header overflow",
+                2 => "SST v2 record header out of bounds",
+                3 => "SST v2 key exceeds MAX_KEY_BYTES",
+                4 => "SST v2 unshared key end overflow",
+                5 => "SST v2 value end overflow",
+                _ => "SST v2 record payload overlaps restart table",
+            }
+        })?;
     let kind = RecordKind::from_u8(block[off])?;
     let seq_no = u64::from_le_bytes(block[off + 1..off + 9].try_into().unwrap());
-    let shared_len = u16::from_le_bytes([block[off + 9], block[off + 10]]) as usize;
-    let unshared_len = u16::from_le_bytes([block[off + 11], block[off + 12]]) as usize;
-    let val_len = u16::from_le_bytes([block[off + 13], block[off + 14]]) as usize;
-    let total_klen = shared_len
-        .checked_add(unshared_len)
-        .ok_or("SST v2 key length overflow")?;
-    if total_klen > MAX_KEY_BYTES {
-        return Err("SST v2 key exceeds MAX_KEY_BYTES");
-    }
-    let key_end = hdr_end
-        .checked_add(unshared_len)
-        .ok_or("SST v2 unshared key end overflow")?;
-    let val_end = key_end
-        .checked_add(val_len)
-        .ok_or("SST v2 value end overflow")?;
-    if val_end > limit {
-        return Err("SST v2 record payload overlaps restart table");
-    }
     Ok(V2RecordHeader {
         kind,
         seq_no,
         shared_len,
-        key_off: hdr_end,
+        key_off,
         key_end,
         val_end,
     })
@@ -1976,6 +1922,348 @@ mod tests {
             let slice = &built.bytes[b * SST_BLOCK_SIZE..(b + 1) * SST_BLOCK_SIZE];
             assert!(search_data_block_v2(slice, key, 5, true).unwrap().is_none());
         }
+    }
+
+    fn decode_v2_test_oracle(
+        built: &BuiltSst,
+        meta: &SstMeta,
+    ) -> Vec<DecodedBlockEntry> {
+        let mut all = Vec::new();
+        for b in 0..meta.num_blocks as usize {
+            let slice = &built.bytes[b * SST_BLOCK_SIZE..(b + 1) * SST_BLOCK_SIZE];
+            let entries = decode_all_block_entries_versioned(slice, meta.format, true).unwrap();
+            all.extend(entries);
+        }
+        all
+    }
+
+    fn oracle_mvcc_lookup<'a>(
+        all: &'a [DecodedBlockEntry],
+        key: &[u8],
+        read_seq: u64,
+    ) -> Option<&'a DecodedBlockEntry> {
+        all.iter()
+            .filter(|e| e.key.as_slice() == key && e.seq_no <= read_seq)
+            .max_by_key(|e| e.seq_no)
+    }
+
+    fn reseal_v2_crc(blk: &mut [u8]) {
+        let n = blk.len();
+        let crc = crc32c(&blk[..n - 4]);
+        blk[n - 4..n].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    #[test]
+    fn test_find_block_mvcc_differential_oracle_mixed_keys_and_versions() {
+        let mut builder = SstBuilder::new_v2(10, true, 4);
+        let payload = vec![b'p'; 240];
+
+        // Minimum key spanning >= 3 blocks (`seq_no`: 1500 down to 20 step 20).
+        for i in 0..75u64 {
+            let seq = (75 - i) * 20;
+            let val = match i % 3 {
+                0 => RawBlockValue::Inline(&payload),
+                1 => RawBlockValue::Tombstone,
+                _ => RawBlockValue::Blob(BlobRef {
+                    blob_id: 100 + i,
+                    blob_inode_id: 200 + i,
+                    value_len: 4096 + i,
+                }),
+            };
+            builder.add_versioned(b"a/min", seq, val).unwrap();
+        }
+
+        // Middle single-version keys + a middle hot key spanning >= 2 blocks.
+        for i in 0..13u64 {
+            let k = format!("m/a{i:03}");
+            builder
+                .add_versioned(k.as_bytes(), 500 + i, RawBlockValue::Inline(b"mid-low"))
+                .unwrap();
+        }
+        for i in 0..45u64 {
+            let seq = (45 - i) * 20;
+            let val = if i % 4 == 0 {
+                RawBlockValue::Tombstone
+            } else {
+                RawBlockValue::Inline(&payload)
+            };
+            builder.add_versioned(b"m/hot", seq, val).unwrap();
+        }
+        for i in 13..26u64 {
+            let k = format!("m/k{i:03}");
+            builder
+                .add_versioned(k.as_bytes(), 500 + i, RawBlockValue::Inline(b"mid-high"))
+                .unwrap();
+        }
+
+        // Maximum key spanning >= 2 blocks at the tail (`pp == fences.len()`).
+        for i in 0..45u64 {
+            let seq = (45 - i) * 20;
+            builder
+                .add_versioned(b"z/max", seq, RawBlockValue::Inline(&payload))
+                .unwrap();
+        }
+
+        let built = builder.finish().unwrap();
+        let f_start = built.bytes.len() - SST_FOOTER_SIZE;
+        let footer_arr: &[u8; SST_FOOTER_SIZE] = built.bytes[f_start..].try_into().unwrap();
+        let footer = SstFooter::decode(footer_arr, built.bytes.len() as u64).unwrap();
+        let meta = SstMeta::decode_meta(
+            11,
+            111,
+            built.bytes.len() as u64,
+            &footer,
+            &built.bytes[footer.bloom_offset as usize..f_start],
+        )
+        .unwrap();
+        assert!(meta.fences.len() >= 7, "expected >= 7 blocks, got {}", meta.fences.len());
+
+        let all = decode_v2_test_oracle(&built, &meta);
+        let mut seqs: Vec<u64> = vec![0, 1, 19, 20, 21, 500, 525, built.max_seq, built.max_seq + 1, u64::MAX];
+        for f in &meta.fences {
+            if f.seq_no > 0 {
+                seqs.push(f.seq_no - 1);
+            }
+            seqs.push(f.seq_no);
+            if f.seq_no < u64::MAX {
+                seqs.push(f.seq_no + 1);
+            }
+        }
+        seqs.sort_unstable();
+        seqs.dedup();
+
+        let query_keys: &[&[u8]] = &[
+            b"",
+            b"a/",
+            b"a/min",
+            b"a/min0",
+            b"m/a000",
+            b"m/hot",
+            b"m/k025",
+            b"z/max",
+            b"z/max~",
+        ];
+
+        for &key in query_keys {
+            for &read_seq in &seqs {
+                let expected = oracle_mvcc_lookup(&all, key, read_seq);
+                let actual = match meta.find_block_mvcc(key, read_seq) {
+                    None => None,
+                    Some((s, e)) => {
+                        assert!(s <= e && e < meta.fences.len());
+                        assert!(
+                            e - s <= 1,
+                            "O(1) find_block_mvcc must span at most 2 blocks, got ({s}, {e})"
+                        );
+                        if key == b"a/min" && read_seq > meta.fences[0].seq_no {
+                            assert_eq!((s, e), (0, 0));
+                        }
+                        let mut found = None;
+                        for b in s..=e {
+                            let slice = &built.bytes[b * SST_BLOCK_SIZE..(b + 1) * SST_BLOCK_SIZE];
+                            if let Some(hit) =
+                                search_data_block_v2(slice, key, read_seq, true).unwrap()
+                            {
+                                found = Some(hit);
+                                break;
+                            }
+                        }
+                        found
+                    }
+                };
+                match (actual, expected) {
+                    (None, None) => {}
+                    (Some(a), Some(ex)) => {
+                        assert_eq!(a.key, ex.key, "key mismatch for read_seq={read_seq}");
+                        assert_eq!(
+                            a.seq_no, ex.seq_no,
+                            "seq mismatch for key={key:?} read_seq={read_seq}"
+                        );
+                        assert_eq!(
+                            a.value, ex.value,
+                            "value mismatch for key={key:?} read_seq={read_seq}"
+                        );
+                    }
+                    (a, ex) => panic!(
+                        "mismatch for key={key:?} read_seq={read_seq}: actual={a:?} expected={ex:?}"
+                    ),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_sst_v2_restart_intervals_and_prefix_tiebreaking() {
+        let prefix_keys: &[&[u8]] = &[b"", b"a", b"ab", b"abc", b"abd", b"b"];
+        let shared_prefix = vec![b'p'; 128];
+        let mut long_keys: Vec<Vec<u8>> = Vec::new();
+        for i in 0..40u8 {
+            let mut k = shared_prefix.clone();
+            k.push(b'0' + i);
+            long_keys.push(k);
+        }
+        let missing_keys: &[&[u8]] = &[b"aa", b"abcd", b"c"];
+
+        for &ri in &[1u16, 2, 4, 16] {
+            let mut builder = SstBuilder::new_v2(10, true, ri);
+            for &k in prefix_keys {
+                for &seq in &[50u64, 30, 10] {
+                    let val = if seq == 30 {
+                        RawBlockValue::Tombstone
+                    } else {
+                        RawBlockValue::Inline(k)
+                    };
+                    builder.add_versioned(k, seq, val).unwrap();
+                }
+            }
+            for (idx, k) in long_keys.iter().enumerate() {
+                let seq = 100 + (idx as u64);
+                builder
+                    .add_versioned(k, seq, RawBlockValue::Inline(&[idx as u8]))
+                    .unwrap();
+            }
+
+            let built = builder.finish().unwrap();
+            let f_start = built.bytes.len() - SST_FOOTER_SIZE;
+            let footer_arr: &[u8; SST_FOOTER_SIZE] = built.bytes[f_start..].try_into().unwrap();
+            let footer = SstFooter::decode(footer_arr, built.bytes.len() as u64).unwrap();
+            let meta = SstMeta::decode_meta(
+                12,
+                122,
+                built.bytes.len() as u64,
+                &footer,
+                &built.bytes[footer.bloom_offset as usize..f_start],
+            )
+            .unwrap();
+            let all = decode_v2_test_oracle(&built, &meta);
+
+            let mut all_query_keys: Vec<&[u8]> = prefix_keys.to_vec();
+            all_query_keys.extend(missing_keys.iter().copied());
+            for k in &long_keys {
+                all_query_keys.push(k.as_slice());
+            }
+
+            for &key in &all_query_keys {
+                for &read_seq in &[0u64, 9, 10, 11, 29, 30, 31, 49, 50, 51, 100, 120, 200] {
+                    let expected = oracle_mvcc_lookup(&all, key, read_seq);
+                    let actual = match meta.find_block_mvcc(key, read_seq) {
+                        None => None,
+                        Some((s, e)) => {
+                            let mut found = None;
+                            for b in s..=e {
+                                let slice =
+                                    &built.bytes[b * SST_BLOCK_SIZE..(b + 1) * SST_BLOCK_SIZE];
+                                if let Some(hit) =
+                                    search_data_block_v2(slice, key, read_seq, true).unwrap()
+                                {
+                                    found = Some(hit);
+                                    break;
+                                }
+                            }
+                            found
+                        }
+                    };
+                    match (actual, expected) {
+                        (None, None) => {}
+                        (Some(a), Some(ex)) => {
+                            assert_eq!(a.seq_no, ex.seq_no, "ri={ri} key={key:?} seq={read_seq}");
+                            assert_eq!(a.value, ex.value, "ri={ri} key={key:?} seq={read_seq}");
+                        }
+                        (a, ex) => {
+                            panic!("ri={ri} key={key:?} seq={read_seq}: actual={a:?} exp={ex:?}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_sst_v2_malformed_blocks_rejected_without_panic() {
+        let mut builder = SstBuilder::new_v2(10, true, 2);
+        for (k, seq, v) in [
+            (b"key/alpha".as_slice(), 40u64, b"val-alpha".as_slice()),
+            (b"key/beta".as_slice(), 30u64, b"val-beta".as_slice()),
+            (b"key/delta".as_slice(), 20u64, b"val-delta".as_slice()),
+            (b"key/gamma".as_slice(), 10u64, b"val-gamma".as_slice()),
+        ] {
+            builder
+                .add_versioned(k, seq, RawBlockValue::Inline(v))
+                .unwrap();
+        }
+        let built = builder.finish().unwrap();
+        let base = built.bytes[..SST_BLOCK_SIZE].to_vec();
+        let (_, num_restarts, _, restarts_start) =
+            validate_v2_block_header(&base, true).unwrap();
+        assert!(num_restarts >= 2);
+        let tr = SST_BLOCK_SIZE - SST_V2_BLOCK_TRAILER_SIZE;
+
+        // 1. Truncated slice.
+        assert!(search_data_block_v2(&base[..128], b"key/alpha", 50, true).is_err());
+
+        // 2. Single bit-flip in payload without resealing CRC.
+        let mut bad_crc = base.clone();
+        bad_crc[10] ^= 0x01;
+        assert!(search_data_block_v2(&bad_crc, b"key/alpha", 50, true).is_err());
+
+        // 3. entry_count = 0 (resealed).
+        let mut b = base.clone();
+        b[tr..tr + 2].copy_from_slice(&0u16.to_le_bytes());
+        reseal_v2_crc(&mut b);
+        assert!(search_data_block_v2(&b, b"key/alpha", 50, true).is_err());
+
+        // 4. num_restarts = 0 (resealed).
+        let mut b = base.clone();
+        b[tr + 2..tr + 4].copy_from_slice(&0u16.to_le_bytes());
+        reseal_v2_crc(&mut b);
+        assert!(search_data_block_v2(&b, b"key/alpha", 50, true).is_err());
+
+        // 5. restart_interval = 0 (resealed).
+        let mut b = base.clone();
+        b[tr + 4..tr + 6].copy_from_slice(&0u16.to_le_bytes());
+        reseal_v2_crc(&mut b);
+        assert!(search_data_block_v2(&b, b"key/alpha", 50, true).is_err());
+
+        // 6. block_flags = 2 (unsupported flags, resealed).
+        let mut b = base.clone();
+        b[tr + 6..tr + 8].copy_from_slice(&2u16.to_le_bytes());
+        reseal_v2_crc(&mut b);
+        assert!(search_data_block_v2(&b, b"key/alpha", 50, true).is_err());
+
+        // 7. num_restarts > entry_count (resealed).
+        let mut b = base.clone();
+        let entry_count = u16::from_le_bytes([b[tr], b[tr + 1]]);
+        b[tr + 2..tr + 4].copy_from_slice(&(entry_count + 1).to_le_bytes());
+        reseal_v2_crc(&mut b);
+        assert!(search_data_block_v2(&b, b"key/alpha", 50, true).is_err());
+
+        // 8. Out-of-bounds restart offset (0xFFFF at restart slot 0, resealed).
+        let mut b = base.clone();
+        b[restarts_start..restarts_start + 2].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        reseal_v2_crc(&mut b);
+        assert!(search_data_block_v2(&b, b"key/alpha", 50, true).is_err());
+
+        // 9. Non-zero shared_len at restart slot 0 (resealed).
+        let mut b = base.clone();
+        let r0_off = u16::from_le_bytes([b[restarts_start], b[restarts_start + 1]]) as usize;
+        b[r0_off + 9..r0_off + 11].copy_from_slice(&1u16.to_le_bytes());
+        reseal_v2_crc(&mut b);
+        assert!(search_data_block_v2(&b, b"key/alpha", 50, true).is_err());
+
+        // 10. shared_len > prev_key_len at entry 1 (resealed).
+        let mut b = base.clone();
+        let h0 = decode_v2_record_header(&b, r0_off, restarts_start).unwrap();
+        let e1_off = h0.val_end;
+        b[e1_off + 9..e1_off + 11].copy_from_slice(&100u16.to_le_bytes());
+        reseal_v2_crc(&mut b);
+        assert!(search_data_block_v2(&b, b"key/beta", 50, true).is_err());
+
+        // 11. Tombstone with non-zero val_len (resealed).
+        let mut b = base.clone();
+        assert!(h0.val_end > h0.key_end);
+        b[r0_off] = RecordKind::Tombstone as u8;
+        reseal_v2_crc(&mut b);
+        assert!(search_data_block_v2(&b, b"key/alpha", 50, true).is_err());
     }
 }
 

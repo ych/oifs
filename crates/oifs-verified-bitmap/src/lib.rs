@@ -1283,8 +1283,71 @@ pub fn find_contiguous_free_in_range(
 #[cfg(test)]
 mod tests {
     extern crate alloc;
-    use alloc::vec;
+    use alloc::{vec, vec::Vec};
     use super::*;
+
+    fn next_u64(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        x
+    }
+
+    fn oracle_get(data: &[u8], index: usize) -> bool {
+        let byte_index = index / 8;
+        let bit_index = index % 8;
+        if byte_index < data.len() {
+            (data[byte_index] & (1u8 << bit_index)) != 0
+        } else {
+            false
+        }
+    }
+
+    fn oracle_find_first_free_from(data: &[u8], start_bit: usize) -> Option<usize> {
+        let total_bits = data.len() * 8;
+        if start_bit >= total_bits {
+            return None;
+        }
+        (start_bit..total_bits).find(|&b| !oracle_get(data, b))
+    }
+
+    fn oracle_find_next_free_bounded(data: &[u8], start: usize, limit: usize) -> Option<usize> {
+        let bound = limit.min(data.len() * 8);
+        let eff_start = start.min(limit);
+        if eff_start < bound {
+            if let Some(b) = (eff_start..bound).find(|&b| !oracle_get(data, b)) {
+                return Some(b);
+            }
+        }
+        let wrap_end = eff_start.min(bound);
+        (0..wrap_end).find(|&b| !oracle_get(data, b))
+    }
+
+    fn oracle_find_last_set_in_range(data: &[u8], start_bit: usize, end_bit: usize) -> Option<usize> {
+        let end = end_bit.min(data.len() * 8);
+        if start_bit >= end {
+            return None;
+        }
+        (start_bit..end).rev().find(|&b| oracle_get(data, b))
+    }
+
+    fn oracle_find_contiguous_free_in_range(
+        data: &[u8],
+        start_bit: usize,
+        count: usize,
+        limit: usize,
+    ) -> Option<usize> {
+        let total_bits = limit.min(data.len() * 8);
+        if count == 0 {
+            return (start_bit <= total_bits).then_some(start_bit);
+        }
+        if count > total_bits || start_bit >= total_bits {
+            return None;
+        }
+        (start_bit..=total_bits - count).find(|&c| (c..c + count).all(|b| !oracle_get(data, b)))
+    }
 
     #[test]
     fn test_4k_odd_and_skip_ahead() {
@@ -1325,5 +1388,228 @@ mod tests {
         }
         assert_eq!(tz_u64(0x0010_0000_0000_0000), 52);
         assert_eq!(highest_set_u64(0x0010_0000_0000_0001), 52);
+    }
+
+    #[test]
+    fn test_empty_and_zero_limit_edge_cases() {
+        let empty: &[u8] = &[];
+        assert!(!get(empty, 0));
+        assert!(!get(empty, usize::MAX));
+        for start in [0usize, 1, 64, 1000] {
+            assert_eq!(find_first_free_from(empty, start), None);
+            for limit in [0usize, 1, 64, 100] {
+                assert_eq!(find_next_free_bounded(empty, start, limit), None);
+                assert_eq!(find_last_set_in_range(empty, start, limit), None);
+                for count in [0usize, 1, 2, 65] {
+                    assert_eq!(
+                        find_contiguous_free_in_range(empty, start, count, limit),
+                        oracle_find_contiguous_free_in_range(empty, start, count, limit)
+                    );
+                }
+            }
+        }
+
+        let buf = [0u8; 16];
+        let total = buf.len() * 8;
+        assert_eq!(find_first_free_from(&buf, total), None);
+        assert_eq!(find_first_free_from(&buf, total + 100), None);
+        assert_eq!(find_next_free_bounded(&buf, 0, 0), None);
+        assert_eq!(find_next_free_bounded(&buf, 5, 0), None);
+        assert_eq!(find_contiguous_free_in_range(&buf, 0, 0, 0), Some(0));
+        assert_eq!(find_contiguous_free_in_range(&buf, 1, 0, 0), None);
+        assert_eq!(find_contiguous_free_in_range(&buf, 0, 1, 0), None);
+        assert_eq!(find_contiguous_free_in_range(&buf, total, 0, total), Some(total));
+        assert_eq!(find_contiguous_free_in_range(&buf, total, 1, total), None);
+        assert_eq!(find_contiguous_free_in_range(&buf, 0, total + 1, total), None);
+
+        let ones = [0xFFu8; 16];
+        assert_eq!(find_last_set_in_range(&ones, 5, 5), None);
+        assert_eq!(find_last_set_in_range(&ones, 10, 5), None);
+        assert_eq!(find_last_set_in_range(&ones, 0, total + 50), Some(total - 1));
+        assert_eq!(find_last_set_in_range(&ones, total, total + 50), None);
+    }
+
+    #[test]
+    fn test_single_free_bit_sweep_across_word_and_tail_boundaries() {
+        let lengths: &[usize] = if cfg!(miri) {
+            &[1, 8, 9, 17]
+        } else {
+            &[1, 7, 8, 9, 15, 16, 17, 24]
+        };
+        for &len in lengths {
+            let total = len * 8;
+            for b in 0..total {
+                let mut buf = vec![0xFFu8; len];
+                buf[b / 8] &= !(1u8 << (b % 8));
+                assert!(!get(&buf, b));
+                assert_eq!(find_first_free_from(&buf, 0), Some(b));
+                assert_eq!(find_first_free_from(&buf, b), Some(b));
+                assert_eq!(find_first_free_from(&buf, b + 1), None);
+                assert_eq!(find_next_free_bounded(&buf, b + 1, total), Some(b));
+                assert_eq!(find_next_free_bounded(&buf, 0, b), None);
+                assert_eq!(find_next_free_bounded(&buf, 0, b + 1), Some(b));
+                assert_eq!(find_contiguous_free_in_range(&buf, 0, 1, total), Some(b));
+                assert_eq!(find_contiguous_free_in_range(&buf, 0, 2, total), None);
+            }
+        }
+    }
+
+    #[test]
+    fn test_find_last_set_in_range_against_oracle() {
+        let offsets: &[usize] = &[0, 1, 7, 8, 15, 16, 62, 63, 64, 65, 71, 72, 127, 128, 129];
+        for &len in &[1usize, 7, 8, 9, 16, 19] {
+            let total = len * 8;
+            let mut cases: Vec<Vec<u8>> = vec![
+                vec![0x00u8; len],
+                vec![0xFFu8; len],
+                (0..len).map(|i| if i % 2 == 0 { 0xAA } else { 0x55 }).collect(),
+            ];
+            for &pos in &[0usize, 7, 8, 63, 64, 65, 127, 128, total - 1] {
+                if pos < total {
+                    let mut single = vec![0u8; len];
+                    single[pos / 8] |= 1u8 << (pos % 8);
+                    cases.push(single);
+                }
+            }
+            for buf in &cases {
+                let mut bounds: Vec<usize> = offsets
+                    .iter()
+                    .copied()
+                    .filter(|&o| o <= total)
+                    .collect();
+                if total > 0 && !bounds.contains(&(total - 1)) {
+                    bounds.push(total - 1);
+                }
+                if !bounds.contains(&total) {
+                    bounds.push(total);
+                }
+                bounds.push(total + 5);
+                for &lo in &bounds {
+                    for &hi in &bounds {
+                        assert_eq!(
+                            find_last_set_in_range(buf, lo, hi),
+                            oracle_find_last_set_in_range(buf, lo, hi),
+                            "len={len} lo={lo} hi={hi}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_differential_randomized_against_naive_oracle() {
+        let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
+        let num_cases: usize = if cfg!(miri) { 24 } else { 160 };
+        let counts: &[usize] = &[0, 1, 2, 7, 8, 17, 64, 65, 129];
+
+        for case in 0..num_cases {
+            let len = match case {
+                0 => 0,
+                1 => 512,
+                2 if !cfg!(miri) => 4096,
+                _ => (next_u64(&mut rng) as usize) % 41,
+            };
+            let total = len * 8;
+            let mode = case % 4;
+            let mut buf = vec![0u8; len];
+            match mode {
+                0 => {
+                    // Sparse (~10% set)
+                    for b in &mut buf {
+                        *b = (next_u64(&mut rng) & next_u64(&mut rng) & next_u64(&mut rng)) as u8;
+                    }
+                }
+                1 => {
+                    // ~50% set
+                    for b in &mut buf {
+                        *b = next_u64(&mut rng) as u8;
+                    }
+                }
+                2 => {
+                    // Dense (~95% set)
+                    for b in &mut buf {
+                        *b = (next_u64(&mut rng) | next_u64(&mut rng) | next_u64(&mut rng)) as u8;
+                    }
+                }
+                _ => {
+                    // Skip-ahead trap: sparse single set bits separated by long free runs.
+                    if total > 0 {
+                        let traps = if len > 64 { 6 } else { 3 };
+                        for _ in 0..traps {
+                            let bit = (next_u64(&mut rng) as usize) % total;
+                            buf[bit / 8] |= 1u8 << (bit % 8);
+                        }
+                    }
+                }
+            }
+
+            let queries = if cfg!(miri) { 6 } else { 16 };
+            for q in 0..queries {
+                let start = if total == 0 {
+                    q
+                } else {
+                    (next_u64(&mut rng) as usize) % (total + 8)
+                };
+                let limit = if total == 0 {
+                    q
+                } else {
+                    (next_u64(&mut rng) as usize) % (total + 16)
+                };
+                let hi = if total == 0 {
+                    q + 1
+                } else {
+                    (next_u64(&mut rng) as usize) % (total + 8)
+                };
+                assert_eq!(
+                    find_first_free_from(&buf, start),
+                    oracle_find_first_free_from(&buf, start),
+                    "first_free case={case} len={len} start={start}"
+                );
+                assert_eq!(
+                    find_next_free_bounded(&buf, start, limit),
+                    oracle_find_next_free_bounded(&buf, start, limit),
+                    "next_free_bounded case={case} len={len} start={start} limit={limit}"
+                );
+                assert_eq!(
+                    find_last_set_in_range(&buf, start, hi),
+                    oracle_find_last_set_in_range(&buf, start, hi),
+                    "last_set case={case} len={len} start={start} hi={hi}"
+                );
+                let count = counts[(next_u64(&mut rng) as usize) % counts.len()];
+                assert_eq!(
+                    find_contiguous_free_in_range(&buf, start, count, limit),
+                    oracle_find_contiguous_free_in_range(&buf, start, count, limit),
+                    "contiguous case={case} len={len} start={start} count={count} limit={limit}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_tz_and_highest_set_u64_multi_bit_patterns() {
+        assert_eq!(tz_u64(u64::MAX), 0);
+        assert_eq!(highest_set_u64(u64::MAX), 63);
+        for k in 1..=64u32 {
+            let x = if k == 64 { u64::MAX } else { (1u64 << k) - 1 };
+            assert_eq!(tz_u64(x), x.trailing_zeros() as usize);
+            assert_eq!(highest_set_u64(x), (63 - x.leading_zeros()) as usize);
+        }
+        for a in 0..64usize {
+            for b in (a + 1)..64usize {
+                let x = (1u64 << a) | (1u64 << b);
+                assert_eq!(tz_u64(x), a);
+                assert_eq!(highest_set_u64(x), b);
+            }
+        }
+        let mut rng: u64 = 0xD1B5_4A32_D192_ED03;
+        let samples = if cfg!(miri) { 256 } else { 10_000 };
+        for _ in 0..samples {
+            let x = next_u64(&mut rng);
+            if x != 0 {
+                assert_eq!(tz_u64(x), x.trailing_zeros() as usize);
+                assert_eq!(highest_set_u64(x), (63 - x.leading_zeros()) as usize);
+            }
+        }
     }
 }

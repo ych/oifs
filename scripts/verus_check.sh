@@ -2,16 +2,14 @@
 # ==============================================================================
 # OIFS Verus Unbounded Formal Verification Check
 # ==============================================================================
-# Verifies:
-#   1. `crates/oifs-verified-bitmap/src/lib.rs` (no_std sub-crate linked directly
-#      into `src/bitmap.rs::BitmapRef` for arbitrary bitmap lengths <= usize::MAX / 8)
-#   2. `docs/formal_verification/verus/sst_v2_search.rs` (unbounded OIFSSST2
-#      prefix-restart binary search, prefix reconstruction, MVCC visibility, raw
-#      header bounds, and cross-block `find_block_mvcc` fence lookup)
+# Verifies all `#![no_std]` production crates directly linked by `oifs`:
+#   1. `crates/oifs-verified-bitmap/src/lib.rs` (linked into `src/bitmap.rs::BitmapRef`)
+#   2. `crates/oifs-verified-sst/src/lib.rs` (linked into `src/kv/sst.rs`)
+#   3. `crates/oifs-verified-journal/src/lib.rs` (linked into `src/journal.rs`)
 #
-# Both files must contain zero `assume()`, `admit()`, or `external_body` escape
-# hatches. After SMT verification, `sst_v2_search.rs` is compiled and its
-# built-in runtime self-test is executed.
+# All crates must contain zero `assume()`, `admit()`, or `external_body` escape
+# hatches. Run unit tests via:
+#   cargo test -p oifs-verified-bitmap -p oifs-verified-sst -p oifs-verified-journal
 #
 # Usage:
 #   ./scripts/verus_check.sh
@@ -23,7 +21,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BITMAP_RS="${REPO_ROOT}/crates/oifs-verified-bitmap/src/lib.rs"
-SST_RS="${REPO_ROOT}/docs/formal_verification/verus/sst_v2_search.rs"
+SST_RS="${REPO_ROOT}/crates/oifs-verified-sst/src/lib.rs"
+JOURNAL_RS="${REPO_ROOT}/crates/oifs-verified-journal/src/lib.rs"
 
 resolve_verus() {
     if [[ -n "${VERUS_BIN:-}" && -x "${VERUS_BIN}" ]]; then
@@ -51,7 +50,7 @@ fi
 
 echo "==> Verus binary: ${VERUS}"
 echo "==> [1/4] Checking zero assume / admit / external_body in code"
-for target in "${BITMAP_RS}" "${SST_RS}"; do
+for target in "${BITMAP_RS}" "${SST_RS}" "${JOURNAL_RS}"; do
     # Strip line comments (`//...`) before checking so doc comments are not flagged.
     CODE_ONLY="$(sed -E 's://.*$::' "${target}")"
     if echo "${CODE_ONLY}" | grep -Eq '\b(assume|admit)\s*\(|external_body'; then
@@ -64,13 +63,10 @@ done
 echo "==> [2/4] Verifying crates/oifs-verified-bitmap/src/lib.rs (no_std crate)"
 "${VERUS}" --crate-type=lib --time "${BITMAP_RS}"
 
-echo "==> [3/4] Verifying docs/formal_verification/verus/sst_v2_search.rs"
-"${VERUS}" --time "${SST_RS}"
+echo "==> [3/4] Verifying crates/oifs-verified-sst/src/lib.rs (no_std crate)"
+"${VERUS}" --crate-type=lib --time "${SST_RS}"
 
-echo "==> [4/4] Compiling and running sst_v2_search runtime self-test"
-TMP_BIN="$(mktemp /tmp/oifs_verus_sst_v2_search.XXXXXX)"
-trap 'rm -f "${TMP_BIN}"' EXIT
-"${VERUS}" --compile "${SST_RS}" -o "${TMP_BIN}"
-"${TMP_BIN}"
+echo "==> [4/4] Verifying crates/oifs-verified-journal/src/lib.rs (no_std crate)"
+"${VERUS}" --crate-type=lib --time "${JOURNAL_RS}"
 
 echo "==> Verus check passed."

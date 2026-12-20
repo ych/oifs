@@ -31,8 +31,9 @@ export MIRIFLAGS="${MIRIFLAGS:--Zmiri-strict-provenance}"
 echo "==> Miri target: ${TARGET}"
 echo "==> MIRIFLAGS:   ${MIRIFLAGS}"
 
-echo "==> [1/3] unsafe-focused integration tests (filters, crc32c)"
+echo "==> [1/3] unsafe-focused integration tests (filters, crc32c) & verified sub-crates"
 cargo miri test --target "${TARGET}" --test miri_unsafe_test
+cargo miri test --target "${TARGET}" -p oifs-verified-bitmap -p oifs-verified-sst -p oifs-verified-journal
 
 echo "==> [2/3] pure-logic library tests (one Miri process per module, in parallel)"
 # Run modules concurrently: wall-clock is bounded by the slowest module (`directory::`,

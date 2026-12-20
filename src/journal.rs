@@ -1514,16 +1514,7 @@ pub fn apply_op_in_place(
 /// the previously scanned frame, preventing torn/stale frames from earlier laps from resurrecting.
 #[inline]
 fn tx_seq_is_valid_in_ring(seq: u64, prev_seq: Option<u64>, max_seq: u64) -> bool {
-    if max_seq.wrapping_sub(seq) >= (1u64 << 63) {
-        return false;
-    }
-    if let Some(prev) = prev_seq {
-        let step = seq.wrapping_sub(prev);
-        if step == 0 || step >= (1u64 << 63) {
-            return false;
-        }
-    }
-    true
+    oifs_verified_journal::tx_seq_is_valid_in_ring(seq, prev_seq, max_seq)
 }
 
 /// Walk valid committed frames in `[state.tail % ring .. state.head % ring)` in order.
@@ -1544,37 +1535,47 @@ where
         if off >= ring_slice.len() {
             break;
         }
-        let seg_limit = if cursor < head { head } else { ring };
+        let seg_limit = oifs_verified_journal::ring_scan_segment_limit(cursor, head, ring);
         let buf = &ring_slice[off..];
         match decode_frame(buf) {
             Some((tx, total)) => {
-                if total == 0 {
+                let Some((next_cursor, next_traversed)) = oifs_verified_journal::ring_scan_advance(
+                    cursor,
+                    head,
+                    ring,
+                    total as u64,
+                    bytes_traversed,
+                ) else {
                     break;
-                }
-                let total64 = total as u64;
-                // Refuse frames that overshoot `head` or straddle the end of the ring.
-                if cursor.saturating_add(total64) > seg_limit {
-                    break;
-                }
+                };
                 if !tx_seq_is_valid_in_ring(tx.tx_seq, prev_seq, state.tx_seq) {
                     break;
                 }
                 prev_seq = Some(tx.tx_seq);
-                cursor = (cursor + total64) % ring;
-                bytes_traversed = bytes_traversed.saturating_add(total64);
+                cursor = next_cursor;
+                bytes_traversed = next_traversed;
                 if !f(tx, cursor) {
                     break;
                 }
             }
             None => {
-                if cursor > head && buf.iter().all(|&b| b == 0) {
-                    bytes_traversed = bytes_traversed.saturating_add(ring - cursor);
-                    cursor = 0;
+                if buf.iter().all(|&b| b == 0)
+                    && let Some((next_cursor, next_traversed)) =
+                        oifs_verified_journal::ring_scan_wrap_zero(
+                            cursor,
+                            head,
+                            ring,
+                            bytes_traversed,
+                        )
+                {
+                    cursor = next_cursor;
+                    bytes_traversed = next_traversed;
                 } else {
                     break;
                 }
             }
         }
+        let _ = seg_limit;
     }
 }
 
@@ -1736,17 +1737,7 @@ impl<'a> JournalRing<'a> {
 
     /// Number of bytes currently occupied by un-checkpointed transactions.
     pub fn used(&self) -> u64 {
-        let ring = self.ring_bytes;
-        if ring == 0 {
-            return 0;
-        }
-        let head = self.state.head % ring;
-        let tail = self.state.tail % ring;
-        if head >= tail {
-            head - tail
-        } else {
-            ring - (tail - head)
-        }
+        oifs_verified_journal::ring_used(self.state.head, self.state.tail, self.ring_bytes)
     }
 
     /// Mutable view of the record ring (header block excluded).
@@ -1823,54 +1814,42 @@ impl<'a> JournalRing<'a> {
         let tx_seq = self.state.tx_seq.wrapping_add(1);
         let frame = encode_frame_with_epoch(tx_seq, self.master_epoch, ops);
 
-        if frame.len() as u64 >= self.ring_bytes {
-            return Err(JournalError::TransactionTooLarge {
-                len: frame.len(),
-                ring: self.ring_bytes,
-            });
-        }
-        let len = frame.len() as u64;
-
-        let old_head = self.state.head;
-        let old_tail = self.state.tail;
-        let was_empty = old_head == old_tail;
-        let wraps = old_head.saturating_add(len) > self.ring_bytes;
-
-        if !allow_overwrite && !was_empty {
-            let would_clobber = if wraps {
-                old_tail > old_head || len >= old_tail
-            } else {
-                self.used().saturating_add(len) >= self.ring_bytes
-            };
-            if would_clobber {
-                return Ok(None);
+        let plan = match oifs_verified_journal::plan_ring_append(
+            self.state.head,
+            self.state.tail,
+            self.ring_bytes,
+            frame.len() as u64,
+            allow_overwrite,
+        ) {
+            Err(_) => {
+                return Err(JournalError::TransactionTooLarge {
+                    len: frame.len(),
+                    ring: self.ring_bytes,
+                });
             }
-        }
+            Ok(None) => return Ok(None),
+            Ok(Some(p)) => p,
+        };
 
         // Wrap so the frame stays contiguous.
         self.last_wrap_pad = None;
-        if wraps {
-            let pad_start = usize::try_from(old_head).unwrap_or(0);
+        if let Some(pad) = plan.wrap_pad_start {
+            let pad_start = usize::try_from(pad).unwrap_or(0);
             let ring_len = self.ring().len();
             if pad_start < ring_len {
                 self.ring()[pad_start..ring_len].fill(0);
-                self.last_wrap_pad = Some(old_head);
+                self.last_wrap_pad = Some(pad);
             }
-            self.state.head = 0;
-            if was_empty || old_tail > old_head || len >= old_tail {
-                self.state.tail = 0;
-            }
-        } else if !was_empty && self.used().saturating_add(len) >= self.ring_bytes {
-            // Drop transactions we are about to overwrite.
-            self.state.tail = self.state.head;
         }
 
-        let head = usize::try_from(self.state.head).unwrap_or(0);
-        let end = head + len as usize;
+        let head = usize::try_from(plan.write_off).unwrap_or(0);
+        let len = frame.len() as u64;
+        let end = head + frame.len();
         self.ring()[head..end].copy_from_slice(&frame);
-        self.last_write = Some((self.state.head, self.state.head + len));
+        self.last_write = Some((plan.write_off, plan.write_off + len));
 
-        self.state.head = (self.state.head + len) % self.ring_bytes;
+        self.state.head = plan.new_head;
+        self.state.tail = plan.new_tail;
         self.state.tx_seq = tx_seq;
         self.state.cleanly_unmounted = false;
         if persist_header {
@@ -1923,7 +1902,7 @@ impl<'a> JournalRing<'a> {
         let mut replayed = 0usize;
         let mut apply_err: Option<JournalError> = None;
         for_each_valid_frame_in_ring(self.ring_ref(), self.state, ring, |tx, _| {
-            if !should_replay_frame_epoch(tx.master_epoch, min_epoch) {
+            if !oifs_verified_journal::should_replay_frame_epoch(tx.master_epoch, min_epoch) {
                 return true;
             }
             for op in &tx.ops {
@@ -1975,21 +1954,13 @@ impl<'a> JournalRing<'a> {
     ///
     /// The tail only moves forward, and never past `head`.
     pub fn checkpoint_to(&mut self, cursor: u64) {
-        let ring = self.ring_bytes;
-        if ring == 0 {
-            return;
-        }
-        let head = self.state.head % ring;
-        let tail = self.state.tail % ring;
-        let target = cursor % ring;
-        if target == tail {
-            return;
-        }
-        // Distances are measured modulo the ring so a wrapped cursor compares
-        // correctly. Accept the target only when it lies between tail and head.
-        let dist_to_head = |a: u64| (head + ring - (a % ring)) % ring;
-        if dist_to_head(target) <= dist_to_head(tail) {
-            self.state.tail = target;
+        if let Some(new_tail) = oifs_verified_journal::ring_checkpoint_tail(
+            self.state.head,
+            self.state.tail,
+            cursor,
+            self.ring_bytes,
+        ) {
+            self.state.tail = new_tail;
             self.persist();
         }
     }

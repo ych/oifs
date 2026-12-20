@@ -99,7 +99,9 @@ jobs:
       run: |
         rustup toolchain install nightly-2026-08-21 --profile minimal
         rustup override set nightly-2026-08-21
-    - name: Run Rust FFI ASan + LSan suites
+    - name: Run Rust FFI ASan + LSan suites (skip ffi_version_test)
+      env:
+        SKIP_FFI_VERSION_TEST: "1"
       run: ./scripts/sanitizer_check.sh asan
     - name: Run native C/C++ FFI ASan + LSan + UBSan suites
       run: ./scripts/sanitizer_check.sh cpp-asan

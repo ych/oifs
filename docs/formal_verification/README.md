@@ -77,6 +77,7 @@ strength of the claims can be judged without reading every harness.
 | **Verus deductive proofs** (`crates/oifs-verified-bitmap`, `crates/oifs-verified-sst`, `crates/oifs-verified-journal`, `scripts/verus_check.sh`) | Unbounded induction over arbitrary slice lengths, entry counts, restart intervals, key lengths, `u64` ring cursors, `tx_seq`, and epochs; zero `assume`/`admit`/`external_body` | Three production `#![no_std]` sub-crates linked directly by `oifs` (also tested under Cargo, Kani, and Miri): (1) `oifs-verified-bitmap` called by `BitmapRef` (91 verified items); (2) `oifs-verified-sst` called by `src/kv/sst.rs` (37 verified items); (3) `oifs-verified-journal` (zero `alloc`) called by `src/journal.rs` for `ring_used`, overflow-free `ring_checkpoint_tail`, `plan_ring_append`, recovery scan steps, `tx_seq_is_valid_in_ring`, and `master_epoch` fencing (15 verified items) | All three crates are directly linked for the listed paths; raw byte-level `search_v2_block_inner` decoding in `src/kv/sst.rs` still delegates only header/record bounds and comparator to `oifs-verified-sst` |
 | **Kani function contracts** (`proof_for_contract` + `stub_verified`) | Unbounded in the symbolic inputs of the function (all `2^N` byte arrays / all `u64`) | 8 contracts: `BlockPath::{from,to}_logical_with_ptrs`, `ChunkEntry::new`, `ColumnarHeader/Footer::decode_raw`, `SstFooter::decode_raw`, `should_replay_frame_epoch`, `BitmapRef::find_next_free_bounded` (8 B symbolic bitmap, `unwind(10)`); 5 compositional caller proofs | Only functions with a contract; callers trust the contract once it verifies |
 | **Kani standard harnesses** | Bounded (CBMC unwinding) | 178 harnesses; sizes are deliberately small (e.g. 64 B directory block, 96 B `OIFSSST2` block, 2-element `ZoneMap`, rings `<= 2^20`) | A property holds up to the stated bound; the real 4 KiB scale relies on the bound argument, unit/integration tests and fuzzing |
+| **Sanitizers (ASan / LSan / UBSan / TSan)** (`scripts/sanitizer_check.sh`) | Dynamic memory-safety, leak, UB, and data-race detection across native execution (incl. C/C++ FFI and OS syscalls) | Rust FFI suites (`ffi_*`, `async_and_ffi_test`, `protocol_ffi_stability_regressions_test`), native C11/C++17/C++20 suites (`ffi_c_cpp_test`, `cpp_api_test`) under `-fsanitize=address,undefined`, and concurrency suites (`rwlock_concurrency_test`, `concurrent_same_file_test`, `seekable_chunked_concurrency_test`, `fuse_test`, `zstd_context_pool_test`, `session_and_cache_test`, `cache_coherence_and_simd_filter_test`) under TSan | Active (CI: `.github/workflows/rust.yml`, local: `./scripts/sanitizer_check.sh`); macOS arm64 disables LSan (`detect_leaks=0`), Linux CI enables LSan (`detect_leaks=1`) |
 | **Miri** (`scripts/miri_check.sh`) | Dynamic UB detection (aliasing, alignment, out-of-bounds, uninitialised reads, data races in the interpreted schedule) on concrete inputs | SIMD filters (SSE2 kernels + scalar tails, aligned/unaligned windows), hardware CRC32C dispatch, `SendRwLock`, worker-pool task hand-off (`par_for_index`), bitmap/inode/inode_format/xattr/directory/superblock/KV parsers | No FFI/syscalls; aarch64 NEON kernels not interpretable (see 4.3); only inputs actually executed |
 | **Shuttle (DPOR)** | Randomised/bounded schedule exploration | `RwLock`, `OpenMode` races (`tests/shuttle_concurrency_test.rs`) | Not exhaustive |
 | **Bolero / DST / differential fuzz** | Statistical | Parsers, crash-image mutation, fault injection | No completeness guarantee |
@@ -102,16 +103,16 @@ block count.
 
 | File | `unsafe` | What it is | Checked by |
 | :--- | ---: | :--- | :--- |
-| `src/ffi.rs` | 260 | C ABI: raw pointer/slice construction, `Box`/`Arc` into/from raw | Null/length validation at each entry; C/C++ tests (`tests/cpp_api_test.rs`); **not Miri** (needs cdylib + C caller) — gap |
+| `src/ffi.rs` | 260 | C ABI: raw pointer/slice construction, `Box`/`Arc` into/from raw | Null/length validation at each entry; **ASan + LSan (Linux) + UBSan** across Rust FFI & C11/C++17/C++20 suites (`scripts/sanitizer_check.sh`); not Miri (needs cdylib + C caller) |
 | `src/filters.rs` | 36 | NEON/SSE2 kernels, raw-slice reinterpretation, `SyncSlots` | Miri (x86_64/SSE2 + scalar), property tests, Kani filter harnesses; **NEON kernels: tests only** |
-| `src/fuse.rs` | 32 | `libc` `socketpair` / `SCM_RIGHTS` `CMSG_*`, `pre_exec`, `geteuid`/`sysconf` | Frame parser Kani + `dispatch_frame` tests; syscalls not Miri-able |
+| `src/fuse.rs` | 32 | `libc` `socketpair` / `SCM_RIGHTS` `CMSG_*`, `pre_exec`, `geteuid`/`sysconf` | Frame parser Kani + `dispatch_frame` tests + **TSan** (`fuse_test`); syscalls not Miri-able |
 | `src/bin/oifs.rs` | 16 | CLI `libc` calls (`localtime_r`, daemonize pipe/`fcntl`/`dup`, `termios` password prompt) | CLI integration tests; outside the library TCB |
 | `src/disk.rs` | 11 | `fcntl`/`flock` locking; `SyncSlots` (`UnsafeCell` slots written by disjoint indices) | Locking tests; `SyncSlots` has no dedicated Miri test (it is reached only through Zstd-backed paths) — gap |
-| `src/sync.rs` | 11 | `SendRwLock` (`UnsafeCell` + `Send`/`Sync` impls, guard transmute) | **Miri** + Shuttle + `rwlock_concurrency_test` |
+| `src/sync.rs` | 11 | `SendRwLock` (`UnsafeCell` + `Send`/`Sync` impls, guard transmute) | **Miri** + **TSan** + Shuttle + `rwlock_concurrency_test` |
 | `src/disk/transfer.rs` | 10 | `fstat`, `ioctl`, `copy_file_range`, `fclonefileat` | Transfer tests incl. fallback tiers; syscalls not Miri-able |
 | `src/io_engine.rs` | 9 | `from_raw_parts_mut`, `io_uring` submit, `mmap` | Extent-merge Kani; Linux CI for `io_uring`; mmap reads not Miri-able |
 | `src/storage.rs` | 8 | `mmap`/`munmap`, `preadv`, `Arc::new_zeroed` | Storage tests + `crash_sim`; Miri cannot run `mmap` |
-| `src/zstd_pool.rs` | 7 | Type-erased task pointer (`TaskPtr`) for the scoped worker pool | **Miri** (`par_for_index` tests) + Kani wake-up liveness |
+| `src/zstd_pool.rs` | 7 | Type-erased task pointer (`TaskPtr`) for the scoped worker pool | **Miri** (`par_for_index` tests) + **TSan** (`zstd_context_pool_test`) + Kani wake-up liveness |
 | `src/ipc.rs` | 5 | `geteuid`, `getpeereid`/peer credentials, `poll` | IPC frame tests; syscalls |
 | `src/disk/chunked.rs` | 4 | Disjoint `from_raw_parts_mut` into a shared output buffer for parallel chunk decode | Seekable concurrency tests; Kani chunk-offset proofs; **Miri gap** (needs Zstd FFI) |
 | `src/journal.rs` | 4 | `crc32c_update_{aarch64,sse42}` intrinsics | **Miri** (x86_64) + known-vector test; aarch64 path tests only |
@@ -125,8 +126,8 @@ block count.
 2. **Raw-pointer parallel decode in `disk/chunked.rs`, `columnar.rs`, `disk/batch.rs`** depends on
    the Zstd C library, which Miri cannot run. A future change could abstract the codec behind a
    trait so these paths can be driven with a stub codec under Miri.
-3. **`src/ffi.rs` (260 occurrences)** is the largest unsafe surface and is verified only through
-   the C/C++ test binaries, not Miri.
+3. **`src/ffi.rs` (260 occurrences)** is now covered by ASan + LSan (Linux CI) + UBSan through the
+   Rust FFI and C11/C++17/C++20 test binaries (`scripts/sanitizer_check.sh`), though not by Miri.
 4. **Syscall-level behaviour** (locks, `mmap`, `fsync`) is in the TCB (4.2).
 
 ### 4.5 Reproducing
@@ -143,6 +144,12 @@ cargo test -p oifs-verified-bitmap -p oifs-verified-sst -p oifs-verified-journal
 # TLA+ protocol model checks (also run in `.github/workflows/rust.yml`;
 # locally needs Java + tla2tools.jar)
 ./scripts/tla_check.sh
+
+# Sanitizers (also run in `.github/workflows/rust.yml`;
+# needs nightly + `rust-src` for `tsan`)
+./scripts/sanitizer_check.sh asan
+./scripts/sanitizer_check.sh cpp-asan
+./scripts/sanitizer_check.sh tsan
 
 # UB checks (installs nothing; needs `rustup component add miri`)
 ./scripts/miri_check.sh

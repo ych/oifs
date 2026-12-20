@@ -17,6 +17,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn get_dylib_path() -> PathBuf {
+    if let Ok(explicit) = std::env::var("OIFS_DYLIB_PATH")
+        && !explicit.is_empty()
+    {
+        let p = PathBuf::from(explicit);
+        assert!(
+            p.exists(),
+            "OIFS_DYLIB_PATH does not exist: {}",
+            p.display()
+        );
+        return p;
+    }
+
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into());
     let base = Path::new(&manifest_dir);
     let dylib_name = if cfg!(target_os = "macos") {
@@ -192,27 +204,39 @@ int main(void) {{
     std::fs::write(&c_src_path, c_code).expect("write C source");
 
     // Compile with strict compiler warnings
+    let dylib_dir = dylib_path.parent().unwrap();
+    let rpath_arg = format!("-Wl,-rpath,{}", dylib_dir.to_str().unwrap());
+    let extra_flags: Vec<String> = std::env::var("OIFS_C_EXTRA_FLAGS")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let mut compile_args = vec![
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+        "-I",
+        include_dir.to_str().unwrap(),
+        c_src_path.to_str().unwrap(),
+        dylib_path.to_str().unwrap(),
+    ];
+    for flag in &extra_flags {
+        compile_args.push(flag.as_str());
+    }
+    if !cfg!(target_os = "windows") {
+        compile_args.push(&rpath_arg);
+    }
+    compile_args.extend(["-o", bin_path.to_str().unwrap()]);
     let compile_status = Command::new(compiler)
-        .args([
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Wpedantic",
-            "-Werror",
-            "-I",
-            include_dir.to_str().unwrap(),
-            c_src_path.to_str().unwrap(),
-            dylib_path.to_str().unwrap(),
-            "-o",
-            bin_path.to_str().unwrap(),
-        ])
+        .args(&compile_args)
         .status()
         .expect("compile C binary");
 
     assert!(compile_status.success(), "Compilation of C test failed");
 
     // Execute compiled binary
-    let dylib_dir = dylib_path.parent().unwrap();
     let mut cmd = Command::new(&bin_path);
     if cfg!(target_os = "macos") {
         cmd.env("DYLD_LIBRARY_PATH", dylib_dir);
@@ -353,27 +377,40 @@ int main() {{
     std::fs::write(&cpp_src_path, cpp_code).expect("write C++ source");
 
     // Compile with strict C++17 flags
+    let dylib_dir = dylib_path.parent().unwrap();
+    let rpath_arg = format!("-Wl,-rpath,{}", dylib_dir.to_str().unwrap());
+    let extra_flags: Vec<String> = std::env::var("OIFS_CPP_EXTRA_FLAGS")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let mut compile_args = vec![
+        "-std=c++17",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+        "-pthread",
+        "-I",
+        include_dir.to_str().unwrap(),
+        cpp_src_path.to_str().unwrap(),
+        dylib_path.to_str().unwrap(),
+    ];
+    for flag in &extra_flags {
+        compile_args.push(flag.as_str());
+    }
+    if !cfg!(target_os = "windows") {
+        compile_args.push(&rpath_arg);
+    }
+    compile_args.extend(["-o", bin_path.to_str().unwrap()]);
     let compile_status = Command::new(compiler)
-        .args([
-            "-std=c++17",
-            "-Wall",
-            "-Wextra",
-            "-Wpedantic",
-            "-Werror",
-            "-I",
-            include_dir.to_str().unwrap(),
-            cpp_src_path.to_str().unwrap(),
-            dylib_path.to_str().unwrap(),
-            "-o",
-            bin_path.to_str().unwrap(),
-        ])
+        .args(&compile_args)
         .status()
         .expect("compile C++ binary");
 
     assert!(compile_status.success(), "Compilation of C++ test failed");
 
     // Execute compiled binary
-    let dylib_dir = dylib_path.parent().unwrap();
     let mut cmd = Command::new(&bin_path);
     if cfg!(target_os = "macos") {
         cmd.env("DYLD_LIBRARY_PATH", dylib_dir);
@@ -540,27 +577,40 @@ int main() {{
     std::fs::write(&cpp_src_path, cpp_code).expect("write C++20 source");
 
     // Compile with strict C++20 flags
+    let dylib_dir = dylib_path.parent().unwrap();
+    let rpath_arg = format!("-Wl,-rpath,{}", dylib_dir.to_str().unwrap());
+    let extra_flags: Vec<String> = std::env::var("OIFS_CPP_EXTRA_FLAGS")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let mut compile_args = vec![
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+        "-pthread",
+        "-I",
+        include_dir.to_str().unwrap(),
+        cpp_src_path.to_str().unwrap(),
+        dylib_path.to_str().unwrap(),
+    ];
+    for flag in &extra_flags {
+        compile_args.push(flag.as_str());
+    }
+    if !cfg!(target_os = "windows") {
+        compile_args.push(&rpath_arg);
+    }
+    compile_args.extend(["-o", bin_path.to_str().unwrap()]);
     let compile_status = Command::new(compiler)
-        .args([
-            "-std=c++20",
-            "-Wall",
-            "-Wextra",
-            "-Wpedantic",
-            "-Werror",
-            "-I",
-            include_dir.to_str().unwrap(),
-            cpp_src_path.to_str().unwrap(),
-            dylib_path.to_str().unwrap(),
-            "-o",
-            bin_path.to_str().unwrap(),
-        ])
+        .args(&compile_args)
         .status()
         .expect("compile C++20 binary");
 
     assert!(compile_status.success(), "Compilation of C++20 test failed");
 
     // Execute compiled binary
-    let dylib_dir = dylib_path.parent().unwrap();
     let mut cmd = Command::new(&bin_path);
     if cfg!(target_os = "macos") {
         cmd.env("DYLD_LIBRARY_PATH", dylib_dir);

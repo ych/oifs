@@ -65,6 +65,34 @@ jobs:
     - name: Run TLC model checks
       run: ./scripts/tla_check.sh
 
+  sanitizers-asan:
+    name: Sanitizers (FFI ASan + LSan + UBSan)
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+    - name: Install nightly-2026-08-21
+      run: |
+        rustup toolchain install nightly-2026-08-21 --profile minimal
+        rustup override set nightly-2026-08-21
+    - name: Run Rust FFI ASan + LSan suites
+      run: ./scripts/sanitizer_check.sh asan
+    - name: Run native C/C++ FFI ASan + LSan + UBSan suites
+      run: ./scripts/sanitizer_check.sh cpp-asan
+
+  sanitizers-tsan:
+    name: Sanitizers (Concurrency TSan)
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+    - name: Install nightly-2026-08-21 with rust-src
+      run: |
+        rustup toolchain install nightly-2026-08-21 --profile minimal --component rust-src
+        rustup override set nightly-2026-08-21
+    - name: Run TSan concurrency suites
+      run: ./scripts/sanitizer_check.sh tsan
+
   security-audit:
     name: Security Audit (cargo-audit)
     runs-on: ubuntu-latest

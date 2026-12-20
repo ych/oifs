@@ -48,9 +48,12 @@ fn get_dylib_path() -> PathBuf {
         return dbg_path;
     }
 
-    // Trigger build if dynamic library doesn't exist yet
+    // Trigger build if dynamic library doesn't exist yet (strip sanitizer RUSTFLAGS so
+    // host proc-macros are not instrumented when invoked under `cargo test --target ...`).
     let status = Command::new("cargo")
         .args(["build", "--lib"])
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .status()
         .expect("cargo build --lib failed");
     assert!(status.success(), "Failed to build liboifs dylib");

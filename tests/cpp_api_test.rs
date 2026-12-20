@@ -77,7 +77,10 @@ fn get_dylib_path() -> PathBuf {
 
     if needs_rebuild {
         let mut cmd = Command::new("cargo");
-        cmd.arg("build").arg("--lib");
+        cmd.arg("build")
+            .arg("--lib")
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS");
         if is_release {
             cmd.arg("--release");
         }

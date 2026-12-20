@@ -40,19 +40,8 @@ cd "${REPO_ROOT}"
 
 run_asan() {
     echo "==> [asan] Rust FFI suites (target=${TARGET}, detect_leaks=${ASAN_DETECT_LEAKS})"
-    if [[ "${SKIP_FFI_VERSION_TEST:-0}" == "1" ]]; then
-        RUSTFLAGS="-Zsanitizer=address" \
-        ASAN_OPTIONS="detect_leaks=${ASAN_DETECT_LEAKS}:strict_string_checks=1:abort_on_error=1" \
-        cargo test --target "${TARGET}" \
-            --test ffi_test \
-            --test ffi_delete_test \
-            --test ffi_extended_test \
-            --test ffi_robustness_test \
-            --test async_and_ffi_test \
-            --test protocol_ffi_stability_regressions_test
-    else
-        RUSTFLAGS="-Zsanitizer=address" \
-        ASAN_OPTIONS="detect_leaks=${ASAN_DETECT_LEAKS}:strict_string_checks=1:detect_stack_use_after_return=1:abort_on_error=1" \
+    RUSTFLAGS="-Zsanitizer=address" \
+    ASAN_OPTIONS="detect_leaks=${ASAN_DETECT_LEAKS}:strict_string_checks=1:detect_stack_use_after_return=1:abort_on_error=1" \
         cargo test --target "${TARGET}" \
             --test ffi_version_test \
             --test ffi_test \
@@ -61,7 +50,6 @@ run_asan() {
             --test ffi_robustness_test \
             --test async_and_ffi_test \
             --test protocol_ffi_stability_regressions_test
-    fi
 }
 
 run_cpp_asan() {

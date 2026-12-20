@@ -164,32 +164,58 @@ int main(void) {
     let bin_file = tmp_dir.path().join("test_version_bin");
     std::fs::write(&c_file, c_code).expect("write C source");
 
-    // Find the compiled dylib
-    let dylib_path = if std::path::Path::new("target/release/liboifs.dylib").exists() {
-        "target/release/liboifs.dylib"
-    } else if std::path::Path::new("target/debug/liboifs.dylib").exists() {
-        "target/debug/liboifs.dylib"
+    // Find the compiled dynamic library (cross-platform, honoring OIFS_DYLIB_PATH)
+    let dylib_path = if let Ok(explicit) = std::env::var("OIFS_DYLIB_PATH")
+        && !explicit.is_empty()
+    {
+        let p = std::path::PathBuf::from(explicit);
+        assert!(
+            p.exists(),
+            "OIFS_DYLIB_PATH does not exist: {}",
+            p.display()
+        );
+        p
     } else {
-        // Compile dylib first if not found
-        let status = Command::new("cargo")
-            .args(["build", "--lib"])
-            .status()
-            .expect("cargo build --lib");
-        assert!(status.success());
-        "target/debug/liboifs.dylib"
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into());
+        let base = std::path::Path::new(&manifest_dir);
+        let dylib_name = if cfg!(target_os = "macos") {
+            "liboifs.dylib"
+        } else if cfg!(target_os = "windows") {
+            "oifs.dll"
+        } else {
+            "liboifs.so"
+        };
+        let rel_path = base.join("target/release").join(dylib_name);
+        let dbg_path = base.join("target/debug").join(dylib_name);
+        if rel_path.exists() {
+            rel_path
+        } else if dbg_path.exists() {
+            dbg_path
+        } else {
+            // Strip sanitizer RUSTFLAGS so host proc-macros (e.g. serde_derive) are not
+            // instrumented when this test runs inside `cargo test --target ...` under ASan.
+            let status = Command::new("cargo")
+                .args(["build", "--lib"])
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .status()
+                .expect("cargo build --lib");
+            assert!(status.success(), "cargo build --lib failed");
+            dbg_path
+        }
     };
 
-    let compile_status = Command::new("clang")
-        .args([
-            // Split so it is not mistaken for a single "-Iinclude" token.
-            "-I",
-            "include",
-            c_file.to_str().unwrap(),
-            dylib_path,
-            "-o",
-            bin_file.to_str().unwrap(),
-        ])
-        .status();
+    let mut clang_cmd = Command::new("clang");
+    clang_cmd
+        // Split so it is not mistaken for a single "-Iinclude" token.
+        .args(["-I", "include"])
+        .arg(&c_file)
+        .arg(&dylib_path);
+    #[cfg(not(windows))]
+    if let Some(dylib_dir) = dylib_path.parent() {
+        clang_cmd.arg(format!("-Wl,-rpath,{}", dylib_dir.display()));
+    }
+    let compile_status = clang_cmd.args(["-o", bin_file.to_str().unwrap()]).status();
 
     if let Ok(status) = compile_status
         && status.success()

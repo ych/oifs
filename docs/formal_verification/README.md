@@ -10,7 +10,7 @@ OIFS employs a multi-tiered formal verification and model checking methodology:
 | :--- | :--- | :--- | :--- |
 | **Language** | **RustBelt Type Semantics (Coq)** | Data-Race Freedom under Safe Rust and `RwLock` | Proven by Rust language type system |
 | **Concurrency** | **Shuttle Bounded Model Checking (DPOR)** | Randomized thread interleavings, No Torn Reads, `OpenMode` race mutual exclusion | Active (`tests/shuttle_concurrency_test.rs`) |
-| **Symbolic SMT** | **AWS Kani Rust Verifier (CBMC/CaDiCaL)** | Exhaustive symbolic verification (**186 proofs**: 8 function contracts + 178 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs) across extent allocation, bit isolation, inode v3/v4/v5 CRC32C, 511-slot indirect (`OIND`) & 4088 B directory (`ODIR`) CRC32C trailers, Auto-Grow/Vacuum resize, WriteBatch chunking, range coalescing, slice clamping, transfer/splice gates, FileIo cache/sync/bitmap strategies, Keyslots, LSM-Lite KV (`Bloom`/`OIFSSST2` prefix restarts/`WAL`/MVCC snapshots), `columnar` `ZoneMap` pruning & parser safety, xattr, `SEEK_DATA`/`SEEK_HOLE`, latency histograms, DST fault injector, Block 0 extensions, WAL epoch fencing, NFSv3/FUSE protocols, and 128B cache padding | Active (`cargo kani --lib -j 8 --output-format=terse`) |
+| **Symbolic SMT** | **AWS Kani Rust Verifier (CBMC/CaDiCaL)** | Exhaustive symbolic verification (**186 proofs**: 8 function contracts + 178 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs) across extent allocation, bit isolation, inode v3/v4/v5 CRC32C, 511-slot indirect (`OIND`) & 4088 B directory (`ODIR`) CRC32C trailers, Auto-Grow/Vacuum resize, WriteBatch chunking, range coalescing, slice clamping, transfer/splice gates, FileIo cache/sync/bitmap strategies, Keyslots, LSM-Lite KV (`Bloom`/`OIFSSST2` prefix restarts/`WAL`/MVCC snapshots), `columnar` `ZoneMap` pruning & parser safety, xattr, `SEEK_DATA`/`SEEK_HOLE`, latency histograms, DST fault injector, Block 0 extensions, WAL epoch fencing, NFSv3/FUSE protocols, and 128B cache padding | Active (CI fast subset: `.github/workflows/rust.yml` via `./scripts/kani_fast_check.sh`, 28 fast contract & core invariant harnesses; full local: `cargo kani --lib -j 8 --output-format=terse`) |
 | **Deductive SMT** | **Verus (Z3)** | Unbounded inductive verification with zero `assume`, `admit`, or `external_body` across three `#![no_std]` production crates linked directly by `oifs` (zero spec-code drift): (1) `crates/oifs-verified-bitmap` (**91 verified items, 0 errors**) linked into `src/bitmap.rs::BitmapRef`; (2) `crates/oifs-verified-sst` (**37 verified items, 0 errors**) linked into `src/kv/sst.rs`; (3) `crates/oifs-verified-journal` (**15 verified items, 0 errors**) linked into `src/journal.rs` covering `JournalRing` wrap-around, overflow-free checkpointing, recovery scan transitions, 64-bit `tx_seq` window, and `master_epoch` fencing state machine | Active (CI: `.github/workflows/rust.yml`, local: `./scripts/verus_check.sh`) |
 | **Protocol** | **TLA+ Specification & TLC Model Checker** | Exhaustive finite-state protocol checking across COW extent pointer swapping (`OifsCowProtection.tla`), Block 0 `OFEN` / `WAL2` `master_epoch` split-brain & zombie-replay fencing (`MasterEpochFencing.tla`), and KV MVCC snapshot watermark / external-blob GC safety (`KvMvccGc.tla`) | Active (CI: `.github/workflows/rust.yml`, local: `./scripts/tla_check.sh`) |
 
@@ -52,7 +52,18 @@ OIFS maintains **186 AWS Kani harnesses** (8 function contracts + 178 standard h
 
 To execute the Kani symbolic execution proofs:
 
+A 28-harness fast subset (9 fast contract/compositional proofs + 19 core format, security, and protocol invariants) runs automatically in GitHub Actions (`.github/workflows/rust.yml`, `kani-fast` job pinned to Kani `0.68.0`). Four heavy CRC32C / bounded-loop contracts (100–200s each) are excluded from the PR-blocking `fast` mode and kept in `contracts-all` (bitmap scanning is also unboundedly verified in CI via Verus `crates/oifs-verified-bitmap`).
+
 ```bash
+# Run the CI fast contract & core invariant subset (28 harnesses, --no-default-features)
+./scripts/kani_fast_check.sh fast
+
+# Run only the 9 fast contract & compositional harnesses
+./scripts/kani_fast_check.sh contracts-only
+
+# Run all 13 contract & compositional harnesses (incl. 4 heavy CRC32C / bitmap contracts)
+./scripts/kani_fast_check.sh contracts-all
+
 # Run all 186 proofs in parallel
 cargo kani --lib -j 8 --output-format=terse
 
@@ -75,8 +86,8 @@ strength of the claims can be judged without reading every harness.
 | Technique | Strength | Scope in OIFS | Known limits |
 | :--- | :--- | :--- | :--- |
 | **Verus deductive proofs** (`crates/oifs-verified-bitmap`, `crates/oifs-verified-sst`, `crates/oifs-verified-journal`, `scripts/verus_check.sh`) | Unbounded induction over arbitrary slice lengths, entry counts, restart intervals, key lengths, `u64` ring cursors, `tx_seq`, and epochs; zero `assume`/`admit`/`external_body` | Three production `#![no_std]` sub-crates linked directly by `oifs` (also tested under Cargo, Kani, and Miri): (1) `oifs-verified-bitmap` called by `BitmapRef` (91 verified items); (2) `oifs-verified-sst` called by `src/kv/sst.rs` (37 verified items); (3) `oifs-verified-journal` (zero `alloc`) called by `src/journal.rs` for `ring_used`, overflow-free `ring_checkpoint_tail`, `plan_ring_append`, recovery scan steps, `tx_seq_is_valid_in_ring`, and `master_epoch` fencing (15 verified items) | All three crates are directly linked for the listed paths; raw byte-level `search_v2_block_inner` decoding in `src/kv/sst.rs` still delegates only header/record bounds and comparator to `oifs-verified-sst` |
-| **Kani function contracts** (`proof_for_contract` + `stub_verified`) | Unbounded in the symbolic inputs of the function (all `2^N` byte arrays / all `u64`) | 8 contracts: `BlockPath::{from,to}_logical_with_ptrs`, `ChunkEntry::new`, `ColumnarHeader/Footer::decode_raw`, `SstFooter::decode_raw`, `should_replay_frame_epoch`, `BitmapRef::find_next_free_bounded` (8 B symbolic bitmap, `unwind(10)`); 5 compositional caller proofs | Only functions with a contract; callers trust the contract once it verifies |
-| **Kani standard harnesses** | Bounded (CBMC unwinding) | 178 harnesses; sizes are deliberately small (e.g. 64 B directory block, 96 B `OIFSSST2` block, 2-element `ZoneMap`, rings `<= 2^20`) | A property holds up to the stated bound; the real 4 KiB scale relies on the bound argument, unit/integration tests and fuzzing |
+| **Kani function contracts** (`proof_for_contract` + `stub_verified`) | Unbounded in the symbolic inputs of the function (all `2^N` byte arrays / all `u64`) | 8 contracts: `BlockPath::{from,to}_logical_with_ptrs`, `ChunkEntry::new`, `ColumnarHeader/Footer::decode_raw`, `SstFooter::decode_raw`, `should_replay_frame_epoch`, `BitmapRef::find_next_free_bounded` (8 B symbolic bitmap, `unwind(10)`); 5 compositional caller proofs. All 9 fast contracts/compositional proofs run in CI (`scripts/kani_fast_check.sh fast`); all 13 run under `contracts-all` | Only functions with a contract; callers trust the contract once it verifies |
+| **Kani standard harnesses** | Bounded (CBMC unwinding) | 178 harnesses; sizes are deliberately small (e.g. 64 B directory block, 96 B `OIFSSST2` block, 2-element `ZoneMap`, rings `<= 2^20`). 19 fast core format/security/protocol smoke harnesses run in CI (`scripts/kani_fast_check.sh fast`) | A property holds up to the stated bound; the real 4 KiB scale relies on the bound argument, unit/integration tests and fuzzing |
 | **Sanitizers (ASan / LSan / UBSan / TSan)** (`scripts/sanitizer_check.sh`) | Dynamic memory-safety, leak, UB, and data-race detection across native execution (incl. C/C++ FFI and OS syscalls) | Rust FFI suites (`ffi_*`, `async_and_ffi_test`, `protocol_ffi_stability_regressions_test`), native C11/C++17/C++20 suites (`ffi_c_cpp_test`, `cpp_api_test`) under `-fsanitize=address,undefined`, and concurrency suites (`rwlock_concurrency_test`, `concurrent_same_file_test`, `seekable_chunked_concurrency_test`, `fuse_test`, `zstd_context_pool_test`, `session_and_cache_test`, `cache_coherence_and_simd_filter_test`) under TSan | Active (CI: `.github/workflows/rust.yml`, local: `./scripts/sanitizer_check.sh`); macOS arm64 disables LSan (`detect_leaks=0`), Linux CI enables LSan (`detect_leaks=1`) |
 | **Miri** (`scripts/miri_check.sh`) | Dynamic UB detection (aliasing, alignment, out-of-bounds, uninitialised reads, data races in the interpreted schedule) on concrete inputs | SIMD filters (SSE2 kernels + scalar tails, aligned/unaligned windows), hardware CRC32C dispatch, `SendRwLock`, worker-pool task hand-off (`par_for_index`), bitmap/inode/inode_format/xattr/directory/superblock/KV parsers | No FFI/syscalls; aarch64 NEON kernels not interpretable (see 4.3); only inputs actually executed |
 | **Shuttle (DPOR)** | Randomised/bounded schedule exploration | `RwLock`, `OpenMode` races (`tests/shuttle_concurrency_test.rs`) | Not exhaustive |
@@ -133,7 +144,12 @@ block count.
 ### 4.5 Reproducing
 
 ```bash
-# Contracts and bounded proofs
+# Fast Kani contract & core invariant subset (also run in `.github/workflows/rust.yml`)
+./scripts/kani_fast_check.sh fast
+./scripts/kani_fast_check.sh contracts-only
+./scripts/kani_fast_check.sh contracts-all
+
+# All Kani contracts and bounded proofs (186 harnesses)
 cargo kani --lib -j 8 --output-format=terse
 
 # Unbounded Verus proofs (also run in `.github/workflows/rust.yml`;

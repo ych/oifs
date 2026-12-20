@@ -65,6 +65,30 @@ jobs:
     - name: Run TLC model checks
       run: ./scripts/tla_check.sh
 
+  kani-fast:
+    name: Kani Fast Contract Subset
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+    - name: Install Kani 0.68.0
+      run: |
+        set -euo pipefail
+        cargo install --locked kani-verifier --version 0.68.0
+        for attempt in 1 2 3; do
+          if cargo kani setup; then
+            break
+          fi
+          if [ "${attempt}" -eq 3 ]; then
+            exit 1
+          fi
+          echo "cargo kani setup attempt ${attempt} failed; cleaning ~/.kani and retrying in 5s..."
+          rm -rf "${HOME}/.kani"
+          sleep 5
+        done
+    - name: Run Kani fast contract & invariant subset
+      run: ./scripts/kani_fast_check.sh fast
+
   sanitizers-asan:
     name: Sanitizers (FFI ASan + LSan + UBSan)
     runs-on: ubuntu-latest

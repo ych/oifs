@@ -18,6 +18,9 @@ pub mod kv;
 pub mod metrics;
 pub mod nfs;
 pub mod session;
+pub mod shared_lock;
+pub mod shared_pool;
+pub mod shared_volume;
 pub mod storage;
 pub mod superblock;
 pub(crate) mod sync;
@@ -61,6 +64,13 @@ pub use kv::{
 pub use metrics::{CacheMetrics, LatencyStats, OifsMetricsSnapshot};
 pub use nfs::{NfsFileHandle, NfsMountOptions, OifsNfsFs, OifsNfsServer};
 pub use session::{OifsSession, SessionError};
+pub use shared_lock::{
+    EffectiveCoherence, OpenWriteBehavior, PathWalkMode, SharedCoherenceMode, SharedDiskOptions,
+};
+pub use shared_pool::{SharedImagePool, SharedPoolConfig, SharedPoolStats};
+pub use shared_volume::{
+    SharedFileReader, SharedFileWriter, SharedVolume, SharedVolumeMetrics,
+};
 pub use storage::StorageMode;
 pub use xattr::{XATTR_CREATE, XATTR_REPLACE};
 pub use zstd_pool::{MAX_ZSTD_DICT_BYTES, ZstdDictRegistry};

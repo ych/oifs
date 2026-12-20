@@ -83,6 +83,12 @@ CORE_SMOKE_HARNESSES=(
     "fuse::kani_proofs::proof_fuse_frame_header_parse_no_panic_and_bounds"
     "nfs::kani_proofs::kani_rpc_record_marking_framing"
     "nfs::kani_proofs::kani_auth_sys_parsing_and_uid_gate"
+    "shared_lock::kani_proofs::proof_shared_lock_ranges_disjoint_and_no_overflow"
+    "shared_lock::kani_proofs::proof_shared_lock_inode_order_strictly_ascending"
+    "shared_lock::kani_proofs::proof_shared_lease_refcount_state_machine"
+    "shared_lock::kani_proofs::proof_shared_coherence_resolution_total"
+    "shared_volume::kani_proofs::proof_coalesce_phys_runs_conservation_and_contiguity"
+    "shared_pool::kani_proofs::proof_shared_pool_second_chance_eviction_preserves_busy"
 )
 
 SELECTED_HARNESSES=()

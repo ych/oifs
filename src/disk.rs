@@ -78,6 +78,16 @@ pub enum DiskManagerError {
         /// Generation actually found on the inode
         found: u64,
     },
+    /// Another thread or process already holds an exclusive write lease on this inode.
+    AlreadyOpenForWrite {
+        /// Contended inode ID
+        inode_id: u64,
+    },
+    /// Acquiring a byte-range lock timed out before the configured deadline.
+    LockTimeout {
+        /// Operation name waiting on the lock
+        op: &'static str,
+    },
 }
 
 impl std::fmt::Display for DiskManagerError {
@@ -128,6 +138,15 @@ impl std::fmt::Display for DiskManagerError {
                     f,
                     "Generation conflict on inode {inode_id}: expected generation {expected}, found {found}"
                 )
+            }
+            Self::AlreadyOpenForWrite { inode_id } => {
+                write!(
+                    f,
+                    "Inode {inode_id} is already open for writing by another thread or process"
+                )
+            }
+            Self::LockTimeout { op } => {
+                write!(f, "Timed out waiting for shared byte-range lock during {op}")
             }
         }
     }
@@ -378,7 +397,7 @@ pub struct ReadRequest<'a> {
 }
 
 mod batch;
-mod caches;
+pub(crate) mod caches;
 mod chunked;
 mod maintenance;
 mod resize;
@@ -3641,6 +3660,14 @@ impl DiskManager {
     /// The region is snapshotted so the image can be mutated while iterating, and
     /// every op is an absolute post-image write, so replaying a transaction twice
     /// is indistinguishable from replaying it once.
+    pub(crate) fn recover_journal_on_backing(
+        backing: &mut ImageBacking,
+        sb: &SuperBlock,
+        min_valid_epoch: u64,
+    ) -> Result<usize, DiskManagerError> {
+        Self::recover_journal(backing, sb, min_valid_epoch)
+    }
+
     fn recover_journal(
         backing: &mut ImageBacking,
         sb: &SuperBlock,

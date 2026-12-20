@@ -1339,13 +1339,42 @@ impl DataPageCache {
     }
 }
 
+/// Advises the kernel to drop cached clean pages for `[offset, offset + len)` on Linux.
+///
+/// Used optionally in `NetworkStrict` shared-disk mode when an inode's on-disk `generation`
+/// advances to guard against stale client-side page cache entries on NFSv3.
+#[inline]
+pub(crate) fn posix_fadvise_dontneed(file: &File, offset: u64, len: u64) {
+    #[cfg(target_os = "linux")]
+    {
+        if len == 0 {
+            return;
+        }
+        let off = i64::try_from(offset).unwrap_or(i64::MAX);
+        let l = i64::try_from(len).unwrap_or(0);
+        // SAFETY: `posix_fadvise` is advisory and safe on any valid open descriptor.
+        unsafe {
+            let _ = libc::posix_fadvise(
+                std::os::unix::io::AsRawFd::as_raw_fd(file),
+                off as libc::off_t,
+                l as libc::off_t,
+                libc::POSIX_FADV_DONTNEED,
+            );
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (file, offset, len);
+    }
+}
+
 /// On-demand bitmap mirror for [`FileBacking`].
 ///
 /// Read-only mounts and read-write images whose bitmaps exceed `lazy_bitmap_threshold_bytes`
 /// defer loading the contiguous bitmap buffer until a mutation or contiguous slice request,
 /// keeping mount-time RSS at `0` bytes and serving point queries (`is_bit_set`) and scans
 /// (`for_each_page`) via 4 KiB blocks and [`MetadataBlockCache`].
-struct LazyBitmapMirror {
+pub(crate) struct LazyBitmapMirror {
     start_block: u64,
     offset: u64,
     len: usize,
@@ -1354,7 +1383,8 @@ struct LazyBitmapMirror {
 }
 
 impl LazyBitmapMirror {
-    fn empty() -> Self {
+    #[allow(dead_code)]
+    pub(crate) fn empty() -> Self {
         Self {
             start_block: 0,
             offset: 0,
@@ -1377,7 +1407,7 @@ impl LazyBitmapMirror {
         }
     }
 
-    fn new_lazy(start_block: u64, offset: u64, len: usize) -> Self {
+    pub(crate) fn new_lazy(start_block: u64, offset: u64, len: usize) -> Self {
         Self {
             start_block,
             offset,

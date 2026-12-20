@@ -180,6 +180,25 @@ impl ChunkReadCache {
     }
 
     #[inline]
+    pub(crate) fn invalidate_inode_shared(&self, inode_id: u64) {
+        if self.entry_count.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut removed = 0usize;
+        for lock in self.shards.iter() {
+            let mut shard = crate::write_unpoisoned(lock);
+            if !shard.is_empty() {
+                let before = shard.len();
+                shard.retain(|((id, _, _, _), _)| *id != inode_id);
+                removed += before - shard.len();
+            }
+        }
+        if removed > 0 {
+            self.entry_count.fetch_sub(removed, Ordering::AcqRel);
+        }
+    }
+
+    #[inline]
     pub(crate) fn clear(&mut self) {
         if self.entry_count.load(Ordering::Relaxed) == 0 {
             return;
@@ -375,6 +394,33 @@ impl DecodedBlobCache {
             if removed_count > 0 {
                 self.entry_count.fetch_sub(removed_count, Ordering::Relaxed);
                 self.total_bytes.fetch_sub(removed_bytes, Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_inode_shared(&self, inode_id: u64) {
+        if self.entry_count.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let mut shard = crate::write_unpoisoned(&self.shards[Self::shard_idx(inode_id)]);
+        if !shard.is_empty() {
+            let mut removed_count = 0usize;
+            let mut removed_bytes = 0usize;
+            let mut i = 0;
+            while i < shard.len() {
+                if shard[i].0.inode_id == inode_id {
+                    if let Some((_, old)) = shard.remove(i) {
+                        removed_count += 1;
+                        removed_bytes += old.len();
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if removed_count > 0 {
+                self.entry_count.fetch_sub(removed_count, Ordering::AcqRel);
+                self.total_bytes.fetch_sub(removed_bytes, Ordering::AcqRel);
             }
         }
     }

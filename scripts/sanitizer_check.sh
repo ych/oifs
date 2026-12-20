@@ -73,20 +73,23 @@ run_tsan() {
             --test fuse_test \
             --test zstd_context_pool_test \
             --test session_and_cache_test \
-            --test cache_coherence_and_simd_filter_test
+            --test cache_coherence_and_simd_filter_test \
+            --test shared_pool_test
 
     if [[ "${TSAN_SKIP_MULTIPROCESS:-0}" == "1" ]]; then
-        echo "==> [tsan] seekable_chunked_concurrency_test (skipping multiprocess tests)"
+        echo "==> [tsan] seekable_chunked_concurrency_test & shared_volume_test (skipping multiprocess tests)"
         RUSTFLAGS="-Zsanitizer=thread" \
         TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1" \
             cargo test -Zbuild-std=std --target "${TARGET}" \
-                --test seekable_chunked_concurrency_test -- --skip multiprocess
+                --test seekable_chunked_concurrency_test \
+                --test shared_volume_test -- --skip multiprocess
     else
-        echo "==> [tsan] seekable_chunked_concurrency_test (full)"
+        echo "==> [tsan] seekable_chunked_concurrency_test & shared_volume_test (full)"
         RUSTFLAGS="-Zsanitizer=thread" \
         TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1" \
             cargo test -Zbuild-std=std --target "${TARGET}" \
-                --test seekable_chunked_concurrency_test
+                --test seekable_chunked_concurrency_test \
+                --test shared_volume_test
     fi
 }
 

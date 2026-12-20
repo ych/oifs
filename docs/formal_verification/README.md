@@ -11,6 +11,7 @@ OIFS employs a multi-tiered formal verification and model checking methodology:
 | **Language** | **RustBelt Type Semantics (Coq)** | Data-Race Freedom under Safe Rust and `RwLock` | Proven by Rust language type system |
 | **Concurrency** | **Shuttle Bounded Model Checking (DPOR)** | Randomized thread interleavings, No Torn Reads, `OpenMode` race mutual exclusion | Active (`tests/shuttle_concurrency_test.rs`) |
 | **Symbolic SMT** | **AWS Kani Rust Verifier (CBMC/CaDiCaL)** | Exhaustive symbolic verification (**186 proofs**: 8 function contracts + 178 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs) across extent allocation, bit isolation, inode v3/v4/v5 CRC32C, 511-slot indirect (`OIND`) & 4088 B directory (`ODIR`) CRC32C trailers, Auto-Grow/Vacuum resize, WriteBatch chunking, range coalescing, slice clamping, transfer/splice gates, FileIo cache/sync/bitmap strategies, Keyslots, LSM-Lite KV (`Bloom`/`OIFSSST2` prefix restarts/`WAL`/MVCC snapshots), `columnar` `ZoneMap` pruning & parser safety, xattr, `SEEK_DATA`/`SEEK_HOLE`, latency histograms, DST fault injector, Block 0 extensions, WAL epoch fencing, NFSv3/FUSE protocols, and 128B cache padding | Active (`cargo kani --lib -j 8 --output-format=terse`) |
+| **Deductive SMT** | **Verus (Z3)** | Unbounded inductive verification with zero `assume`, `admit`, or `external_body`: (1) `#![no_std]` sub-crate `crates/oifs-verified-bitmap` (**91 verified items, 0 errors**) linked directly into `src/bitmap.rs::BitmapRef` (zero spec-code drift) for arbitrary bitmap sizes `<= usize::MAX / 8`; (2) `docs/formal_verification/verus/sst_v2_search.rs` (**36 verified items, 0 errors**) verifying `OIFSSST2` prefix-restart binary search, prefix reconstruction, MVCC newest-visible semantics, raw header bounds, and cross-block `find_block_mvcc` fence lookup | Active (`./scripts/verus_check.sh`) |
 | **Protocol** | **TLA+ Specification & TLC Model Checker** | Linearizability and atomic commit of Copy-on-Write (COW) extent pointer swapping | Active (`OifsCowProtection.tla`) |
 
 ---
@@ -65,6 +66,7 @@ strength of the claims can be judged without reading every harness.
 
 | Technique | Strength | Scope in OIFS | Known limits |
 | :--- | :--- | :--- | :--- |
+| **Verus deductive proofs** (`crates/oifs-verified-bitmap`, `docs/formal_verification/verus/sst_v2_search.rs`, `scripts/verus_check.sh`) | Unbounded induction over arbitrary slice lengths, entry counts, restart intervals, and key lengths; zero `assume`/`admit`/`external_body` | (1) Production `#![no_std]` sub-crate `oifs-verified-bitmap` called directly by `BitmapRef::{get, find_first_free_from, find_next_free_bounded, find_last_set_in_range, find_contiguous_free_in_range}` + branchless `tz_u64`/`highest_set_u64` (91 verified items; also tested under Cargo, Kani, and Miri); (2) Standalone mirror `sst_v2_search.rs` covering `OIFSSST2` header/record bounds, prefix-restart binary search, prefix reconstruction, MVCC newest-visible maximality/completeness, and cross-block `find_block_mvcc` fence lookup (36 verified items) | `oifs-verified-bitmap` is directly linked (no spec-code drift); `sst_v2_search.rs` remains a standalone mirror of `src/kv/sst.rs` |
 | **Kani function contracts** (`proof_for_contract` + `stub_verified`) | Unbounded in the symbolic inputs of the function (all `2^N` byte arrays / all `u64`) | 8 contracts: `BlockPath::{from,to}_logical_with_ptrs`, `ChunkEntry::new`, `ColumnarHeader/Footer::decode_raw`, `SstFooter::decode_raw`, `should_replay_frame_epoch`, `BitmapRef::find_next_free_bounded` (8 B symbolic bitmap, `unwind(10)`); 5 compositional caller proofs | Only functions with a contract; callers trust the contract once it verifies |
 | **Kani standard harnesses** | Bounded (CBMC unwinding) | 178 harnesses; sizes are deliberately small (e.g. 64 B directory block, 96 B `OIFSSST2` block, 2-element `ZoneMap`, rings `<= 2^20`) | A property holds up to the stated bound; the real 4 KiB scale relies on the bound argument, unit/integration tests and fuzzing |
 | **Miri** (`scripts/miri_check.sh`) | Dynamic UB detection (aliasing, alignment, out-of-bounds, uninitialised reads, data races in the interpreted schedule) on concrete inputs | SIMD filters (SSE2 kernels + scalar tails, aligned/unaligned windows), hardware CRC32C dispatch, `SendRwLock`, worker-pool task hand-off (`par_for_index`), bitmap/inode/inode_format/xattr/directory/superblock/KV parsers | No FFI/syscalls; aarch64 NEON kernels not interpretable (see 4.3); only inputs actually executed |
@@ -124,6 +126,9 @@ block count.
 ```bash
 # Contracts and bounded proofs
 cargo kani --lib -j 8 --output-format=terse
+
+# Unbounded Verus proofs (needs Verus installed under ~/.local/opt/verus or VERUS_BIN)
+./scripts/verus_check.sh
 
 # UB checks (installs nothing; needs `rustup component add miri`)
 ./scripts/miri_check.sh

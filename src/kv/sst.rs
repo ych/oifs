@@ -996,32 +996,22 @@ impl SstMeta {
         let pp = self.fences.partition_point(|f| {
             cmp_internal_key(&f.user_key, f.seq_no, key, read_seq) != std::cmp::Ordering::Greater
         });
-        let start = if pp == 0 { 0 } else { pp - 1 };
-        let mut end = start;
-        while end + 1 < self.fences.len() && self.fences[end + 1].user_key.as_slice() == key {
-            if cmp_internal_key(
-                &self.fences[end + 1].user_key,
-                self.fences[end + 1].seq_no,
-                key,
-                read_seq,
-            ) == std::cmp::Ordering::Greater
-                && end > start
-            {
-                break;
-            }
-            end += 1;
-            // Once we've reached a block starting with `user_key == key` whose fence is
-            // already `> (key, read_seq)`, no later block can hold the first visible version.
-            if cmp_internal_key(
-                &self.fences[end].user_key,
-                self.fences[end].seq_no,
-                key,
-                read_seq,
-            ) != std::cmp::Ordering::Less
-            {
-                break;
-            }
+        // When `pp == 0`, `fences[0] > (key, read_seq)` while `key >= fences[0].user_key`,
+        // so `fences[0]` already has `user_key == key && seq_no < read_seq` and is strictly
+        // the newest visible entry (block 0 alone).
+        if pp == 0 {
+            return Some((0, 0));
         }
+        let start = pp - 1;
+        // Block `start` starts `<= (key, read_seq)`. If the next block `pp` also starts with
+        // `user_key == key`, its fence is `> (key, read_seq)` (i.e. `seq_no < read_seq`), so
+        // block `pp` may hold the newest visible entry if block `start` only had `seq_no > read_seq`,
+        // and no later block `> pp` can hold a newer visible version.
+        let end = if pp < self.fences.len() && self.fences[pp].user_key.as_slice() == key {
+            pp
+        } else {
+            start
+        };
         Some((start, end))
     }
 
@@ -1922,6 +1912,70 @@ mod tests {
             decoded_total += entries.len();
         }
         assert_eq!(decoded_total, 122);
+    }
+
+    #[test]
+    fn test_find_block_mvcc_multi_block_same_key_bounds() {
+        let mut builder = SstBuilder::new_v2(10, true, 4);
+        let key = b"aaa/hot-key";
+        let payload = vec![b'x'; 200];
+        // Write enough MVCC versions of the smallest key to span at least 2 full 4 KiB blocks.
+        let total_versions: u64 = 60;
+        for i in 0..total_versions {
+            let seq = (total_versions - i) * 10; // 600, 590, ..., 10
+            builder
+                .add_versioned(key, seq, RawBlockValue::Inline(&payload))
+                .unwrap();
+        }
+        let built = builder.finish().unwrap();
+        let f_start = built.bytes.len() - SST_FOOTER_SIZE;
+        let footer_arr: &[u8; SST_FOOTER_SIZE] = built.bytes[f_start..].try_into().unwrap();
+        let footer = SstFooter::decode(footer_arr, built.bytes.len() as u64).unwrap();
+        let meta = SstMeta::decode_meta(
+            9,
+            99,
+            built.bytes.len() as u64,
+            &footer,
+            &built.bytes[footer.bloom_offset as usize..f_start],
+        )
+        .unwrap();
+        assert!(
+            meta.fences.len() >= 2 && meta.fences[1].user_key.as_slice() == key,
+            "expected same key to span >= 2 blocks, got {} fences",
+            meta.fences.len()
+        );
+        let f0_seq = meta.fences[0].seq_no;
+        let f1_seq = meta.fences[1].seq_no;
+        assert!(f0_seq > f1_seq);
+
+        // `pp == 0` (`read_seq > fences[0].seq_no`): only block 0 needs to be scanned.
+        assert_eq!(meta.find_block_mvcc(key, f0_seq + 1), Some((0, 0)));
+        let b0 = &built.bytes[0..SST_BLOCK_SIZE];
+        let hit0 = search_data_block_v2(b0, key, f0_seq + 1, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit0.seq_no, f0_seq);
+
+        // Between block 0's tail and block 1's fence (`read_seq == f1_seq + 5`):
+        // searches `[0..=1]` and finds block 1's fence version.
+        assert_eq!(meta.find_block_mvcc(key, f1_seq + 5), Some((0, 1)));
+        let mut found = None;
+        for b in 0..=1 {
+            let slice = &built.bytes[b * SST_BLOCK_SIZE..(b + 1) * SST_BLOCK_SIZE];
+            if let Some(e) = search_data_block_v2(slice, key, f1_seq + 5, true).unwrap() {
+                found = Some(e);
+                break;
+            }
+        }
+        assert_eq!(found.unwrap().seq_no, f1_seq);
+
+        // Smaller than all versions: returns a bounded range and finds `None`.
+        let (s, e) = meta.find_block_mvcc(key, 5).unwrap();
+        assert!(s <= e && e < meta.fences.len());
+        for b in s..=e {
+            let slice = &built.bytes[b * SST_BLOCK_SIZE..(b + 1) * SST_BLOCK_SIZE];
+            assert!(search_data_block_v2(slice, key, 5, true).unwrap().is_none());
+        }
     }
 }
 

@@ -11,13 +11,7 @@ impl<'a> BitmapRef<'a> {
     /// Check if bit is set (used)
     #[inline]
     pub fn get(&self, index: usize) -> bool {
-        let byte_index = index / 8;
-        let bit_index = index % 8;
-        if byte_index < self.data.len() {
-            (self.data[byte_index] & (1 << bit_index)) != 0
-        } else {
-            false
-        }
+        oifs_verified_bitmap::get(self.data, index)
     }
 
     /// Find first bit that is 0 (free)
@@ -26,65 +20,9 @@ impl<'a> BitmapRef<'a> {
     }
 
     /// Find first bit that is 0 (free) starting from `start_bit`
+    #[inline]
     pub fn find_first_free_from(&self, start_bit: usize) -> Option<usize> {
-        let total_bits = self.data.len() * 8;
-        if start_bit >= total_bits {
-            return None;
-        }
-
-        let start_chunk = start_bit / 64;
-        let bit_in_chunk = start_bit % 64;
-
-        let (chunks, remainder) = self.data.as_chunks::<8>();
-        let chunk_count = chunks.len();
-
-        if start_chunk < chunk_count {
-            let mut chunk_iter = chunks.iter().enumerate().skip(start_chunk);
-
-            // First chunk: mask out bits before start_bit
-            if let Some((chunk_idx, chunk)) = chunk_iter.next() {
-                let raw_word = u64::from_le_bytes(*chunk);
-                let mask = (1u64 << bit_in_chunk) - 1;
-                let masked_word = raw_word | mask;
-                if masked_word != u64::MAX {
-                    let bit = (!masked_word).trailing_zeros() as usize;
-                    return Some(chunk_idx * 64 + bit);
-                }
-            }
-
-            // Subsequent chunks
-            for (chunk_idx, chunk) in chunk_iter {
-                let word = u64::from_le_bytes(*chunk);
-                if word != u64::MAX {
-                    let bit = (!word).trailing_zeros() as usize;
-                    return Some(chunk_idx * 64 + bit);
-                }
-            }
-        }
-
-        // Remainder bytes
-        let base = chunk_count * 64;
-        let rem_start_byte = if start_bit > base {
-            (start_bit - base) / 8
-        } else {
-            0
-        };
-
-        for (i, &byte) in remainder.iter().enumerate().skip(rem_start_byte) {
-            let byte_bit_offset = base + i * 8;
-            let mask = if start_bit > byte_bit_offset {
-                (1u8 << (start_bit - byte_bit_offset)) - 1
-            } else {
-                0
-            };
-            let masked_byte = byte | mask;
-            if masked_byte != 0xFF {
-                let bit = (!masked_byte).trailing_zeros() as usize;
-                return Some(byte_bit_offset + bit);
-            }
-        }
-
-        None
+        oifs_verified_bitmap::find_first_free_from(self.data, start_bit)
     }
 
     /// Finds the first free bit in `[start, limit)`, wrapping around inside
@@ -99,22 +37,9 @@ impl<'a> BitmapRef<'a> {
             None => true,
         })
     )]
+    #[inline]
     pub fn find_next_free_bounded(&self, start: usize, limit: usize) -> Option<usize> {
-        if limit == 0 {
-            return None;
-        }
-        let start = start.min(limit);
-        if let Some(bit) = self.find_first_free_from(start)
-            && bit < limit
-        {
-            return Some(bit);
-        }
-        // Wrap around inside the bounded range.
-        if start > 0 {
-            self.find_first_free_from(0).filter(|&bit| bit < start)
-        } else {
-            None
-        }
+        oifs_verified_bitmap::find_next_free_bounded(self.data, start, limit)
     }
 
     /// Finds next free bit starting from `hint`. If not found after `hint`, wraps around to 0.
@@ -125,102 +50,22 @@ impl<'a> BitmapRef<'a> {
 
     /// Finds the highest set bit (`1`) index within `[start_bit, end_bit)`.
     ///
-    /// Scans 64-bit words and remainder bytes in reverse using `leading_zeros()` so any
-    /// set bit near the end of a candidate contiguous range immediately skips the entire range.
+    /// Delegates to the Verus-verified `#![no_std]` `oifs-verified-bitmap` crate.
+    #[cfg(kani)]
+    #[inline]
     fn find_last_set_in_range(&self, start_bit: usize, end_bit: usize) -> Option<usize> {
-        let total_bits = self.data.len() * 8;
-        let end = end_bit.min(total_bits);
-        if start_bit >= end {
-            return None;
-        }
-
-        let (chunks, remainder) = self.data.as_chunks::<8>();
-        let chunk_bits = chunks.len() * 64;
-
-        // 1. Remainder bytes [chunk_bits..total_bits) in reverse
-        if end > chunk_bits {
-            let rem_start_bit = start_bit.max(chunk_bits);
-            let first_rem_byte = (rem_start_bit - chunk_bits) / 8;
-            let last_rem_byte = (end - 1 - chunk_bits) / 8;
-            for rem_byte_idx in (first_rem_byte..=last_rem_byte).rev() {
-                let byte_base = chunk_bits + rem_byte_idx * 8;
-                let lo = rem_start_bit.saturating_sub(byte_base);
-                let hi = (end - byte_base).min(8);
-                let low_clear_mask = !((1u8 << lo) - 1);
-                let high_keep_mask = if hi == 8 { u8::MAX } else { (1u8 << hi) - 1 };
-                let masked = remainder[rem_byte_idx] & low_clear_mask & high_keep_mask;
-                if masked != 0 {
-                    let bit = 7 - masked.leading_zeros() as usize;
-                    return Some(byte_base + bit);
-                }
-            }
-        }
-
-        // 2. 64-bit little-endian words [0..chunk_bits) in reverse
-        let chunk_end = end.min(chunk_bits);
-        if start_bit < chunk_end {
-            let first_chunk = start_bit / 64;
-            let last_chunk = (chunk_end - 1) / 64;
-            for c_idx in (first_chunk..=last_chunk).rev() {
-                let word_base = c_idx * 64;
-                let lo = start_bit.saturating_sub(word_base);
-                let hi = (chunk_end - word_base).min(64);
-                let low_clear_mask = !((1u64 << lo) - 1);
-                let high_keep_mask = if hi == 64 {
-                    u64::MAX
-                } else {
-                    (1u64 << hi) - 1
-                };
-                let word = u64::from_le_bytes(chunks[c_idx]);
-                let masked = word & low_clear_mask & high_keep_mask;
-                if masked != 0 {
-                    let bit = 63 - masked.leading_zeros() as usize;
-                    return Some(word_base + bit);
-                }
-            }
-        }
-
-        None
+        oifs_verified_bitmap::find_last_set_in_range(self.data, start_bit, end_bit)
     }
 
     /// Find first range of `count` contiguous free bits (0s) starting from `start_bit` strictly below `limit`.
+    #[inline]
     pub fn find_contiguous_free_in_range(
         &self,
-        mut start_bit: usize,
+        start_bit: usize,
         count: usize,
         limit: usize,
     ) -> Option<usize> {
-        let total_bits = (self.data.len() * 8).min(limit);
-        if count == 0 {
-            return if start_bit <= total_bits {
-                Some(start_bit)
-            } else {
-                None
-            };
-        }
-        if count > total_bits || start_bit >= total_bits {
-            return None;
-        }
-        if count == 1 {
-            return self
-                .find_first_free_from(start_bit)
-                .filter(|&b| b < total_bits);
-        }
-
-        while start_bit.saturating_add(count) <= total_bits {
-            let candidate = self.find_first_free_from(start_bit)?;
-            if candidate.saturating_add(count) > total_bits {
-                return None;
-            }
-
-            if let Some(bad_bit) = self.find_last_set_in_range(candidate + 1, candidate + count) {
-                start_bit = bad_bit + 1;
-            } else {
-                return Some(candidate);
-            }
-        }
-
-        None
+        oifs_verified_bitmap::find_contiguous_free_in_range(self.data, start_bit, count, limit)
     }
 
     /// Find first range of `count` contiguous free bits (0s) starting from `start_bit`.
@@ -899,7 +744,7 @@ mod kani_proofs {
     /// Formally proves that 64-bit word + remainder reverse scan `find_last_set_in_range`
     /// finds the exact highest set bit across two 64-bit words and a trailing remainder byte.
     #[kani::proof]
-    #[kani::unwind(4)]
+    #[kani::unwind(9)]
     fn proof_find_last_set_in_range_soundness() {
         let buf: [u8; 17] = kani::any(); // 136 bits: 2x 64-bit words + 1 remainder byte
         let start_bit: usize = kani::any();

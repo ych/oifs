@@ -1,0 +1,995 @@
+//! Unbounded Verus formal verification of OIFS's contiguous physical block
+//! run coalescer and 3-tier indirect block planner (`#![no_std]`, zero `alloc`,
+//! zero runtime dependencies).
+//!
+//! Used directly by `oifs::shared_volume` so there is zero Spec-Code Drift
+//! between the verified implementation and production code.
+//!
+//! Every property here is verified for **arbitrary** slice lengths, physical
+//! block IDs (including `u64::MAX`), block counts, and pointers-per-block
+//! values (`1..=MAX_VERIFIED_PPB`, covering `ppb = 511` OIND CRC and
+//! `ppb = 512` raw 4 KiB blocks) with **zero** `assume`, `admit`, or
+//! `#[verifier::external_body]`.
+//!
+//! Run via: `./scripts/verus_check.sh`
+
+#![no_std]
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+#[cfg(not(verus_keep_ghost))]
+use verus_builtin_macros::verus;
+
+verus! {
+
+// ---------------------------------------------------------------------------
+// 1. Constants
+// ---------------------------------------------------------------------------
+
+/// Number of direct block pointers stored inline in every OIFS inode.
+pub const DIRECT_BLOCKS: u64 = 10;
+
+/// Maximum verified pointers-per-block value (`4096^3 = 68,719,476,736` fits
+/// comfortably in `u64` without overflow, covering `ppb = 511` OIND CRC,
+/// `ppb = 512` raw 4 KiB blocks, and up to 32 KiB block sizes).
+pub const MAX_VERIFIED_PPB: u64 = 4096;
+
+// ---------------------------------------------------------------------------
+// 2. Part A — Contiguous Physical Block Run Coalescer
+// ---------------------------------------------------------------------------
+
+/// Contiguous run of physical blocks written with a single positional `pwrite`.
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct PhysWriteRun {
+    pub start_phys: u64,
+    pub logical_start: usize,
+    pub count: usize,
+}
+
+/// True iff `blocks[logical_start .. logical_start + count]` consists of
+/// strictly consecutive physical block IDs starting at `start_phys` without
+/// overflowing `u64`.
+pub open spec fn is_contiguous_phys_run(
+    blocks: Seq<u64>,
+    logical_start: int,
+    count: int,
+    start_phys: u64,
+) -> bool {
+    0 <= logical_start
+        && count >= 1
+        && logical_start + count <= blocks.len()
+        && (start_phys as int) + (count - 1) <= u64::MAX as int
+        && (forall|k: int| 0 <= k < count ==> (#[trigger] blocks[logical_start + k]) as int == (start_phys as int) + k)
+}
+
+/// True iff `run` is a valid contiguous physical run AND cannot be extended by
+/// including the element immediately after it.
+pub open spec fn is_maximal_phys_run(blocks: Seq<u64>, run: PhysWriteRun) -> bool {
+    is_contiguous_phys_run(blocks, run.logical_start as int, run.count as int, run.start_phys)
+        && ((run.logical_start as int) + (run.count as int) == blocks.len()
+            || (run.start_phys as int) + (run.count as int)
+                != blocks[(run.logical_start as int) + (run.count as int)] as int)
+}
+
+/// Returns the maximal contiguous physical run starting at `cursor`, or `None`
+/// if `cursor >= blocks.len()`.
+#[inline]
+pub fn next_phys_run(blocks: &[u64], cursor: usize) -> (res: Option<PhysWriteRun>)
+    ensures
+        cursor >= blocks.len() ==> res is None,
+        cursor < blocks.len() ==> match res {
+            Some(run) =>
+                run.logical_start == cursor
+                && run.start_phys == blocks@[cursor as int]
+                && is_maximal_phys_run(blocks@, run),
+            None => false,
+        },
+{
+    if cursor >= blocks.len() {
+        return None;
+    }
+    let first = blocks[cursor];
+    let mut count: usize = 1;
+    let len = blocks.len();
+
+    while count < len - cursor
+        invariant
+            cursor < len,
+            len == blocks.len(),
+            first == blocks@[cursor as int],
+            1 <= count <= len - cursor,
+            (first as int) + (count - 1) <= u64::MAX as int,
+            forall|k: int| 0 <= k < count ==> (#[trigger] blocks@[cursor as int + k]) as int == (first as int) + k,
+        decreases len - cursor - count,
+    {
+        let next_phys = blocks[cursor + count];
+        if (count as u64) <= u64::MAX - first && first + (count as u64) == next_phys {
+            count += 1;
+        } else {
+            return Some(PhysWriteRun {
+                start_phys: first,
+                logical_start: cursor,
+                count,
+            });
+        }
+    }
+
+    Some(PhysWriteRun {
+        start_phys: first,
+        logical_start: cursor,
+        count,
+    })
+}
+
+/// Counts the exact number of maximal contiguous physical runs partitioning `blocks`.
+///
+/// Proves termination, exact partition conservation over `[0, blocks.len())`,
+/// bounds (`1 <= n <= blocks.len()` for non-empty slices), and single-run
+/// optimality when the entire slice is contiguous.
+pub fn count_phys_runs(blocks: &[u64]) -> (n: usize)
+    ensures
+        (n == 0) <==> (blocks.len() == 0),
+        blocks.len() > 0 ==> 1 <= n <= blocks.len(),
+        (blocks.len() > 0 && is_contiguous_phys_run(blocks@, 0, blocks.len() as int, blocks@[0]))
+            ==> n == 1,
+{
+    let mut cursor: usize = 0;
+    let mut runs_count: usize = 0;
+    let ghost mut seen: Seq<PhysWriteRun> = Seq::empty();
+
+    while cursor < blocks.len()
+        invariant
+            0 <= cursor <= blocks.len(),
+            runs_count <= cursor,
+            seen.len() == runs_count,
+            (runs_count == 0) <==> (cursor == 0),
+            forall|i: int| 0 <= i < seen.len() ==> is_maximal_phys_run(blocks@, #[trigger] seen[i]),
+            seen.len() > 0 ==> seen[0].logical_start == 0,
+            seen.len() > 0 ==>
+                (seen[seen.len() - 1].logical_start as int) + (seen[seen.len() - 1].count as int)
+                    == cursor as int,
+            forall|i: int| 0 <= i && i + 1 < seen.len() ==>
+                ((#[trigger] seen[i]).logical_start as int) + (seen[i].count as int)
+                    == seen[i + 1].logical_start as int,
+            (blocks.len() > 0
+                && is_contiguous_phys_run(blocks@, 0, blocks.len() as int, blocks@[0]))
+                ==> (cursor == 0 || (cursor == blocks.len() && runs_count == 1)),
+        decreases blocks.len() - cursor,
+    {
+        if let Some(run) = next_phys_run(blocks, cursor) {
+            proof {
+                if blocks.len() > 0
+                    && is_contiguous_phys_run(blocks@, 0, blocks.len() as int, blocks@[0])
+                {
+                    assert(cursor == 0);
+                    let end = run.logical_start as int + run.count as int;
+                    if end < blocks.len() as int {
+                        assert(blocks@[0 + end] as int == (blocks@[0] as int) + end);
+                        assert(false);
+                    }
+                }
+                seen = seen.push(run);
+            }
+            cursor += run.count;
+            runs_count += 1;
+        }
+    }
+
+    runs_count
+}
+
+// ---------------------------------------------------------------------------
+// 3. Part B — 3-Tier Indirect Block Planner & Wire-Loop Equivalence
+// ---------------------------------------------------------------------------
+
+/// Spec-level ceiling division `ceil(a / b)` (returns `0` when `a <= 0` or `b <= 0`).
+pub open spec fn div_ceil_spec(a: int, b: int) -> int {
+    if b <= 0 || a <= 0 {
+        0
+    } else {
+        (a + b - 1) / b
+    }
+}
+
+/// Number of data blocks addressable by a double-indirect subtree.
+pub open spec fn double_cap_spec(ppb: int) -> int {
+    ppb * ppb
+}
+
+/// Number of data blocks addressable by a triple-indirect subtree.
+pub open spec fn triple_cap_spec(ppb: int) -> int {
+    ppb * ppb * ppb
+}
+
+/// Maximum number of data blocks addressable by an OIFS inode for a given `ppb`.
+pub open spec fn max_data_blocks_spec(ppb: int) -> int {
+    (DIRECT_BLOCKS as int) + ppb + double_cap_spec(ppb) + triple_cap_spec(ppb)
+}
+
+/// Exact number of indirect pointer blocks required to address `data_blocks`
+/// data blocks when each indirect block holds `ppb` pointers.
+pub open spec fn exact_indirect_blocks_spec(data_blocks: int, ppb: int) -> int {
+    if data_blocks <= DIRECT_BLOCKS as int {
+        0
+    } else {
+        let rem1 = data_blocks - (DIRECT_BLOCKS as int);
+        if rem1 <= ppb {
+            1
+        } else {
+            let rem2 = rem1 - ppb;
+            let dcap = double_cap_spec(ppb);
+            if rem2 <= dcap {
+                2 + div_ceil_spec(rem2, ppb)
+            } else {
+                let rem3 = rem2 - dcap;
+                3 + ppb + div_ceil_spec(rem3, dcap) + div_ceil_spec(rem3, ppb)
+            }
+        }
+    }
+}
+
+proof fn lemma_div_ceil_bounds(a: int, b: int)
+    requires
+        a >= 0,
+        b >= 1,
+    ensures
+        div_ceil_spec(a, b) >= 0,
+        div_ceil_spec(a, b) <= a,
+        a == 0 <==> div_ceil_spec(a, b) == 0,
+{
+    if a > 0 {
+        assert((a + b - 1) / b >= 1) by (nonlinear_arith)
+            requires a >= 1, b >= 1;
+        assert((a + b - 1) / b <= a) by (nonlinear_arith)
+            requires a >= 1, b >= 1;
+    }
+}
+
+pub proof fn lemma_div_ceil_monotone(a1: int, a2: int, b: int)
+    requires
+        0 <= a1 <= a2,
+        b >= 1,
+    ensures
+        div_ceil_spec(a1, b) <= div_ceil_spec(a2, b),
+{
+    if a1 == 0 {
+        lemma_div_ceil_bounds(a2, b);
+    } else {
+        assert((a1 + b - 1) / b <= (a2 + b - 1) / b) by (nonlinear_arith)
+            requires 1 <= a1 <= a2, b >= 1;
+    }
+}
+
+proof fn lemma_div_ceil_step(rem: int, cap: int)
+    requires
+        rem >= 1,
+        cap >= 1,
+    ensures
+        rem <= cap ==> div_ceil_spec(rem, cap) == 1,
+        rem > cap ==> div_ceil_spec(rem, cap) == 1 + div_ceil_spec(rem - cap, cap),
+{
+    if rem <= cap {
+        assert((rem + cap - 1) / cap == 1) by (nonlinear_arith)
+            requires 1 <= rem <= cap, cap >= 1;
+    } else {
+        assert((rem + cap - 1) / cap == 1 + ((rem - cap) + cap - 1) / cap) by (nonlinear_arith)
+            requires rem > cap, cap >= 1;
+    }
+}
+
+proof fn lemma_div_ceil_l1_step(rem: int, ppb: int)
+    requires
+        ppb >= 1,
+        rem > ppb * ppb,
+    ensures
+        div_ceil_spec(rem, ppb) == ppb + div_ceil_spec(rem - ppb * ppb, ppb),
+{
+    assert((rem + ppb - 1) / ppb == ppb + ((rem - ppb * ppb) + ppb - 1) / ppb) by (nonlinear_arith)
+        requires ppb >= 1, rem > ppb * ppb;
+}
+
+proof fn lemma_div_ceil_upper_mul(a: int, b: int, m: int)
+    requires
+        0 <= a,
+        b >= 1,
+        m >= 0,
+        a <= m * b,
+    ensures
+        div_ceil_spec(a, b) <= m,
+{
+    if a > 0 {
+        assert((a + b - 1) / b <= m) by (nonlinear_arith)
+            requires 1 <= a <= m * b, b >= 1, m >= 0;
+    }
+}
+
+proof fn lemma_double_cap_pos(ppb: int)
+    requires
+        1 <= ppb <= MAX_VERIFIED_PPB as int,
+    ensures
+        1 <= double_cap_spec(ppb) <= (MAX_VERIFIED_PPB as int) * (MAX_VERIFIED_PPB as int),
+        ppb <= double_cap_spec(ppb),
+{
+    assert(ppb * ppb >= ppb && ppb * ppb <= 4096 * 4096) by (nonlinear_arith)
+        requires 1 <= ppb <= 4096;
+}
+
+proof fn lemma_triple_cap_bounds(ppb: int)
+    requires
+        1 <= ppb <= MAX_VERIFIED_PPB as int,
+    ensures
+        1 <= triple_cap_spec(ppb),
+        triple_cap_spec(ppb) == ppb * double_cap_spec(ppb),
+        max_data_blocks_spec(ppb) <= u64::MAX as int,
+{
+    assert(ppb * ppb * ppb == ppb * (ppb * ppb) && ppb * ppb * ppb >= 1) by (nonlinear_arith)
+        requires 1 <= ppb <= 4096;
+    assert(10 + ppb + ppb * ppb + ppb * ppb * ppb <= 0xFFFF_FFFF_FFFF_FFFFint) by (nonlinear_arith)
+        requires 1 <= ppb <= 4096;
+}
+
+proof fn lemma_indirect_blocks_le_data_blocks(data_blocks: int, ppb: int)
+    requires
+        1 <= ppb <= MAX_VERIFIED_PPB as int,
+        0 <= data_blocks <= max_data_blocks_spec(ppb),
+    ensures
+        0 <= exact_indirect_blocks_spec(data_blocks, ppb) <= data_blocks,
+{
+    if data_blocks <= DIRECT_BLOCKS as int {
+        // 0 <= data_blocks
+    } else {
+        let rem1 = data_blocks - (DIRECT_BLOCKS as int);
+        if rem1 <= ppb {
+            // 1 <= 11 <= data_blocks
+        } else {
+            let rem2 = rem1 - ppb;
+            let dcap = double_cap_spec(ppb);
+            if rem2 <= dcap {
+                lemma_div_ceil_bounds(rem2, ppb);
+                // 2 + div_ceil(rem2, ppb) <= 2 + rem2 <= 10 + ppb + rem2 == data_blocks
+            } else {
+                let rem3 = rem2 - dcap;
+                lemma_double_cap_pos(ppb);
+                lemma_div_ceil_bounds(rem3, dcap);
+                lemma_div_ceil_bounds(rem3, ppb);
+                // rem3 <= ppb * dcap ==> div_ceil(rem3, dcap) <= ppb
+                // 3 + ppb + div_ceil(rem3, dcap) + div_ceil(rem3, ppb)
+                //   <= 3 + ppb + ppb + rem3
+                //   <= 10 + ppb + ppb * ppb + rem3 == data_blocks (since ppb <= ppb*ppb when ppb >= 1)
+                lemma_triple_cap_bounds(ppb);
+                lemma_div_ceil_upper_mul(rem3, dcap, ppb);
+            }
+        }
+    }
+}
+
+/// Proves that `exact_indirect_blocks_spec` is monotonically non-decreasing in
+/// `data_blocks` across the entire addressable range for any valid `ppb`.
+pub proof fn lemma_indirect_blocks_monotone(n1: int, n2: int, ppb: int)
+    requires
+        1 <= ppb <= MAX_VERIFIED_PPB as int,
+        0 <= n1 <= n2,
+        n2 <= max_data_blocks_spec(ppb),
+    ensures
+        exact_indirect_blocks_spec(n1, ppb) <= exact_indirect_blocks_spec(n2, ppb),
+{
+    let dcap = double_cap_spec(ppb);
+    lemma_double_cap_pos(ppb);
+    if n1 <= DIRECT_BLOCKS as int {
+        lemma_indirect_blocks_le_data_blocks(n2, ppb);
+    } else if n1 - (DIRECT_BLOCKS as int) <= ppb {
+        if n2 - (DIRECT_BLOCKS as int) <= ppb {
+        } else {
+            let rem2 = n2 - (DIRECT_BLOCKS as int) - ppb;
+            if rem2 <= dcap {
+                lemma_div_ceil_bounds(rem2, ppb);
+            } else {
+                let rem3 = rem2 - dcap;
+                lemma_div_ceil_bounds(rem3, dcap);
+                lemma_div_ceil_bounds(rem3, ppb);
+            }
+        }
+    } else {
+        let r2_1 = n1 - (DIRECT_BLOCKS as int) - ppb;
+        let r2_2 = n2 - (DIRECT_BLOCKS as int) - ppb;
+        if r2_1 <= dcap {
+            if r2_2 <= dcap {
+                lemma_div_ceil_monotone(r2_1, r2_2, ppb);
+            } else {
+                let r3_2 = r2_2 - dcap;
+                lemma_div_ceil_upper_mul(r2_1, ppb, ppb);
+                lemma_div_ceil_bounds(r3_2, dcap);
+                lemma_div_ceil_bounds(r3_2, ppb);
+            }
+        } else {
+            let r3_1 = r2_1 - dcap;
+            let r3_2 = r2_2 - dcap;
+            lemma_div_ceil_monotone(r3_1, r3_2, dcap);
+            lemma_div_ceil_monotone(r3_1, r3_2, ppb);
+        }
+    }
+}
+
+/// Exact breakdown of indirect pointer blocks required by an inode.
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct IndirectBlockPlan {
+    pub single_root: u64,
+    pub double_root: u64,
+    pub double_l2: u64,
+    pub triple_root: u64,
+    pub triple_l1: u64,
+    pub triple_l2: u64,
+    pub total: u64,
+}
+
+/// Overflow-free `ceil(a / b)` for arbitrary `u64` inputs with `b >= 1`.
+#[inline]
+fn div_ceil_u64(a: u64, b: u64) -> (q: u64)
+    requires
+        b >= 1,
+    ensures
+        q as int == div_ceil_spec(a as int, b as int),
+{
+    if a == 0 {
+        0
+    } else {
+        assert((((a as int) - 1) / (b as int)) + 1 == ((a as int) + (b as int) - 1) / (b as int))
+            by (nonlinear_arith)
+            requires 1 <= a <= u64::MAX, 1 <= b <= u64::MAX;
+        (a - 1) / b + 1
+    }
+}
+
+/// Returns the maximum number of data blocks addressable for `ppb`, or `None`
+/// if `ppb == 0 || ppb > MAX_VERIFIED_PPB`.
+#[inline]
+pub fn max_addressable_data_blocks(ppb: u64) -> (cap: Option<u64>)
+    ensures
+        (ppb == 0 || ppb > MAX_VERIFIED_PPB) ==> cap is None,
+        (1 <= ppb <= MAX_VERIFIED_PPB) ==> cap == Some(max_data_blocks_spec(ppb as int) as u64),
+{
+    if ppb == 0 || ppb > MAX_VERIFIED_PPB {
+        return None;
+    }
+    proof {
+        lemma_double_cap_pos(ppb as int);
+        lemma_triple_cap_bounds(ppb as int);
+    }
+    let dcap = ppb * ppb;
+    let tcap = ppb * dcap;
+    Some(DIRECT_BLOCKS + ppb + dcap + tcap)
+}
+
+/// Computes the exact 3-tier indirect block allocation plan for `data_blocks`
+/// data blocks and `ppb` pointers per indirect block.
+///
+/// Returns `None` iff `ppb == 0`, `ppb > MAX_VERIFIED_PPB`, or `data_blocks`
+/// exceeds the inode's maximum addressable capacity.
+pub fn plan_indirect_blocks(data_blocks: u64, ppb: u64) -> (res: Option<IndirectBlockPlan>)
+    ensures
+        (ppb == 0 || ppb > MAX_VERIFIED_PPB || data_blocks as int > max_data_blocks_spec(ppb as int))
+            ==> res is None,
+        (1 <= ppb <= MAX_VERIFIED_PPB && data_blocks as int <= max_data_blocks_spec(ppb as int))
+            ==> match res {
+                Some(p) =>
+                    p.total as int == exact_indirect_blocks_spec(data_blocks as int, ppb as int)
+                    && p.total as int
+                        == (p.single_root as int)
+                            + (p.double_root as int)
+                            + (p.double_l2 as int)
+                            + (p.triple_root as int)
+                            + (p.triple_l1 as int)
+                            + (p.triple_l2 as int)
+                    && p.total <= data_blocks
+                    && p.double_l2 <= ppb
+                    && p.triple_l1 <= ppb
+                    && (p.triple_l2 as int) <= double_cap_spec(ppb as int),
+                None => false,
+            },
+{
+    if ppb == 0 || ppb > MAX_VERIFIED_PPB {
+        return None;
+    }
+    proof {
+        lemma_double_cap_pos(ppb as int);
+        lemma_triple_cap_bounds(ppb as int);
+    }
+    let dcap = ppb * ppb;
+    let tcap = ppb * dcap;
+    let max_cap = DIRECT_BLOCKS + ppb + dcap + tcap;
+    if data_blocks > max_cap {
+        return None;
+    }
+
+    if data_blocks <= DIRECT_BLOCKS {
+        return Some(IndirectBlockPlan {
+            single_root: 0,
+            double_root: 0,
+            double_l2: 0,
+            triple_root: 0,
+            triple_l1: 0,
+            triple_l2: 0,
+            total: 0,
+        });
+    }
+
+    let rem1 = data_blocks - DIRECT_BLOCKS;
+    if rem1 <= ppb {
+        return Some(IndirectBlockPlan {
+            single_root: 1,
+            double_root: 0,
+            double_l2: 0,
+            triple_root: 0,
+            triple_l1: 0,
+            triple_l2: 0,
+            total: 1,
+        });
+    }
+
+    let rem2 = rem1 - ppb;
+    if rem2 <= dcap {
+        let double_l2 = div_ceil_u64(rem2, ppb);
+        proof {
+            lemma_div_ceil_upper_mul(rem2 as int, ppb as int, ppb as int);
+            lemma_indirect_blocks_le_data_blocks(data_blocks as int, ppb as int);
+        }
+        return Some(IndirectBlockPlan {
+            single_root: 1,
+            double_root: 1,
+            double_l2,
+            triple_root: 0,
+            triple_l1: 0,
+            triple_l2: 0,
+            total: 2 + double_l2,
+        });
+    }
+
+    let rem3 = rem2 - dcap;
+    let triple_l1 = div_ceil_u64(rem3, dcap);
+    let triple_l2 = div_ceil_u64(rem3, ppb);
+    proof {
+        lemma_div_ceil_upper_mul(rem3 as int, dcap as int, ppb as int);
+        lemma_div_ceil_upper_mul(rem3 as int, ppb as int, dcap as int);
+        lemma_indirect_blocks_le_data_blocks(data_blocks as int, ppb as int);
+    }
+    let total = 3 + ppb + triple_l1 + triple_l2;
+    Some(IndirectBlockPlan {
+        single_root: 1,
+        double_root: 1,
+        double_l2: ppb,
+        triple_root: 1,
+        triple_l1,
+        triple_l2,
+        total,
+    })
+}
+
+/// Returns the exact number of indirect pointer blocks required for
+/// `data_blocks` data blocks and `ppb` pointers per indirect block, or `None`
+/// if `ppb` is invalid or `data_blocks` exceeds the maximum addressable capacity.
+///
+/// The cast from `u64` to `usize` is proven lossless because
+/// `total <= data_blocks <= usize::MAX`.
+#[inline]
+pub fn estimate_indirect_blocks_needed(data_blocks: usize, ppb: usize) -> (res: Option<usize>)
+    ensures
+        (ppb == 0
+            || ppb as u64 > MAX_VERIFIED_PPB
+            || data_blocks as int > max_data_blocks_spec(ppb as int))
+            ==> res is None,
+        (1 <= ppb as u64
+            && ppb as u64 <= MAX_VERIFIED_PPB
+            && data_blocks as int <= max_data_blocks_spec(ppb as int))
+            ==> match res {
+                Some(total) =>
+                    total as int == exact_indirect_blocks_spec(data_blocks as int, ppb as int)
+                    && total <= data_blocks,
+                None => false,
+            },
+{
+    match plan_indirect_blocks(data_blocks as u64, ppb as u64) {
+        Some(plan) => Some(plan.total as usize),
+        None => None,
+    }
+}
+
+/// Exact line-for-line control-flow mirror of `shared_volume::wire_block_pointers`.
+///
+/// Proves unbounded equivalence between the O(1) formula in
+/// [`plan_indirect_blocks`] / [`estimate_indirect_blocks_needed`] and the
+/// 3-tier nested wiring loop across all valid `ppb` (including `511` and `512`)
+/// and all `data_blocks`.
+pub fn simulate_wire_indirect_count(data_blocks: u64, ppb: u64) -> (res: Option<u64>)
+    ensures
+        (ppb == 0 || ppb > MAX_VERIFIED_PPB || data_blocks as int > max_data_blocks_spec(ppb as int))
+            ==> res is None,
+        (1 <= ppb <= MAX_VERIFIED_PPB && data_blocks as int <= max_data_blocks_spec(ppb as int))
+            ==> res == Some(exact_indirect_blocks_spec(data_blocks as int, ppb as int) as u64),
+{
+    if ppb == 0 || ppb > MAX_VERIFIED_PPB {
+        return None;
+    }
+    proof {
+        lemma_double_cap_pos(ppb as int);
+        lemma_triple_cap_bounds(ppb as int);
+    }
+    let ghost dcap: int = (ppb as int) * (ppb as int);
+    let ghost tcap: int = (ppb as int) * dcap;
+
+    // Direct tier
+    if data_blocks <= DIRECT_BLOCKS {
+        return Some(0);
+    }
+
+    let mut rem: u64 = data_blocks - DIRECT_BLOCKS;
+
+    // Single-indirect tier
+    let mut used: u64 = 1;
+    let s_take = if rem < ppb { rem } else { ppb };
+    rem = rem - s_take;
+    if rem == 0 {
+        return Some(used);
+    }
+
+    let ghost rem_d_start = rem;
+    // Double-indirect tier
+    used = 2;
+    let mut d_slot: u64 = 0;
+    while rem > 0 && d_slot < ppb
+        invariant
+            1 <= ppb <= MAX_VERIFIED_PPB,
+            dcap == ppb * ppb,
+            rem_d_start >= 1,
+            d_slot <= ppb,
+            used == 2 + d_slot,
+            (d_slot as int) + div_ceil_spec(rem as int, ppb as int)
+                == div_ceil_spec(rem_d_start as int, ppb as int),
+            rem > 0 ==> (rem as int) + (d_slot as int) * (ppb as int) == rem_d_start as int,
+            rem == 0 ==> rem_d_start as int <= (d_slot as int) * (ppb as int),
+        decreases ppb - d_slot,
+    {
+        let ghost prev_rem = rem;
+        let ghost prev_slot = d_slot;
+        let take = if rem < ppb { rem } else { ppb };
+        rem = rem - take;
+        used = used + 1;
+        d_slot = d_slot + 1;
+        proof {
+            lemma_div_ceil_step(prev_rem as int, ppb as int);
+            assert((d_slot as int) * (ppb as int) == (prev_slot as int) * (ppb as int) + (ppb as int))
+                by (nonlinear_arith)
+                requires d_slot == prev_slot + 1;
+        }
+    }
+    if rem == 0 {
+        proof {
+            assert(rem_d_start as int <= (d_slot as int) * (ppb as int));
+            assert((d_slot as int) * (ppb as int) <= (ppb as int) * (ppb as int))
+                by (nonlinear_arith)
+                requires 0 <= d_slot <= ppb;
+        }
+        return Some(used);
+    }
+
+    proof {
+        assert(d_slot == ppb);
+        assert(rem_d_start as int == (rem as int) + dcap as int);
+    }
+    let ghost rem_t_start = rem;
+
+    // Triple-indirect tier
+    used = 3 + ppb;
+    let mut t_slot: u64 = 0;
+    let mut l2_total: u64 = 0;
+    while rem > 0 && t_slot < ppb
+        invariant
+            1 <= ppb <= MAX_VERIFIED_PPB,
+            dcap == ppb * ppb,
+            tcap == ppb * dcap,
+            rem_t_start >= 1,
+            t_slot <= ppb,
+            (l2_total as int) <= (t_slot as int) * (ppb as int),
+            (l2_total as int) <= dcap as int,
+            used == 3 + ppb + t_slot + l2_total,
+            (t_slot as int) + div_ceil_spec(rem as int, dcap as int)
+                == div_ceil_spec(rem_t_start as int, dcap as int),
+            (l2_total as int) + div_ceil_spec(rem as int, ppb as int)
+                == div_ceil_spec(rem_t_start as int, ppb as int),
+            rem > 0 ==> (rem as int) + (t_slot as int) * (dcap as int) == rem_t_start as int,
+            rem == 0 ==> rem_t_start as int <= (t_slot as int) * (dcap as int),
+        decreases ppb - t_slot,
+    {
+        let ghost rem_l1_start = rem;
+        let ghost prev_t_slot = t_slot;
+        let ghost l2_before = l2_total;
+        let mut l1_slot: u64 = 0;
+        proof {
+            assert((t_slot as int) * (ppb as int) <= (t_slot as int + 1) * (ppb as int))
+                by (nonlinear_arith)
+                requires 0 <= t_slot < ppb, ppb >= 1;
+        }
+        while rem > 0 && l1_slot < ppb
+            invariant
+                1 <= ppb <= MAX_VERIFIED_PPB,
+                dcap == ppb * ppb,
+                rem_l1_start >= 1,
+                t_slot < ppb,
+                l1_slot <= ppb,
+                l2_total == l2_before + l1_slot,
+                (l2_before as int) <= (t_slot as int) * (ppb as int),
+                (l2_total as int) <= (t_slot as int + 1) * (ppb as int),
+                (l2_total as int) <= dcap as int,
+                (l1_slot as int) + div_ceil_spec(rem as int, ppb as int)
+                    == div_ceil_spec(rem_l1_start as int, ppb as int),
+                rem > 0 ==> (rem as int) + (l1_slot as int) * (ppb as int) == rem_l1_start as int,
+                rem == 0 ==> rem_l1_start as int <= (l1_slot as int) * (ppb as int),
+            decreases ppb - l1_slot,
+        {
+            let ghost prev_rem = rem;
+            let ghost prev_l1 = l1_slot;
+            let take = if rem < ppb { rem } else { ppb };
+            rem = rem - take;
+            l1_slot = l1_slot + 1;
+            proof {
+                assert((t_slot as int + 1) * (ppb as int)
+                    == (t_slot as int) * (ppb as int) + (ppb as int))
+                    by (nonlinear_arith);
+                assert((t_slot as int + 1) * (ppb as int) <= (ppb as int) * (ppb as int))
+                    by (nonlinear_arith)
+                    requires 0 <= t_slot < ppb;
+                assert((l2_before as int) + (prev_l1 as int) + 1
+                    <= (t_slot as int) * (ppb as int) + (ppb as int));
+                assert(dcap <= 4096 * 4096) by (nonlinear_arith)
+                    requires dcap == (ppb as int) * (ppb as int), 1 <= ppb <= 4096;
+            }
+            l2_total = l2_total + 1;
+            proof {
+                lemma_div_ceil_step(prev_rem as int, ppb as int);
+                assert((l1_slot as int) * (ppb as int) == (prev_l1 as int) * (ppb as int) + (ppb as int))
+                    by (nonlinear_arith)
+                    requires l1_slot == prev_l1 + 1;
+            }
+        }
+        proof {
+            lemma_div_ceil_step(rem_l1_start as int, dcap as int);
+            if rem == 0 {
+                assert((l1_slot as int) * (ppb as int) <= (ppb as int) * (ppb as int))
+                    by (nonlinear_arith)
+                    requires 0 <= l1_slot <= ppb;
+                assert(rem_l1_start as int <= dcap as int);
+            } else {
+                assert(l1_slot == ppb);
+                assert(rem_l1_start as int == (rem as int) + dcap as int);
+                lemma_div_ceil_l1_step(rem_l1_start as int, ppb as int);
+            }
+            assert(((prev_t_slot as int) + 1) * (dcap as int)
+                == (prev_t_slot as int) * (dcap as int) + (dcap as int))
+                by (nonlinear_arith);
+            assert(dcap <= 4096 * 4096) by (nonlinear_arith)
+                requires dcap == ppb * ppb, 1 <= ppb <= 4096;
+            assert((used as int) + (l1_slot as int) + 1 <= u64::MAX as int);
+        }
+        used = used + l1_slot + 1;
+        t_slot = t_slot + 1;
+    }
+
+    if rem > 0 {
+        proof {
+            assert(t_slot == ppb);
+            assert(rem_t_start as int == (rem as int) + (ppb as int) * (dcap as int));
+            assert(data_blocks as int > max_data_blocks_spec(ppb as int));
+        }
+        return None;
+    }
+
+    proof {
+        assert(rem_t_start as int <= (t_slot as int) * (dcap as int));
+        assert((t_slot as int) * (dcap as int) <= (ppb as int) * (dcap as int))
+            by (nonlinear_arith)
+            requires 0 <= t_slot <= ppb, dcap >= 1;
+    }
+    Some(used)
+}
+
+} // verus!
+
+/// Iterates maximal contiguous runs of adjacent physical block IDs
+/// (`blocks[i] == prev + 1`) with zero heap allocation so Phase 2 CoW streams
+/// large extents per `pwrite` (optimal for Lustre OST stripes and NFS write
+/// coalescing).
+///
+/// Delegates every step to the Verus-verified [`next_phys_run`].
+#[inline]
+pub fn try_for_each_phys_run<E>(
+    blocks: &[u64],
+    mut visit: impl FnMut(PhysWriteRun) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut cursor: usize = 0;
+    while let Some(run) = next_phys_run(blocks, cursor) {
+        cursor += run.count;
+        visit(run)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+mod tests {
+    extern crate std;
+    use std::vec;
+    use std::vec::Vec;
+    use super::*;
+
+    fn collect_runs(blocks: &[u64]) -> Vec<PhysWriteRun> {
+        let mut runs = Vec::new();
+        try_for_each_phys_run::<()>(blocks, |run| {
+            runs.push(run);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(runs.len(), count_phys_runs(blocks));
+        runs
+    }
+
+    #[test]
+    fn test_run_coalescing_cases_and_u64_max_boundary() {
+        assert_eq!(collect_runs(&[]), vec![]);
+        assert_eq!(
+            collect_runs(&[42]),
+            vec![PhysWriteRun {
+                start_phys: 42,
+                logical_start: 0,
+                count: 1,
+            }]
+        );
+        assert_eq!(
+            collect_runs(&[10, 11, 12, 13]),
+            vec![PhysWriteRun {
+                start_phys: 10,
+                logical_start: 0,
+                count: 4,
+            }]
+        );
+        assert_eq!(
+            collect_runs(&[10, 12, 14]),
+            vec![
+                PhysWriteRun {
+                    start_phys: 10,
+                    logical_start: 0,
+                    count: 1,
+                },
+                PhysWriteRun {
+                    start_phys: 12,
+                    logical_start: 1,
+                    count: 1,
+                },
+                PhysWriteRun {
+                    start_phys: 14,
+                    logical_start: 2,
+                    count: 1,
+                },
+            ]
+        );
+        assert_eq!(
+            collect_runs(&[5, 6, 9, 10, 11, 3, 4]),
+            vec![
+                PhysWriteRun {
+                    start_phys: 5,
+                    logical_start: 0,
+                    count: 2,
+                },
+                PhysWriteRun {
+                    start_phys: 9,
+                    logical_start: 2,
+                    count: 3,
+                },
+                PhysWriteRun {
+                    start_phys: 3,
+                    logical_start: 5,
+                    count: 2,
+                },
+            ]
+        );
+        // Must never wrap across u64::MAX -> 0.
+        assert_eq!(
+            collect_runs(&[u64::MAX - 1, u64::MAX, 0]),
+            vec![
+                PhysWriteRun {
+                    start_phys: u64::MAX - 1,
+                    logical_start: 0,
+                    count: 2,
+                },
+                PhysWriteRun {
+                    start_phys: 0,
+                    logical_start: 2,
+                    count: 1,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_try_for_each_phys_run_short_circuits_on_err() {
+        let blocks = [1, 2, 5, 6, 9, 10];
+        let mut seen = Vec::new();
+        let res = try_for_each_phys_run(&blocks, |run| {
+            seen.push(run.start_phys);
+            if run.start_phys == 5 {
+                return Err("stop");
+            }
+            Ok(())
+        });
+        assert_eq!(res, Err("stop"));
+        assert_eq!(seen, vec![1, 5]);
+    }
+
+    #[test]
+    fn test_indirect_block_planner_boundaries_and_wire_equivalence() {
+        assert_eq!(max_addressable_data_blocks(0), None);
+        assert_eq!(max_addressable_data_blocks(MAX_VERIFIED_PPB + 1), None);
+        assert_eq!(plan_indirect_blocks(0, 0), None);
+        assert_eq!(plan_indirect_blocks(0, MAX_VERIFIED_PPB + 1), None);
+        assert_eq!(simulate_wire_indirect_count(0, 0), None);
+        assert_eq!(simulate_wire_indirect_count(0, MAX_VERIFIED_PPB + 1), None);
+
+        for ppb in [1u64, 2, 4] {
+            let max_cap = max_addressable_data_blocks(ppb).unwrap();
+            for data_blocks in 0..=(max_cap + 2) {
+                let plan = plan_indirect_blocks(data_blocks, ppb);
+                let sim = simulate_wire_indirect_count(data_blocks, ppb);
+                assert_eq!(
+                    plan.map(|p| p.total),
+                    sim,
+                    "mismatch for ppb={ppb}, data_blocks={data_blocks}"
+                );
+                if data_blocks <= max_cap {
+                    let est = estimate_indirect_blocks_needed(data_blocks as usize, ppb as usize);
+                    assert_eq!(est, plan.map(|p| p.total as usize));
+                } else {
+                    assert!(plan.is_none());
+                    assert_eq!(
+                        estimate_indirect_blocks_needed(data_blocks as usize, ppb as usize),
+                        None
+                    );
+                }
+            }
+        }
+
+        for ppb in [511u64, 512u64] {
+            let dcap = ppb * ppb;
+            let max_cap = max_addressable_data_blocks(ppb).unwrap();
+            let points = [
+                0,
+                1,
+                9,
+                10,
+                11,
+                10 + ppb - 1,
+                10 + ppb,
+                10 + ppb + 1,
+                10 + ppb + ppb,
+                10 + ppb + ppb + 1,
+                10 + ppb + dcap - 1,
+                10 + ppb + dcap,
+                10 + ppb + dcap + 1,
+                10 + ppb + dcap + dcap,
+                10 + ppb + dcap + dcap + 1,
+                max_cap - 1,
+                max_cap,
+                max_cap + 1,
+            ];
+            for data_blocks in points {
+                let plan = plan_indirect_blocks(data_blocks, ppb);
+                let sim = simulate_wire_indirect_count(data_blocks, ppb);
+                assert_eq!(
+                    plan.map(|p| p.total),
+                    sim,
+                    "mismatch for ppb={ppb}, data_blocks={data_blocks}"
+                );
+                assert_eq!(
+                    estimate_indirect_blocks_needed(data_blocks as usize, ppb as usize),
+                    plan.map(|p| p.total as usize)
+                );
+            }
+        }
+    }
+}

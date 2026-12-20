@@ -23,7 +23,7 @@ jobs:
     - name: Run tests
       run: cargo test --features mcp --verbose
     - name: Run verified sub-crate tests
-      run: cargo test -p oifs-verified-bitmap -p oifs-verified-sst -p oifs-verified-journal --verbose
+      run: cargo test -p oifs-verified-bitmap -p oifs-verified-sst -p oifs-verified-journal -p oifs-verified-extents --verbose
 
   verus:
     name: Verus Formal Verification

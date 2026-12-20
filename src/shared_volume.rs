@@ -72,43 +72,7 @@ const MAX_DIR_DEPTH: usize = 64;
 /// lock-free contiguous data + indirect block streaming, brief Level 2 atomic commit).
 pub(crate) const TWO_PHASE_COW_THRESHOLD_BYTES: usize = 64 * 1024;
 
-/// Contiguous run of physical blocks written with a single positional `pwrite`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PhysWriteRun {
-    pub(crate) start_phys: u64,
-    pub(crate) logical_start: usize,
-    pub(crate) count: usize,
-}
-
-/// Iterates contiguous runs of adjacent physical block IDs (`blocks[i] == prev + 1`)
-/// with zero heap allocation so Phase 2 CoW streams large extents per `pwrite`
-/// (optimal for Lustre OST stripes and NFS write coalescing).
-pub(crate) fn try_for_each_phys_run<E>(
-    blocks: &[u64],
-    mut visit: impl FnMut(PhysWriteRun) -> Result<(), E>,
-) -> Result<(), E> {
-    let Some((&first, rest)) = blocks.split_first() else {
-        return Ok(());
-    };
-    let mut current = PhysWriteRun {
-        start_phys: first,
-        logical_start: 0,
-        count: 1,
-    };
-    for (offset, &phys) in rest.iter().enumerate() {
-        if current.start_phys.checked_add(current.count as u64) == Some(phys) {
-            current.count += 1;
-        } else {
-            visit(current)?;
-            current = PhysWriteRun {
-                start_phys: phys,
-                logical_start: offset + 1,
-                count: 1,
-            };
-        }
-    }
-    visit(current)
-}
+pub(crate) use oifs_verified_extents::{estimate_indirect_blocks_needed, try_for_each_phys_run};
 
 /// Snapshot observability counters for a [`SharedVolume`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2119,8 +2083,11 @@ impl SharedVolumeInner {
 
         let data_blocks_needed = disk_bytes.len().div_ceil(BLOCK_SIZE);
         let ppb = self.ptrs_per_block();
-        let indirect_upper_bound = estimate_indirect_blocks_needed(data_blocks_needed, ppb);
-        let total_needed = data_blocks_needed + indirect_upper_bound;
+        let indirect_upper_bound = estimate_indirect_blocks_needed(data_blocks_needed, ppb)
+            .ok_or_else(|| io_invalid_input("File exceeds maximum inode addressing capacity"))?;
+        let total_needed = data_blocks_needed
+            .checked_add(indirect_upper_bound)
+            .ok_or_else(|| io_invalid_input("File exceeds maximum inode addressing capacity"))?;
         let need_sync = self.coherence == EffectiveCoherence::NetworkStrict
             || self.opts.durability == DurabilityMode::Strict;
 
@@ -2297,8 +2264,11 @@ impl SharedVolumeInner {
         let old_blocks = self.collect_inode_all_blocks(&file, &sb, old_inode)?;
         let data_blocks_needed = disk_bytes.len().div_ceil(BLOCK_SIZE);
         let ppb = self.ptrs_per_block();
-        let indirect_upper_bound = estimate_indirect_blocks_needed(data_blocks_needed, ppb);
-        let total_needed = data_blocks_needed + indirect_upper_bound;
+        let indirect_upper_bound = estimate_indirect_blocks_needed(data_blocks_needed, ppb)
+            .ok_or_else(|| io_invalid_input("File exceeds maximum inode addressing capacity"))?;
+        let total_needed = data_blocks_needed
+            .checked_add(indirect_upper_bound)
+            .ok_or_else(|| io_invalid_input("File exceeds maximum inode addressing capacity"))?;
 
         let mut db_buf = load_data_bitmap(&file, &sb)?;
         let mut allocated = allocate_data_blocks_from_buf(
@@ -3043,30 +3013,6 @@ fn allocate_data_blocks_from_buf(
     }
     *hint = start as u64;
     out
-}
-
-fn estimate_indirect_blocks_needed(data_blocks: usize, ppb: usize) -> usize {
-    if data_blocks <= DIRECT_BLOCKS {
-        return 0;
-    }
-    let mut total = 0usize;
-    let mut rem = data_blocks - DIRECT_BLOCKS;
-    total += 1;
-    if rem <= ppb {
-        return total;
-    }
-    rem -= ppb;
-    let double_cap = ppb.saturating_mul(ppb);
-    let d_take = rem.min(double_cap);
-    total += 1 + d_take.div_ceil(ppb);
-    if rem <= double_cap {
-        return total;
-    }
-    rem -= double_cap;
-    let l1_count = rem.div_ceil(double_cap);
-    let l2_count = rem.div_ceil(ppb);
-    total += 1 + l1_count + l2_count;
-    total
 }
 
 fn write_indirect_buf(

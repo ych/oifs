@@ -999,6 +999,7 @@ dependencies = [
  "libc",
  "memmap2",
  "oifs-verified-bitmap",
+ "oifs-verified-extents",
  "oifs-verified-journal",
  "oifs-verified-sst",
  "poly1305",
@@ -1017,6 +1018,13 @@ dependencies = [
 
 [[package]]
 name = "oifs-verified-bitmap"
+version = "0.1.0"
+dependencies = [
+ "verus_builtin_macros",
+]
+
+[[package]]
+name = "oifs-verified-extents"
 version = "0.1.0"
 dependencies = [
  "verus_builtin_macros",

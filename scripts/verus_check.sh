@@ -6,10 +6,11 @@
 #   1. `crates/oifs-verified-bitmap/src/lib.rs` (linked into `src/bitmap.rs::BitmapRef`)
 #   2. `crates/oifs-verified-sst/src/lib.rs` (linked into `src/kv/sst.rs`)
 #   3. `crates/oifs-verified-journal/src/lib.rs` (linked into `src/journal.rs`)
+#   4. `crates/oifs-verified-extents/src/lib.rs` (linked into `src/shared_volume.rs`)
 #
 # All crates must contain zero `assume()`, `admit()`, or `external_body` escape
 # hatches. Run unit tests via:
-#   cargo test -p oifs-verified-bitmap -p oifs-verified-sst -p oifs-verified-journal
+#   cargo test -p oifs-verified-bitmap -p oifs-verified-sst -p oifs-verified-journal -p oifs-verified-extents
 #
 # Usage:
 #   ./scripts/verus_check.sh
@@ -23,6 +24,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BITMAP_RS="${REPO_ROOT}/crates/oifs-verified-bitmap/src/lib.rs"
 SST_RS="${REPO_ROOT}/crates/oifs-verified-sst/src/lib.rs"
 JOURNAL_RS="${REPO_ROOT}/crates/oifs-verified-journal/src/lib.rs"
+EXTENTS_RS="${REPO_ROOT}/crates/oifs-verified-extents/src/lib.rs"
 
 resolve_verus() {
     if [[ -n "${VERUS_BIN:-}" && -x "${VERUS_BIN}" ]]; then
@@ -49,8 +51,8 @@ if [[ -z "${VERUS}" ]]; then
 fi
 
 echo "==> Verus binary: ${VERUS}"
-echo "==> [1/4] Checking zero assume / admit / external_body in code"
-for target in "${BITMAP_RS}" "${SST_RS}" "${JOURNAL_RS}"; do
+echo "==> [1/5] Checking zero assume / admit / external_body in code"
+for target in "${BITMAP_RS}" "${SST_RS}" "${JOURNAL_RS}" "${EXTENTS_RS}"; do
     # Strip line comments (`//...`) before checking so doc comments are not flagged.
     CODE_ONLY="$(sed -E 's://.*$::' "${target}")"
     if echo "${CODE_ONLY}" | grep -Eq '\b(assume|admit)\s*\(|external_body'; then
@@ -60,13 +62,16 @@ for target in "${BITMAP_RS}" "${SST_RS}" "${JOURNAL_RS}"; do
     echo "    ok   ${target#"${REPO_ROOT}/"}"
 done
 
-echo "==> [2/4] Verifying crates/oifs-verified-bitmap/src/lib.rs (no_std crate)"
+echo "==> [2/5] Verifying crates/oifs-verified-bitmap/src/lib.rs (no_std crate)"
 "${VERUS}" --crate-type=lib --time "${BITMAP_RS}"
 
-echo "==> [3/4] Verifying crates/oifs-verified-sst/src/lib.rs (no_std crate)"
+echo "==> [3/5] Verifying crates/oifs-verified-sst/src/lib.rs (no_std crate)"
 "${VERUS}" --crate-type=lib --time "${SST_RS}"
 
-echo "==> [4/4] Verifying crates/oifs-verified-journal/src/lib.rs (no_std crate)"
+echo "==> [4/5] Verifying crates/oifs-verified-journal/src/lib.rs (no_std crate)"
 "${VERUS}" --crate-type=lib --time "${JOURNAL_RS}"
+
+echo "==> [5/5] Verifying crates/oifs-verified-extents/src/lib.rs (no_std crate)"
+"${VERUS}" --crate-type=lib --time "${EXTENTS_RS}"
 
 echo "==> Verus check passed."

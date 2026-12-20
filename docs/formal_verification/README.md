@@ -12,28 +12,36 @@ OIFS employs a multi-tiered formal verification and model checking methodology:
 | **Concurrency** | **Shuttle Bounded Model Checking (DPOR)** | Randomized thread interleavings, No Torn Reads, `OpenMode` race mutual exclusion | Active (`tests/shuttle_concurrency_test.rs`) |
 | **Symbolic SMT** | **AWS Kani Rust Verifier (CBMC/CaDiCaL)** | Exhaustive symbolic verification (**186 proofs**: 8 function contracts + 178 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs) across extent allocation, bit isolation, inode v3/v4/v5 CRC32C, 511-slot indirect (`OIND`) & 4088 B directory (`ODIR`) CRC32C trailers, Auto-Grow/Vacuum resize, WriteBatch chunking, range coalescing, slice clamping, transfer/splice gates, FileIo cache/sync/bitmap strategies, Keyslots, LSM-Lite KV (`Bloom`/`OIFSSST2` prefix restarts/`WAL`/MVCC snapshots), `columnar` `ZoneMap` pruning & parser safety, xattr, `SEEK_DATA`/`SEEK_HOLE`, latency histograms, DST fault injector, Block 0 extensions, WAL epoch fencing, NFSv3/FUSE protocols, and 128B cache padding | Active (`cargo kani --lib -j 8 --output-format=terse`) |
 | **Deductive SMT** | **Verus (Z3)** | Unbounded inductive verification with zero `assume`, `admit`, or `external_body` across three `#![no_std]` production crates linked directly by `oifs` (zero spec-code drift): (1) `crates/oifs-verified-bitmap` (**91 verified items, 0 errors**) linked into `src/bitmap.rs::BitmapRef`; (2) `crates/oifs-verified-sst` (**37 verified items, 0 errors**) linked into `src/kv/sst.rs`; (3) `crates/oifs-verified-journal` (**15 verified items, 0 errors**) linked into `src/journal.rs` covering `JournalRing` wrap-around, overflow-free checkpointing, recovery scan transitions, 64-bit `tx_seq` window, and `master_epoch` fencing state machine | Active (CI: `.github/workflows/rust.yml`, local: `./scripts/verus_check.sh`) |
-| **Protocol** | **TLA+ Specification & TLC Model Checker** | Linearizability and atomic commit of Copy-on-Write (COW) extent pointer swapping | Active (`OifsCowProtection.tla`) |
+| **Protocol** | **TLA+ Specification & TLC Model Checker** | Exhaustive finite-state protocol checking across COW extent pointer swapping (`OifsCowProtection.tla`), Block 0 `OFEN` / `WAL2` `master_epoch` split-brain & zombie-replay fencing (`MasterEpochFencing.tla`), and KV MVCC snapshot watermark / external-blob GC safety (`KvMvccGc.tla`) | Active (CI: `.github/workflows/rust.yml`, local: `./scripts/tla_check.sh`) |
 
 ---
 
-## 2. TLA+ Specification: `OifsCowProtection.tla`
+## 2. TLA+ Specifications (TLC Model Checker)
 
-The TLA+ model checks that under arbitrary preemptive thread interleavings between multiple Reader threads and a concurrent Writer thread updating an extent:
+OIFS maintains **three** TLA+ protocol specifications (with matching `.cfg` files) under `docs/formal_verification/`:
 
-1. **`NoTornReadInvariant`**: Readers strictly observe either `OLD_DATA` or `NEW_DATA`, never unwritten garbage or torn blocks.
-2. **`InodePointsToValidData`**: At any instant, the published Inode pointer points exclusively to valid data.
-3. **`NoDanglingBlockPointer`**: Free blocks in the bitmap are never referenced by an active Inode pointer.
+1. **`OifsCowProtection.tla` / `.cfg`** (Copy-on-Write extent replacement & reader isolation):
+   - **`NoTornReadInvariant`**: Readers strictly observe either `OLD_DATA` or `NEW_DATA`, never unwritten garbage or torn blocks.
+   - **`InodePointsToValidData`**: At any instant, the published Inode pointer points exclusively to valid data.
+   - **`NoDanglingBlockPointer`**: Free blocks in the bitmap are never referenced by an active Inode pointer.
+2. **`MasterEpochFencing.tla` / `.cfg`** (Block 0 `OFEN` fencing & `WAL2` zombie-replay protection):
+   - **`NoZombieReplayInvariant`**: Crash recovery (`recover_with_min_epoch`) never replays stale `WAL2` frames with `0 < epoch < recoveryMinEpoch`.
+   - **`UniqueActiveEpochOwner`**: At most one non-fenced writer owns any given epoch.
+   - **`FencedWritersStayStale`**: A permanently fenced writer strictly lags `durableEpoch`.
+   - **`AppliedEpochBounded`**: Applied metadata epoch never exceeds `durableEpoch`.
+3. **`KvMvccGc.tla` / `.cfg`** (Embedded KV MVCC snapshot visibility & external-blob GC):
+   - **`SnapshotVisibilityPreserved`**: Every active `KvSnapshot` always observes the exact version it pinned at creation time, including across concurrent two-phase `direct_flush` (transient `prev_last_seq` watermark) and compaction.
+   - **`NoPrematureBlobGc`**: External blobs referenced by active snapshots are never deleted before all snapshots referencing them are dropped.
+   - **`NoDanglingStoredBlob`**: Every stored entry in MemTable or SSTs points to a live blob.
+   - **`LatestVersionPreserved`**: The newest committed version is always readable and backed by a live blob.
 
 ### Running the TLC Model Checker
 
-To model check `OifsCowProtection.tla` using the TLC model checker:
+TLC runs automatically in GitHub Actions (`.github/workflows/rust.yml`, `tla` job using SHA256-pinned `tla2tools.jar` v1.8.0). To run locally (requires Java and `tla2tools.jar`):
 
 ```bash
-# Using tlapm / tla2tools
-java -cp tla2tools.jar tlc2.TLC OifsCowProtection.tla \
-  -config OifsCowProtection.cfg \
-  -deadlock \
-  -workers 4
+./scripts/tla_check.sh
+TLA2TOOLS_JAR=/path/to/tla2tools.jar ./scripts/tla_check.sh
 ```
 
 ---
@@ -72,7 +80,7 @@ strength of the claims can be judged without reading every harness.
 | **Miri** (`scripts/miri_check.sh`) | Dynamic UB detection (aliasing, alignment, out-of-bounds, uninitialised reads, data races in the interpreted schedule) on concrete inputs | SIMD filters (SSE2 kernels + scalar tails, aligned/unaligned windows), hardware CRC32C dispatch, `SendRwLock`, worker-pool task hand-off (`par_for_index`), bitmap/inode/inode_format/xattr/directory/superblock/KV parsers | No FFI/syscalls; aarch64 NEON kernels not interpretable (see 4.3); only inputs actually executed |
 | **Shuttle (DPOR)** | Randomised/bounded schedule exploration | `RwLock`, `OpenMode` races (`tests/shuttle_concurrency_test.rs`) | Not exhaustive |
 | **Bolero / DST / differential fuzz** | Statistical | Parsers, crash-image mutation, fault injection | No completeness guarantee |
-| **TLA+ (TLC)** | Exhaustive on the finite model | `OifsCowProtection.tla` (COW pointer swap) | Model, not code; WAL epoch fencing and KV MVCC GC are not yet modelled |
+| **TLA+ (TLC)** (`docs/formal_verification/*.tla`, `scripts/tla_check.sh`) | Exhaustive on the finite model | `OifsCowProtection.tla` (COW pointer swap), `MasterEpochFencing.tla` (`OFEN` / `WAL2` epoch fencing & zombie replay), `KvMvccGc.tla` (`KvSnapshot` watermark & external-blob GC) | Abstract protocol model, not compiled Rust code (code-level invariants are covered by Verus/Kani) |
 
 ### 4.2 Trusted Computing Base (assumed, not proven)
 
@@ -131,6 +139,10 @@ cargo kani --lib -j 8 --output-format=terse
 # locally needs Verus installed under ~/.local/opt/verus or VERUS_BIN)
 ./scripts/verus_check.sh
 cargo test -p oifs-verified-bitmap -p oifs-verified-sst -p oifs-verified-journal
+
+# TLA+ protocol model checks (also run in `.github/workflows/rust.yml`;
+# locally needs Java + tla2tools.jar)
+./scripts/tla_check.sh
 
 # UB checks (installs nothing; needs `rustup component add miri`)
 ./scripts/miri_check.sh

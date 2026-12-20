@@ -316,15 +316,37 @@ fn patch_image_bytes(path: &std::path::Path, offset: u64, bytes: &[u8]) {
 }
 
 fn recompute_inode_v3_crc(path: &std::path::Path, slot_offset: u64) {
+    use oifs::inode_format::{
+        INODE_SLOT_SIZE, INODE_V2_CRC32C_OFFSET, INODE_V2_RECORD_VERSION_GENERATION,
+        INODE_V2_RECORD_VERSION_OFFSET, INODE_V2_RECORD_VERSION_XATTR, INODE_V2_XATTR_BLOCK_OFFSET,
+        INODE_V4_RESERVED_START, INODE_V5_RESERVED_START,
+    };
     use std::io::{Read, Seek, SeekFrom};
+
     let mut f = fs::OpenOptions::new().read(true).open(path).unwrap();
     f.seek(SeekFrom::Start(slot_offset)).unwrap();
-    let mut prefix = [0u8; oifs::inode_format::INODE_V2_CRC32C_OFFSET];
-    f.read_exact(&mut prefix).unwrap();
-    let crc = oifs::journal::crc32c(&prefix);
+    let mut slot = [0u8; INODE_SLOT_SIZE];
+    f.read_exact(&mut slot).unwrap();
+    let crc = match slot[INODE_V2_RECORD_VERSION_OFFSET] {
+        INODE_V2_RECORD_VERSION_GENERATION => {
+            let mut covered = [0u8; INODE_V2_CRC32C_OFFSET + 16];
+            covered[..INODE_V2_CRC32C_OFFSET].copy_from_slice(&slot[..INODE_V2_CRC32C_OFFSET]);
+            covered[INODE_V2_CRC32C_OFFSET..]
+                .copy_from_slice(&slot[INODE_V2_XATTR_BLOCK_OFFSET..INODE_V5_RESERVED_START]);
+            oifs::journal::crc32c(&covered)
+        }
+        INODE_V2_RECORD_VERSION_XATTR => {
+            let mut covered = [0u8; INODE_V2_CRC32C_OFFSET + 8];
+            covered[..INODE_V2_CRC32C_OFFSET].copy_from_slice(&slot[..INODE_V2_CRC32C_OFFSET]);
+            covered[INODE_V2_CRC32C_OFFSET..]
+                .copy_from_slice(&slot[INODE_V2_XATTR_BLOCK_OFFSET..INODE_V4_RESERVED_START]);
+            oifs::journal::crc32c(&covered)
+        }
+        _ => oifs::journal::crc32c(&slot[..INODE_V2_CRC32C_OFFSET]),
+    };
     patch_image_bytes(
         path,
-        slot_offset + oifs::inode_format::INODE_V2_CRC32C_OFFSET as u64,
+        slot_offset + INODE_V2_CRC32C_OFFSET as u64,
         &crc.to_le_bytes(),
     );
 }

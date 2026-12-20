@@ -120,8 +120,7 @@ PutMem ==
     /\ UNCHANGED <<
         sstVersions, activeSnaps, snapExpected,
         flushPhase, flushCommitSeq, flushPinnedSnaps, flushInputVersions,
-        compactPhase, compactSnaps, compactInput
-    >>
+        compactPhase, compactSnaps, compactInput >>
 
 \* Phase 1 of `direct_flush`: pin `ActiveSnapSeqs \cup {prev_last_seq}` before releasing lock.
 BeginDirectFlush ==
@@ -139,8 +138,7 @@ BeginDirectFlush ==
           /\ flushPhase' = "FLUSHING"
     /\ UNCHANGED <<
         lastSeq, memVersions, sstVersions, activeSnaps, snapExpected,
-        compactPhase, compactSnaps, compactInput
-    >>
+        compactPhase, compactSnaps, compactInput >>
 
 \* Phase 2 of `direct_flush`: prune shadowed versions per pinned stripe, install SST, delete dead blobs.
 FinishDirectFlush ==
@@ -167,8 +165,7 @@ BeginCompact ==
     /\ compactPhase' = "COMPACTING"
     /\ UNCHANGED <<
         lastSeq, memVersions, sstVersions, liveBlobs, activeSnaps, snapExpected,
-        flushPhase, flushCommitSeq, flushPinnedSnaps, flushInputVersions
-    >>
+        flushPhase, flushCommitSeq, flushPinnedSnaps, flushInputVersions >>
 
 \* Phase 2 of background compaction: install compacted SSTs and GC dead external blobs.
 FinishCompact ==
@@ -182,8 +179,7 @@ FinishCompact ==
     /\ compactInput' = {}
     /\ UNCHANGED <<
         lastSeq, memVersions, activeSnaps, snapExpected,
-        flushPhase, flushCommitSeq, flushPinnedSnaps, flushInputVersions
-    >>
+        flushPhase, flushCommitSeq, flushPinnedSnaps, flushInputVersions >>
 
 \* Non-blocking snapshot creation — allowed concurrently during flush and compaction!
 TakeSnapshot(sid) ==
@@ -194,8 +190,7 @@ TakeSnapshot(sid) ==
     /\ UNCHANGED <<
         lastSeq, memVersions, sstVersions, liveBlobs,
         flushPhase, flushCommitSeq, flushPinnedSnaps, flushInputVersions,
-        compactPhase, compactSnaps, compactInput
-    >>
+        compactPhase, compactSnaps, compactInput >>
 
 \* Snapshot handle dropped, releasing its visibility pin.
 DropSnapshot(sid) ==
@@ -205,8 +200,7 @@ DropSnapshot(sid) ==
     /\ UNCHANGED <<
         lastSeq, memVersions, sstVersions, liveBlobs,
         flushPhase, flushCommitSeq, flushPinnedSnaps, flushInputVersions,
-        compactPhase, compactSnaps, compactInput
-    >>
+        compactPhase, compactSnaps, compactInput >>
 
 -----------------------------------------------------------------------------
 (* Next State Relation *)

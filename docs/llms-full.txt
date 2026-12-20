@@ -1,6 +1,6 @@
 # OIFS (O's Inode File System) — Full Technical Reference for AI Agents
 
-> Single-file, containerized POSIX inode filesystem engine in Rust (Edition 2024, Apache-2.0). Version: `1.10.0`. Repository: `https://github.com/ych/oifs`. Docs: `https://ych.github.io/oifs/`. Schema: `https://ych.github.io/oifs/mcp-tools.schema.json`.
+> Single-file, containerized POSIX inode filesystem engine in Rust (Edition 2024, Apache-2.0). Version: `1.11.0`. Repository: `https://github.com/ych/oifs`. Docs: `https://ych.github.io/oifs/`. Schema: `https://ych.github.io/oifs/mcp-tools.schema.json`.
 
 ## 1. Architecture Summary
 
@@ -67,6 +67,6 @@ Full `inputSchema` definitions are published at [`docs/mcp-tools.schema.json`](h
 
 - `cargo test --features mcp` — full unit, MCP JSON-RPC (tools, annotations, resources, schema sync), differential fuzz, crash-VFS, FFI, C++, Keyslot/IPC, and FUSE/NFS integration suites.
 - `cargo kani --lib -j 8 --output-format=terse` — **192 AWS Kani (CBMC)** formal proofs (8 function contracts + 184 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs; 34 fast harnesses in CI via `./scripts/kani_fast_check.sh`) covering block addressing, 511-slot indirect (`OIND`) & 4088 B directory (`ODIR`) CRC32C trailers, WAL v2 epoch fencing/coalescing equivalence, Inode v3/v4/v5 CRC32C, Block 0 feature flags & Keyslot parsing, `OIFSSST2` prefix restarts & MVCC snapshots, columnar `ZoneMap` pruning & parser safety, encryption nonce injectivity & domain separation, SIMD filters, cross-image splice invariants, and shared-disk locking/pool eviction/run coalescing.
-- `./scripts/verus_check.sh` — **4 Verus `#![no_std]` production crates** directly linked by `oifs` (**188 verified items, 0 errors**, zero `assume`/`admit`/`external_body`): `oifs-verified-bitmap` (91), `oifs-verified-sst` (37), `oifs-verified-journal` (15), `oifs-verified-extents` (45).
+- `./scripts/verus_check.sh` — **5 Verus `#![no_std]` production crates** directly linked by `oifs` (**209 verified items, 0 errors**, zero `assume`/`admit`/`external_body`): `oifs-verified-bitmap` (91), `oifs-verified-sst` (37), `oifs-verified-journal` (15), `oifs-verified-extents` (45), `oifs-verified-lock` (21).
 - `./scripts/tla_check.sh`, `./scripts/sanitizer_check.sh` & `./scripts/miri_check.sh` — **3 TLA+ protocol specs** (TLC in CI), ASan/LSan (Linux)/UBSan/TSan CI over FFI/C++/concurrency suites (incl. `shared_volume_test` and `shared_pool_test`), and Miri UB checks.
 - **Third-Party Ledger Attestation**: [BaaaTON Audit Report (`pg_dyn_mcp_mwrq0scq_v6be`)](https://baaaton.com/agora/pg_dyn_mcp_mwrq0scq_v6be) & [JSON Verify API](https://baaaton.com/api/v1/certify/verify/pg_dyn_mcp_mwrq0scq_v6be).

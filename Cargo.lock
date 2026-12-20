@@ -981,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "oifs"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "aes",
  "aes-gcm",

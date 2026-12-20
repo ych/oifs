@@ -875,9 +875,9 @@ int32_t oifs_remove_xattr(OIFSHandle *handle, const char *path, const char *name
  * runtime version provided by the loaded liboifs dynamic library.
  */
 #define OIFS_VERSION_MAJOR 1
-#define OIFS_VERSION_MINOR 10
+#define OIFS_VERSION_MINOR 11
 #define OIFS_VERSION_PATCH 0
-#define OIFS_VERSION_STRING "1.10.0"
+#define OIFS_VERSION_STRING "1.11.0"
 #define OIFS_VERSION_CODE (((uint64_t)OIFS_VERSION_MAJOR << 32) | ((uint64_t)OIFS_VERSION_MINOR << 16) | (uint64_t)OIFS_VERSION_PATCH)
 
 /*

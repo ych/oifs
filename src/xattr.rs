@@ -1,6 +1,6 @@
 //! POSIX Extended Attributes (`xattr`) per-inode block codec (`OXAT` / `OXAE`).
 //!
-//! Each inode with one or more extended attributes points [`Inode::xattr_block`]
+//! Each inode with one or more extended attributes points [`crate::inode::Inode::xattr_block`]
 //! to a single 4 KiB data block:
 //! - **Plaintext (`OXAT`)**: 16-byte header (`magic[4] + version[2] + count[2] +
 //!   payload_len[4] + crc32c[4]`) followed by sorted TLV `(key, value)` entries.

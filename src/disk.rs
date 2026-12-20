@@ -1615,7 +1615,7 @@ impl DiskManager {
     /// Default storage mode: honors process override, `OIFS_STORAGE_MODE` (`mmap` / `pread` / `file_io`),
     /// falling back to [`StorageMode::Mmap`].
     #[inline]
-    fn default_storage_mode() -> StorageMode {
+    pub(crate) fn default_storage_mode() -> StorageMode {
         crate::storage::default_storage_mode()
     }
 
@@ -3884,7 +3884,7 @@ impl DiskManager {
     }
 
     /// Returns the number of physical data blocks allocated for this directory.
-    /// Handles backward-compatibility where legacy images have inode.size == 0 and inode.blocks[0] != 0.
+    /// Handles backward-compatibility where legacy images have `inode.size == 0` and `inode.blocks[0] != 0`.
     #[inline]
     pub fn dir_num_blocks(inode: &Inode) -> usize {
         crate::directory::dir_block_count(inode.size, inode.blocks[0], BLOCK_SIZE as u64)
@@ -7350,7 +7350,7 @@ impl DiskManager {
     /// * `inode_id` - The inode ID of the file to read
     ///
     /// # Returns
-    /// The file's data as a Vec<u8>. If the file is compressed, it will be
+    /// The file's data as a `Vec<u8>`. If the file is compressed, it will be
     /// automatically decompressed before returning.
     pub fn read_data(&self, inode_id: u64) -> Result<Vec<u8>, DiskManagerError> {
         let t0 = self.metrics.start_timer();
@@ -8117,7 +8117,7 @@ impl DiskManager {
 
     /// Writes data to a file (default: no pre-compression filters)
     ///
-    /// For custom filter pipeline (Delta / Shuffle / typesize), use [`write_data_with_filters`].
+    /// For custom filter pipeline (Delta / Shuffle / typesize), use [`Self::write_data_with_filters`].
     pub fn write_data(
         &self,
         inode_id: u64,
@@ -13065,7 +13065,7 @@ pub(crate) fn single_block_pin_range(
 /// - [`Self::Mmap`]: directly borrows the memory-mapped region across arbitrary contiguous
 ///   extents under [`StorageMode::Mmap`].
 /// - [`Self::CachedPage`]: holds an `Arc`-pinned 4 KiB page from `FileIo`'s user-space
-///   [`crate::storage::DataPageCache`] for single-block raw reads (isolated via COW if written).
+///   `DataPageCache` for single-block raw reads (isolated via COW if written).
 #[derive(Debug, Clone)]
 pub enum PinnedReadSlice<'s> {
     Mmap(&'s [u8]),
@@ -13224,7 +13224,7 @@ impl<'s, 'a> FileReadHandle<'s, 'a> {
     /// Returns a zero-copy [`PinnedReadSlice`] when possible:
     /// - Under [`StorageMode::Mmap`]: contiguous raw extents of any size (`Mmap`).
     /// - Under [`StorageMode::FileIo`]: single-block (`<= 4 KiB`, non-cross-block-boundary)
-    ///   raw reads served directly via an `Arc<[u8; BLOCK_SIZE]>` pinned in [`DataPageCache`]
+    ///   raw reads served directly via an `Arc<[u8; BLOCK_SIZE]>` pinned in `DataPageCache`
     ///   (`CachedPage`, isolated by COW if overwritten while pinned).
     ///
     /// Returns `Ok(None)` when zero-copy pinning does not apply (multi-block `FileIo`,
@@ -13263,6 +13263,12 @@ impl<'s, 'a> FileReadHandle<'s, 'a> {
             })),
             None => Ok(None),
         }
+    }
+
+    /// Returns a stateful [`std::io::Read`] + [`std::io::Seek`] cursor over this handle.
+    #[inline]
+    pub fn cursor(&self) -> crate::io_adapters::FileReadCursor<'_, 's, 'a> {
+        crate::io_adapters::FileReadCursor::new(self)
     }
 
     /// Reads up to `buf.len()` bytes starting at `file_offset`.

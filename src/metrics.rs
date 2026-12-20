@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-/// Number of histogram buckets in [`LatencyHistogram`].
+/// Number of histogram buckets in `LatencyHistogram`.
 ///
 /// - Buckets `0..4`: exact `0, 1, 2, 3` ns.
 /// - Buckets `4..120`: `29` binary powers (`2^2 ..= 2^30`) × `4` linear sub-buckets
@@ -49,7 +49,7 @@ pub const fn bucket_upper_bound_ns(bucket: usize) -> u64 {
     lo + step - 1
 }
 
-/// Snapshot summary statistics computed from a [`LatencyHistogram`].
+/// Snapshot summary statistics computed from a `LatencyHistogram`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LatencyStats {
     pub count: u64,

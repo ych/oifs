@@ -994,6 +994,12 @@ impl SharedFileReader {
         buf[..n].copy_from_slice(&full[start..end]);
         Ok(n)
     }
+
+    /// Returns a stateful [`std::io::Read`] + [`std::io::Seek`] cursor over this reader.
+    #[inline]
+    pub fn cursor(&self) -> crate::io_adapters::SharedFileCursor<'_> {
+        crate::io_adapters::SharedFileCursor::new(self)
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -1025,6 +1031,46 @@ impl SharedFileWriter {
             return Ok(buf.clone());
         }
         self.vol.read_file_data(self.inode_id, &self.base_inode)
+    }
+
+    /// Reads bytes starting at `file_offset` from the current view (staged buffer if
+    /// modified, else on-disk committed data).
+    pub fn read_at(&self, file_offset: u64, buf: &mut [u8]) -> Result<usize, DiskManagerError> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if let Some(staged) = &self.staged {
+            let Ok(start) = usize::try_from(file_offset) else {
+                return Ok(0);
+            };
+            if start >= staged.len() {
+                return Ok(0);
+            }
+            let n = buf.len().min(staged.len() - start);
+            buf[..n].copy_from_slice(&staged[start..start + n]);
+            return Ok(n);
+        }
+        let logical_size = self.base_inode.logical_size();
+        if file_offset >= logical_size {
+            return Ok(0);
+        }
+        let full = self.vol.read_file_data(self.inode_id, &self.base_inode)?;
+        let Ok(start) = usize::try_from(file_offset) else {
+            return Ok(0);
+        };
+        if start >= full.len() {
+            return Ok(0);
+        }
+        let n = buf.len().min(full.len() - start);
+        buf[..n].copy_from_slice(&full[start..start + n]);
+        Ok(n)
+    }
+
+    /// Returns a stateful [`std::io::Read`] + [`std::io::Write`] + [`std::io::Seek`]
+    /// cursor over this writer's staged view.
+    #[inline]
+    pub fn cursor(&mut self) -> crate::io_adapters::SharedWriteCursor<'_> {
+        crate::io_adapters::SharedWriteCursor::new(self)
     }
 
     /// Sets the compression mode applied on [`Self::commit`].

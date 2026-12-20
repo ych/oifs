@@ -2,8 +2,19 @@
 name = "oifs"
 version = "1.10.0"
 edition = "2024"
+rust-version = "1.92"
 authors = ["Yu-Chun Huang <ych@ychuang.org>"]
 license = "Apache-2.0"
+description = "High-performance, single-file POSIX inode filesystem engine in Rust with WAL v2, XAES-256-GCM encryption, SIMD compression, embedded MVCC KV, columnar storage, shared-disk multi-process support, and FUSE/NFSv3 mounting"
+readme = "README.md"
+repository = "https://github.com/ych/oifs"
+homepage = "https://ych.github.io/oifs/"
+documentation = "https://docs.rs/oifs"
+keywords = ["filesystem", "inode", "storage", "embedded", "compression"]
+categories = ["filesystem", "database-implementations", "compression"]
+
+[package.metadata.docs.rs]
+features = ["cli", "mcp"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

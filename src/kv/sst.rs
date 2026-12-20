@@ -18,7 +18,7 @@
 //! - `OIFSSST2` (v2): MVCC `(user_key ASC, seq_no DESC)` internal keys + prefix compression
 //!   with sparse `u16` restart offsets + 12-byte trailer (`crc32c` stays at `[4092..4096]`).
 //!
-//! Every data block is exactly 4096 bytes so OIFS [`FileReadHandle::pinned_slice`] can
+//! Every data block is exactly 4096 bytes so OIFS [`crate::disk::FileReadHandle::pinned_slice`] can
 //! hand out zero-copy `Mmap` or `DataPageCache` slices and binary search in place.
 
 use super::bloom::{BloomFilter, MAX_BLOOM_SERIALIZED_BYTES};

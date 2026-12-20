@@ -901,7 +901,7 @@ impl OifsNfsFs {
         self.mount_sealed.store(true, Ordering::Release);
     }
 
-    /// Returns `true` after [`seal_mount`] has closed `MNTPROC3_MNT`.
+    /// Returns `true` after [`Self::seal_mount`] has closed `MNTPROC3_MNT`.
     #[inline]
     pub fn is_mount_sealed(&self) -> bool {
         self.mount_sealed.load(Ordering::Acquire)

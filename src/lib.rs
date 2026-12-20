@@ -1,3 +1,58 @@
+//! # OIFS — O's Inode File System
+//!
+//! A high-performance, single-file POSIX-like inode filesystem engine in Rust
+//! (Edition 2024). OIFS packs directories, files, metadata WAL v2 journaling,
+//! `XAES-256-GCM` / `XChaCha20-Poly1305` encryption, SIMD numerical compression
+//! filters, embedded MVCC KV tables, columnar numeric storage, and FUSE/NFSv3
+//! mount engines inside a single portable `.img` file.
+//!
+//! ## Choosing an Entry Point
+//!
+//! | Workload | Recommended API |
+//! | :--- | :--- |
+//! | Single-process read/write or read-only container | [`OpenOptions`] → [`DiskManager`] (+ [`ReadSession`] / [`FileReadHandle::cursor`]) |
+//! | Daemonless multi-process / NFS / Lustre / 1,000+ images | [`SharedVolume`] + [`SharedImagePool`] (+ [`SharedFileCursor`] / [`SharedWriteCursor`]) |
+//! | Embedded LSM-Lite / WiscKey KV store inside `.img` | [`DiskManager::kv_open_table`] → [`KvTable`] / [`KvSnapshot`] |
+//! | Columnar numeric analytics with `ZoneMap` pruning | [`ColumnWriter`] / [`ColumnReader`] |
+//! | Native OS mounting | [`OifsFuseFs`] (FUSE ABI v7.28) / [`OifsNfsServer`] (loopback NFSv3) |
+//!
+//! ## Quick Start
+//!
+//! ```
+//! use std::io::{Read, Seek, SeekFrom};
+//! use oifs::prelude::*;
+//!
+//! let path = std::env::temp_dir().join(format!("oifs_doctest_{}.img", std::process::id()));
+//! let _ = std::fs::remove_file(&path);
+//!
+//! let dm = OpenOptions::new()
+//!     .size_mb(8)
+//!     .journal(true)
+//!     .open(&path)?;
+//!
+//! let id = dm.create_file_with_data(0, "hello.txt", b"hello oifs!", CompressionMode::Never)?;
+//! let session = dm.begin_read();
+//! let handle = session.open_file(id)?;
+//! let mut cursor = handle.cursor();
+//! cursor.seek(SeekFrom::Start(6))?;
+//! let mut out = String::new();
+//! cursor.read_to_string(&mut out)?;
+//! assert_eq!(out, "oifs!");
+//! drop(handle);
+//! drop(session);
+//! drop(dm);
+//!
+//! let _ = std::fs::remove_file(&path);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! ## Cargo Feature Flags
+//!
+//! - `cli` *(default)*: builds the `oifs` CLI binary (`clap`).
+//! - `io_uring` *(default, Linux only)*: enables the Linux `io_uring` read backend.
+//! - `mcp`: builds the local `oifs_mcp` stdio JSON-RPC server.
+//! - `blosc2`: enables optional native C-Blosc2 interop wrappers.
+
 pub mod allocator;
 pub mod auto_defrag;
 pub mod bitmap;
@@ -10,6 +65,7 @@ pub mod filters;
 pub mod fuse;
 pub mod inode;
 pub mod inode_format;
+pub mod io_adapters;
 pub mod io_engine;
 pub mod ipc;
 pub mod journal;
@@ -17,6 +73,7 @@ pub mod keyslot;
 pub mod kv;
 pub mod metrics;
 pub mod nfs;
+pub mod open_options;
 pub mod session;
 pub mod shared_lock;
 pub mod shared_pool;
@@ -35,12 +92,16 @@ pub use columnar::{
     ZoneMap,
 };
 pub use disk::{
-    AutoGrowConfig, BatchCommitResult, BatchOp, CloneMethod, CreateOrOpenOutcome, DiskManager,
-    DiskManagerError, DurabilityMode, FileReadHandle, LogicalRun, OifsAsyncTask, PinnedReadSlice,
-    ReadRequest, ReadSession, ReflinkFallback, RenameOutcome, ResizeMethod, ResizeStats,
-    ScrubIssue, ScrubIssueKind, ScrubReport, SeekWhence, SpliceOptions, SplicePartition,
-    SpliceStats, SpliceTrimMode, TransferMethod, TransferOptions, TransferStats, VacuumOptions,
-    VacuumStats, WriteBatch, can_splice_fast_path, canonical_file_id, classify_reflink_errno,
+    AutoGrowConfig, BatchCommitResult, BatchOp, CloneMethod, CompressionMode, CreateOrOpenOutcome,
+    DiskManager, DiskManagerError, DurabilityMode, FileReadHandle, LogicalRun, OifsAsyncTask,
+    PinnedReadSlice, ReadRequest, ReadSession, ReflinkFallback, RenameOutcome, ResizeMethod,
+    ResizeStats, ScrubIssue, ScrubIssueKind, ScrubReport, SeekWhence, SpliceOptions,
+    SplicePartition, SpliceStats, SpliceTrimMode, TransferMethod, TransferOptions, TransferStats,
+    VacuumOptions, VacuumStats, WriteBatch,
+};
+#[doc(hidden)]
+pub use disk::{
+    can_splice_fast_path, canonical_file_id, classify_reflink_errno,
     clear_unsupported_reflink_cache, coalesce_logical_runs, combine_transfer_tier,
     is_reflink_device_pair_unsupported, mark_reflink_device_pair_unsupported, plan_splice_partition,
     punch_host_file_blocks, punch_table_slot, push_logical_block_run, rebase_chunk_entry,
@@ -51,6 +112,7 @@ pub use encryption::EncryptionCipher;
 pub use filters::{FilterConfig, FilterPipeline, FilterType};
 pub use fuse::{FuseAttr, FuseDirEntry, FuseMountOptions, OifsFuseFs};
 pub use inode_format::INODE_FORMAT_V2;
+pub use io_adapters::{FileReadCursor, SharedFileCursor, SharedWriteCursor};
 pub use io_engine::IoBackend;
 pub use ipc::{MasterInfo, SessionEvent, SessionMode};
 pub use journal::{JournalState, MetadataOp, Transaction};
@@ -63,6 +125,7 @@ pub use kv::{
 };
 pub use metrics::{CacheMetrics, LatencyStats, OifsMetricsSnapshot};
 pub use nfs::{NfsFileHandle, NfsMountOptions, OifsNfsFs, OifsNfsServer};
+pub use open_options::OpenOptions;
 pub use session::{OifsSession, SessionError};
 pub use shared_lock::{
     EffectiveCoherence, OpenWriteBehavior, PathWalkMode, SharedCoherenceMode, SharedDiskOptions,
@@ -74,6 +137,27 @@ pub use shared_volume::{
 pub use storage::StorageMode;
 pub use xattr::{XATTR_CREATE, XATTR_REPLACE};
 pub use zstd_pool::{MAX_ZSTD_DICT_BYTES, ZstdDictRegistry};
+
+/// Convenient re-exports for everyday Rust library usage (`use oifs::prelude::*;`).
+pub mod prelude {
+    pub use crate::columnar::{
+        ColumnReader, ColumnSlice, ColumnSpec, ColumnType, ColumnWriter, RowPredicate, ScalarPred,
+        ScalarValue,
+    };
+    pub use crate::disk::{
+        AutoGrowConfig, CompressionMode, DiskManager, DiskManagerError, DurabilityMode,
+        FileReadHandle, ReadSession, WriteBatch,
+    };
+    pub use crate::encryption::EncryptionCipher;
+    pub use crate::filters::FilterConfig;
+    pub use crate::io_adapters::{FileReadCursor, SharedFileCursor, SharedWriteCursor};
+    pub use crate::kv::{KvOptions, KvSnapshot, KvTable, KvWriteBatch};
+    pub use crate::open_options::OpenOptions;
+    pub use crate::shared_lock::SharedDiskOptions;
+    pub use crate::shared_pool::{SharedImagePool, SharedPoolConfig};
+    pub use crate::shared_volume::{SharedFileReader, SharedFileWriter, SharedVolume};
+    pub use crate::storage::StorageMode;
+}
 
 pub const BLOCK_SIZE: usize = 4096;
 

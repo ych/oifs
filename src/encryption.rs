@@ -1299,7 +1299,7 @@ pub(crate) fn verify_block0_ext_mac(
     ct_eq_slice(&expected, stored_mac)
 }
 
-/// Unlocks the image's [`EncryptionKey`] from raw Block 0 bytes and decoded [`SuperBlock`].
+/// Unlocks the image's [`EncryptionKey`] from raw Block 0 bytes and decoded [`crate::superblock::SuperBlock`].
 ///
 /// Automatically uses the `KEK -> DEK` Keyslot table when present in Block 0 `[256..4096)`,
 /// or falls back to legacy direct-KDF `derive_key(password, &sb.encryption_salt)` otherwise.

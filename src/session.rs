@@ -1119,7 +1119,7 @@ impl OifsSession {
         }
     }
 
-    /// Opens a file with the specified [`OpenMode`] matching standard POSIX semantics.
+    /// Opens a file with the specified [`crate::disk::OpenMode`] matching standard POSIX semantics.
     pub fn open_file(
         &self,
         parent_inode_id: u64,

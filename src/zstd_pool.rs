@@ -6,7 +6,7 @@
 //! 64 KiB chunk) that allocation dominates the actual compression work.
 //!
 //! Each thread keeps one compressor per compression level and one decompressor
-//! in thread-local storage. Persistent worker threads created by [`par_for_index`]
+//! in thread-local storage. Persistent worker threads created by `par_for_index`
 //! keep their thread-local contexts and scratch buffers warm across calls with
 //! zero `pthread_create` or `ZSTD_createDCtx`/`CCtx` churn.
 

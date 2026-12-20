@@ -1,6 +1,6 @@
 # OIFS (O's Inode File System)
 
-> High-performance, single-file containerized Unix-like inode filesystem engine in Rust (Edition 2024, Apache-2.0) with optional WAL v2 epoch fencing, Block 0 Keyslots (`KEK -> DEK`), `XAES-256-GCM` & `XChaCha20-Poly1305`, end-to-end metadata CRC32C (`oifs scrub`), embedded LSM-Lite/WiscKey KV (`OIFSSST2`/MVCC/CAS), columnar numeric container (`"OICOL1\0\0"`), SIMD Zstd filters, pure-Rust FUSE & zero-kext NFSv3 mounting, C/C++17/20 zero-copy bindings, 186 Kani formal proofs, and the local `oifs_mcp` MCP server.
+> High-performance, single-file containerized Unix-like inode filesystem engine in Rust (Edition 2024, Apache-2.0) with daemonless shared-disk multi-process access (`SharedVolume` / `SharedImagePool`, Local/NFS/Lustre), optional WAL v2 epoch fencing, Block 0 Keyslots (`KEK -> DEK`), `XAES-256-GCM` & `XChaCha20-Poly1305`, end-to-end metadata CRC32C (`oifs scrub`), embedded LSM-Lite/WiscKey KV (`OIFSSST2`/MVCC/CAS), columnar numeric container (`"OICOL1\0\0"`), SIMD Zstd filters, pure-Rust FUSE & zero-kext NFSv3 mounting, C/C++17/20 zero-copy bindings, 192 Kani & 188 Verus formal proofs, 3 TLA+ specs, and the local `oifs_mcp` MCP server.
 
 OIFS packs an entire POSIX directory tree into one portable `.img` file. It runs 100% locally with zero outbound network telemetry, zero hidden API tolls, and zero vendor lock-in.
 
@@ -32,7 +32,7 @@ OIFS packs an entire POSIX directory tree into one portable `.img` file. It runs
 - **Hardened Read-Only Isolation, Per-OFD Locks & Keyslots**: `--read-only` opens images `O_RDONLY` under shared OS per-OFD locks (`F_OFD_SETLK` / `flock` with explicit `unlock_whole_file` on drop) + `PROT_READ`; Block 0 Keyslots (`"OIFSKS01"`) separate per-credential KEKs from the random 256-bit DEK for O(1) rotation (`oifs passwd`) and multi-slot / hybrid PQC `X-Wing` access.
 - **Zero Vendor Lock-In (Clean Exit)**: Extract or inspect any `.img` anytime via `oifs mount` (pure-Rust FUSE ABI v7.28 or zero-kext NFSv3), `oifs cat`, `oifs scrub`, or standard Rust/C/C++ APIs.
 - **Multi-Agent Baton Relay**: Fork an entire workspace state in O(1) via `oifs clone agent_a.img agent_b.img` (APFS `clonefile` / Linux `FICLONE`) or pass `--read-only` snapshots safely between heterogeneous agents.
-- **Formal Verification & Bounds**: Verified with **186 AWS Kani (CBMC) proofs**, deterministic fault-injection simulation (DST), Bolero fuzzing, Shuttle DPOR concurrency testing, `OIND`/`ODIR`/`OXAT` metadata CRC32C, `MAX_DECOMPRESSED_STREAM_BYTES` bomb guards, and owner-only `0600` image permissions.
+- **Formal Verification & Bounds**: Verified with **192 AWS Kani (CBMC) proofs** (34 fast CI harnesses), **4 Verus `#![no_std]` production crates** (**188 verified items, 0 errors**), **3 TLA+ specs** (TLC in CI), ASan/LSan/UBSan/TSan & Miri checking, deterministic fault-injection simulation (DST), Bolero fuzzing, Shuttle DPOR concurrency testing, `OIND`/`ODIR`/`OXAT` metadata CRC32C, `MAX_DECOMPRESSED_STREAM_BYTES` bomb guards, and owner-only `0600` image permissions.
 
 ## Design Specifications (`docs/`)
 

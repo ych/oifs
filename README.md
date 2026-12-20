@@ -4,7 +4,8 @@
 [![Release](https://img.shields.io/badge/release-v1.10.0-blue.svg)](https://github.com/ych/oifs/releases/tag/1.10.0)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024%20%7C%201.85%2B-orange.svg)](Cargo.toml)
-[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-186%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
+[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-192%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
+[![Verus Verified](https://img.shields.io/badge/Verus%20Verified-188%20Items-teal.svg)](docs/formal_verification/README.md)
 [![BaaaTON Certified](https://baaaton.com/api/v1/certify/badge/pg_dyn_mcp_mwrq0scq_v6be.svg)](https://baaaton.com/agora/pg_dyn_mcp_mwrq0scq_v6be)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-0ea5e9.svg)](https://deepwiki.com/ych/oifs)
 <!-- [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/ych/oifs) -->
@@ -30,7 +31,7 @@ Choose OIFS when you need **real filesystem semantics inside a single portable f
 | Capability | **OIFS** | SQLite (Blob Store) | HDF5 | SquashFS / DwarFS |
 | :--- | :---: | :---: | :---: | :---: |
 | **Read-Write + Crash-Safe WAL** | ✅ (Ordered WAL + `fsck`) | ✅ (SQLite WAL) | ⚠️ (fragile on crash) | ❌ (read-only) |
-| **Multi-Process & OS Mount** | ✅ Master-Proxy IPC + Pure-Rust FUSE + `F_RDLCK` RO | ✅ File locks | ⚠️ SWMR only | ✅ FUSE (RO only) |
+| **Multi-Process & OS Mount** | ✅ Shared-Disk (`fcntl` 256B Locks, Local/NFS/Lustre) + IPC + FUSE + `F_RDLCK` RO | ✅ File locks | ⚠️ SWMR only | ✅ FUSE (RO only) |
 | **Built-in AEAD Encryption** | ✅ `XAES-256-GCM` / `XChaCha20-Poly1305` + SIV filenames | 🔌 Paid / third-party | ❌ | ❌ |
 | **Numerical SIMD Filters + Seekable 64K** | ✅ Delta / Shuffle / BitShuffle + 64K Zstd | ❌ | ✅ Chunked filters | ⚠️ Generic / dedup |
 | **POSIX Hierarchy & Cross-Image Reflink** | ✅ Directories, `rename`, `FICLONERANGE`, 1 OS FD | ❌ SQL tables | ⚠️ Group tree | ✅ Read-only tree |
@@ -49,7 +50,8 @@ flowchart TB
     end
 
     subgraph IPC["Multi-Process Coordination"]
-        MP["Master-Proxy IPC (fcntl Lock + UDS / TCP Challenge-Response)"]
+        SD["Daemonless Shared-Disk (SharedVolume / SharedImagePool, 256B fcntl Locks, Local/NFS/Lustre)"]
+        MP["Master-Proxy IPC (Maintenance Mode: UDS / TCP Challenge-Response)"]
     end
 
     subgraph Engine["OIFS Storage Engine (DiskManager)"]
@@ -64,6 +66,7 @@ flowchart TB
         FileIo["StorageMode::FileIo (Zero-mmap pread/pwrite + 64-Shard DataPageCache)"]
     end
 
+    Clients --> SD --> Cache
     Clients --> IPC --> Cache
     Cache --> Pipe --> WAL
     Cache --> Transfer
@@ -281,7 +284,8 @@ int main() {
 *   **Transactional WAL v2, End-to-End Metadata CRC32C & Master Fencing**: Opt-in 33-block (1 header + 128 KiB ring) WAL v2 (`WAL2` with monotonic `master_epoch` fencing against stale zombie writes), Block 0 `FeatureFlagsHeader` (`OIFX`) & `MasterFencingSlot` (`OFEN`), per-OFD locking (`F_OFD_SETLK` / `flock` with explicit `unlock_whole_file` across concurrent `fork()`), Inode v3/v4 CRC32C + POSIX `xattr` + `SEEK_DATA`/`SEEK_HOLE`, `FEATURE_INCOMPAT_METADATA_CRC` indirect (`OIND`) & directory (`ODIR`) CRC32C with online `oifs scrub`, and Prometheus runtime latency metrics (`oifs metrics`).
 *   **128B Cache-Line Isolation & 32-Shard Concurrency**: 32-shard Fibonacci-hashed `BoundedInodeCache` & `ShardedDirCache`, 16/64-shard caches and `zstd_pool` workers isolated with 128-byte `CachePadded` alignment against cross-core false sharing, out-of-lock SIMD filter / Zstd / AEAD execution, and non-blocking `flush()`.
 *   **Hardened Cryptography & Keyslots (`KEK -> DEK`)**: Block 0 `"OIFSKS01"` Keyslots with persisted OWASP/RFC 9106 Argon2id (`64 MiB`, `t=3`, `p=4`), O(1) rotation (`oifs passwd`), `RawKey256` & hybrid PQC `X-Wing` hooks, BLAKE2b-512 subkeys, SuperBlock `header_mac` anti-downgrade authentication, default hardware-accelerated C2SP `XAES-256-GCM` + RFC 8452 `AES-256-GCM-SIV` filenames (plus legacy `XChaCha20-Poly1305`), zeroed block reuse, owner-only `0600` files, bounded OOM/bomb protections, and loopback-only default TCP IPC (`--allow-remote-ipc` opt-in).
-*   **Formal Verification & Quality Assurance**: **186 AWS Kani (CBMC) formal proofs** (8 function contracts + 178 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs), deterministic fault-injection simulation (DST), Bolero property/fuzz testing, Shuttle DPOR concurrency testing, and **94 integration test suites** (see [`SECURITY.md`](SECURITY.md)).
+*   **Daemonless Shared-Disk Multi-Process & Bounded Image Pool (`SharedVolume` / `SharedImagePool`)**: Direct multi-process and multi-threaded access over Local FS, NFSv3/v4, and Lustre with zero sidecar files. Narrows `fcntl` byte-range locks (`F_OFD_SETLK` / `F_SETLK`) to individual 256-byte inode slots (Level 1) and the bitmap/WAL region (Level 2), coalesces same-process readers via a 64-shard `InodeLeaseTable`, uses optimistic CRC32C+`generation` path walks, streams payloads `> 64 KiB` via lock-free 2-Phase CoW with zero-allocation contiguous run coalescing and orphan block reclamation, and manages 1,000+ images inside a bounded 64-shard `SharedImagePool` with Second-Chance Clock eviction and busy-lease protection.
+*   **Formal Verification & Quality Assurance**: **192 AWS Kani (CBMC) formal proofs** (8 function contracts + 184 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs; 34 fast harnesses run in CI), **4 Verus `#![no_std]` production crates** directly linked by `oifs` (**188 verified items, 0 errors**, zero `assume`/`admit`/`external_body`), **3 TLA+ protocol specs** (TLC in CI), ASan/LSan/UBSan/TSan & Miri checking, deterministic fault-injection simulation (DST), Bolero property/fuzz testing, Shuttle DPOR concurrency testing, and **98 integration test suites** (see [`SECURITY.md`](SECURITY.md)).
 
 ---
 
@@ -293,7 +297,8 @@ int main() {
 | Native Kernel FUSE Mount (`oifs mount`) | ✅ `/dev/fuse` + `fusermount3` | ✅ `macFUSE 5.x` (`SCM_RIGHTS`) | ❌ Userspace `dispatch_frame` only |
 | Cross-Image Zero-Copy Reflink (`FICLONERANGE` / `clonefile`) | ✅ Btrfs / XFS / bcachefs / Lustre Lreflink | ✅ Whole-image APFS `clonefile`; sub-range raw fallback | ❌ Raw block fallback |
 | `IoBackend::IoUring` | ✅ (`--features io_uring`, default) | ↩️ Falls back to `Pread` | ↩️ Falls back to `Pread` |
-| Master-Proxy Multi-Process IPC | ✅ UDS & TCP | ✅ UDS & TCP | ❌ Standalone only |
+| Shared-Disk Multi-Process (`SharedVolume` / `SharedImagePool`) | ✅ `F_OFD_SETLK` (Local/NFS/Lustre) | ✅ `F_SETLK` (Local/NFS) | ❌ Standalone only |
+| Master-Proxy Multi-Process IPC (Maintenance Mode) | ✅ UDS & TCP | ✅ UDS & TCP | ❌ Standalone only |
 
 | Cargo Feature Flag | Default | Description |
 | :--- | :---: | :--- |
@@ -327,7 +332,7 @@ Measured on **Apple M5 Pro, 64 GiB RAM, macOS (`aarch64`, `--release`)**, operat
 ## Build, Test & Formal Verification
 
 ```bash
-# Run all 94 integration suites + unit tests
+# Run all 98 integration suites + unit tests
 cargo test --release
 
 # Run key suites under pure pread/pwrite StorageMode::FileIo (zero mmap)
@@ -336,7 +341,12 @@ OIFS_STORAGE_MODE=pread cargo test --release --test transfer_test --test rename_
 # Run live kernel FUSE mount E2E tests & APFS benchmark (requires macFUSE or /dev/fuse)
 cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
 
-# Run all 186 Kani formal verification proofs in parallel
+# Run unbounded Verus proofs (4 #![no_std] crates, 188 verified items), Kani fast subset (34), and TLA+ (3 specs)
+./scripts/verus_check.sh
+./scripts/kani_fast_check.sh fast
+./scripts/tla_check.sh
+
+# Run all 192 Kani formal verification proofs in parallel
 cargo kani --lib -j 8 --output-format=terse
 
 # One-click pre-release verification (fmt, clippy, build, test, shuttle, kani, coverage)

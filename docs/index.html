@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OIFS — High-Performance Single-File POSIX Filesystem in Rust</title>
-  <meta name="description" content="OIFS (O's Inode File System) is a high-performance single-file POSIX filesystem in Rust with Block 0 Keyslot KEK/DEK XAES-256-GCM &amp; XChaCha20-Poly1305 encryption, SIMD Zstd compression &amp; columnar numeric storage, embedded OIFSSST2 MVCC KV, end-to-end metadata CRC32C &amp; scrub, dynamic Auto-Grow/Vacuum, WAL v2, FUSE/NFSv3 mounting, C/C++ zero-copy API, 186 Kani formal proofs, and an AI MCP server.">
+  <meta name="description" content="OIFS (O's Inode File System) is a high-performance single-file POSIX filesystem in Rust with daemonless shared-disk multi-process access (Local/NFS/Lustre), Block 0 Keyslot KEK/DEK XAES-256-GCM &amp; XChaCha20-Poly1305 encryption, SIMD Zstd compression &amp; columnar numeric storage, embedded OIFSSST2 MVCC KV, end-to-end metadata CRC32C &amp; scrub, dynamic Auto-Grow/Vacuum, WAL v2, FUSE/NFSv3 mounting, C/C++ zero-copy API, 192 Kani &amp; 188 Verus formal proofs, and an AI MCP server.">
   <meta name="keywords" content="OIFS, Rust filesystem, single-file filesystem, embedded storage, POSIX, FUSE, NFSv3, XAES-256-GCM, Keyslot, Argon2id, XChaCha20-Poly1305, Zstd, SIMD, Delta BitShuffle, WAL, Kani formal verification, MCP server">
   <link rel="canonical" href="https://ych.github.io/oifs/">
   <link rel="alternate" type="text/plain" href="llms.txt" title="LLM Manifest">
@@ -182,7 +182,8 @@
       <div class="badge-row">
         <span class="badge">Rust Edition 2024</span>
         <span class="badge">Apache-2.0</span>
-        <span class="badge">186 Kani Proofs</span>
+        <span class="badge">192 Kani Proofs</span>
+        <span class="badge">188 Verus Proofs</span>
         <span class="badge">C &amp; C++17/20 Native API</span>
         <span class="badge">FUSE &amp; Zero-Kext NFSv3</span>
       </div>
@@ -224,7 +225,7 @@
         </article>
         <article class="card">
           <h3>C/C++ Zero-Copy API &amp; AI MCP Server</h3>
-          <p>Header-only Modern C++17/20 wrapper (<code>oifs.hpp</code> with C++20 <code>co_await</code> &amp; <code>PinnableSlice</code>), C FFI (<code>oifs.h</code>), explicit <code>WriteBatch</code> &amp; Auto-Grow/Vacuum, 18-tool annotated MCP server + Resources, and 186 Kani formal proofs.</p>
+          <p>Header-only Modern C++17/20 wrapper (<code>oifs.hpp</code> with C++20 <code>co_await</code> &amp; <code>PinnableSlice</code>), C FFI (<code>oifs.h</code>), daemonless shared-disk <code>SharedVolume</code>/<code>SharedImagePool</code>, explicit <code>WriteBatch</code> &amp; Auto-Grow/Vacuum, 18-tool annotated MCP server + Resources, 192 Kani &amp; 188 Verus formal proofs, and 3 TLA+ specs.</p>
         </article>
       </div>
     </section>

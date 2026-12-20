@@ -4,7 +4,8 @@
 [![Release](https://img.shields.io/badge/release-v1.10.0-blue.svg)](https://github.com/ych/oifs/releases/tag/1.10.0)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024%20%7C%201.85%2B-orange.svg)](Cargo.toml)
-[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-186%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
+[![Kani Verified](https://img.shields.io/badge/Kani%20Verified-192%20Proofs-blueviolet.svg)](docs/formal_verification/README.md)
+[![Verus Verified](https://img.shields.io/badge/Verus%20Verified-188%20Items-teal.svg)](docs/formal_verification/README.md)
 [![BaaaTON Certified](https://baaaton.com/api/v1/certify/badge/pg_dyn_mcp_mwrq0scq_v6be.svg)](https://baaaton.com/agora/pg_dyn_mcp_mwrq0scq_v6be)
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-0ea5e9.svg)](https://deepwiki.com/ych/oifs)
 <!-- [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/ych/oifs) -->
@@ -30,7 +31,7 @@
 | 核心維度 | **OIFS** | SQLite（Blob 儲存） | HDF5 | SquashFS / DwarFS |
 | :--- | :---: | :---: | :---: | :---: |
 | **可讀寫＋崩潰安全 WAL** | ✅（Ordered WAL + `fsck`） | ✅（SQLite WAL） | ⚠️（崩潰易損壞） | ❌（唯讀） |
-| **多行程併發與系統掛載** | ✅ Master-Proxy IPC + 純 Rust FUSE + `F_RDLCK` 唯讀 | ✅ 檔案鎖 | ⚠️ 僅 SWMR | ✅ FUSE（僅唯讀） |
+| **多行程併發與系統掛載** | ✅ 共享磁碟（`fcntl` 256B 鎖，Local/NFS/Lustre）+ IPC + FUSE + `F_RDLCK` 唯讀 | ✅ 檔案鎖 | ⚠️ 僅 SWMR | ✅ FUSE（僅唯讀） |
 | **內建 AEAD 加密** | ✅ `XAES-256-GCM` / `XChaCha20-Poly1305` + SIV 檔名 | 🔌 需付費／外掛 | ❌ | ❌ |
 | **數值 SIMD 濾鏡＋隨機 64K 壓縮** | ✅ Delta / Shuffle / BitShuffle + 64K Zstd | ❌ | ✅ 分塊濾鏡 | ⚠️ 通用壓縮／去重 |
 | **POSIX 目錄語意與跨檔 Reflink** | ✅ 目錄樹、`rename`、`FICLONERANGE`、單一 FD | ❌ SQL 資料表 | ⚠️ Group 樹 | ✅ 唯讀目錄樹 |
@@ -49,7 +50,8 @@ flowchart TB
     end
 
     subgraph IPC["多行程協同"]
-        MP["Master-Proxy IPC (fcntl 鎖 + UDS / TCP Challenge-Response)"]
+        SD["無 Daemon 共享磁碟 (SharedVolume / SharedImagePool, 256B fcntl 鎖, Local/NFS/Lustre)"]
+        MP["Master-Proxy IPC (維護模式: UDS / TCP Challenge-Response)"]
     end
 
     subgraph Engine["OIFS 儲存引擎 (DiskManager)"]
@@ -64,6 +66,7 @@ flowchart TB
         FileIo["StorageMode::FileIo (零 mmap pread/pwrite + 64 分片 DataPageCache)"]
     end
 
+    Clients --> SD --> Cache
     Clients --> IPC --> Cache
     Cache --> Pipe --> WAL
     Cache --> Transfer
@@ -281,7 +284,8 @@ int main() {
 *   **WAL v2、全鏈路中繼資料 CRC32C 與 Master Fencing**：選配 33 區塊（1 Header + 128 KiB Ring）WAL v2（`WAL2` 含單調遞增 `master_epoch` 防殭屍寫入）、Block 0 `FeatureFlagsHeader`（`OIFX`）與 `MasterFencingSlot`（`OFEN`）、Per-OFD 鎖（`F_OFD_SETLK` / `flock` 並於卸載或 `fork` 前顯式解鎖）、Inode v3/v4 CRC32C + POSIX `xattr` + `SEEK_DATA`/`SEEK_HOLE`、`FEATURE_INCOMPAT_METADATA_CRC` 保護間接塊（`OIND`）與目錄塊（`ODIR`）並支援 `oifs scrub` 深度巡檢與 Prometheus 延遲指標（`oifs metrics`）。
 *   **128B 快取線隔離與 32 分片並行**：32 分片費氏雜湊 `BoundedInodeCache` / `ShardedDirCache`、16/64 分片底層快取、`zstd_pool` 工作竊取計數與 `auto_grow_enabled` 旁路旗標皆以 128-byte `CachePadded` 隔離消除跨核心 False Sharing，搭配鎖外 SIMD 濾鏡／壓縮／加密與非阻塞 `flush()`。
 *   **密碼學縱深防禦與 Block 0 Keyslots（`KEK -> DEK`）**：`"OIFSKS01"` Keyslot 支援持久化 OWASP Argon2id（`64 MiB`, `t=3`, `p=4`）、O(1) 金鑰輪換（`oifs passwd`）、`RawKey256` 與混合後量子 `X-Wing` 擴充、BLAKE2b-512 子金鑰隔離、SuperBlock `header_mac` 防降級驗證、預設硬體加速 C2SP `XAES-256-GCM`＋RFC 8452 `AES-256-GCM-SIV` 檔名（完整相容 `XChaCha20-Poly1305`）、新區塊清零、OOM/解壓炸彈邊界防護與預設僅綁 loopback 的 TCP IPC。
-*   **形式化驗證與測試覆蓋**：**186 項 AWS Kani (CBMC) 數學證明**（8 項函式契約＋178 項標準證明，含 5 項組合式 `#[kani::stub_verified]` 證明）、確定性故障注入測試（DST）、Bolero 模糊測試、Shuttle 並行排程驗證與 **94 組整合測試套件**（詳見 [`SECURITY.md`](SECURITY.md)）。
+*   **無 Daemon 共享磁碟多行程與有界映像檔池（`SharedVolume` / `SharedImagePool`）**：支援 Local FS、NFSv3/v4 與 Lustre 零 sidecar 直接多行程／多執行緒存取；將 `fcntl` 位元組範圍鎖（`F_OFD_SETLK` / `F_SETLK`）縮限至單一 256-byte inode slot（Level 1）與 bitmap/WAL 區段（Level 2），透過 64 分片 `InodeLeaseTable` 合併同行程讀者鎖，採用樂觀式 CRC32C+`generation` 路徑遍歷；大於 `64 KiB` 的檔案走鎖外 2-Phase CoW 連續 run 合併串流寫入與孤兒區塊回收，並以 64 分片 `SharedImagePool`（Second-Chance Clock 逐出＋使用中 lease 保護）安全管理上千顆映像檔。
+*   **形式化驗證與測試覆蓋**：**192 項 AWS Kani (CBMC) 數學證明**（8 項函式契約＋184 項標準證明，含 5 項組合式 `#[kani::stub_verified]` 證明；34 項快速子集於 CI 自動驗證）、**4 個 Verus `#![no_std]` 生產級子 Crate** 直接由 `oifs` 引用（**188 項通過，0 錯誤**，零 `assume`/`admit`/`external_body`）、**3 份 TLA+ 協定規格**（CI TLC 檢查）、ASan/LSan/UBSan/TSan 與 Miri 檢測、確定性故障注入測試（DST）、Bolero 模糊測試、Shuttle 並行排程驗證與 **98 組整合測試套件**（詳見 [`SECURITY.md`](SECURITY.md)）。
 
 ---
 
@@ -293,7 +297,8 @@ int main() {
 | 原生 FUSE 核心掛載（`oifs mount`） | ✅ `/dev/fuse` + `fusermount3` | ✅ `macFUSE 5.x`（`SCM_RIGHTS`） | ❌ 僅使用者態 `dispatch_frame` |
 | 跨映像檔零拷貝 Reflink（`FICLONERANGE` / `clonefile`） | ✅ Btrfs / XFS / bcachefs / Lustre Lreflink | ✅ 整檔 APFS `clonefile`；子區段自動降級 Raw | ❌ 降級 Raw 區塊直搬 |
 | `IoBackend::IoUring` | ✅（`--features io_uring`，預設開啟） | ↩️ 自動退回 `Pread` | ↩️ 自動退回 `Pread` |
-| Master-Proxy 多行程 IPC | ✅ UDS 與 TCP | ✅ UDS 與 TCP | ❌ 僅單行程模式 |
+| 共享磁碟多行程（`SharedVolume` / `SharedImagePool`） | ✅ `F_OFD_SETLK`（Local/NFS/Lustre） | ✅ `F_SETLK`（Local/NFS） | ❌ 僅單行程模式 |
+| Master-Proxy 多行程 IPC（維護模式） | ✅ UDS 與 TCP | ✅ UDS 與 TCP | ❌ 僅單行程模式 |
 
 | Cargo Feature Flag | 預設 | 說明 |
 | :--- | :---: | :--- |
@@ -327,7 +332,7 @@ int main() {
 ## 建置、測試與形式化驗證
 
 ```bash
-# 執行全部 94 組整合測試與單元測試
+# 執行全部 98 組整合測試與單元測試
 cargo test --release
 
 # 於純 pread/pwrite（零 mmap）模式執行核心套件
@@ -336,7 +341,12 @@ OIFS_STORAGE_MODE=pread cargo test --release --test transfer_test --test rename_
 # 執行真實核心 FUSE 掛載端對端測試與 APFS 對照 benchmark（需 macFUSE 或 /dev/fuse）
 cargo test --release --test fuse_live_mount_test -- --ignored --nocapture --test-threads=1
 
-# 平行執行全部 186 項 Kani 數學形式化證明
+# 執行 Verus 無界證明（4 個 #![no_std] crate，188 項）、Kani 快速子集（34 項）與 TLA+（3 份規格）
+./scripts/verus_check.sh
+./scripts/kani_fast_check.sh fast
+./scripts/tla_check.sh
+
+# 平行執行全部 192 項 Kani 數學形式化證明
 cargo kani --lib -j 8 --output-format=terse
 
 # 一鍵發布前檢查（fmt、clippy、build、test、shuttle、kani、coverage）

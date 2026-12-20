@@ -4,7 +4,7 @@
 
 | Version | Supported | Security Hardening |
 | :--- | :---: | :--- |
-| `1.10.x` (`master`) | ✅ Yes | Block 0 Keyslots (`KEK -> DEK`), `XAES-256-GCM` + `AES-256-GCM-SIV` (`v3`), Master Epoch Fencing + per-OFD locks, Inode/Indirect/Directory/Xattr CRC32C + `scrub`, bounded allocations, 186 Kani proofs |
+| `1.10.x` (`master`) | ✅ Yes | Block 0 Keyslots (`KEK -> DEK`), `XAES-256-GCM` + `AES-256-GCM-SIV` (`v3`), Master Epoch Fencing + per-OFD & 256B shared-disk locks, Inode/Indirect/Directory/Xattr CRC32C + `scrub`, bounded allocations, 192 Kani + 188 Verus proofs, 3 TLA+ specs |
 | `1.9.x` | ⚠️ Maintenance | Legacy `1.9.x` Keyslot/WAL/FUSE/NFS builds without Block 0 `FeatureFlagsHeader`/`MasterFencingSlot` or `OIND`/`ODIR` metadata block CRC32C |
 
 ## Security Architecture & Guarantees
@@ -26,7 +26,7 @@
    - Unix domain sockets and rendezvous files use `0700`/`0600` permissions, concurrent peer slots are bounded, and TCP IPC binds `127.0.0.1` loopback by default unless `--allow-remote-ipc` is explicitly supplied.
 
 4. **Formal Verification & Testing**:
-   - Verified continuously with **186 AWS Kani (CBMC) formal proofs** (8 function contracts + 178 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs), deterministic fault-injection simulation (DST), Bolero fuzzing targets, Shuttle DPOR concurrency scheduling tests, and **94 integration test suites**.
+   - Verified continuously with **192 AWS Kani (CBMC) formal proofs** (8 function contracts + 184 standard harnesses, including 5 compositional `#[kani::stub_verified]` proofs; 34 fast harnesses in CI), **4 Verus `#![no_std]` production crates** (**188 verified items, 0 errors**, zero `assume`/`admit`/`external_body`), **3 TLA+ protocol specs** (TLC in CI), ASan/LSan (Linux)/UBSan/TSan & Miri checking, deterministic fault-injection simulation (DST), Bolero fuzzing targets, Shuttle DPOR concurrency scheduling tests, and **98 integration test suites**.
 
 ## Cryptographic Side-Channel & Memory Hygiene
 

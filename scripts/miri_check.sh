@@ -38,7 +38,7 @@ cargo miri test --target "${TARGET}" -p oifs-verified-bitmap -p oifs-verified-ss
 echo "==> [2/3] pure-logic library tests (one Miri process per module, in parallel)"
 # Run modules concurrently: wall-clock is bounded by the slowest module (`directory::`,
 # a few minutes) instead of the sum (~25 min sequentially).
-MODULES=(sync:: bitmap:: inode:: inode_format:: xattr:: directory:: allocator::
+MODULES=(sync:: disk::sync_slots_tests::test_sync_slots_disjoint_scoped_threads bitmap:: inode:: inode_format:: xattr:: directory:: allocator::
          metrics:: superblock:: kv::bloom:: kv::sst:: kv::wal::)
 # Build once so the parallel jobs do not contend on the build lock.
 cargo miri test --target "${TARGET}" --lib --no-run
@@ -55,10 +55,12 @@ FAILED=0
 for pid in "${PIDS[@]}"; do wait "${pid}" || FAILED=1; done
 [ "${FAILED}" -eq 0 ] || { echo "==> Miri check FAILED"; exit 1; }
 
-echo "==> [3/3] zstd worker-pool task hand-off (par_for_index)"
+echo "==> [3/3] zstd worker-pool task hand-off (par_for_index & SyncSlots)"
 # The pool's worker threads are process-lifetime daemons by design, so leak checking
 # (which flags still-running threads at exit) is disabled for this step only.
 MIRIFLAGS="${MIRIFLAGS} -Zmiri-ignore-leaks" \
     cargo miri test --target "${TARGET}" --lib -- zstd_pool::tests::test_par_for_index
+MIRIFLAGS="${MIRIFLAGS} -Zmiri-ignore-leaks" \
+    cargo miri test --target "${TARGET}" --lib -- disk::sync_slots_tests::test_sync_slots_par_for_index_and_empty
 
 echo "==> Miri check passed."

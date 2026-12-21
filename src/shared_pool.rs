@@ -85,24 +85,7 @@ const _: () = {
     assert_send_sync::<SharedImagePool>();
 };
 
-/// Pure Second-Chance Clock eviction step (shared with Kani proof).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EvictDecision {
-    SkipBusy,
-    ClearAndRequeue,
-    Evict,
-}
-
-#[inline]
-const fn second_chance_decision(is_idle: bool, referenced: bool) -> EvictDecision {
-    if !is_idle {
-        EvictDecision::SkipBusy
-    } else if referenced {
-        EvictDecision::ClearAndRequeue
-    } else {
-        EvictDecision::Evict
-    }
-}
+use oifs_verified_lock::{EvictDecision, second_chance_decision};
 
 #[inline]
 fn pool_shard_idx(path: &Path, read_only: bool) -> usize {

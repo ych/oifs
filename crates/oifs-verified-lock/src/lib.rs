@@ -544,6 +544,137 @@ impl InodeLeaseState {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 4. SharedImagePool Second-Chance Clock Eviction Safety & Liveness
+// ---------------------------------------------------------------------------
+
+/// Single-step eviction decision for the `SharedImagePool` Second-Chance Clock ring.
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub enum EvictDecision {
+    /// Entry holds active caller references or OS leases and must never be evicted.
+    SkipBusy,
+    /// Entry is idle but recently referenced; clear its bit and grant a second chance.
+    ClearAndRequeue,
+    /// Entry is idle and unreferenced; safe to evict outside shard locks.
+    Evict,
+}
+
+/// Pure Second-Chance Clock eviction step shared with `oifs::shared_pool`.
+#[inline]
+pub fn second_chance_decision(is_idle: bool, referenced: bool) -> (d: EvictDecision)
+    ensures
+        !is_idle ==> d == EvictDecision::SkipBusy,
+        (is_idle && referenced) ==> d == EvictDecision::ClearAndRequeue,
+        (is_idle && !referenced) ==> d == EvictDecision::Evict,
+{
+    if !is_idle {
+        EvictDecision::SkipBusy
+    } else if referenced {
+        EvictDecision::ClearAndRequeue
+    } else {
+        EvictDecision::Evict
+    }
+}
+
+/// Snapshot of a single pool ring slot for Second-Chance Clock victim selection.
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct ClockSlot {
+    pub idle: bool,
+    pub referenced: bool,
+}
+
+/// True iff at least one slot in `slots` is idle and eligible for eviction.
+pub open spec fn has_idle_slot(slots: Seq<ClockSlot>) -> bool {
+    exists|i: int| 0 <= i < slots.len() && (#[trigger] slots[i]).idle
+}
+
+/// True iff at least one slot in `slots` is both idle and cold (`!referenced`).
+pub open spec fn has_cold_idle_slot(slots: Seq<ClockSlot>) -> bool {
+    exists|i: int| 0 <= i < slots.len() && (#[trigger] slots[i]).idle && !slots[i].referenced
+}
+
+/// Two-pass Second-Chance Clock victim search over an arbitrary-length ring slice.
+///
+/// Proves unboundedly for all `slots.len()`:
+/// - **Termination** in at most `2 * slots.len()` steps;
+/// - **Safety**: never selects a busy slot (`!idle`);
+/// - **Liveness**: selects a victim iff at least one idle slot exists;
+/// - **Cold-before-hot priority**: picks the earliest cold idle slot in pass 0 if
+///   one exists, otherwise the earliest idle slot in pass 1 (after clearing bits).
+pub fn find_second_chance_victim(slots: &[ClockSlot]) -> (res: Option<usize>)
+    ensures
+        has_idle_slot(slots@) <==> res is Some,
+        match res {
+            Some(idx) => idx < slots.len() && slots@[idx as int].idle,
+            None => true,
+        },
+        has_cold_idle_slot(slots@) ==> match res {
+            Some(idx) =>
+                !slots@[idx as int].referenced
+                && (forall|j: int| 0 <= j < idx ==>
+                    !((#[trigger] slots@[j]).idle && !slots@[j].referenced)),
+            None => false,
+        },
+        (!has_cold_idle_slot(slots@) && has_idle_slot(slots@)) ==> match res {
+            Some(idx) =>
+                slots@[idx as int].idle
+                && (forall|j: int| 0 <= j < idx ==> !(#[trigger] slots@[j]).idle),
+            None => false,
+        },
+{
+    let n = slots.len();
+    // Pass 0: evict the earliest cold idle slot (hot idle slots get a second chance).
+    let mut i: usize = 0;
+    while i < n
+        invariant
+            0 <= i <= n,
+            n == slots.len(),
+            forall|j: int| 0 <= j < i ==> !((#[trigger] slots@[j]).idle && !slots@[j].referenced),
+        decreases n - i,
+    {
+        match second_chance_decision(slots[i].idle, slots[i].referenced) {
+            EvictDecision::Evict => {
+                proof {
+                    assert(slots@[i as int].idle && !slots@[i as int].referenced);
+                }
+                return Some(i);
+            }
+            EvictDecision::SkipBusy | EvictDecision::ClearAndRequeue => {
+                i += 1;
+            }
+        }
+    }
+
+    proof {
+        assert(!has_cold_idle_slot(slots@));
+    }
+
+    // Pass 1: all reference bits from pass 0 have been cleared; evict earliest idle slot.
+    let mut k: usize = 0;
+    while k < n
+        invariant
+            0 <= k <= n,
+            n == slots.len(),
+            !has_cold_idle_slot(slots@),
+            forall|j: int| 0 <= j < k ==> !(#[trigger] slots@[j]).idle,
+        decreases n - k,
+    {
+        match second_chance_decision(slots[k].idle, false) {
+            EvictDecision::Evict => {
+                proof {
+                    assert(slots@[k as int].idle);
+                }
+                return Some(k);
+            }
+            EvictDecision::SkipBusy | EvictDecision::ClearAndRequeue => {
+                k += 1;
+            }
+        }
+    }
+
+    None
+}
+
 } // verus!
 
 #[cfg(all(test, not(verus_keep_ghost)))]
@@ -618,5 +749,55 @@ mod tests {
         assert_eq!(s.try_begin_write(), WriteBeginStep::Busy);
         s.finish_write_release();
         assert!(s.is_idle());
+    }
+
+    #[test]
+    fn test_second_chance_clock_sweep_safety_and_priority() {
+        assert_eq!(find_second_chance_victim(&[]), None);
+        let all_busy = [
+            ClockSlot {
+                idle: false,
+                referenced: false,
+            },
+            ClockSlot {
+                idle: false,
+                referenced: true,
+            },
+        ];
+        assert_eq!(find_second_chance_victim(&all_busy), None);
+
+        // Cold idle slot (index 2) wins over earlier hot idle slot (index 1).
+        let mixed = [
+            ClockSlot {
+                idle: false,
+                referenced: false,
+            },
+            ClockSlot {
+                idle: true,
+                referenced: true,
+            },
+            ClockSlot {
+                idle: true,
+                referenced: false,
+            },
+        ];
+        assert_eq!(find_second_chance_victim(&mixed), Some(2));
+
+        // When all idle slots are hot, pass 1 picks the earliest idle slot (index 1).
+        let all_hot_idle = [
+            ClockSlot {
+                idle: false,
+                referenced: false,
+            },
+            ClockSlot {
+                idle: true,
+                referenced: true,
+            },
+            ClockSlot {
+                idle: true,
+                referenced: true,
+            },
+        ];
+        assert_eq!(find_second_chance_victim(&all_hot_idle), Some(1));
     }
 }

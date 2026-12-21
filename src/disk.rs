@@ -992,6 +992,60 @@ impl<T> SyncSlots<T> {
     }
 }
 
+#[cfg(test)]
+mod sync_slots_tests {
+    use super::SyncSlots;
+    use std::sync::Arc;
+
+    #[test]
+    fn test_sync_slots_disjoint_scoped_threads() {
+        const TOTAL: usize = 16;
+        const THREADS: usize = 4;
+        let slots = Arc::new(SyncSlots::<Box<u64>>::new(TOTAL));
+
+        std::thread::scope(|scope| {
+            for t in 0..THREADS {
+                let slots = Arc::clone(&slots);
+                scope.spawn(move || {
+                    let start = t * (TOTAL / THREADS);
+                    let end = start + (TOTAL / THREADS);
+                    for i in start..end {
+                        // SAFETY: Each thread owns the strictly disjoint range `start..end`.
+                        unsafe {
+                            slots.set(i, Box::new((i as u64) * 17 + 3));
+                        }
+                    }
+                });
+            }
+        });
+
+        let slots = Arc::try_unwrap(slots).ok().expect("all scoped workers joined");
+        let values = slots.into_vec("every slot initialized");
+        let expected: Vec<u64> = (0..TOTAL).map(|i| (i as u64) * 17 + 3).collect();
+        let actual: Vec<u64> = values.into_iter().map(|b| *b).collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_sync_slots_par_for_index_and_empty() {
+        let empty = SyncSlots::<Box<u64>>::new(0);
+        assert!(empty.into_vec("empty").is_empty());
+
+        const N: usize = 12;
+        let slots = SyncSlots::<Box<u64>>::new(N);
+        crate::zstd_pool::par_for_index(N, |i| {
+            // SAFETY: `par_for_index` invokes the closure exactly once per distinct `i in 0..N`.
+            unsafe {
+                slots.set(i, Box::new((i as u64) * 29 + 1));
+            }
+        });
+        let values = slots.into_vec("every slot initialized");
+        let expected: Vec<u64> = (0..N).map(|i| (i as u64) * 29 + 1).collect();
+        let actual: Vec<u64> = values.into_iter().map(|b| *b).collect();
+        assert_eq!(actual, expected);
+    }
+}
+
 struct LoadedSuperblock {
     superblock: SuperBlock,
     keyslots: Option<crate::keyslot::KeyslotTable>,

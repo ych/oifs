@@ -793,6 +793,334 @@ pub fn simulate_wire_indirect_count(data_blocks: u64, ppb: u64) -> (res: Option<
 
 } // verus!
 
+#[cfg(verus_keep_ghost)]
+pub mod cow_protocol {
+    use vstd::prelude::*;
+
+    verus! {
+
+// ---------------------------------------------------------------------------
+// 4. Part C — 2-Phase CoW & Orphan Block Reclamation Set Invariants
+// ---------------------------------------------------------------------------
+
+/// Abstract ghost state of a shared-disk volume across concurrent 2-Phase CoW
+/// writers and exclusive orphan block reclamation.
+///
+/// Ghost-only (`Set`/`Map` are completely erased outside `verus_keep_ghost`),
+/// preserving `#![no_std]` and zero `alloc`.
+pub ghost struct CowVolumeState {
+    pub allocated: Set<u64>,
+    pub live_inodes: Map<u64, Set<u64>>,
+    pub inflight_reserved: Map<u64, Set<u64>>,
+}
+
+/// True iff physical block `b` is referenced by at least one live inode.
+pub open spec fn is_reachable_block(live_inodes: Map<u64, Set<u64>>, b: u64) -> bool {
+    exists|id: u64| live_inodes.dom().contains(id) && (#[trigger] live_inodes[id]).contains(b)
+}
+
+/// Filters `allocated` down to the exact set of blocks reachable from `live_inodes`.
+pub open spec fn reachable_within(allocated: Set<u64>, live_inodes: Map<u64, Set<u64>>) -> Set<u64> {
+    allocated.filter(|b: u64| is_reachable_block(live_inodes, b))
+}
+
+/// Core 2-Phase CoW safety invariant:
+/// 1. Every live inode's blocks are allocated (`NoDanglingBlockPointer`).
+/// 2. Every in-flight writer's reserved blocks are allocated.
+/// 3. In-flight reservations are disjoint from all live inode blocks.
+/// 4. Distinct in-flight writers hold mutually disjoint reservations.
+/// 5. Distinct live inodes hold mutually disjoint block sets.
+pub open spec fn cow_state_wf(s: CowVolumeState) -> bool {
+    (forall|id: u64| s.live_inodes.dom().contains(id) ==>
+        (#[trigger] s.live_inodes[id]).subset_of(s.allocated))
+    && (forall|wid: u64| s.inflight_reserved.dom().contains(wid) ==>
+        (#[trigger] s.inflight_reserved[wid]).subset_of(s.allocated))
+    && (forall|wid: u64, id: u64|
+        s.inflight_reserved.dom().contains(wid) && s.live_inodes.dom().contains(id) ==>
+        (#[trigger] s.inflight_reserved[wid]).disjoint(#[trigger] s.live_inodes[id]))
+    && (forall|w1: u64, w2: u64|
+        w1 != w2 && s.inflight_reserved.dom().contains(w1) && s.inflight_reserved.dom().contains(w2) ==>
+        (#[trigger] s.inflight_reserved[w1]).disjoint(#[trigger] s.inflight_reserved[w2]))
+    && (forall|i1: u64, i2: u64|
+        i1 != i2 && s.live_inodes.dom().contains(i1) && s.live_inodes.dom().contains(i2) ==>
+        (#[trigger] s.live_inodes[i1]).disjoint(#[trigger] s.live_inodes[i2]))
+}
+
+/// Phase 1 (Reserve): reserving fresh blocks disjoint from `allocated` for a
+/// new writer `wid` preserves all safety invariants.
+pub proof fn lemma_cow_phase1_reserve_preserves_wf(
+    s: CowVolumeState,
+    wid: u64,
+    new_blocks: Set<u64>,
+) -> (s2: CowVolumeState)
+    requires
+        cow_state_wf(s),
+        !s.inflight_reserved.dom().contains(wid),
+        new_blocks.disjoint(s.allocated),
+    ensures
+        s2 == (CowVolumeState {
+            allocated: s.allocated.union(new_blocks),
+            live_inodes: s.live_inodes,
+            inflight_reserved: s.inflight_reserved.insert(wid, new_blocks),
+        }),
+        cow_state_wf(s2),
+{
+    let s2 = CowVolumeState {
+        allocated: s.allocated.union(new_blocks),
+        live_inodes: s.live_inodes,
+        inflight_reserved: s.inflight_reserved.insert(wid, new_blocks),
+    };
+    assert forall|id: u64| s2.live_inodes.dom().contains(id) implies
+        (#[trigger] s2.live_inodes[id]).subset_of(s2.allocated) by {
+        assert(s.live_inodes[id].subset_of(s.allocated));
+    };
+    assert forall|w: u64| s2.inflight_reserved.dom().contains(w) implies
+        (#[trigger] s2.inflight_reserved[w]).subset_of(s2.allocated) by {
+        if w == wid {
+            assert(new_blocks.subset_of(s2.allocated));
+        } else {
+            assert(s.inflight_reserved[w].subset_of(s.allocated));
+        }
+    };
+    assert forall|w: u64, id: u64|
+        s2.inflight_reserved.dom().contains(w) && s2.live_inodes.dom().contains(id) implies
+        (#[trigger] s2.inflight_reserved[w]).disjoint(#[trigger] s2.live_inodes[id]) by {
+        if w == wid {
+            assert forall|b: u64| !(#[trigger] new_blocks.contains(b) && s.live_inodes[id].contains(b)) by {
+                if s.live_inodes[id].contains(b) {
+                    assert(s.allocated.contains(b));
+                }
+            };
+        } else {
+            assert(s.inflight_reserved[w].disjoint(s.live_inodes[id]));
+        }
+    };
+    assert forall|w1: u64, w2: u64|
+        w1 != w2 && s2.inflight_reserved.dom().contains(w1) && s2.inflight_reserved.dom().contains(w2) implies
+        (#[trigger] s2.inflight_reserved[w1]).disjoint(#[trigger] s2.inflight_reserved[w2]) by {
+        if w1 == wid {
+            assert forall|b: u64| !(#[trigger] new_blocks.contains(b) && s.inflight_reserved[w2].contains(b)) by {
+                if s.inflight_reserved[w2].contains(b) {
+                    assert(s.allocated.contains(b));
+                }
+            };
+        } else if w2 == wid {
+            assert forall|b: u64| !(s.inflight_reserved[w1].contains(b) && #[trigger] new_blocks.contains(b)) by {
+                if s.inflight_reserved[w1].contains(b) {
+                    assert(s.allocated.contains(b));
+                }
+            };
+        } else {
+            assert(s.inflight_reserved[w1].disjoint(s.inflight_reserved[w2]));
+        }
+    };
+    s2
+}
+
+/// Phase 2 error rollback (`ReservedBlocksGuard::drop`): releasing only `wid`'s
+/// exclusive reservation leaves every live inode and every other concurrent
+/// writer completely intact.
+pub proof fn lemma_cow_phase2_rollback_preserves_wf(
+    s: CowVolumeState,
+    wid: u64,
+) -> (s2: CowVolumeState)
+    requires
+        cow_state_wf(s),
+        s.inflight_reserved.dom().contains(wid),
+    ensures
+        s2 == (CowVolumeState {
+            allocated: s.allocated.difference(s.inflight_reserved[wid]),
+            live_inodes: s.live_inodes,
+            inflight_reserved: s.inflight_reserved.remove(wid),
+        }),
+        cow_state_wf(s2),
+        forall|b: u64| is_reachable_block(s2.live_inodes, b) <==> is_reachable_block(s.live_inodes, b),
+{
+    let dropped = s.inflight_reserved[wid];
+    let s2 = CowVolumeState {
+        allocated: s.allocated.difference(dropped),
+        live_inodes: s.live_inodes,
+        inflight_reserved: s.inflight_reserved.remove(wid),
+    };
+    assert forall|id: u64| s2.live_inodes.dom().contains(id) implies
+        (#[trigger] s2.live_inodes[id]).subset_of(s2.allocated) by {
+        assert(s.inflight_reserved[wid].disjoint(s.live_inodes[id]));
+    };
+    assert forall|w: u64| s2.inflight_reserved.dom().contains(w) implies
+        (#[trigger] s2.inflight_reserved[w]).subset_of(s2.allocated) by {
+        assert(w != wid);
+        assert(s.inflight_reserved[w].disjoint(s.inflight_reserved[wid]));
+    };
+    s2
+}
+
+/// Phase 2 crash (`SIGKILL` before Phase 3 commit): dropping writer state while
+/// leaving reserved bits set in `allocated` preserves safety (orphans cannot
+/// dangle or collide with live data).
+pub proof fn lemma_cow_phase2_crash_preserves_wf(
+    s: CowVolumeState,
+    wid: u64,
+) -> (s2: CowVolumeState)
+    requires
+        cow_state_wf(s),
+        s.inflight_reserved.dom().contains(wid),
+    ensures
+        s2 == (CowVolumeState {
+            allocated: s.allocated,
+            live_inodes: s.live_inodes,
+            inflight_reserved: s.inflight_reserved.remove(wid),
+        }),
+        cow_state_wf(s2),
+        forall|b: u64| is_reachable_block(s2.live_inodes, b) <==> is_reachable_block(s.live_inodes, b),
+{
+    CowVolumeState {
+        allocated: s.allocated,
+        live_inodes: s.live_inodes,
+        inflight_reserved: s.inflight_reserved.remove(wid),
+    }
+}
+
+/// Phase 3 (Atomic Commit): switching `target_inode` to `used_blocks`
+/// (a subset of `wid`'s reservation) while freeing `target_inode`'s previous
+/// blocks and any unused pre-reserved indirect blocks preserves all invariants.
+pub proof fn lemma_cow_phase3_commit_preserves_wf(
+    s: CowVolumeState,
+    wid: u64,
+    target_inode: u64,
+    used_blocks: Set<u64>,
+) -> (s2: CowVolumeState)
+    requires
+        cow_state_wf(s),
+        s.inflight_reserved.dom().contains(wid),
+        used_blocks.subset_of(s.inflight_reserved[wid]),
+    ensures
+        s2 == (CowVolumeState {
+            allocated: s.allocated
+                .difference(
+                    if s.live_inodes.dom().contains(target_inode) {
+                        s.live_inodes[target_inode]
+                    } else {
+                        Set::empty()
+                    }
+                )
+                .difference(s.inflight_reserved[wid].difference(used_blocks)),
+            live_inodes: s.live_inodes.insert(target_inode, used_blocks),
+            inflight_reserved: s.inflight_reserved.remove(wid),
+        }),
+        cow_state_wf(s2),
+{
+    let reserved = s.inflight_reserved[wid];
+    let old_blocks = if s.live_inodes.dom().contains(target_inode) {
+        s.live_inodes[target_inode]
+    } else {
+        Set::empty()
+    };
+    let unused = reserved.difference(used_blocks);
+    let s2 = CowVolumeState {
+        allocated: s.allocated.difference(old_blocks).difference(unused),
+        live_inodes: s.live_inodes.insert(target_inode, used_blocks),
+        inflight_reserved: s.inflight_reserved.remove(wid),
+    };
+    assert forall|id: u64| s2.live_inodes.dom().contains(id) implies
+        (#[trigger] s2.live_inodes[id]).subset_of(s2.allocated) by {
+        assert forall|b: u64| s2.live_inodes[id].contains(b) implies #[trigger] s2.allocated.contains(b) by {
+            if id == target_inode {
+                assert(used_blocks.contains(b));
+                assert(reserved.contains(b));
+                assert(!unused.contains(b));
+                if s.live_inodes.dom().contains(target_inode) {
+                    assert(s.inflight_reserved[wid].disjoint(s.live_inodes[target_inode]));
+                    assert(!old_blocks.contains(b));
+                }
+            } else {
+                assert(s.live_inodes[id].contains(b));
+                assert(s.inflight_reserved[wid].disjoint(s.live_inodes[id]));
+                assert(!reserved.contains(b));
+                assert(!unused.contains(b));
+                if s.live_inodes.dom().contains(target_inode) {
+                    assert(s.live_inodes[target_inode].disjoint(s.live_inodes[id]));
+                    assert(!old_blocks.contains(b));
+                }
+            }
+        };
+    };
+    assert forall|w: u64| s2.inflight_reserved.dom().contains(w) implies
+        (#[trigger] s2.inflight_reserved[w]).subset_of(s2.allocated) by {
+        assert(w != wid);
+        assert(s.inflight_reserved[w].disjoint(s.inflight_reserved[wid]));
+        if s.live_inodes.dom().contains(target_inode) {
+            assert(s.inflight_reserved[w].disjoint(s.live_inodes[target_inode]));
+        }
+    };
+    assert forall|w: u64, id: u64|
+        s2.inflight_reserved.dom().contains(w) && s2.live_inodes.dom().contains(id) implies
+        (#[trigger] s2.inflight_reserved[w]).disjoint(#[trigger] s2.live_inodes[id]) by {
+        assert(w != wid);
+        if id == target_inode {
+            assert(s.inflight_reserved[w].disjoint(s.inflight_reserved[wid]));
+        } else {
+            assert(s.inflight_reserved[w].disjoint(s.live_inodes[id]));
+        }
+    };
+    assert forall|i1: u64, i2: u64|
+        i1 != i2 && s2.live_inodes.dom().contains(i1) && s2.live_inodes.dom().contains(i2) implies
+        (#[trigger] s2.live_inodes[i1]).disjoint(#[trigger] s2.live_inodes[i2]) by {
+        if i1 == target_inode {
+            assert(s.inflight_reserved[wid].disjoint(s.live_inodes[i2]));
+        } else if i2 == target_inode {
+            assert(s.inflight_reserved[wid].disjoint(s.live_inodes[i1]));
+        } else {
+            assert(s.live_inodes[i1].disjoint(s.live_inodes[i2]));
+        }
+    };
+    s2
+}
+
+/// Exclusive orphan reclamation (`SharedVolume::reclaim_orphan_blocks`): with
+/// no in-flight writers under the exclusive full-metadata recovery lock,
+/// replacing `allocated` with `reachable_blocks(live_inodes)` is both sound
+/// (zero live blocks dropped, `cow_state_wf` preserved) and complete (zero
+/// orphan blocks remain).
+pub proof fn lemma_reclaim_orphan_blocks_sound_and_complete(
+    s: CowVolumeState,
+) -> (s2: CowVolumeState)
+    requires
+        cow_state_wf(s),
+        s.inflight_reserved.dom().is_empty(),
+    ensures
+        s2 == (CowVolumeState {
+            allocated: reachable_within(s.allocated, s.live_inodes),
+            live_inodes: s.live_inodes,
+            inflight_reserved: s.inflight_reserved,
+        }),
+        cow_state_wf(s2),
+        s2.allocated.subset_of(s.allocated),
+        forall|b: u64| s2.allocated.contains(b) <==> #[trigger] is_reachable_block(s2.live_inodes, b),
+{
+    let reach = reachable_within(s.allocated, s.live_inodes);
+    let s2 = CowVolumeState {
+        allocated: reach,
+        live_inodes: s.live_inodes,
+        inflight_reserved: s.inflight_reserved,
+    };
+    assert forall|b: u64| #[trigger] is_reachable_block(s.live_inodes, b) implies s.allocated.contains(b) by {
+        let id = choose|id: u64|
+            s.live_inodes.dom().contains(id) && (#[trigger] s.live_inodes[id]).contains(b);
+        assert(s.live_inodes[id].subset_of(s.allocated));
+    };
+    assert forall|id: u64| s2.live_inodes.dom().contains(id) implies
+        (#[trigger] s2.live_inodes[id]).subset_of(reach) by {
+        assert forall|b: u64| s2.live_inodes[id].contains(b) implies #[trigger] reach.contains(b) by {
+            assert(s.live_inodes[id].subset_of(s.allocated));
+            assert(s.live_inodes.dom().contains(id) && s.live_inodes[id].contains(b));
+        };
+    };
+    s2
+}
+
+    } // verus!
+} // mod cow_protocol
+
 /// Iterates maximal contiguous runs of adjacent physical block IDs
 /// (`blocks[i] == prev + 1`) with zero heap allocation so Phase 2 CoW streams
 /// large extents per `pwrite` (optimal for Lustre OST stripes and NFS write

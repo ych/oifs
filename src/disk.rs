@@ -13794,18 +13794,30 @@ pub(crate) fn submit_group_write_op(
                         }
                     }
 
-                    for (dm, was_strict, mut res, complete) in results {
-                        if was_strict && res.is_ok() {
-                            let ptr = Arc::as_ptr(&dm.inner) as usize;
-                            if let Some((_, Some((kind, err_msg)))) =
-                                flushed_ptrs.iter().find(|(p, _)| *p == ptr)
-                            {
-                                res = Err(DiskManagerError::Io(std::io::Error::new(
-                                    *kind,
-                                    err_msg.clone(),
-                                )));
-                            }
-                        }
+                    // Drop every `DiskManager` clone before invoking completions so callers
+                    // waking from callbacks/futures cannot race an outstanding OFD `F_WRLCK`
+                    // when immediately closing and reopening the image read-only.
+                    let completions: Vec<(Result<u64, DiskManagerError>, GroupWriteComplete)> =
+                        results
+                            .into_iter()
+                            .map(|(dm, was_strict, mut res, complete)| {
+                                if was_strict && res.is_ok() {
+                                    let ptr = Arc::as_ptr(&dm.inner) as usize;
+                                    if let Some((_, Some((kind, err_msg)))) =
+                                        flushed_ptrs.iter().find(|(p, _)| *p == ptr)
+                                    {
+                                        res = Err(DiskManagerError::Io(std::io::Error::new(
+                                            *kind,
+                                            err_msg.clone(),
+                                        )));
+                                    }
+                                }
+                                drop(dm);
+                                (res, complete)
+                            })
+                            .collect();
+
+                    for (res, complete) in completions {
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             complete(res);
                         }));

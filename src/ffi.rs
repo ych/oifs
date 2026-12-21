@@ -1957,6 +1957,9 @@ pub extern "C" fn oifs_read_at_async_cb(
             let read_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 dm.read_at_vec(inode_id, offset, max_len)
             }));
+            // Drop `dm` before invoking the callback so a caller waking from `cb_fn`
+            // never races a live `F_WRLCK` when immediately reopening read-only.
+            drop(dm);
             match read_res {
                 Ok(Ok(v)) => cb_fn(v.len() as i64, v.as_ptr(), v.len(), ud),
                 _ => cb_fn(-1, ptr::null(), 0, ud),

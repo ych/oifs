@@ -241,7 +241,7 @@ impl<'a> SharedWriteBatch<'a> {
             .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
 
         let mut hints = crate::lock_unpoisoned(&inner.alloc_hints);
-        let (sb, mut j_buf) = inner.sync_alloc_state_and_wal(&file, &mut hints)?;
+        let sb = inner.sync_alloc_state_and_wal(&file, &mut hints)?;
         let disk_ib_buf = load_inode_bitmap(&file, &sb)?;
         let disk_db_buf = load_data_bitmap(&file, &sb)?;
 
@@ -267,9 +267,57 @@ impl<'a> SharedWriteBatch<'a> {
         hints.free_inode_hint = overlay.free_inode_hint;
         hints.free_block_hint = overlay.free_block_hint;
 
-        // Phase B: Ordered payload & sealed OIND indirect writes (before any WAL commit).
         let need_sync = inner.coherence == EffectiveCoherence::NetworkStrict
             || inner.opts.durability == DurabilityMode::Strict;
+        let total_staged_payload_bytes: usize = overlay
+            .staged_payloads
+            .values()
+            .map(|s| s.disk_bytes.len() + s.indirect_bufs.len() * BLOCK_SIZE)
+            .sum();
+        let use_two_phase =
+            total_staged_payload_bytes > crate::shared_volume::TWO_PHASE_COW_THRESHOLD_BYTES;
+
+        // Phase 1 -> 2 handoff: for batches > 64 KiB, persist reserved inode/data bits and
+        // release Level 2 so payload streaming runs concurrently across processes.
+        let mut guard = BatchReservedGuard {
+            vol: inner,
+            reserved_inodes: Vec::new(),
+            reserved_blocks: Vec::new(),
+            armed: false,
+        };
+        let single_phase_hold = if use_two_phase {
+            let reserved_inodes: Vec<u64> = overlay.newly_created.iter().copied().collect();
+            let mut reserved_blocks: Vec<u64> = overlay
+                .op_deltas
+                .iter()
+                .flat_map(|d| d.db_changes.iter())
+                .filter_map(|&(b, alloc)| alloc.then_some(b))
+                .collect();
+            reserved_blocks.sort_unstable();
+            reserved_blocks.dedup();
+
+            if !reserved_inodes.is_empty() {
+                let ib_off = overlay.sb.inode_bitmap_block * BLOCK_SIZE as u64;
+                file_write_all_at(&file, ib_off, &overlay.alloc_ib_buf)?;
+            }
+            if !reserved_blocks.is_empty() {
+                let db_off = overlay.sb.data_bitmap_block * BLOCK_SIZE as u64;
+                file_write_all_at(&file, db_off, &overlay.alloc_db_buf)?;
+            }
+            if (!reserved_inodes.is_empty() || !reserved_blocks.is_empty()) && need_sync {
+                file.sync_data()?;
+            }
+            guard.reserved_inodes = reserved_inodes;
+            guard.reserved_blocks = reserved_blocks;
+            guard.armed = true;
+            drop(hints);
+            drop(_wal);
+            None
+        } else {
+            Some((_wal, hints))
+        };
+
+        // Phase B: Ordered payload & sealed OIND indirect writes (lock-free when 2-Phase).
         let mut wrote_payload = false;
         for staged in overlay.staged_payloads.values() {
             if !staged.data_phys.is_empty() {
@@ -290,9 +338,24 @@ impl<'a> SharedWriteBatch<'a> {
         }
 
         // Phase C: Coalesced, chunked WAL v2 commits capped at BATCH_WAL_BUDGET.
-        let sb_final = overlay.sb;
-        let mut disk_ib = overlay.disk_ib_buf;
-        let mut disk_db = overlay.disk_db_buf;
+        let (_wal_owned, mut hints, sb_final, mut disk_ib, mut disk_db) = match single_phase_hold {
+            Some((w, h)) => (w, h, overlay.sb, overlay.disk_ib_buf, overlay.disk_db_buf),
+            None => {
+                let t0 = std::time::Instant::now();
+                let w = inner
+                    .coord
+                    .acquire_alloc_wal(wal_range, inner.opts.lock_timeout)?;
+                inner
+                    .lock_wait
+                    .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+                guard.armed = false;
+                let mut h = crate::lock_unpoisoned(&inner.alloc_hints);
+                let sb_fresh = inner.sync_alloc_state_and_wal(&file, &mut h)?;
+                let ib_fresh = load_inode_bitmap(&file, &sb_fresh)?;
+                let db_fresh = load_data_bitmap(&file, &sb_fresh)?;
+                (w, h, sb_fresh, ib_fresh, db_fresh)
+            }
+        };
         let mut wal_transactions = 0usize;
         let mut current = WalChunk::default();
         for delta in overlay.op_deltas {
@@ -301,11 +364,10 @@ impl<'a> SharedWriteBatch<'a> {
                     inner,
                     &file,
                     &sb_final,
-                    &mut j_buf,
+                    &mut hints,
                     &mut disk_ib,
                     &mut disk_db,
                     &mut current,
-                    &mut hints,
                 )?;
                 wal_transactions += 1;
             }
@@ -316,14 +378,15 @@ impl<'a> SharedWriteBatch<'a> {
                 inner,
                 &file,
                 &sb_final,
-                &mut j_buf,
+                &mut hints,
                 &mut disk_ib,
                 &mut disk_db,
                 &mut current,
-                &mut hints,
             )?;
             wal_transactions += 1;
         }
+        drop(hints);
+        drop(_wal_owned);
 
         // Phase D: Cache synchronization.
         for (&id, inode) in &overlay.inodes {
@@ -332,6 +395,7 @@ impl<'a> SharedWriteBatch<'a> {
                 inner.dir_cache.remove(id);
                 inner.chunk_read_cache.invalidate_inode_shared(id);
                 inner.decoded_blob_cache.invalidate_inode_shared(id);
+                inner.page_cache.invalidate_inode(id);
             } else {
                 inner.inode_cache.insert(id, *inode);
                 if overlay.modified_dirs.contains(&id) {
@@ -341,9 +405,15 @@ impl<'a> SharedWriteBatch<'a> {
             }
         }
         if !overlay.staged_payloads.is_empty() {
-            inner
-                .single_phase_cow_commits
-                .fetch_add(overlay.staged_payloads.len() as u64, Ordering::Relaxed);
+            if use_two_phase {
+                inner
+                    .two_phase_cow_commits
+                    .fetch_add(overlay.staged_payloads.len() as u64, Ordering::Relaxed);
+            } else {
+                inner
+                    .single_phase_cow_commits
+                    .fetch_add(overlay.staged_payloads.len() as u64, Ordering::Relaxed);
+            }
         }
 
         Ok(BatchCommitResult {
@@ -351,6 +421,56 @@ impl<'a> SharedWriteBatch<'a> {
             ops_executed,
             wal_transactions,
         })
+    }
+}
+
+struct BatchReservedGuard<'a> {
+    vol: &'a SharedVolumeInner,
+    reserved_inodes: Vec<u64>,
+    reserved_blocks: Vec<u64>,
+    armed: bool,
+}
+
+impl Drop for BatchReservedGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed || (self.reserved_inodes.is_empty() && self.reserved_blocks.is_empty()) {
+            return;
+        }
+        let sb_snap = self.vol.superblock_copy();
+        let Some(wal_range) = alloc_wal_lock_range(&sb_snap) else {
+            return;
+        };
+        let Ok(_wal) = self
+            .vol
+            .coord
+            .acquire_alloc_wal(wal_range, self.vol.opts.lock_timeout)
+        else {
+            return;
+        };
+        let file = self.vol.coord.file_arc();
+        if !self.reserved_inodes.is_empty()
+            && let Ok(mut ib_buf) = load_inode_bitmap(&file, &sb_snap)
+        {
+            for &id in &self.reserved_inodes {
+                set_bitmap_bit(&mut ib_buf, id as usize, false);
+            }
+            let ib_off = sb_snap.inode_bitmap_block * BLOCK_SIZE as u64;
+            let _ = file_write_all_at(&file, ib_off, &ib_buf);
+        }
+        if !self.reserved_blocks.is_empty()
+            && let Ok(mut db_buf) = load_data_bitmap(&file, &sb_snap)
+        {
+            for &b in &self.reserved_blocks {
+                if SharedVolumeInner::is_data_block(&sb_snap, b) {
+                    set_bitmap_bit(&mut db_buf, (b - sb_snap.data_block_start) as usize, false);
+                }
+            }
+            let db_off = sb_snap.data_bitmap_block * BLOCK_SIZE as u64;
+            let _ = file_write_all_at(&file, db_off, &db_buf);
+        }
+        if self.vol.coherence == EffectiveCoherence::NetworkStrict {
+            let _ = file.sync_data();
+        }
     }
 }
 
@@ -1445,11 +1565,10 @@ fn flush_wal_chunk(
     inner: &SharedVolumeInner,
     file: &File,
     sb: &SuperBlock,
-    j_buf: &mut [u8],
+    hints: &mut crate::shared_volume::AllocHints,
     disk_ib: &mut [u8],
     disk_db: &mut [u8],
     chunk: &mut WalChunk,
-    hints: &mut crate::shared_volume::AllocHints,
 ) -> Result<(), DiskManagerError> {
     let mut ops = Vec::with_capacity(
         chunk.dir_blocks.len() + chunk.inodes.len() + chunk.ib_ops.len() + chunk.db_ops.len(),
@@ -1513,7 +1632,7 @@ fn flush_wal_chunk(
     inner.flush_wal_and_checkpoint(
         file,
         sb,
-        j_buf,
+        hints,
         &ops,
         || {
             for (&blk, bytes) in &chunk.dir_blocks {
@@ -1530,7 +1649,6 @@ fn flush_wal_chunk(
             }
             Ok(())
         },
-        hints,
     )?;
 
     chunk.dir_blocks.clear();

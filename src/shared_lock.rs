@@ -312,6 +312,8 @@ fn lock_range_with_deadline(
     op_name: &'static str,
     busy_as_inode: Option<u64>,
 ) -> Result<(), DiskManagerError> {
+    let started = Instant::now();
+    let mut retries: u32 = 0;
     let mut backoff_us: u64 = 50;
     loop {
         match try_lock_range_raw(file, lock_type, range) {
@@ -332,10 +334,20 @@ fn lock_range_with_deadline(
                         Err(DiskManagerError::LockTimeout { op: op_name })
                     };
                 }
-                let remaining = dl.saturating_duration_since(now);
-                let sleep_dur = Duration::from_micros(backoff_us).min(remaining);
-                std::thread::sleep(sleep_dur);
-                backoff_us = (backoff_us.saturating_mul(2)).min(5_000);
+                if retries < 16 {
+                    retries += 1;
+                    std::thread::yield_now();
+                } else {
+                    let max_us = if started.elapsed() < Duration::from_millis(10) {
+                        500
+                    } else {
+                        5_000
+                    };
+                    let remaining = dl.saturating_duration_since(now);
+                    let sleep_dur = Duration::from_micros(backoff_us.min(max_us)).min(remaining);
+                    std::thread::sleep(sleep_dur);
+                    backoff_us = (backoff_us.saturating_mul(2)).min(max_us);
+                }
             }
             Err(e) => return Err(DiskManagerError::Locking(e)),
         }

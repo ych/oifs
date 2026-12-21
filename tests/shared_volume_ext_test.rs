@@ -1053,3 +1053,128 @@ fn test_shared_seekable_64k_multiprocess_stress() {
     let report = dm.verify_integrity().unwrap();
     assert!(report.is_clean, "verify_integrity failed: {report:?}");
 }
+
+// ---------------------------------------------------------------------------
+// 5. SharedPageCache, IndirectReadCache, coalesced streaming, & WAL minimal writes
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_shared_page_cache_and_indirect_cache_coherence() {
+    let dir = tempdir().unwrap();
+
+    for (label, mode) in [
+        ("local", SharedCoherenceMode::LocalFast),
+        ("network", SharedCoherenceMode::NetworkStrict),
+    ] {
+        let img = dir.path().join(format!("page_cache_{label}.img"));
+
+        // Build a raw file spanning Direct, Single Indirect, and Double Indirect (> 2 MiB)
+        // plus a sparse hole inside it to exercise both coalesced data runs and zero runs.
+        let dm = DiskManager::open_file_io_journaled(&img, 16 * MB).unwrap();
+        let root = dm.superblock().root_inode;
+        let file_size = 2 * MB + 128 * KB;
+        let fid = dm.create_file(root, "big_raw.bin").unwrap();
+        let mut expected = vec![0u8; file_size as usize];
+
+        let fill_chunk = |expected: &mut [u8], off: usize, len: usize, val: u8| {
+            expected[off..off + len].fill(val);
+        };
+        // Direct (0..16 KiB)
+        fill_chunk(&mut expected, 0, 16 * KB as usize, 0x11);
+        dm.write_data(fid, 0, &expected[0..16 * KB as usize], CompressionMode::Never)
+            .unwrap();
+        // Single indirect (64 KiB..192 KiB)
+        fill_chunk(&mut expected, 64 * KB as usize, 128 * KB as usize, 0x22);
+        dm.write_data(
+            fid,
+            64 * KB,
+            &expected[64 * KB as usize..192 * KB as usize],
+            CompressionMode::Never,
+        )
+        .unwrap();
+        // Double indirect (2 MiB + 32 KiB..2 MiB + 96 KiB)
+        fill_chunk(
+            &mut expected,
+            (2 * MB + 32 * KB) as usize,
+            64 * KB as usize,
+            0x33,
+        );
+        dm.write_data(
+            fid,
+            2 * MB + 32 * KB,
+            &expected[(2 * MB + 32 * KB) as usize..(2 * MB + 96 * KB) as usize],
+            CompressionMode::Never,
+        )
+        .unwrap();
+        dm.truncate(fid, file_size).unwrap();
+        dm.flush().unwrap();
+        drop(dm);
+
+        let vol_a = open_shared(&img, false, mode);
+        let reader_a = vol_a.open_read("/big_raw.bin").unwrap();
+
+        // 1. Hot random reads across Direct, Single, and Double Indirect (miss then cache hit)
+        for round in 0..3 {
+            for (off, byte) in [
+                (0u64, 0x11u8),
+                (16 * KB, 0x00),
+                (64 * KB + 512, 0x22),
+                (160 * KB, 0x22),
+                (2 * MB + 32 * KB + 100, 0x33),
+                (2 * MB + 96 * KB, 0x00),
+            ] {
+                let mut buf = [0u8; 4096];
+                let n = reader_a.read_at(off, &mut buf).unwrap();
+                assert!(n > 0, "{label} round {round} @{off}");
+                if off != 64 * KB + 512 && off != 2 * MB + 32 * KB + 100 {
+                    assert!(
+                        buf[..n].iter().all(|&b| b == byte),
+                        "{label} round {round} @{off} mismatch"
+                    );
+                } else {
+                    assert_eq!(buf[0], byte, "{label} round {round} @{off}");
+                }
+            }
+        }
+
+        // 2. Streaming read > 64 KiB (exercises coalesced extent & sparse-hole fill path)
+        let streamed = reader_a.read_all().unwrap();
+        assert_eq!(streamed.len(), expected.len(), "{label}: streamed len");
+        assert_eq!(streamed, expected, "{label}: streamed mismatch");
+        drop(reader_a);
+
+        // 3. Cross-handle update bumps generation -> reader reopened on vol_a MUST see fresh data
+        let vol_b = open_shared(&img, false, mode);
+        let mut wb = vol_b.open_write("/big_raw.bin").unwrap();
+        let patch = vec![0x99u8; 4096];
+        wb.write_at(0, &patch).unwrap();
+        let new_gen = wb.commit().unwrap();
+        drop(vol_b);
+
+        let reader_a2 = vol_a.open_read("/big_raw.bin").unwrap();
+        assert_eq!(reader_a2.generation(), new_gen);
+        let mut buf = [0u8; 4096];
+        assert_eq!(reader_a2.read_at(0, &mut buf).unwrap(), 4096);
+        assert!(
+            buf.iter().all(|&b| b == 0x99),
+            "{label}: stale page served after generation bump"
+        );
+        // Unchanged offset still valid
+        assert_eq!(reader_a2.read_at(64 * KB, &mut buf).unwrap(), 4096);
+        assert!(buf.iter().all(|&b| b == 0x22));
+        drop(reader_a2);
+
+        // 4. Multiple sequential WAL minimal-slice commits + integrity check
+        for i in 0..5u8 {
+            let mut w = vol_a.create_write(&format!("/wal_{i}.bin")).unwrap();
+            w.write_all(&vec![i; 4096]).unwrap();
+            w.commit().unwrap();
+        }
+        assert_eq!(vol_a.reclaim_orphan_blocks().unwrap(), 0);
+        drop(vol_a);
+
+        let dm = open_dm(&img, false);
+        let report = dm.verify_integrity().unwrap();
+        assert!(report.is_clean, "{label}: verify_integrity failed: {report:?}");
+    }
+}

@@ -576,7 +576,7 @@ impl SharedVolumeInner {
                 .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
 
             let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
-            let (mut sb, _j_buf) = self.sync_alloc_state_and_wal(&file, &mut hints)?;
+            let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
             let mut db_buf = load_data_bitmap(&file, &sb)?;
             let (starts, reserved) =
                 self.alloc_chunk_runs(&file, &mut sb, &mut db_buf, &prepared, &mut hints.free_block_hint)?;
@@ -595,12 +595,12 @@ impl SharedVolumeInner {
                 .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
 
             let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
-            let (mut sb, j_buf) = self.sync_alloc_state_and_wal(&file, &mut hints)?;
+            let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
             let mut db_buf = load_data_bitmap(&file, &sb)?;
             let (starts, reserved) =
                 self.alloc_chunk_runs(&file, &mut sb, &mut db_buf, &prepared, &mut hints.free_block_hint)?;
             drop(hints);
-            (starts, reserved, Some((wal, sb, j_buf, db_buf)))
+            (starts, reserved, Some((wal, sb, db_buf)))
         };
 
         // Guard frees Phase 1 reservations if Phase 2 fails on 2-Phase CoW.
@@ -625,8 +625,8 @@ impl SharedVolumeInner {
 
         // Phase 3: atomic WAL v2 commit updating ONLY dirty/truncated slots + indirect blocks.
         let new_gen = {
-            let (_wal_owned, mut sb, mut j_buf, mut db_buf) = match single_phase_wal {
-                Some((w, sb, j, db)) => (w, sb, j, db),
+            let (_wal_owned, mut sb, mut db_buf) = match single_phase_wal {
+                Some((w, sb, db)) => (w, sb, db),
                 None => {
                     let t0 = std::time::Instant::now();
                     let w = self.coord.acquire_alloc_wal(wal_range, self.opts.lock_timeout)?;
@@ -634,9 +634,9 @@ impl SharedVolumeInner {
                         .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
                     guard.armed = false;
                     let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
-                    let (sb, j_buf) = self.sync_alloc_state_and_wal(&file, &mut hints)?;
+                    let sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
                     let db_buf = load_data_bitmap(&file, &sb)?;
-                    (w, sb, j_buf, db_buf)
+                    (w, sb, db_buf)
                 }
             };
             guard.armed = false;
@@ -806,7 +806,7 @@ impl SharedVolumeInner {
             self.flush_wal_and_checkpoint(
                 &file,
                 &sb,
-                &mut j_buf,
+                &mut hints,
                 &ops,
                 || {
                     for (&ind_blk, ind_buf) in &ind_overlay.blocks {
@@ -816,12 +816,12 @@ impl SharedVolumeInner {
                     file_write_all_at(&file, db_off, &db_buf)?;
                     Ok(())
                 },
-                &mut hints,
             )?;
 
             self.inode_cache.insert(inode_id, new_inode);
             self.chunk_read_cache.invalidate_inode_shared(inode_id);
             self.decoded_blob_cache.invalidate_inode_shared(inode_id);
+            self.page_cache.invalidate_inode(inode_id);
             if use_two_phase {
                 self.two_phase_cow_commits.fetch_add(1, Ordering::Relaxed);
             } else {

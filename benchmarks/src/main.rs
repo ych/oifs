@@ -1,4 +1,5 @@
 mod engines;
+mod shared_bench;
 mod stats;
 
 use engines::{BUCKET_COUNT, HostFsEngine, OifsEngine, OifsKvEngine, RedbEngine, make_key_name};
@@ -32,6 +33,7 @@ enum SuiteFilter {
     W4,
     W5,
     W6,
+    W7,
 }
 
 struct CliArgs {
@@ -61,7 +63,8 @@ fn parse_args() -> CliArgs {
                     "w4" => SuiteFilter::W4,
                     "w5" => SuiteFilter::W5,
                     "w6" => SuiteFilter::W6,
-                    other => panic!("Unknown --suite '{other}' (expected all|w1|w2|w3|w4|w5|w6)"),
+                    "w7" => SuiteFilter::W7,
+                    other => panic!("Unknown --suite '{other}' (expected all|w1|w2|w3|w4|w5|w6|w7)"),
                 };
             }
             "--durability" if i + 1 < args.len() => {
@@ -87,7 +90,7 @@ fn parse_args() -> CliArgs {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "Usage: oifs-bench [--suite all|w1|w2|w3|w4|w5|w6] [--durability lazy|strict|both] [--rounds N] [--format md|json]"
+                    "Usage: oifs-bench [--suite all|w1|w2|w3|w4|w5|w6|w7] [--durability lazy|strict|both] [--rounds N] [--format md|json]"
                 );
                 std::process::exit(0);
             }
@@ -2014,6 +2017,10 @@ fn print_markdown(rows: &[BenchRow]) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let raw_args: Vec<String> = std::env::args().collect();
+    if let Some(res) = shared_bench::maybe_run_worker(&raw_args) {
+        return res;
+    }
     let cli = parse_args();
     let mut rows = Vec::new();
 
@@ -2036,6 +2043,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if matches!(cli.suite, SuiteFilter::All | SuiteFilter::W6) {
         run_w6_range_scan(cli.rounds, &mut rows)?;
+    }
+    if matches!(cli.suite, SuiteFilter::W7) {
+        shared_bench::run_w7_shared_multiprocess(cli.rounds, &mut rows)?;
     }
 
     match cli.format {

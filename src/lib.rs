@@ -132,7 +132,7 @@ pub use shared_lock::{
 };
 pub use shared_pool::{SharedImagePool, SharedPoolConfig, SharedPoolStats};
 pub use shared_volume::{
-    SharedFileReader, SharedFileWriter, SharedVolume, SharedVolumeMetrics,
+    SharedFileReader, SharedFileWriter, SharedVolume, SharedVolumeMetrics, SharedWriteBatch,
 };
 pub use storage::StorageMode;
 pub use xattr::{XATTR_CREATE, XATTR_REPLACE};
@@ -155,7 +155,9 @@ pub mod prelude {
     pub use crate::open_options::OpenOptions;
     pub use crate::shared_lock::SharedDiskOptions;
     pub use crate::shared_pool::{SharedImagePool, SharedPoolConfig};
-    pub use crate::shared_volume::{SharedFileReader, SharedFileWriter, SharedVolume};
+    pub use crate::shared_volume::{
+        SharedFileReader, SharedFileWriter, SharedVolume, SharedWriteBatch,
+    };
     pub use crate::storage::StorageMode;
 }
 

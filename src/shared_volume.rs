@@ -24,6 +24,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+#[path = "shared_batch.rs"]
+mod batch;
+#[path = "shared_chunked.rs"]
+mod chunked;
+pub use batch::SharedWriteBatch;
+
+use std::collections::BTreeMap;
+
 use crate::directory::{
     DIR_BLOCK_DATA_LIMIT_CRC, DirectoryEntry, DirectoryIterator, dir_block_payload_slice_raw,
     find_entry_in_block_with_hash, find_insert_offset_in_block, hash_filename,
@@ -33,7 +41,7 @@ use crate::disk::caches::{
     BoundedInodeCache, ChunkReadCache, DecodedBlobCache, DirIndex, INODE_CACHE_CAPACITY,
     ShardedDirCache,
 };
-use crate::disk::{CompressionMode, DiskManager, DiskManagerError, DurabilityMode};
+use crate::disk::{CompressionMode, DiskManager, DiskManagerError, DurabilityMode, SeekWhence};
 use crate::encryption::{
     ENCRYPTION_SCHEME_AES256_GCM_V3, EncryptionCipher, EncryptionKey, compute_superblock_mac,
     decrypt_data_for_scheme, decrypt_filename_authenticated, encrypt_data_for_scheme,
@@ -45,7 +53,7 @@ use crate::inode::{
     INODE_FLAG_SEEKABLE_64K, Inode, PTRS_PER_BLOCK, PTRS_PER_BLOCK_CRC, seal_indirect_block,
     verify_indirect_block,
 };
-use crate::inode_format::{INODE_SLOT_SIZE, decode_for, encode_v2};
+use crate::inode_format::{INODE_FORMAT_V2, INODE_SLOT_SIZE, decode_for, encode_v2};
 use crate::journal::{
     JOURNAL_HEADER_LEN, JOURNAL_RESERVED_BLOCKS, JournalRing, JournalState, MetadataOp,
     TX_HEADER_LEN,
@@ -63,6 +71,7 @@ use crate::superblock::{
     FEATURE_INCOMPAT_METADATA_CRC, FeatureCompatDecision, FeatureFlagsHeader, SuperBlock,
 };
 use crate::metrics::{LatencyHistogram, LatencyStats};
+use crate::xattr::{XattrBlock, validate_xattr_flags, validate_xattr_name};
 use crate::zstd_pool::{compress_frame, decompress_frame_to_vec};
 use crate::{BLOCK_SIZE, CachePadded, FxHashMap};
 
@@ -157,6 +166,8 @@ pub struct SharedFileWriter {
     inode_id: u64,
     base_inode: Inode,
     staged: Option<Vec<u8>>,
+    staged_chunks: BTreeMap<usize, Vec<u8>>,
+    staged_size: Option<u64>,
     compression: CompressionMode,
     filters: FilterConfig,
     _not_sync: PhantomData<Cell<()>>,
@@ -657,13 +668,23 @@ impl SharedVolume {
         if self.inner.is_forged_unencrypted_file(&inode) {
             return Err(DiskManagerError::DecryptionFailed);
         }
+        let initial_compression = if (inode.flags & INODE_FLAG_SEEKABLE_64K) != 0 {
+            CompressionMode::Seekable {
+                chunk_size: CHUNK_SIZE_64K as u32,
+                level: 3,
+            }
+        } else {
+            CompressionMode::Never
+        };
         Ok(SharedFileWriter {
             vol: self.inner.clone(),
             _lease: lease,
             inode_id,
             base_inode: inode,
             staged: None,
-            compression: CompressionMode::Never,
+            staged_chunks: BTreeMap::new(),
+            staged_size: None,
+            compression: initial_compression,
             filters: FilterConfig::default(),
             _not_sync: PhantomData,
         })
@@ -700,6 +721,8 @@ impl SharedVolume {
             inode_id: child_id,
             base_inode: child_inode,
             staged: None,
+            staged_chunks: BTreeMap::new(),
+            staged_size: None,
             compression: CompressionMode::Never,
             filters: FilterConfig::default(),
             _not_sync: PhantomData,
@@ -913,6 +936,529 @@ impl SharedVolume {
         }
         Ok((cur, (*last).to_string()))
     }
+
+    // -------------------------------------------------------------------------
+    // Explicit multi-op write batch
+    // -------------------------------------------------------------------------
+
+    /// Begins a new explicit multi-operation write batch against this shared volume.
+    pub fn begin_write_batch(&self) -> SharedWriteBatch<'_> {
+        SharedWriteBatch::new(self)
+    }
+
+    /// Performs a partial random write into a Seekable 64K file at `path` without
+    /// rebuilding untouched chunks, returning the new persistent `inode.generation`.
+    pub fn write_chunked_64k(
+        &self,
+        path: &str,
+        file_offset: u64,
+        data: &[u8],
+        level: i32,
+    ) -> Result<u64, DiskManagerError> {
+        if self.inner.read_only {
+            return Err(DiskManagerError::ReadOnly);
+        }
+        let inode_id = self.lookup(path)?;
+        self.write_chunked_64k_inode(inode_id, file_offset, data, level)
+    }
+
+    /// Performs a partial random write into a Seekable 64K file by `inode_id` without
+    /// rebuilding untouched chunks, returning the new persistent `inode.generation`.
+    pub fn write_chunked_64k_inode(
+        &self,
+        inode_id: u64,
+        file_offset: u64,
+        data: &[u8],
+        level: i32,
+    ) -> Result<u64, DiskManagerError> {
+        let mut w = self.open_write_inode(inode_id)?;
+        w.set_compression(CompressionMode::Seekable {
+            chunk_size: CHUNK_SIZE_64K as u32,
+            level,
+        });
+        w.set_filters(FilterConfig::default());
+        w.write_at(file_offset, data)?;
+        w.commit()
+    }
+
+    // -------------------------------------------------------------------------
+    // POSIX extended attributes (xattr)
+    // -------------------------------------------------------------------------
+
+    /// Reads an extended attribute value at `path`, returning `Ok(None)` if absent.
+    pub fn get_xattr(&self, path: &str, name: &str) -> Result<Option<Vec<u8>>, DiskManagerError> {
+        validate_xattr_name(name).map_err(DiskManagerError::Io)?;
+        let inode_id = self.lookup(path)?;
+        self.get_xattr_inode(inode_id, name)
+    }
+
+    /// Reads an extended attribute value for `inode_id`, returning `Ok(None)` if absent.
+    pub fn get_xattr_inode(
+        &self,
+        inode_id: u64,
+        name: &str,
+    ) -> Result<Option<Vec<u8>>, DiskManagerError> {
+        validate_xattr_name(name).map_err(DiskManagerError::Io)?;
+        let sb = self.superblock();
+        let range = inode_slot_lock_range(&sb, inode_id)
+            .ok_or_else(|| io_invalid_input("Inode ID out of bounds"))?;
+        let _lease =
+            self.inner
+                .coord
+                .acquire_inode_read(inode_id, range, self.inner.opts.lock_timeout)?;
+        let file = self.inner.coord.file_arc();
+        if !self.inner.is_inode_allocated(&file, &sb, inode_id)? {
+            return Err(io_not_found("Inode not found"));
+        }
+        let inode = self.inner.read_inode_direct(inode_id)?;
+        let xb = self.inner.load_xattr_block(&file, &sb, inode_id, &inode)?;
+        Ok(xb.get(name).map(<[u8]>::to_vec))
+    }
+
+    /// Lists all extended attribute names on `path` in sorted order.
+    pub fn list_xattrs(&self, path: &str) -> Result<Vec<String>, DiskManagerError> {
+        let inode_id = self.lookup(path)?;
+        self.list_xattrs_inode(inode_id)
+    }
+
+    /// Lists all extended attribute names on `inode_id` in sorted order.
+    pub fn list_xattrs_inode(&self, inode_id: u64) -> Result<Vec<String>, DiskManagerError> {
+        let sb = self.superblock();
+        let range = inode_slot_lock_range(&sb, inode_id)
+            .ok_or_else(|| io_invalid_input("Inode ID out of bounds"))?;
+        let _lease =
+            self.inner
+                .coord
+                .acquire_inode_read(inode_id, range, self.inner.opts.lock_timeout)?;
+        let file = self.inner.coord.file_arc();
+        if !self.inner.is_inode_allocated(&file, &sb, inode_id)? {
+            return Err(io_not_found("Inode not found"));
+        }
+        let inode = self.inner.read_inode_direct(inode_id)?;
+        let xb = self.inner.load_xattr_block(&file, &sb, inode_id, &inode)?;
+        Ok(xb.list_names())
+    }
+
+    /// Sets or updates an extended attribute at `path`.
+    ///
+    /// Supported `flags`: `0`, [`crate::XATTR_CREATE`], or [`crate::XATTR_REPLACE`].
+    pub fn set_xattr(
+        &self,
+        path: &str,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+    ) -> Result<(), DiskManagerError> {
+        if self.inner.read_only {
+            return Err(DiskManagerError::ReadOnly);
+        }
+        validate_xattr_name(name).map_err(DiskManagerError::Io)?;
+        validate_xattr_flags(flags).map_err(DiskManagerError::Io)?;
+        let inode_id = self.lookup(path)?;
+        self.set_xattr_inode(inode_id, name, value, flags)
+    }
+
+    /// Sets or updates an extended attribute on `inode_id`.
+    ///
+    /// Supported `flags`: `0`, [`crate::XATTR_CREATE`], or [`crate::XATTR_REPLACE`].
+    pub fn set_xattr_inode(
+        &self,
+        inode_id: u64,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+    ) -> Result<(), DiskManagerError> {
+        self.set_xattr_inode_inner(inode_id, name, value, flags, None)
+            .map(|_| ())
+    }
+
+    /// Conditional xattr write (CAS) at `path`: sets `name` only if the inode's
+    /// `generation` equals `expected_generation`, returning the new generation.
+    pub fn set_xattr_if_unchanged(
+        &self,
+        path: &str,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+        expected_generation: u64,
+    ) -> Result<u64, DiskManagerError> {
+        if self.inner.read_only {
+            return Err(DiskManagerError::ReadOnly);
+        }
+        validate_xattr_name(name).map_err(DiskManagerError::Io)?;
+        validate_xattr_flags(flags).map_err(DiskManagerError::Io)?;
+        let inode_id = self.lookup(path)?;
+        self.set_xattr_inode_if_unchanged(inode_id, name, value, flags, expected_generation)
+    }
+
+    /// Conditional xattr write (CAS) on `inode_id`: sets `name` only if the inode's
+    /// `generation` equals `expected_generation`, returning the new generation.
+    pub fn set_xattr_inode_if_unchanged(
+        &self,
+        inode_id: u64,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+        expected_generation: u64,
+    ) -> Result<u64, DiskManagerError> {
+        self.set_xattr_inode_inner(inode_id, name, value, flags, Some(expected_generation))
+    }
+
+    fn set_xattr_inode_inner(
+        &self,
+        inode_id: u64,
+        name: &str,
+        value: &[u8],
+        flags: u32,
+        expected_generation: Option<u64>,
+    ) -> Result<u64, DiskManagerError> {
+        if self.inner.read_only {
+            return Err(DiskManagerError::ReadOnly);
+        }
+        validate_xattr_name(name).map_err(DiskManagerError::Io)?;
+        validate_xattr_flags(flags).map_err(DiskManagerError::Io)?;
+
+        let sb_snap = self.superblock();
+        if sb_snap.inode_record_version_for(inode_id) < INODE_FORMAT_V2 {
+            return Err(io_invalid_input(
+                "Extended attributes require format v2 or newer (run `oifs migrate` first)",
+            ));
+        }
+        let range = inode_slot_lock_range(&sb_snap, inode_id)
+            .ok_or_else(|| io_invalid_input("Inode ID out of bounds"))?;
+        let _lease = self.inner.coord.acquire_inode_write(
+            inode_id,
+            range,
+            self.inner.opts.open_write_behavior,
+            self.inner.opts.lock_timeout,
+        )?;
+
+        let file = self.inner.coord.file_arc();
+        if !self.inner.is_inode_allocated(&file, &sb_snap, inode_id)? {
+            return Err(io_not_found("Inode not found"));
+        }
+        let mut inode = self.inner.read_inode_direct(inode_id)?;
+        if let Some(exp) = expected_generation
+            && inode.generation != exp
+        {
+            return Err(DiskManagerError::GenerationConflict {
+                inode_id,
+                expected: exp,
+                found: inode.generation,
+            });
+        }
+
+        // Encode outside the Level 2 alloc/WAL lock.
+        let mut xb = self
+            .inner
+            .load_xattr_block(&file, &sb_snap, inode_id, &inode)?;
+        xb.set(name, value, flags)?;
+        let encoded_block = self.inner.encode_xattr_block(&sb_snap, inode_id, &xb)?;
+
+        let wal_range = alloc_wal_lock_range(&sb_snap)
+            .ok_or(DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"))?;
+        let t0 = std::time::Instant::now();
+        let _wal = self
+            .inner
+            .coord
+            .acquire_alloc_wal(wal_range, self.inner.opts.lock_timeout)?;
+        self.inner
+            .lock_wait
+            .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+
+        let mut hints = crate::lock_unpoisoned(&self.inner.alloc_hints);
+        let (mut sb, mut j_buf) = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
+
+        inode.modified_at = now_unix_secs();
+        inode.generation = inode.generation.wrapping_add(1).max(1);
+        let existing_xb = inode.xattr_block;
+
+        if existing_xb == 0 {
+            let mut db_buf = load_data_bitmap(&file, &sb)?;
+            let mut allocated =
+                allocate_data_blocks_from_buf(&mut db_buf, &sb, 1, &mut hints.free_block_hint);
+            if allocated.is_empty() && self.inner.try_grow_in_place(&file, &mut sb, 1)? {
+                db_buf = load_data_bitmap(&file, &sb)?;
+                allocated =
+                    allocate_data_blocks_from_buf(&mut db_buf, &sb, 1, &mut hints.free_block_hint);
+            }
+            let blk = *allocated.first().ok_or(DiskManagerError::Allocator(
+                crate::allocator::AllocatorError::NoSpace,
+            ))?;
+            inode.xattr_block = blk;
+
+            let ops = vec![
+                MetadataOp::SetDataBitmap {
+                    block_id: blk,
+                    allocated: true,
+                },
+                MetadataOp::WriteBlockSlice {
+                    block_id: blk,
+                    offset: 0,
+                    data: encoded_block.to_vec(),
+                },
+                MetadataOp::WriteInode {
+                    inode_id,
+                    inode_bytes: Box::new(encode_v2(&inode)),
+                },
+            ];
+            let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
+            self.inner.flush_wal_and_checkpoint(
+                &file,
+                &sb,
+                &mut j_buf,
+                &ops,
+                || {
+                    file_write_all_at(&file, blk * BLOCK_SIZE as u64, &encoded_block)?;
+                    self.inner.write_inode_direct(&file, &sb, inode_id, &inode)?;
+                    file_write_all_at(&file, db_off, &db_buf)?;
+                    Ok(())
+                },
+                &mut hints,
+            )?;
+        } else {
+            let ops = vec![
+                MetadataOp::WriteBlockSlice {
+                    block_id: existing_xb,
+                    offset: 0,
+                    data: encoded_block.to_vec(),
+                },
+                MetadataOp::WriteInode {
+                    inode_id,
+                    inode_bytes: Box::new(encode_v2(&inode)),
+                },
+            ];
+            self.inner.flush_wal_and_checkpoint(
+                &file,
+                &sb,
+                &mut j_buf,
+                &ops,
+                || {
+                    file_write_all_at(&file, existing_xb * BLOCK_SIZE as u64, &encoded_block)?;
+                    self.inner.write_inode_direct(&file, &sb, inode_id, &inode)?;
+                    Ok(())
+                },
+                &mut hints,
+            )?;
+        }
+
+        self.inner.inode_cache.insert(inode_id, inode);
+        Ok(inode.generation)
+    }
+
+    /// Removes an extended attribute at `path`, returning `Ok(true)` if removed or
+    /// `Ok(false)` if it did not exist.
+    pub fn remove_xattr(&self, path: &str, name: &str) -> Result<bool, DiskManagerError> {
+        if self.inner.read_only {
+            return Err(DiskManagerError::ReadOnly);
+        }
+        validate_xattr_name(name).map_err(DiskManagerError::Io)?;
+        let inode_id = self.lookup(path)?;
+        self.remove_xattr_inode(inode_id, name)
+    }
+
+    /// Removes an extended attribute from `inode_id`, returning `Ok(true)` if removed
+    /// or `Ok(false)` if it did not exist.
+    pub fn remove_xattr_inode(
+        &self,
+        inode_id: u64,
+        name: &str,
+    ) -> Result<bool, DiskManagerError> {
+        if self.inner.read_only {
+            return Err(DiskManagerError::ReadOnly);
+        }
+        validate_xattr_name(name).map_err(DiskManagerError::Io)?;
+
+        let sb_snap = self.superblock();
+        if sb_snap.inode_record_version_for(inode_id) < INODE_FORMAT_V2 {
+            return Err(io_invalid_input(
+                "Extended attributes require format v2 or newer (run `oifs migrate` first)",
+            ));
+        }
+        let range = inode_slot_lock_range(&sb_snap, inode_id)
+            .ok_or_else(|| io_invalid_input("Inode ID out of bounds"))?;
+        let _lease = self.inner.coord.acquire_inode_write(
+            inode_id,
+            range,
+            self.inner.opts.open_write_behavior,
+            self.inner.opts.lock_timeout,
+        )?;
+
+        let file = self.inner.coord.file_arc();
+        if !self.inner.is_inode_allocated(&file, &sb_snap, inode_id)? {
+            return Err(io_not_found("Inode not found"));
+        }
+        let mut inode = self.inner.read_inode_direct(inode_id)?;
+        if inode.xattr_block == 0 {
+            return Ok(false);
+        }
+        let old_xb = inode.xattr_block;
+        let mut xb = self
+            .inner
+            .load_xattr_block(&file, &sb_snap, inode_id, &inode)?;
+        if !xb.remove(name)? {
+            return Ok(false);
+        }
+
+        inode.modified_at = now_unix_secs();
+        inode.generation = inode.generation.wrapping_add(1).max(1);
+
+        if xb.is_empty() {
+            inode.xattr_block = 0;
+            let wal_range = alloc_wal_lock_range(&sb_snap).ok_or(
+                DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"),
+            )?;
+            let t0 = std::time::Instant::now();
+            let _wal = self
+                .inner
+                .coord
+                .acquire_alloc_wal(wal_range, self.inner.opts.lock_timeout)?;
+            self.inner
+                .lock_wait
+                .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+
+            let mut hints = crate::lock_unpoisoned(&self.inner.alloc_hints);
+            let (sb, mut j_buf) = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
+            let mut db_buf = load_data_bitmap(&file, &sb)?;
+            if SharedVolumeInner::is_data_block(&sb, old_xb) {
+                set_bitmap_bit(&mut db_buf, (old_xb - sb.data_block_start) as usize, false);
+                let rel = old_xb - sb.data_block_start;
+                if rel < hints.free_block_hint {
+                    hints.free_block_hint = rel;
+                }
+            }
+            let ops = vec![
+                MetadataOp::WriteInode {
+                    inode_id,
+                    inode_bytes: Box::new(encode_v2(&inode)),
+                },
+                MetadataOp::SetDataBitmap {
+                    block_id: old_xb,
+                    allocated: false,
+                },
+            ];
+            let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
+            self.inner.flush_wal_and_checkpoint(
+                &file,
+                &sb,
+                &mut j_buf,
+                &ops,
+                || {
+                    self.inner.write_inode_direct(&file, &sb, inode_id, &inode)?;
+                    file_write_all_at(&file, db_off, &db_buf)?;
+                    Ok(())
+                },
+                &mut hints,
+            )?;
+        } else {
+            let encoded_block = self.inner.encode_xattr_block(&sb_snap, inode_id, &xb)?;
+            let wal_range = alloc_wal_lock_range(&sb_snap).ok_or(
+                DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"),
+            )?;
+            let t0 = std::time::Instant::now();
+            let _wal = self
+                .inner
+                .coord
+                .acquire_alloc_wal(wal_range, self.inner.opts.lock_timeout)?;
+            self.inner
+                .lock_wait
+                .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+
+            let mut hints = crate::lock_unpoisoned(&self.inner.alloc_hints);
+            let (sb, mut j_buf) = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
+            let ops = vec![
+                MetadataOp::WriteBlockSlice {
+                    block_id: old_xb,
+                    offset: 0,
+                    data: encoded_block.to_vec(),
+                },
+                MetadataOp::WriteInode {
+                    inode_id,
+                    inode_bytes: Box::new(encode_v2(&inode)),
+                },
+            ];
+            self.inner.flush_wal_and_checkpoint(
+                &file,
+                &sb,
+                &mut j_buf,
+                &ops,
+                || {
+                    file_write_all_at(&file, old_xb * BLOCK_SIZE as u64, &encoded_block)?;
+                    self.inner.write_inode_direct(&file, &sb, inode_id, &inode)?;
+                    Ok(())
+                },
+                &mut hints,
+            )?;
+        }
+
+        self.inner.inode_cache.insert(inode_id, inode);
+        Ok(true)
+    }
+
+    // -------------------------------------------------------------------------
+    // Sparse file SEEK_DATA / SEEK_HOLE
+    // -------------------------------------------------------------------------
+
+    /// Locates the next byte offset `>= offset` backed by allocated data (`SEEK_DATA`)
+    /// for the file at `path`.
+    pub fn seek_data(&self, path: &str, offset: u64) -> Result<Option<u64>, DiskManagerError> {
+        let inode_id = self.lookup(path)?;
+        self.seek_data_inode(inode_id, offset)
+    }
+
+    /// Locates the next byte offset `>= offset` inside a sparse hole (`SEEK_HOLE`),
+    /// or `Some(file_size)` for the implicit EOF hole, for the file at `path`.
+    pub fn seek_hole(&self, path: &str, offset: u64) -> Result<Option<u64>, DiskManagerError> {
+        let inode_id = self.lookup(path)?;
+        self.seek_hole_inode(inode_id, offset)
+    }
+
+    /// Locates the next byte offset `>= offset` backed by allocated data (`SEEK_DATA`)
+    /// for `inode_id`.
+    pub fn seek_data_inode(
+        &self,
+        inode_id: u64,
+        offset: u64,
+    ) -> Result<Option<u64>, DiskManagerError> {
+        self.seek_inode_with_lease(inode_id, offset, SeekWhence::Data)
+    }
+
+    /// Locates the next byte offset `>= offset` inside a sparse hole (`SEEK_HOLE`),
+    /// or `Some(file_size)` for the implicit EOF hole, for `inode_id`.
+    pub fn seek_hole_inode(
+        &self,
+        inode_id: u64,
+        offset: u64,
+    ) -> Result<Option<u64>, DiskManagerError> {
+        self.seek_inode_with_lease(inode_id, offset, SeekWhence::Hole)
+    }
+
+    fn seek_inode_with_lease(
+        &self,
+        inode_id: u64,
+        offset: u64,
+        whence: SeekWhence,
+    ) -> Result<Option<u64>, DiskManagerError> {
+        let sb = self.superblock();
+        let range = inode_slot_lock_range(&sb, inode_id)
+            .ok_or_else(|| io_invalid_input("Inode ID out of bounds"))?;
+        let _lease =
+            self.inner
+                .coord
+                .acquire_inode_read(inode_id, range, self.inner.opts.lock_timeout)?;
+        let file = self.inner.coord.file_arc();
+        if !self.inner.is_inode_allocated(&file, &sb, inode_id)? {
+            return Err(io_not_found("Inode not found"));
+        }
+        let inode = self.inner.read_inode_direct(inode_id)?;
+        if inode.mode != FileType::File {
+            return Err(io_invalid_input("Is a directory"));
+        }
+        if self.inner.is_forged_unencrypted_file(&inode) {
+            return Err(DiskManagerError::DecryptionFailed);
+        }
+        self.inner.seek_inode_data_or_hole(&inode, offset, whence)
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -1000,6 +1546,42 @@ impl SharedFileReader {
     pub fn cursor(&self) -> crate::io_adapters::SharedFileCursor<'_> {
         crate::io_adapters::SharedFileCursor::new(self)
     }
+
+    /// Reads an extended attribute value for this pinned file with zero extra `fcntl` locks.
+    pub fn get_xattr(&self, name: &str) -> Result<Option<Vec<u8>>, DiskManagerError> {
+        validate_xattr_name(name).map_err(DiskManagerError::Io)?;
+        let file = self.vol.coord.file_arc();
+        let sb = self.vol.superblock_copy();
+        let xb = self
+            .vol
+            .load_xattr_block(&file, &sb, self.inode_id, &self.inode)?;
+        Ok(xb.get(name).map(<[u8]>::to_vec))
+    }
+
+    /// Lists all extended attribute names on this pinned file in sorted order with zero
+    /// extra `fcntl` locks.
+    pub fn list_xattrs(&self) -> Result<Vec<String>, DiskManagerError> {
+        let file = self.vol.coord.file_arc();
+        let sb = self.vol.superblock_copy();
+        let xb = self
+            .vol
+            .load_xattr_block(&file, &sb, self.inode_id, &self.inode)?;
+        Ok(xb.list_names())
+    }
+
+    /// Locates the next byte offset `>= offset` backed by allocated data (`SEEK_DATA`)
+    /// with zero extra `fcntl` locks.
+    pub fn seek_data(&self, offset: u64) -> Result<Option<u64>, DiskManagerError> {
+        self.vol
+            .seek_inode_data_or_hole(&self.inode, offset, SeekWhence::Data)
+    }
+
+    /// Locates the next byte offset `>= offset` inside a sparse hole (`SEEK_HOLE`),
+    /// or `Some(file_size)` for the implicit EOF hole, with zero extra `fcntl` locks.
+    pub fn seek_hole(&self, offset: u64) -> Result<Option<u64>, DiskManagerError> {
+        self.vol
+            .seek_inode_data_or_hole(&self.inode, offset, SeekWhence::Hole)
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -1019,16 +1601,67 @@ impl SharedFileWriter {
 
     #[inline]
     pub fn size(&self) -> u64 {
-        match &self.staged {
-            Some(buf) => buf.len() as u64,
-            None => self.base_inode.logical_size(),
+        if let Some(buf) = &self.staged {
+            buf.len() as u64
+        } else if let Some(sz) = self.staged_size {
+            sz
+        } else {
+            self.base_inode.logical_size()
         }
+    }
+
+    #[inline]
+    fn has_active_filters(&self) -> bool {
+        self.filters.delta || self.filters.shuffle || self.filters.bitshuffle
+    }
+
+    #[inline]
+    fn is_partial_seekable_active(&self) -> bool {
+        self.staged.is_none()
+            && matches!(self.compression, CompressionMode::Seekable { .. })
+            && !self.has_active_filters()
+            && ((self.base_inode.flags & INODE_FLAG_SEEKABLE_64K) != 0
+                || self.base_inode.logical_size() == 0)
+    }
+
+    fn has_chunk_staging(&self) -> bool {
+        !self.staged_chunks.is_empty() || self.staged_size.is_some()
+    }
+
+    fn materialize_from_chunks(&mut self) -> Result<(), DiskManagerError> {
+        let cur = self.read_current()?;
+        self.staged = Some(cur);
+        self.staged_chunks.clear();
+        self.staged_size = None;
+        Ok(())
     }
 
     /// Reads the current view (staged buffer if modified, else on-disk committed data).
     pub fn read_current(&self) -> Result<Vec<u8>, DiskManagerError> {
         if let Some(buf) = &self.staged {
             return Ok(buf.clone());
+        }
+        if self.has_chunk_staging() {
+            let total = usize::try_from(self.size())
+                .map_err(|_| io_invalid_input("File too large for memory"))?;
+            let mut out = vec![0u8; total];
+            let chunk_size = CHUNK_SIZE_64K;
+            let n_chunks = total.div_ceil(chunk_size);
+            for cidx in 0..n_chunks {
+                let start = cidx * chunk_size;
+                let take = (total - start).min(chunk_size);
+                if let Some(dirty) = self.staged_chunks.get(&cidx) {
+                    let copy_n = take.min(dirty.len());
+                    out[start..start + copy_n].copy_from_slice(&dirty[..copy_n]);
+                } else {
+                    let chunk = self
+                        .vol
+                        .read_single_seekable_chunk(self.inode_id, &self.base_inode, cidx)?;
+                    let copy_n = take.min(chunk.len());
+                    out[start..start + copy_n].copy_from_slice(&chunk[..copy_n]);
+                }
+            }
+            return Ok(out);
         }
         self.vol.read_file_data(self.inode_id, &self.base_inode)
     }
@@ -1050,9 +1683,46 @@ impl SharedFileWriter {
             buf[..n].copy_from_slice(&staged[start..start + n]);
             return Ok(n);
         }
-        let logical_size = self.base_inode.logical_size();
+        let logical_size = self.size();
         if file_offset >= logical_size {
             return Ok(0);
+        }
+        if self.has_chunk_staging() || (self.base_inode.flags & INODE_FLAG_SEEKABLE_64K) != 0 {
+            let end_off = file_offset
+                .saturating_add(buf.len() as u64)
+                .min(logical_size);
+            let mut cur_off = file_offset;
+            let mut pos = 0usize;
+            let chunk_size = CHUNK_SIZE_64K as u64;
+            while cur_off < end_off {
+                let cidx = (cur_off / chunk_size) as usize;
+                let in_chunk = (cur_off % chunk_size) as usize;
+                let chunk_logical_len = (logical_size - cidx as u64 * chunk_size).min(chunk_size) as usize;
+                let take = (chunk_logical_len - in_chunk).min((end_off - cur_off) as usize);
+                if let Some(dirty) = self.staged_chunks.get(&cidx) {
+                    let copy_n = take.min(dirty.len().saturating_sub(in_chunk));
+                    if copy_n > 0 {
+                        buf[pos..pos + copy_n].copy_from_slice(&dirty[in_chunk..in_chunk + copy_n]);
+                    }
+                    if copy_n < take {
+                        buf[pos + copy_n..pos + take].fill(0);
+                    }
+                } else {
+                    let chunk = self
+                        .vol
+                        .read_single_seekable_chunk(self.inode_id, &self.base_inode, cidx)?;
+                    let copy_n = take.min(chunk.len().saturating_sub(in_chunk));
+                    if copy_n > 0 {
+                        buf[pos..pos + copy_n].copy_from_slice(&chunk[in_chunk..in_chunk + copy_n]);
+                    }
+                    if copy_n < take {
+                        buf[pos + copy_n..pos + take].fill(0);
+                    }
+                }
+                pos += take;
+                cur_off += take as u64;
+            }
+            return Ok(pos);
         }
         let full = self.vol.read_file_data(self.inode_id, &self.base_inode)?;
         let Ok(start) = usize::try_from(file_offset) else {
@@ -1087,17 +1757,79 @@ impl SharedFileWriter {
 
     /// Replaces the staged file contents in memory (no lock held).
     pub fn write_all(&mut self, data: &[u8]) -> Result<(), DiskManagerError> {
+        if matches!(self.compression, CompressionMode::Seekable { .. })
+            && !self.has_active_filters()
+        {
+            self.staged = None;
+            self.staged_chunks.clear();
+            for (cidx, chunk) in data.chunks(CHUNK_SIZE_64K).enumerate() {
+                self.staged_chunks.insert(cidx, chunk.to_vec());
+            }
+            self.staged_size = Some(data.len() as u64);
+            return Ok(());
+        }
+        self.staged_chunks.clear();
+        self.staged_size = None;
         self.staged = Some(data.to_vec());
         Ok(())
     }
 
-    /// Writes `data` at `offset` in the staged buffer (materializing current content once if needed).
+    /// Writes `data` at `offset` in the staged view.
+    ///
+    /// For Seekable 64K files (without filters), only unaligned boundary chunks are
+    /// read from disk; full 64 KiB aligned overwrites perform zero disk reads and
+    /// untouched chunks are never rebuilt on commit.
     pub fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), DiskManagerError> {
         let off = usize::try_from(offset)
             .map_err(|_| io_invalid_input("Write offset exceeds platform address space"))?;
         let end = off
             .checked_add(data.len())
             .ok_or_else(|| io_invalid_input("Write offset + length overflow"))?;
+
+        if self.is_partial_seekable_active() {
+            let new_size = self.size().max(end as u64);
+            let mut src_pos = 0usize;
+            let mut cur_off = offset;
+            let chunk_size = CHUNK_SIZE_64K as u64;
+            while src_pos < data.len() {
+                let cidx = (cur_off / chunk_size) as usize;
+                let in_chunk = (cur_off % chunk_size) as usize;
+                let take = (CHUNK_SIZE_64K - in_chunk).min(data.len() - src_pos);
+                let target_len = (new_size - cidx as u64 * chunk_size).min(chunk_size) as usize;
+
+                if !self.staged_chunks.contains_key(&cidx) {
+                    let initial = if in_chunk == 0 && take == target_len {
+                        vec![0u8; target_len]
+                    } else {
+                        let mut existing = self.vol.read_single_seekable_chunk(
+                            self.inode_id,
+                            &self.base_inode,
+                            cidx,
+                        )?;
+                        existing.resize(target_len, 0);
+                        existing
+                    };
+                    self.staged_chunks.insert(cidx, initial);
+                }
+                let chunk_buf = self
+                    .staged_chunks
+                    .get_mut(&cidx)
+                    .expect("chunk buffer initialized");
+                if chunk_buf.len() < in_chunk + take {
+                    chunk_buf.resize(in_chunk + take, 0);
+                }
+                chunk_buf[in_chunk..in_chunk + take]
+                    .copy_from_slice(&data[src_pos..src_pos + take]);
+                src_pos += take;
+                cur_off += take as u64;
+            }
+            self.staged_size = Some(new_size);
+            return Ok(());
+        }
+
+        if self.has_chunk_staging() {
+            self.materialize_from_chunks()?;
+        }
         if self.staged.is_none() {
             let cur = self.vol.read_file_data(self.inode_id, &self.base_inode)?;
             self.staged = Some(cur);
@@ -1112,8 +1844,34 @@ impl SharedFileWriter {
 
     /// Resizes the staged file contents to `new_size`.
     pub fn truncate(&mut self, new_size: u64) -> Result<(), DiskManagerError> {
-        let len = usize::try_from(new_size)
+        let _ = usize::try_from(new_size)
             .map_err(|_| io_invalid_input("Truncate size exceeds platform address space"))?;
+        if self.is_partial_seekable_active() {
+            let keep_chunks = new_size.div_ceil(CHUNK_SIZE_64K as u64) as usize;
+            self.staged_chunks.retain(|&idx, _| idx < keep_chunks);
+            let tail_rem = (new_size % CHUNK_SIZE_64K as u64) as usize;
+            if tail_rem > 0 && keep_chunks > 0 {
+                let tail_idx = keep_chunks - 1;
+                if let Some(tail) = self.staged_chunks.get_mut(&tail_idx) {
+                    tail.truncate(tail_rem);
+                } else if new_size < self.size() {
+                    let mut existing = self.vol.read_single_seekable_chunk(
+                        self.inode_id,
+                        &self.base_inode,
+                        tail_idx,
+                    )?;
+                    existing.resize(tail_rem, 0);
+                    self.staged_chunks.insert(tail_idx, existing);
+                }
+            }
+            self.staged_size = Some(new_size);
+            return Ok(());
+        }
+
+        if self.has_chunk_staging() {
+            self.materialize_from_chunks()?;
+        }
+        let len = new_size as usize;
         if self.staged.is_none() {
             let cur = self.vol.read_file_data(self.inode_id, &self.base_inode)?;
             self.staged = Some(cur);
@@ -1137,7 +1895,7 @@ impl SharedFileWriter {
         self.commit_inner(Some(expected_generation))
     }
 
-    fn commit_inner(self, expected_gen: Option<u64>) -> Result<u64, DiskManagerError> {
+    fn commit_inner(mut self, expected_gen: Option<u64>) -> Result<u64, DiskManagerError> {
         if let Some(exp) = expected_gen
             && self.base_inode.generation != exp
         {
@@ -1147,14 +1905,39 @@ impl SharedFileWriter {
                 found: self.base_inode.generation,
             });
         }
+
+        let has_filters = self.has_active_filters();
+        if let CompressionMode::Seekable { level, .. } = self.compression
+            && !has_filters
+        {
+            if let Some(buf) = self.staged.take() {
+                self.staged_chunks.clear();
+                for (cidx, chunk) in buf.chunks(CHUNK_SIZE_64K).enumerate() {
+                    self.staged_chunks.insert(cidx, chunk.to_vec());
+                }
+                self.staged_size = Some(buf.len() as u64);
+            }
+            if !self.has_chunk_staging() {
+                return Ok(self.base_inode.generation);
+            }
+            let new_size = self.staged_size.unwrap_or(self.base_inode.logical_size());
+            return self.vol.commit_seekable_64k_partial(
+                self.inode_id,
+                &self.base_inode,
+                self.staged_chunks,
+                new_size,
+                level,
+            );
+        }
+
+        if self.has_chunk_staging() {
+            self.materialize_from_chunks()?;
+        }
         let Some(plaintext) = self.staged else {
             return Ok(self.base_inode.generation);
         };
 
         let sb = self.vol.superblock_copy();
-        let has_filters = self.filters.delta
-            || self.filters.shuffle
-            || self.filters.bitshuffle;
 
         // Out-of-lock CPU pipeline: filter -> Zstd compress -> AEAD encrypt.
         let filtered = if has_filters && !plaintext.is_empty() {
@@ -1254,8 +2037,289 @@ impl SharedVolumeInner {
     }
 
     #[inline]
+    fn is_data_block(sb: &SuperBlock, blk: u64) -> bool {
+        blk >= sb.data_block_start && blk < sb.block_count
+    }
+
+    fn is_inode_allocated(
+        &self,
+        file: &File,
+        sb: &SuperBlock,
+        inode_id: u64,
+    ) -> Result<bool, DiskManagerError> {
+        if inode_id >= sb.usable_inode_count() {
+            return Ok(false);
+        }
+        let off = sb.inode_bitmap_block * BLOCK_SIZE as u64 + inode_id / 8;
+        let mut byte = [0u8; 1];
+        file_read_exact_at(file, off, &mut byte)?;
+        Ok((byte[0] & (1u8 << (inode_id % 8))) != 0)
+    }
+
+    fn load_xattr_block(
+        &self,
+        file: &File,
+        sb: &SuperBlock,
+        inode_id: u64,
+        inode: &Inode,
+    ) -> Result<XattrBlock, DiskManagerError> {
+        let xb_blk = inode.xattr_block;
+        if xb_blk == 0 {
+            return Ok(XattrBlock::new());
+        }
+        if !Self::is_data_block(sb, xb_blk) {
+            return Err(DiskManagerError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Inode xattr block pointer outside data area",
+            )));
+        }
+        let mut raw = [0u8; BLOCK_SIZE];
+        file_read_exact_at(file, xb_blk * BLOCK_SIZE as u64, &mut raw)?;
+        if sb.encrypted {
+            let key = self
+                .encryption_key
+                .as_ref()
+                .ok_or(DiskManagerError::DecryptionFailed)?;
+            XattrBlock::decode_encrypted_block(&raw, key, sb.encryption_version, inode_id)
+        } else {
+            XattrBlock::decode_plain_block(&raw)
+        }
+    }
+
+    fn encode_xattr_block(
+        &self,
+        sb: &SuperBlock,
+        inode_id: u64,
+        xb: &XattrBlock,
+    ) -> Result<[u8; BLOCK_SIZE], DiskManagerError> {
+        if sb.encrypted {
+            let key = self
+                .encryption_key
+                .as_ref()
+                .ok_or(DiskManagerError::DecryptionFailed)?;
+            xb.encode_encrypted_block(key, sb.encryption_version, inode_id)
+        } else {
+            xb.encode_plain_block()
+        }
+    }
+
+    fn seek_inode_data_or_hole(
+        &self,
+        inode: &Inode,
+        offset: u64,
+        whence: SeekWhence,
+    ) -> Result<Option<u64>, DiskManagerError> {
+        let file_size = inode.logical_size();
+        if offset >= file_size {
+            return Ok(None);
+        }
+        let is_seekable = (inode.flags & INODE_FLAG_SEEKABLE_64K) != 0;
+        if !is_seekable
+            && (inode.compressed_size > 0 || inode.encrypted || inode.filter_typesize > 0)
+        {
+            return Ok(match whence {
+                SeekWhence::Data => Some(offset),
+                SeekWhence::Hole => Some(file_size),
+            });
+        }
+
+        let file = self.coord.file_arc();
+        let sb = self.superblock_copy();
+        let ptrs_fanout = self.ptrs_per_block();
+        let max_logical = BlockPath::max_logical_blocks(ptrs_fanout) as u64;
+        let unit_bytes = if is_seekable {
+            CHUNK_SIZE_64K as u64
+        } else {
+            BLOCK_SIZE as u64
+        };
+        let want_present = matches!(whence, SeekWhence::Data);
+        let total_units = file_size.div_ceil(unit_bytes).min(max_logical);
+        let start_u = offset / unit_bytes;
+        if start_u >= total_units {
+            return Ok(if want_present { None } else { Some(file_size) });
+        }
+
+        #[inline]
+        fn result_offset(u: u64, start_u: u64, offset: u64, unit_bytes: u64) -> u64 {
+            if u == start_u {
+                offset
+            } else {
+                u.saturating_mul(unit_bytes)
+            }
+        }
+
+        #[inline]
+        fn slot_is_present(sb: &SuperBlock, is_seekable: bool, raw: u64) -> bool {
+            if raw == 0 {
+                return false;
+            }
+            if is_seekable {
+                let ce = ChunkEntry(raw);
+                !ce.is_empty()
+                    && ce.block_count() > 0
+                    && SharedVolumeInner::is_data_block(sb, ce.start_block() as u64)
+            } else {
+                SharedVolumeInner::is_data_block(sb, raw)
+            }
+        }
+
+        let read_ptr_block = |blk: u64| -> Result<[u64; PTRS_PER_BLOCK], DiskManagerError> {
+            let mut raw = [0u8; BLOCK_SIZE];
+            file_read_exact_at(&file, blk * BLOCK_SIZE as u64, &mut raw)?;
+            if self.metadata_crc && !verify_indirect_block(&raw) {
+                return Err(DiskManagerError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Indirect block CRC32C mismatch",
+                )));
+            }
+            let mut ptrs = [0u64; PTRS_PER_BLOCK];
+            let count = ptrs_fanout.min(BLOCK_SIZE / 8);
+            for (dst, chunk) in ptrs[..count]
+                .iter_mut()
+                .zip(raw[..count * 8].as_chunks::<8>().0)
+            {
+                *dst = u64::from_le_bytes(*chunk);
+            }
+            Ok(ptrs)
+        };
+
+        const DIRECT_END: u64 = DIRECT_BLOCKS as u64;
+        let single_span = ptrs_fanout as u64;
+        let single_end = DIRECT_END + single_span;
+        let double_sub = single_span * single_span;
+        let double_end = single_end + double_sub;
+
+        let mut u = start_u;
+
+        // 1. Direct slots (0..10)
+        while u < DIRECT_END && u < total_units {
+            if slot_is_present(&sb, is_seekable, inode.blocks[u as usize]) == want_present {
+                return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
+            }
+            u += 1;
+        }
+
+        // 2. Single Indirect (10..single_end)
+        let s_limit = total_units.min(single_end);
+        if u < s_limit {
+            let sib = inode.blocks[10];
+            if !Self::is_data_block(&sb, sib) {
+                if !want_present {
+                    return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
+                }
+                u = s_limit;
+            } else {
+                let ptrs = read_ptr_block(sib)?;
+                while u < s_limit {
+                    let slot = (u - DIRECT_END) as usize;
+                    if slot_is_present(&sb, is_seekable, ptrs[slot]) == want_present {
+                        return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
+                    }
+                    u += 1;
+                }
+            }
+        }
+
+        // 3. Double Indirect (single_end..double_end)
+        let d_limit = total_units.min(double_end);
+        if u < d_limit {
+            let dib = inode.blocks[11];
+            if !Self::is_data_block(&sb, dib) {
+                if !want_present {
+                    return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
+                }
+                u = d_limit;
+            } else {
+                let dib_ptrs = read_ptr_block(dib)?;
+                while u < d_limit {
+                    let rel = u - single_end;
+                    let a = (rel / single_span) as usize;
+                    let sib = dib_ptrs[a];
+                    let sib_end = (single_end + ((a as u64) + 1) * single_span).min(d_limit);
+                    if !Self::is_data_block(&sb, sib) {
+                        if !want_present {
+                            return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
+                        }
+                        u = sib_end;
+                    } else {
+                        let sib_ptrs = read_ptr_block(sib)?;
+                        while u < sib_end {
+                            let b = ((u - single_end) % single_span) as usize;
+                            if slot_is_present(&sb, is_seekable, sib_ptrs[b]) == want_present {
+                                return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
+                            }
+                            u += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Triple Indirect (double_end..max_logical)
+        if u < total_units {
+            let tib = inode.triple_indirect;
+            if !Self::is_data_block(&sb, tib) {
+                if !want_present {
+                    return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
+                }
+                return Ok(None);
+            }
+            let tib_ptrs = read_ptr_block(tib)?;
+            while u < total_units {
+                let rel = u - double_end;
+                let a = (rel / double_sub) as usize;
+                let dib = tib_ptrs[a];
+                let dib_end = (double_end + ((a as u64) + 1) * double_sub).min(total_units);
+                if !Self::is_data_block(&sb, dib) {
+                    if !want_present {
+                        return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
+                    }
+                    u = dib_end;
+                    continue;
+                }
+                let dib_ptrs = read_ptr_block(dib)?;
+                while u < dib_end {
+                    let sub_rel = (u - double_end) % double_sub;
+                    let b = (sub_rel / single_span) as usize;
+                    let sib = dib_ptrs[b];
+                    let sib_start = double_end + (a as u64) * double_sub + (b as u64) * single_span;
+                    let sib_end = (sib_start + single_span).min(dib_end);
+                    if !Self::is_data_block(&sb, sib) {
+                        if !want_present {
+                            return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
+                        }
+                        u = sib_end;
+                    } else {
+                        let sib_ptrs = read_ptr_block(sib)?;
+                        while u < sib_end {
+                            let c = ((u - double_end) % single_span) as usize;
+                            if slot_is_present(&sb, is_seekable, sib_ptrs[c]) == want_present {
+                                return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
+                            }
+                            u += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        if want_present {
+            Ok(None)
+        } else {
+            Ok(Some(file_size))
+        }
+    }
+
+    #[inline]
     fn is_forged_unencrypted_file(&self, inode: &Inode) -> bool {
-        self.superblock_copy().encrypted && inode.mode == FileType::File && !inode.encrypted
+        let has_payload = inode.size > 0
+            || inode.compressed_size > 0
+            || inode.triple_indirect != 0
+            || inode.blocks.iter().any(|&b| b != 0);
+        self.superblock_copy().encrypted
+            && inode.mode == FileType::File
+            && !inode.encrypted
+            && has_payload
     }
 
     /// Reads exactly 256 bytes for `inode_id` directly from disk, bypassing
@@ -1737,6 +2801,91 @@ impl SharedVolumeInner {
         Ok(decompressed)
     }
 
+    fn read_single_seekable_chunk(
+        &self,
+        inode_id: u64,
+        inode: &Inode,
+        chunk_idx: usize,
+    ) -> Result<Vec<u8>, DiskManagerError> {
+        let logical_size = inode.logical_size();
+        let chunk_size = CHUNK_SIZE_64K as u64;
+        let chunk_logical_start = (chunk_idx as u64).saturating_mul(chunk_size);
+        if chunk_logical_start >= logical_size || (inode.flags & INODE_FLAG_SEEKABLE_64K) == 0 {
+            return Ok(vec![0u8; CHUNK_SIZE_64K]);
+        }
+        let chunk_logical_len = (logical_size - chunk_logical_start).min(chunk_size) as usize;
+        let file = self.coord.file_arc();
+        let sb = self.superblock_copy();
+        let entry_raw = self
+            .resolve_block_read(&file, &sb, inode, chunk_idx)?
+            .unwrap_or(0);
+        if entry_raw == 0 {
+            return Ok(vec![0u8; chunk_logical_len]);
+        }
+        let entry = ChunkEntry(entry_raw);
+        let phys_bytes = (entry.block_count() as usize) * BLOCK_SIZE;
+        let start_blk = entry.start_block() as u64;
+        if start_blk < sb.data_block_start
+            || start_blk.saturating_add(entry.block_count() as u64) > sb.block_count
+        {
+            return Err(DiskManagerError::CorruptedSuperblock(
+                "Seekable chunk run out of bounds",
+            ));
+        }
+        let mut raw = vec![0u8; phys_bytes];
+        file_read_exact_at(&file, start_blk * BLOCK_SIZE as u64, &mut raw)?;
+        let valid_len = if entry.is_raw() {
+            if inode.encrypted {
+                let cl = entry.compressed_len() as usize;
+                if (40..65535).contains(&cl) {
+                    cl
+                } else {
+                    chunk_logical_len + 40
+                }
+            } else {
+                chunk_logical_len
+            }
+        } else {
+            entry.compressed_len() as usize
+        };
+        let slice = &raw[..valid_len.min(raw.len())];
+        let dec = if inode.encrypted {
+            let key = self
+                .encryption_key
+                .as_ref()
+                .ok_or(DiskManagerError::PasswordRequired)?;
+            if slice.len() < 40 {
+                return Err(DiskManagerError::DecryptionFailed);
+            }
+            let mut nonce = [0u8; 24];
+            nonce.copy_from_slice(&slice[..24]);
+            let (aad_buf, aad_len) = crate::encryption::chunk_aad_for_scheme_stack(
+                inode_id,
+                chunk_idx as u64,
+                entry.flags(),
+                sb.encryption_version,
+            );
+            decrypt_data_for_scheme(
+                &slice[24..],
+                key,
+                &nonce,
+                &aad_buf[..aad_len],
+                sb.encryption_version,
+            )?
+        } else {
+            slice.to_vec()
+        };
+        let mut chunk_plain = if entry.is_compressed() {
+            decompress_frame_to_vec(&dec, chunk_logical_len).map_err(DiskManagerError::Io)?
+        } else {
+            dec
+        };
+        if chunk_plain.len() < chunk_logical_len {
+            chunk_plain.resize(chunk_logical_len, 0);
+        }
+        Ok(chunk_plain)
+    }
+
     fn read_seekable_64k_range(
         &self,
         inode_id: u64,
@@ -1749,8 +2898,6 @@ impl SharedVolumeInner {
             return Ok(0);
         }
         let chunk_size = CHUNK_SIZE_64K as u64;
-        let file = self.coord.file_arc();
-        let sb = self.superblock_copy();
         let mut pos = 0usize;
         let mut cur_off = file_offset;
         let end_off = file_offset
@@ -1776,58 +2923,7 @@ impl SharedVolumeInner {
                 continue;
             }
 
-            let entry_raw = self
-                .resolve_block_read(&file, &sb, inode, chunk_idx)?
-                .unwrap_or(0);
-            let chunk_plain = if entry_raw == 0 {
-                vec![0u8; chunk_logical_len]
-            } else {
-                let entry = ChunkEntry(entry_raw);
-                let phys_bytes = (entry.block_count() as usize) * BLOCK_SIZE;
-                let mut raw = vec![0u8; phys_bytes];
-                let start_blk = entry.start_block() as u64;
-                if start_blk < sb.data_block_start
-                    || start_blk.saturating_add(entry.block_count() as u64) > sb.block_count
-                {
-                    return Err(DiskManagerError::CorruptedSuperblock(
-                        "Seekable chunk run out of bounds",
-                    ));
-                }
-                file_read_exact_at(&file, start_blk * BLOCK_SIZE as u64, &mut raw)?;
-                let valid_len = entry.compressed_len() as usize;
-                let slice = &raw[..valid_len.min(raw.len())];
-                let dec = if inode.encrypted {
-                    let key = self
-                        .encryption_key
-                        .as_ref()
-                        .ok_or(DiskManagerError::PasswordRequired)?;
-                    if slice.len() < 24 {
-                        return Err(DiskManagerError::DecryptionFailed);
-                    }
-                    let mut nonce = [0u8; 24];
-                    nonce.copy_from_slice(&slice[..24]);
-                    let aad = crate::encryption::chunk_aad_stack(
-                        inode_id,
-                        chunk_idx as u64,
-                        entry.flags(),
-                    );
-                    decrypt_data_for_scheme(
-                        &slice[24..],
-                        key,
-                        &nonce,
-                        &aad,
-                        sb.encryption_version,
-                    )?
-                } else {
-                    slice.to_vec()
-                };
-                if entry.is_compressed() {
-                    decompress_frame_to_vec(&dec, chunk_logical_len)
-                        .map_err(DiskManagerError::Io)?
-                } else {
-                    dec
-                }
-            };
+            let chunk_plain = self.read_single_seekable_chunk(inode_id, inode, chunk_idx)?;
             let copy_n = take.min(chunk_plain.len().saturating_sub(in_chunk));
             dst[pos..pos + copy_n].copy_from_slice(&chunk_plain[in_chunk..in_chunk + copy_n]);
             self.chunk_read_cache.insert(
@@ -2567,7 +3663,10 @@ impl SharedVolumeInner {
         parent_inode.modified_at = now_unix_secs();
         parent_inode.generation = parent_inode.generation.wrapping_add(1).max(1);
 
-        let freed_blocks = self.collect_inode_all_blocks(&file, &sb, target_inode)?;
+        let mut freed_blocks = self.collect_inode_all_blocks(&file, &sb, target_inode)?;
+        if Self::is_data_block(&sb, target_inode.xattr_block) {
+            freed_blocks.push(target_inode.xattr_block);
+        }
         let mut ib_buf = load_inode_bitmap(&file, &sb)?;
         set_bitmap_bit(&mut ib_buf, target_id as usize, false);
         let mut db_buf = load_data_bitmap(&file, &sb)?;
@@ -2711,7 +3810,10 @@ impl SharedVolumeInner {
                 block_writes.push((vb, vbytes));
             }
             let v_inode = self.read_inode_direct(vid)?;
-            let freed = self.collect_inode_all_blocks(&file, &sb, &v_inode)?;
+            let mut freed = self.collect_inode_all_blocks(&file, &sb, &v_inode)?;
+            if Self::is_data_block(&sb, v_inode.xattr_block) {
+                freed.push(v_inode.xattr_block);
+            }
             let mut ib = load_inode_bitmap(&file, &sb)?;
             set_bitmap_bit(&mut ib, vid as usize, false);
             ib_buf = Some(ib);

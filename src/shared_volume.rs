@@ -304,6 +304,7 @@ struct SharedVolumeInner {
     single_phase_cow_commits: CachePadded<AtomicU64>,
     two_phase_cow_commits: CachePadded<AtomicU64>,
     orphan_blocks_reclaimed: CachePadded<AtomicU64>,
+    sb_fstat_probes: CachePadded<AtomicU64>,
 }
 
 /// Lock-free / sharded shared-disk volume supporting concurrent multi-process
@@ -578,6 +579,7 @@ impl SharedVolume {
             single_phase_cow_commits: CachePadded::new(AtomicU64::new(0)),
             two_phase_cow_commits: CachePadded::new(AtomicU64::new(0)),
             orphan_blocks_reclaimed: CachePadded::new(AtomicU64::new(0)),
+            sb_fstat_probes: CachePadded::new(AtomicU64::new(0)),
         });
 
         // Pre-MAC encrypted images authenticate by checking encrypted root directory entries.
@@ -677,6 +679,11 @@ impl SharedVolume {
         }
     }
 
+    #[doc(hidden)]
+    pub fn debug_sb_fstat_probes(&self) -> u64 {
+        self.inner.sb_fstat_probes.load(Ordering::Relaxed)
+    }
+
     /// Returns `true` when this pooled handle is the sole `SharedVolume` reference
     /// and holds zero active read/write/allocator/recovery leases.
     #[inline]
@@ -706,7 +713,8 @@ impl SharedVolume {
 
         let file = self.inner.coord.file_arc();
         let mut hints = crate::lock_unpoisoned(&self.inner.alloc_hints);
-        let sb = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
+        let _ = self.inner.refresh_superblock_if_grown(&file)?;
+        let mut sb = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
         let ib_buf = load_inode_bitmap(&file, &sb)?;
         let mut db_buf = load_data_bitmap(&file, &sb)?;
 
@@ -719,7 +727,7 @@ impl SharedVolume {
                 continue;
             }
             let inode = self.inner.read_inode_direct(inode_id as u64)?;
-            for b in self.inner.collect_inode_all_blocks(&file, &sb, &inode)? {
+            for b in self.inner.collect_inode_all_blocks(&file, &mut sb, &inode)? {
                 if b >= sb.data_block_start && b < sb.block_count {
                     live[(b - sb.data_block_start) as usize] = true;
                 }
@@ -1231,7 +1239,7 @@ impl SharedVolume {
         name: &str,
     ) -> Result<Option<Vec<u8>>, DiskManagerError> {
         validate_xattr_name(name).map_err(DiskManagerError::Io)?;
-        let sb = self.superblock();
+        let mut sb = self.superblock();
         let range = inode_slot_lock_range(&sb, inode_id)
             .ok_or_else(|| io_invalid_input("Inode ID out of bounds"))?;
         let _lease =
@@ -1243,7 +1251,7 @@ impl SharedVolume {
             return Err(io_not_found("Inode not found"));
         }
         let inode = self.inner.read_inode_direct(inode_id)?;
-        let xb = self.inner.load_xattr_block(&file, &sb, inode_id, &inode)?;
+        let xb = self.inner.load_xattr_block(&file, &mut sb, inode_id, &inode)?;
         Ok(xb.get(name).map(<[u8]>::to_vec))
     }
 
@@ -1255,7 +1263,7 @@ impl SharedVolume {
 
     /// Lists all extended attribute names on `inode_id` in sorted order.
     pub fn list_xattrs_inode(&self, inode_id: u64) -> Result<Vec<String>, DiskManagerError> {
-        let sb = self.superblock();
+        let mut sb = self.superblock();
         let range = inode_slot_lock_range(&sb, inode_id)
             .ok_or_else(|| io_invalid_input("Inode ID out of bounds"))?;
         let _lease =
@@ -1267,7 +1275,7 @@ impl SharedVolume {
             return Err(io_not_found("Inode not found"));
         }
         let inode = self.inner.read_inode_direct(inode_id)?;
-        let xb = self.inner.load_xattr_block(&file, &sb, inode_id, &inode)?;
+        let xb = self.inner.load_xattr_block(&file, &mut sb, inode_id, &inode)?;
         Ok(xb.list_names())
     }
 
@@ -1350,7 +1358,7 @@ impl SharedVolume {
         validate_xattr_name(name).map_err(DiskManagerError::Io)?;
         validate_xattr_flags(flags).map_err(DiskManagerError::Io)?;
 
-        let sb_snap = self.superblock();
+        let mut sb_snap = self.superblock();
         if sb_snap.inode_record_version_for(inode_id) < INODE_FORMAT_V2 {
             return Err(io_invalid_input(
                 "Extended attributes require format v2 or newer (run `oifs migrate` first)",
@@ -1383,7 +1391,7 @@ impl SharedVolume {
         // Encode outside the Level 2 alloc/WAL lock.
         let mut xb = self
             .inner
-            .load_xattr_block(&file, &sb_snap, inode_id, &inode)?;
+            .load_xattr_block(&file, &mut sb_snap, inode_id, &inode)?;
         xb.set(name, value, flags)?;
         let encoded_block = self.inner.encode_xattr_block(&sb_snap, inode_id, &xb)?;
 
@@ -1409,7 +1417,10 @@ impl SharedVolume {
             let mut db_buf = load_data_bitmap(&file, &sb)?;
             let mut allocated =
                 allocate_data_blocks_from_buf(&mut db_buf, &sb, 1, &mut hints.free_block_hint);
-            if allocated.is_empty() && self.inner.try_grow_in_place(&file, &mut sb, 1)? {
+            for _ in 0..2 {
+                if !allocated.is_empty() || !self.inner.try_grow_in_place(&file, &mut sb, 1)? {
+                    break;
+                }
                 db_buf = load_data_bitmap(&file, &sb)?;
                 allocated =
                     allocate_data_blocks_from_buf(&mut db_buf, &sb, 1, &mut hints.free_block_hint);
@@ -1499,7 +1510,7 @@ impl SharedVolume {
         }
         validate_xattr_name(name).map_err(DiskManagerError::Io)?;
 
-        let sb_snap = self.superblock();
+        let mut sb_snap = self.superblock();
         if sb_snap.inode_record_version_for(inode_id) < INODE_FORMAT_V2 {
             return Err(io_invalid_input(
                 "Extended attributes require format v2 or newer (run `oifs migrate` first)",
@@ -1525,7 +1536,7 @@ impl SharedVolume {
         let old_xb = inode.xattr_block;
         let mut xb = self
             .inner
-            .load_xattr_block(&file, &sb_snap, inode_id, &inode)?;
+            .load_xattr_block(&file, &mut sb_snap, inode_id, &inode)?;
         if !xb.remove(name)? {
             return Ok(false);
         }
@@ -1548,9 +1559,9 @@ impl SharedVolume {
                 .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
 
             let mut hints = crate::lock_unpoisoned(&self.inner.alloc_hints);
-            let sb = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
+            let mut sb = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
             let mut db_buf = load_data_bitmap(&file, &sb)?;
-            if SharedVolumeInner::is_data_block(&sb, old_xb) {
+            if self.inner.ensure_data_block(&file, &mut sb, old_xb)? {
                 set_bitmap_bit(&mut db_buf, (old_xb - sb.data_block_start) as usize, false);
                 let rel = old_xb - sb.data_block_start;
                 if rel < hints.free_block_hint {
@@ -1794,10 +1805,10 @@ impl SharedFileReader {
     pub fn get_xattr(&self, name: &str) -> Result<Option<Vec<u8>>, DiskManagerError> {
         validate_xattr_name(name).map_err(DiskManagerError::Io)?;
         let file = self.vol.coord.file_arc();
-        let sb = self.vol.superblock_copy();
+        let mut sb = self.vol.superblock_copy();
         let xb = self
             .vol
-            .load_xattr_block(&file, &sb, self.inode_id, &self.inode)?;
+            .load_xattr_block(&file, &mut sb, self.inode_id, &self.inode)?;
         Ok(xb.get(name).map(<[u8]>::to_vec))
     }
 
@@ -1805,10 +1816,10 @@ impl SharedFileReader {
     /// extra `fcntl` locks.
     pub fn list_xattrs(&self) -> Result<Vec<String>, DiskManagerError> {
         let file = self.vol.coord.file_arc();
-        let sb = self.vol.superblock_copy();
+        let mut sb = self.vol.superblock_copy();
         let xb = self
             .vol
-            .load_xattr_block(&file, &sb, self.inode_id, &self.inode)?;
+            .load_xattr_block(&file, &mut sb, self.inode_id, &self.inode)?;
         Ok(xb.list_names())
     }
 
@@ -2317,10 +2328,93 @@ impl SharedVolumeInner {
         Ok((byte[0] & (1u8 << (inode_id % 8))) != 0)
     }
 
+    #[inline]
+    fn ensure_data_block_range(
+        &self,
+        file: &File,
+        sb: &mut SuperBlock,
+        start_blk: u64,
+        count: u64,
+    ) -> Result<bool, DiskManagerError> {
+        if count == 0 || start_blk < sb.data_block_start {
+            return Ok(false);
+        }
+        let Some(end) = start_blk.checked_add(count) else {
+            return Ok(false);
+        };
+        if end <= sb.block_count {
+            return Ok(true);
+        }
+        let latest = self.superblock_copy();
+        if latest.block_count > sb.block_count {
+            *sb = latest;
+            if end <= sb.block_count {
+                return Ok(true);
+            }
+        }
+        if let Some(refreshed) = self.refresh_superblock_if_grown(file)? {
+            *sb = refreshed;
+        }
+        Ok(start_blk >= sb.data_block_start && end <= sb.block_count)
+    }
+
+    #[inline]
+    fn ensure_data_block(
+        &self,
+        file: &File,
+        sb: &mut SuperBlock,
+        blk: u64,
+    ) -> Result<bool, DiskManagerError> {
+        self.ensure_data_block_range(file, sb, blk, 1)
+    }
+
+    fn refresh_superblock_if_grown(
+        &self,
+        file: &File,
+    ) -> Result<Option<SuperBlock>, DiskManagerError> {
+        self.sb_fstat_probes.fetch_add(1, Ordering::Relaxed);
+        let cur_file_len = file.metadata()?.len();
+        if cur_file_len == self.file_len.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let mut b0 = [0u8; BLOCK_SIZE];
+        file_read_exact_at(file, 0, &mut b0)?;
+        let sb: SuperBlock = bincode::deserialize(&b0)?;
+        let len_usize = usize::try_from(cur_file_len).map_err(|_| {
+            DiskManagerError::CorruptedSuperblock("Image size exceeds platform address space")
+        })?;
+        sb.validate(len_usize)
+            .map_err(DiskManagerError::CorruptedSuperblock)?;
+        if let Some(ref key) = self.encryption_key
+            && sb.has_header_mac()
+            && !verify_superblock_mac(key, &sb)
+        {
+            return Err(DiskManagerError::DecryptionFailed);
+        }
+        let prev = self.superblock_copy();
+        if sb.block_size != prev.block_size
+            || sb.inode_bitmap_block != prev.inode_bitmap_block
+            || sb.data_bitmap_block != prev.data_bitmap_block
+            || sb.inode_table_block != prev.inode_table_block
+            || sb.data_block_start != prev.data_block_start
+            || sb.inode_count != prev.inode_count
+            || sb.encrypted != prev.encrypted
+            || sb.encryption_version != prev.encryption_version
+            || sb.format_version != prev.format_version
+        {
+            return Err(DiskManagerError::CorruptedSuperblock(
+                "SuperBlock geometry changed incompatibly while mounted",
+            ));
+        }
+        *crate::write_unpoisoned(&self.sb) = sb;
+        self.file_len.store(cur_file_len, Ordering::Release);
+        Ok(Some(sb))
+    }
+
     fn load_xattr_block(
         &self,
         file: &File,
-        sb: &SuperBlock,
+        sb: &mut SuperBlock,
         inode_id: u64,
         inode: &Inode,
     ) -> Result<XattrBlock, DiskManagerError> {
@@ -2328,7 +2422,7 @@ impl SharedVolumeInner {
         if xb_blk == 0 {
             return Ok(XattrBlock::new());
         }
-        if !Self::is_data_block(sb, xb_blk) {
+        if !self.ensure_data_block(file, sb, xb_blk)? {
             return Err(DiskManagerError::Io(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Inode xattr block pointer outside data area",
@@ -2385,7 +2479,7 @@ impl SharedVolumeInner {
         }
 
         let file = self.coord.file_arc();
-        let sb = self.superblock_copy();
+        let mut sb = self.superblock_copy();
         let ptrs_fanout = self.ptrs_per_block();
         let max_logical = BlockPath::max_logical_blocks(ptrs_fanout) as u64;
         let unit_bytes = if is_seekable {
@@ -2409,20 +2503,26 @@ impl SharedVolumeInner {
             }
         }
 
-        #[inline]
-        fn slot_is_present(sb: &SuperBlock, is_seekable: bool, raw: u64) -> bool {
-            if raw == 0 {
-                return false;
-            }
-            if is_seekable {
-                let ce = ChunkEntry(raw);
-                !ce.is_empty()
-                    && ce.block_count() > 0
-                    && SharedVolumeInner::is_data_block(sb, ce.start_block() as u64)
-            } else {
-                SharedVolumeInner::is_data_block(sb, raw)
-            }
-        }
+        let slot_is_present =
+            |sb: &mut SuperBlock, raw: u64| -> Result<bool, DiskManagerError> {
+                if raw == 0 {
+                    return Ok(false);
+                }
+                if is_seekable {
+                    let ce = ChunkEntry(raw);
+                    if ce.is_empty() || ce.block_count() == 0 {
+                        return Ok(false);
+                    }
+                    self.ensure_data_block_range(
+                        &file,
+                        sb,
+                        ce.start_block() as u64,
+                        ce.block_count() as u64,
+                    )
+                } else {
+                    self.ensure_data_block(&file, sb, raw)
+                }
+            };
 
         let read_ptr_block = |blk: u64| -> Result<[u64; PTRS_PER_BLOCK], DiskManagerError> {
             let mut raw = [0u8; BLOCK_SIZE];
@@ -2454,7 +2554,7 @@ impl SharedVolumeInner {
 
         // 1. Direct slots (0..10)
         while u < DIRECT_END && u < total_units {
-            if slot_is_present(&sb, is_seekable, inode.blocks[u as usize]) == want_present {
+            if slot_is_present(&mut sb, inode.blocks[u as usize])? == want_present {
                 return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
             }
             u += 1;
@@ -2464,7 +2564,7 @@ impl SharedVolumeInner {
         let s_limit = total_units.min(single_end);
         if u < s_limit {
             let sib = inode.blocks[10];
-            if !Self::is_data_block(&sb, sib) {
+            if !self.ensure_data_block(&file, &mut sb, sib)? {
                 if !want_present {
                     return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
                 }
@@ -2473,7 +2573,7 @@ impl SharedVolumeInner {
                 let ptrs = read_ptr_block(sib)?;
                 while u < s_limit {
                     let slot = (u - DIRECT_END) as usize;
-                    if slot_is_present(&sb, is_seekable, ptrs[slot]) == want_present {
+                    if slot_is_present(&mut sb, ptrs[slot])? == want_present {
                         return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
                     }
                     u += 1;
@@ -2485,7 +2585,7 @@ impl SharedVolumeInner {
         let d_limit = total_units.min(double_end);
         if u < d_limit {
             let dib = inode.blocks[11];
-            if !Self::is_data_block(&sb, dib) {
+            if !self.ensure_data_block(&file, &mut sb, dib)? {
                 if !want_present {
                     return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
                 }
@@ -2497,7 +2597,7 @@ impl SharedVolumeInner {
                     let a = (rel / single_span) as usize;
                     let sib = dib_ptrs[a];
                     let sib_end = (single_end + ((a as u64) + 1) * single_span).min(d_limit);
-                    if !Self::is_data_block(&sb, sib) {
+                    if !self.ensure_data_block(&file, &mut sb, sib)? {
                         if !want_present {
                             return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
                         }
@@ -2506,7 +2606,7 @@ impl SharedVolumeInner {
                         let sib_ptrs = read_ptr_block(sib)?;
                         while u < sib_end {
                             let b = ((u - single_end) % single_span) as usize;
-                            if slot_is_present(&sb, is_seekable, sib_ptrs[b]) == want_present {
+                            if slot_is_present(&mut sb, sib_ptrs[b])? == want_present {
                                 return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
                             }
                             u += 1;
@@ -2519,7 +2619,7 @@ impl SharedVolumeInner {
         // 4. Triple Indirect (double_end..max_logical)
         if u < total_units {
             let tib = inode.triple_indirect;
-            if !Self::is_data_block(&sb, tib) {
+            if !self.ensure_data_block(&file, &mut sb, tib)? {
                 if !want_present {
                     return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
                 }
@@ -2531,7 +2631,7 @@ impl SharedVolumeInner {
                 let a = (rel / double_sub) as usize;
                 let dib = tib_ptrs[a];
                 let dib_end = (double_end + ((a as u64) + 1) * double_sub).min(total_units);
-                if !Self::is_data_block(&sb, dib) {
+                if !self.ensure_data_block(&file, &mut sb, dib)? {
                     if !want_present {
                         return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
                     }
@@ -2545,7 +2645,7 @@ impl SharedVolumeInner {
                     let sib = dib_ptrs[b];
                     let sib_start = double_end + (a as u64) * double_sub + (b as u64) * single_span;
                     let sib_end = (sib_start + single_span).min(dib_end);
-                    if !Self::is_data_block(&sb, sib) {
+                    if !self.ensure_data_block(&file, &mut sb, sib)? {
                         if !want_present {
                             return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
                         }
@@ -2554,7 +2654,7 @@ impl SharedVolumeInner {
                         let sib_ptrs = read_ptr_block(sib)?;
                         while u < sib_end {
                             let c = ((u - double_end) % single_span) as usize;
-                            if slot_is_present(&sb, is_seekable, sib_ptrs[c]) == want_present {
+                            if slot_is_present(&mut sb, sib_ptrs[c])? == want_present {
                                 return Ok(Some(result_offset(u, start_u, offset, unit_bytes)));
                             }
                             u += 1;
@@ -2722,11 +2822,11 @@ impl SharedVolumeInner {
     ) -> Result<Option<u64>, DiskManagerError> {
         let h = hash_filename(stored_name);
         let file = self.coord.file_arc();
-        let sb = self.superblock_copy();
+        let mut sb = self.superblock_copy();
         let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
         let mut blk = [0u8; BLOCK_SIZE];
         for i in 0..n_blocks {
-            let Some(phys) = self.resolve_block_read(&file, &sb, dir_inode, i)? else {
+            let Some(phys) = self.resolve_block_read(&file, &mut sb, dir_inode, i)? else {
                 continue;
             };
             if phys == 0 {
@@ -2751,12 +2851,12 @@ impl SharedVolumeInner {
         dir_inode: &Inode,
     ) -> Result<Vec<DirectoryEntry>, DiskManagerError> {
         let file = self.coord.file_arc();
-        let sb = self.superblock_copy();
+        let mut sb = self.superblock_copy();
         let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
         let mut out = Vec::new();
         let mut blk = [0u8; BLOCK_SIZE];
         for i in 0..n_blocks {
-            let Some(phys) = self.resolve_block_read(&file, &sb, dir_inode, i)? else {
+            let Some(phys) = self.resolve_block_read(&file, &mut sb, dir_inode, i)? else {
                 continue;
             };
             if phys == 0 {
@@ -2798,7 +2898,7 @@ impl SharedVolumeInner {
     fn resolve_block_read(
         &self,
         file: &File,
-        sb: &SuperBlock,
+        sb: &mut SuperBlock,
         inode: &Inode,
         logical_idx: usize,
     ) -> Result<Option<u64>, DiskManagerError> {
@@ -2806,8 +2906,8 @@ impl SharedVolumeInner {
         let Some(path) = BlockPath::from_logical_with_ptrs(logical_idx, ppb) else {
             return Ok(None);
         };
-        let read_ptr = |blk_id: u64, slot: usize| -> Result<u64, DiskManagerError> {
-            if blk_id < sb.data_block_start || blk_id >= sb.block_count {
+        let mut read_ptr = |blk_id: u64, slot: usize| -> Result<u64, DiskManagerError> {
+            if !self.ensure_data_block(file, sb, blk_id)? {
                 return Err(DiskManagerError::CorruptedSuperblock(
                     "Indirect block out of bounds",
                 ));
@@ -2866,29 +2966,37 @@ impl SharedVolumeInner {
     fn collect_inode_all_blocks(
         &self,
         file: &File,
-        sb: &SuperBlock,
+        sb: &mut SuperBlock,
         inode: &Inode,
     ) -> Result<Vec<u64>, DiskManagerError> {
         let mut out = Vec::new();
         let is_seekable = (inode.flags & INODE_FLAG_SEEKABLE_64K) != 0;
         let ppb = self.ptrs_per_block();
-        let push_leaf = |val: u64, dst: &mut Vec<u64>| {
-            if val == 0 {
-                return;
-            }
-            if is_seekable {
-                let entry = ChunkEntry(val);
-                let start = entry.start_block() as u64;
-                let count = entry.block_count() as u64;
-                for b in start..start.saturating_add(count) {
-                    if b >= sb.data_block_start && b < sb.block_count {
-                        dst.push(b);
-                    }
+        let push_leaf =
+            |sb: &mut SuperBlock, val: u64, dst: &mut Vec<u64>| -> Result<(), DiskManagerError> {
+                if val == 0 {
+                    return Ok(());
                 }
-            } else if val >= sb.data_block_start && val < sb.block_count {
-                dst.push(val);
-            }
-        };
+                if is_seekable {
+                    let entry = ChunkEntry(val);
+                    let start = entry.start_block() as u64;
+                    let count = entry.block_count() as u64;
+                    if self.ensure_data_block_range(file, sb, start, count)? {
+                        for b in start..start.saturating_add(count) {
+                            dst.push(b);
+                        }
+                    } else {
+                        for b in start..start.saturating_add(count) {
+                            if self.ensure_data_block(file, sb, b)? {
+                                dst.push(b);
+                            }
+                        }
+                    }
+                } else if self.ensure_data_block(file, sb, val)? {
+                    dst.push(val);
+                }
+                Ok(())
+            };
         let read_ptrs = |blk_id: u64| -> Result<Vec<u64>, DiskManagerError> {
             let mut buf = [0u8; BLOCK_SIZE];
             file_read_exact_at(file, blk_id * BLOCK_SIZE as u64, &mut buf)?;
@@ -2909,35 +3017,35 @@ impl SharedVolumeInner {
         };
 
         for i in 0..DIRECT_BLOCKS {
-            push_leaf(inode.blocks[i], &mut out);
+            push_leaf(sb, inode.blocks[i], &mut out)?;
         }
-        if inode.blocks[10] != 0 && inode.blocks[10] >= sb.data_block_start {
+        if self.ensure_data_block(file, sb, inode.blocks[10])? {
             let sib = inode.blocks[10];
             for p in read_ptrs(sib)? {
-                push_leaf(p, &mut out);
+                push_leaf(sb, p, &mut out)?;
             }
             out.push(sib);
         }
-        if inode.blocks[11] != 0 && inode.blocks[11] >= sb.data_block_start {
+        if self.ensure_data_block(file, sb, inode.blocks[11])? {
             let dib = inode.blocks[11];
             for sib in read_ptrs(dib)? {
-                if sib >= sb.data_block_start && sib < sb.block_count {
+                if self.ensure_data_block(file, sb, sib)? {
                     for p in read_ptrs(sib)? {
-                        push_leaf(p, &mut out);
+                        push_leaf(sb, p, &mut out)?;
                     }
                     out.push(sib);
                 }
             }
             out.push(dib);
         }
-        if inode.triple_indirect != 0 && inode.triple_indirect >= sb.data_block_start {
+        if self.ensure_data_block(file, sb, inode.triple_indirect)? {
             let tib = inode.triple_indirect;
             for dib in read_ptrs(tib)? {
-                if dib >= sb.data_block_start && dib < sb.block_count {
+                if self.ensure_data_block(file, sb, dib)? {
                     for sib in read_ptrs(dib)? {
-                        if sib >= sb.data_block_start && sib < sb.block_count {
+                        if self.ensure_data_block(file, sb, sib)? {
                             for p in read_ptrs(sib)? {
-                                push_leaf(p, &mut out);
+                                push_leaf(sb, p, &mut out)?;
                             }
                             out.push(sib);
                         }
@@ -2957,10 +3065,10 @@ impl SharedVolumeInner {
     fn load_indirect_ptrs(
         &self,
         file: &File,
-        sb: &SuperBlock,
+        sb: &mut SuperBlock,
         blk_id: u64,
     ) -> Result<Box<[u64; PTRS_PER_BLOCK]>, DiskManagerError> {
-        if blk_id < sb.data_block_start || blk_id >= sb.block_count {
+        if !self.ensure_data_block(file, sb, blk_id)? {
             return Err(DiskManagerError::CorruptedSuperblock(
                 "Indirect block out of bounds",
             ));
@@ -2987,7 +3095,7 @@ impl SharedVolumeInner {
     fn resolve_block_cached(
         &self,
         file: &File,
-        sb: &SuperBlock,
+        sb: &mut SuperBlock,
         inode: &Inode,
         cache: &IndirectReadCache,
         logical_idx: usize,
@@ -2996,18 +3104,19 @@ impl SharedVolumeInner {
         let Some(path) = BlockPath::from_logical_with_ptrs(logical_idx, ppb) else {
             return Ok(None);
         };
-        let get_sub = |blk_id: u64, slot: usize| -> Result<u64, DiskManagerError> {
-            if let Some(tbl) = crate::read_unpoisoned(&cache.sub_blocks).get(&blk_id) {
-                return Ok(tbl[slot]);
-            }
-            let loaded: Arc<[u64; PTRS_PER_BLOCK]> =
-                Arc::from(*self.load_indirect_ptrs(file, sb, blk_id)?);
-            let val = loaded[slot];
-            crate::write_unpoisoned(&cache.sub_blocks)
-                .entry(blk_id)
-                .or_insert(loaded);
-            Ok(val)
-        };
+        let get_sub =
+            |sb: &mut SuperBlock, blk_id: u64, slot: usize| -> Result<u64, DiskManagerError> {
+                if let Some(tbl) = crate::read_unpoisoned(&cache.sub_blocks).get(&blk_id) {
+                    return Ok(tbl[slot]);
+                }
+                let loaded: Arc<[u64; PTRS_PER_BLOCK]> =
+                    Arc::from(*self.load_indirect_ptrs(file, sb, blk_id)?);
+                let val = loaded[slot];
+                crate::write_unpoisoned(&cache.sub_blocks)
+                    .entry(blk_id)
+                    .or_insert(loaded);
+                Ok(val)
+            };
         let phys = match path {
             BlockPath::Direct(i) => inode.blocks[i],
             BlockPath::Single(i) => {
@@ -3036,7 +3145,7 @@ impl SharedVolumeInner {
                 if sib == 0 {
                     return Ok(None);
                 }
-                get_sub(sib, i2)?
+                get_sub(sb, sib, i2)?
             }
             BlockPath::Triple(i1, i2, i3) => {
                 if inode.triple_indirect == 0 {
@@ -3052,11 +3161,11 @@ impl SharedVolumeInner {
                 if dib == 0 {
                     return Ok(None);
                 }
-                let sib = get_sub(dib, i2)?;
+                let sib = get_sub(sb, dib, i2)?;
                 if sib == 0 {
                     return Ok(None);
                 }
-                get_sub(sib, i3)?
+                get_sub(sb, sib, i3)?
             }
         };
         if phys == 0 {
@@ -3104,7 +3213,7 @@ impl SharedVolumeInner {
                     file_sb.get_or_insert_with(|| (self.coord.file_arc(), self.superblock_copy()));
                 match self.resolve_block_cached(file, sb, inode, cache, blk_idx)? {
                     Some(phys) => {
-                        if phys < sb.data_block_start || phys >= sb.block_count {
+                        if !self.ensure_data_block(file, sb, phys)? {
                             return Err(DiskManagerError::CorruptedSuperblock(
                                 "Data block pointer out of bounds",
                             ));
@@ -3128,7 +3237,7 @@ impl SharedVolumeInner {
         // Streaming / unversioned path: coalesce contiguous physical blocks (up to 1 MiB)
         // into a single `pread` syscall, bypassing the page cache to prevent thrashing.
         let file = self.coord.file_arc();
-        let sb = self.superblock_copy();
+        let mut sb = self.superblock_copy();
         let mut pos = 0usize;
         let mut cur_off = file_offset;
         let mut blk_buf = [0u8; BLOCK_SIZE];
@@ -3136,9 +3245,9 @@ impl SharedVolumeInner {
             let blk_idx = (cur_off / BLOCK_SIZE as u64) as usize;
             let in_blk = (cur_off % BLOCK_SIZE as u64) as usize;
             let take = (BLOCK_SIZE - in_blk).min(dst.len() - pos);
-            match self.resolve_block_cached(&file, &sb, inode, cache, blk_idx)? {
+            match self.resolve_block_cached(&file, &mut sb, inode, cache, blk_idx)? {
                 Some(phys) => {
-                    if phys < sb.data_block_start || phys >= sb.block_count {
+                    if !self.ensure_data_block(&file, &mut sb, phys)? {
                         return Err(DiskManagerError::CorruptedSuperblock(
                             "Data block pointer out of bounds",
                         ));
@@ -3150,7 +3259,8 @@ impl SharedVolumeInner {
                             && dst.len() - next_pos >= BLOCK_SIZE
                         {
                             let next_idx = blk_idx + run_blks;
-                            match self.resolve_block_cached(&file, &sb, inode, cache, next_idx)? {
+                            match self.resolve_block_cached(&file, &mut sb, inode, cache, next_idx)?
+                            {
                                 Some(next_phys)
                                     if next_phys == phys + run_blks as u64
                                         && next_phys >= sb.data_block_start
@@ -3183,7 +3293,7 @@ impl SharedVolumeInner {
                             let rem = dst.len() - (pos + zero_bytes);
                             let next_take = BLOCK_SIZE.min(rem);
                             if self
-                                .resolve_block_cached(&file, &sb, inode, cache, next_idx)?
+                                .resolve_block_cached(&file, &mut sb, inode, cache, next_idx)?
                                 .is_none()
                             {
                                 zero_bytes += next_take;
@@ -3213,7 +3323,7 @@ impl SharedVolumeInner {
         dst: &mut [u8],
     ) -> Result<(), DiskManagerError> {
         let file = self.coord.file_arc();
-        let sb = self.superblock_copy();
+        let mut sb = self.superblock_copy();
         let mut pos = 0usize;
         let mut cur_off = file_offset;
         let mut blk_buf = [0u8; BLOCK_SIZE];
@@ -3221,9 +3331,9 @@ impl SharedVolumeInner {
             let blk_idx = (cur_off / BLOCK_SIZE as u64) as usize;
             let in_blk = (cur_off % BLOCK_SIZE as u64) as usize;
             let take = (BLOCK_SIZE - in_blk).min(dst.len() - pos);
-            match self.resolve_block_read(&file, &sb, inode, blk_idx)? {
+            match self.resolve_block_read(&file, &mut sb, inode, blk_idx)? {
                 Some(phys) => {
-                    if phys < sb.data_block_start || phys >= sb.block_count {
+                    if !self.ensure_data_block(&file, &mut sb, phys)? {
                         return Err(DiskManagerError::CorruptedSuperblock(
                             "Data block pointer out of bounds",
                         ));
@@ -3264,7 +3374,7 @@ impl SharedVolumeInner {
             return Ok(out);
         }
 
-        let sb = self.superblock_copy();
+        let mut sb = self.superblock_copy();
         let on_disk_len = if inode.compressed_size > 0 {
             inode.compressed_size
         } else {
@@ -3274,10 +3384,20 @@ impl SharedVolumeInner {
             return Err(io_invalid_input("File exceeds MAX_READ_DATA_BYTES"));
         }
         if inode.compressed_size > 0 {
-            let data_area_bytes = sb
+            let mut data_area_bytes = sb
                 .block_count
                 .saturating_sub(sb.data_block_start)
                 .saturating_mul(BLOCK_SIZE as u64);
+            if on_disk_len > data_area_bytes {
+                let file = self.coord.file_arc();
+                if let Some(refreshed) = self.refresh_superblock_if_grown(&file)? {
+                    sb = refreshed;
+                    data_area_bytes = sb
+                        .block_count
+                        .saturating_sub(sb.data_block_start)
+                        .saturating_mul(BLOCK_SIZE as u64);
+                }
+            }
             if on_disk_len > data_area_bytes {
                 return Err(DiskManagerError::Io(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -3366,10 +3486,10 @@ impl SharedVolumeInner {
         }
         let chunk_logical_len = (logical_size - chunk_logical_start).min(chunk_size) as usize;
         let file = self.coord.file_arc();
-        let sb = self.superblock_copy();
+        let mut sb = self.superblock_copy();
         let entry_raw = match ind_cache {
-            Some(c) => self.resolve_block_cached(&file, &sb, inode, c, chunk_idx)?,
-            None => self.resolve_block_read(&file, &sb, inode, chunk_idx)?,
+            Some(c) => self.resolve_block_cached(&file, &mut sb, inode, c, chunk_idx)?,
+            None => self.resolve_block_read(&file, &mut sb, inode, chunk_idx)?,
         }
         .unwrap_or(0);
         if entry_raw == 0 {
@@ -3384,9 +3504,7 @@ impl SharedVolumeInner {
         }
         let phys_bytes = blk_cnt * BLOCK_SIZE;
         let start_blk = entry.start_block() as u64;
-        if start_blk < sb.data_block_start
-            || start_blk.saturating_add(blk_cnt as u64) > sb.block_count
-        {
+        if !self.ensure_data_block_range(&file, &mut sb, start_blk, blk_cnt as u64)? {
             return Err(DiskManagerError::CorruptedSuperblock(
                 "Seekable chunk run out of bounds",
             ));
@@ -3553,20 +3671,7 @@ impl SharedVolumeInner {
         file: &File,
         hints: &mut AllocHints,
     ) -> Result<SuperBlock, DiskManagerError> {
-        let cur_file_len = file.metadata()?.len();
         let mut sb = self.superblock_copy();
-        if cur_file_len != self.file_len.load(Ordering::Acquire) {
-            let mut b0 = [0u8; BLOCK_SIZE];
-            file_read_exact_at(file, 0, &mut b0)?;
-            sb = bincode::deserialize(&b0)?;
-            let len_usize = usize::try_from(cur_file_len).map_err(|_| {
-                DiskManagerError::CorruptedSuperblock("Image size exceeds platform address space")
-            })?;
-            sb.validate(len_usize)
-                .map_err(DiskManagerError::CorruptedSuperblock)?;
-            *crate::write_unpoisoned(&self.sb) = sb;
-            self.file_len.store(cur_file_len, Ordering::Release);
-        }
 
         let j_off = sb.journal_header_block() * BLOCK_SIZE as u64;
         let j_len = (JOURNAL_RESERVED_BLOCKS as usize) * BLOCK_SIZE;
@@ -3578,6 +3683,9 @@ impl SharedVolumeInner {
         file_read_exact_at(file, j_off, &mut hints.wal_scratch[..JOURNAL_HEADER_LEN])?;
         if let Some(state) = JournalState::decode(&hints.wal_scratch[..JOURNAL_HEADER_LEN]) {
             if !state.cleanly_unmounted || state.head != state.tail {
+                if let Some(refreshed) = self.refresh_superblock_if_grown(file)? {
+                    sb = refreshed;
+                }
                 let mut backing =
                     ImageBacking::open(file, crate::storage::StorageMode::FileIo)?;
                 backing.configure_regions(&sb)?;
@@ -3608,6 +3716,18 @@ impl SharedVolumeInner {
         sb: &mut SuperBlock,
         needed_extra_blocks: u64,
     ) -> Result<bool, DiskManagerError> {
+        let old_block_count = sb.block_count;
+        let latest_cached = self.superblock_copy();
+        if latest_cached.block_count > old_block_count {
+            *sb = latest_cached;
+            return Ok(true);
+        }
+        if let Some(refreshed) = self.refresh_superblock_if_grown(file)? {
+            *sb = refreshed;
+            if sb.block_count > old_block_count {
+                return Ok(true);
+            }
+        }
         let cfg = &self.opts.auto_grow;
         if !cfg.enabled {
             return Ok(false);
@@ -3882,21 +4002,25 @@ impl SharedVolumeInner {
                 total_needed,
                 &mut hints.free_block_hint,
             );
-            if allocated.len() < total_needed {
-                let missing = (total_needed - allocated.len()) as u64;
-                if self.try_grow_in_place(&file, &mut sb, missing)? {
-                    db_buf = load_data_bitmap(&file, &sb)?;
-                    for &b in &allocated {
-                        set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, true);
-                    }
-                    let extra = allocate_data_blocks_from_buf(
-                        &mut db_buf,
-                        &sb,
-                        total_needed - allocated.len(),
-                        &mut hints.free_block_hint,
-                    );
-                    allocated.extend(extra);
+            for _ in 0..2 {
+                if allocated.len() >= total_needed {
+                    break;
                 }
+                let missing = (total_needed - allocated.len()) as u64;
+                if !self.try_grow_in_place(&file, &mut sb, missing)? {
+                    break;
+                }
+                db_buf = load_data_bitmap(&file, &sb)?;
+                for &b in &allocated {
+                    set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, true);
+                }
+                let extra = allocate_data_blocks_from_buf(
+                    &mut db_buf,
+                    &sb,
+                    total_needed - allocated.len(),
+                    &mut hints.free_block_hint,
+                );
+                allocated.extend(extra);
             }
             if allocated.len() < total_needed {
                 return Err(DiskManagerError::Allocator(
@@ -3955,8 +4079,8 @@ impl SharedVolumeInner {
 
             guard.armed = false;
             let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
-            let sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
-            let old_blocks = self.collect_inode_all_blocks(&file, &sb, old_inode)?;
+            let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
+            let old_blocks = self.collect_inode_all_blocks(&file, &mut sb, old_inode)?;
             let mut db_buf = load_data_bitmap(&file, &sb)?;
 
             for &b in &actually_allocated {
@@ -4030,7 +4154,7 @@ impl SharedVolumeInner {
         let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
         let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
 
-        let old_blocks = self.collect_inode_all_blocks(&file, &sb, old_inode)?;
+        let old_blocks = self.collect_inode_all_blocks(&file, &mut sb, old_inode)?;
         let data_blocks_needed = disk_bytes.len().div_ceil(BLOCK_SIZE);
         let ppb = self.ptrs_per_block();
         let indirect_upper_bound = estimate_indirect_blocks_needed(data_blocks_needed, ppb)
@@ -4046,21 +4170,25 @@ impl SharedVolumeInner {
             total_needed,
             &mut hints.free_block_hint,
         );
-        if allocated.len() < total_needed {
-            let missing = (total_needed - allocated.len()) as u64;
-            if self.try_grow_in_place(&file, &mut sb, missing)? {
-                db_buf = load_data_bitmap(&file, &sb)?;
-                for &b in &allocated {
-                    set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, true);
-                }
-                let extra = allocate_data_blocks_from_buf(
-                    &mut db_buf,
-                    &sb,
-                    total_needed - allocated.len(),
-                    &mut hints.free_block_hint,
-                );
-                allocated.extend(extra);
+        for _ in 0..2 {
+            if allocated.len() >= total_needed {
+                break;
             }
+            let missing = (total_needed - allocated.len()) as u64;
+            if !self.try_grow_in_place(&file, &mut sb, missing)? {
+                break;
+            }
+            db_buf = load_data_bitmap(&file, &sb)?;
+            for &b in &allocated {
+                set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, true);
+            }
+            let extra = allocate_data_blocks_from_buf(
+                &mut db_buf,
+                &sb,
+                total_needed - allocated.len(),
+                &mut hints.free_block_hint,
+            );
+            allocated.extend(extra);
         }
         if allocated.len() < total_needed {
             return Err(DiskManagerError::Allocator(
@@ -4282,15 +4410,15 @@ impl SharedVolumeInner {
             .acquire_alloc_wal(wal_range, self.opts.lock_timeout)?;
         let file = self.coord.file_arc();
         let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
-        let sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
+        let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
 
         let (dir_blk_phys, dir_blk_bytes) =
-            self.prepare_dir_remove(&file, &sb, &parent_inode, stored_name)?;
+            self.prepare_dir_remove(&file, &mut sb, &parent_inode, stored_name)?;
         parent_inode.modified_at = now_unix_secs();
         parent_inode.generation = parent_inode.generation.wrapping_add(1).max(1);
 
-        let mut freed_blocks = self.collect_inode_all_blocks(&file, &sb, target_inode)?;
-        if Self::is_data_block(&sb, target_inode.xattr_block) {
+        let mut freed_blocks = self.collect_inode_all_blocks(&file, &mut sb, target_inode)?;
+        if self.ensure_data_block(&file, &mut sb, target_inode.xattr_block)? {
             freed_blocks.push(target_inode.xattr_block);
         }
         let mut ib_buf = load_inode_bitmap(&file, &sb)?;
@@ -4384,7 +4512,8 @@ impl SharedVolumeInner {
         let mut block_writes: Vec<(u64, [u8; BLOCK_SIZE])> = Vec::new();
 
         // Remove source entry.
-        let (src_blk, src_bytes) = self.prepare_dir_remove(&file, &sb, &sp_inode, stored_src)?;
+        let (src_blk, src_bytes) =
+            self.prepare_dir_remove(&file, &mut sb, &sp_inode, stored_src)?;
         ops.push(MetadataOp::WriteBlockSlice {
             block_id: src_blk,
             offset: 0,
@@ -4420,10 +4549,10 @@ impl SharedVolumeInner {
                     }
                     (src_blk, tmp)
                 } else {
-                    self.prepare_dir_remove(&file, &sb, &dst_parent_ref, stored_dst)?
+                    self.prepare_dir_remove(&file, &mut sb, &dst_parent_ref, stored_dst)?
                 }
             } else {
-                self.prepare_dir_remove(&file, &sb, &dst_parent_ref, stored_dst)?
+                self.prepare_dir_remove(&file, &mut sb, &dst_parent_ref, stored_dst)?
             };
             ops.push(MetadataOp::WriteBlockSlice {
                 block_id: vb,
@@ -4436,8 +4565,8 @@ impl SharedVolumeInner {
                 block_writes.push((vb, vbytes));
             }
             let v_inode = self.read_inode_direct(vid)?;
-            let mut freed = self.collect_inode_all_blocks(&file, &sb, &v_inode)?;
-            if Self::is_data_block(&sb, v_inode.xattr_block) {
+            let mut freed = self.collect_inode_all_blocks(&file, &mut sb, &v_inode)?;
+            if self.ensure_data_block(&file, &mut sb, v_inode.xattr_block)? {
                 freed.push(v_inode.xattr_block);
             }
             let mut ib = load_inode_bitmap(&file, &sb)?;
@@ -4630,7 +4759,10 @@ impl SharedVolumeInner {
             ));
         }
         let mut allocated = allocate_data_blocks_from_buf(db_buf, sb, 1, block_hint);
-        if allocated.is_empty() && self.try_grow_in_place(file, sb, 1)? {
+        for _ in 0..2 {
+            if !allocated.is_empty() || !self.try_grow_in_place(file, sb, 1)? {
+                break;
+            }
             *db_buf = load_data_bitmap(file, sb)?;
             allocated = allocate_data_blocks_from_buf(db_buf, sb, 1, block_hint);
         }
@@ -4651,7 +4783,7 @@ impl SharedVolumeInner {
     fn prepare_dir_remove(
         &self,
         file: &File,
-        sb: &SuperBlock,
+        sb: &mut SuperBlock,
         dir_inode: &Inode,
         stored_name: &str,
     ) -> Result<(u64, [u8; BLOCK_SIZE]), DiskManagerError> {

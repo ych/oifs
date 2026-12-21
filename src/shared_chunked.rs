@@ -231,6 +231,7 @@ pub(super) fn chunk_entry_stored_bytes(
 
 /// Lazy indirect-block overlay used during Phase 3 atomic WAL v2 commits.
 struct IndirectOverlay<'a> {
+    inner: &'a SharedVolumeInner,
     file: &'a File,
     metadata_crc: bool,
     ppb: usize,
@@ -239,8 +240,14 @@ struct IndirectOverlay<'a> {
 }
 
 impl<'a> IndirectOverlay<'a> {
-    fn new(file: &'a File, metadata_crc: bool, ppb: usize) -> Self {
+    fn new(
+        inner: &'a SharedVolumeInner,
+        file: &'a File,
+        metadata_crc: bool,
+        ppb: usize,
+    ) -> Self {
         Self {
+            inner,
             file,
             metadata_crc,
             ppb,
@@ -249,11 +256,15 @@ impl<'a> IndirectOverlay<'a> {
         }
     }
 
-    fn load_block(&mut self, sb: &SuperBlock, blk: u64) -> Result<[u8; BLOCK_SIZE], DiskManagerError> {
+    fn load_block(
+        &mut self,
+        sb: &mut SuperBlock,
+        blk: u64,
+    ) -> Result<[u8; BLOCK_SIZE], DiskManagerError> {
         if let Some(&b) = self.blocks.get(&blk) {
             return Ok(b);
         }
-        if !SharedVolumeInner::is_data_block(sb, blk) {
+        if !self.inner.ensure_data_block(self.file, sb, blk)? {
             return Err(DiskManagerError::CorruptedSuperblock(
                 "Indirect block out of bounds",
             ));
@@ -270,7 +281,12 @@ impl<'a> IndirectOverlay<'a> {
         Ok(buf)
     }
 
-    fn read_ptr(&mut self, sb: &SuperBlock, blk: u64, slot: usize) -> Result<u64, DiskManagerError> {
+    fn read_ptr(
+        &mut self,
+        sb: &mut SuperBlock,
+        blk: u64,
+        slot: usize,
+    ) -> Result<u64, DiskManagerError> {
         let buf = self.load_block(sb, blk)?;
         let off = slot * 8;
         Ok(u64::from_le_bytes(buf[off..off + 8].try_into().unwrap()))
@@ -278,7 +294,7 @@ impl<'a> IndirectOverlay<'a> {
 
     fn write_ptr(
         &mut self,
-        sb: &SuperBlock,
+        sb: &mut SuperBlock,
         blk: u64,
         slot: usize,
         val: u64,
@@ -295,22 +311,25 @@ impl<'a> IndirectOverlay<'a> {
 
     fn alloc_indirect_block(
         &mut self,
-        inner: &SharedVolumeInner,
         sb: &mut SuperBlock,
         db_buf: &mut Vec<u8>,
         block_hint: &mut u64,
     ) -> Result<u64, DiskManagerError> {
         let mut allocated = allocate_contiguous_run_from_buf(db_buf, sb, 1, block_hint);
-        if allocated.is_none() {
+        for _ in 0..2 {
+            if allocated.is_some() {
+                break;
+            }
             let old_len = db_buf.len();
             let old_buf = db_buf.clone();
-            if inner.try_grow_in_place(self.file, sb, 1)? {
-                let mut fresh = load_data_bitmap(self.file, sb)?;
-                let copy_len = old_len.min(fresh.len());
-                fresh[..copy_len].copy_from_slice(&old_buf[..copy_len]);
-                *db_buf = fresh;
-                allocated = allocate_contiguous_run_from_buf(db_buf, sb, 1, block_hint);
+            if !self.inner.try_grow_in_place(self.file, sb, 1)? {
+                break;
             }
+            let mut fresh = load_data_bitmap(self.file, sb)?;
+            let copy_len = old_len.min(fresh.len());
+            fresh[..copy_len].copy_from_slice(&old_buf[..copy_len]);
+            *db_buf = fresh;
+            allocated = allocate_contiguous_run_from_buf(db_buf, sb, 1, block_hint);
         }
         let blk = allocated.ok_or(DiskManagerError::Allocator(AllocatorError::NoSpace))?;
         let mut buf = [0u8; BLOCK_SIZE];
@@ -322,7 +341,12 @@ impl<'a> IndirectOverlay<'a> {
         Ok(blk)
     }
 
-    fn get_slot(&mut self, sb: &SuperBlock, inode: &Inode, logical_idx: usize) -> Result<u64, DiskManagerError> {
+    fn get_slot(
+        &mut self,
+        sb: &mut SuperBlock,
+        inode: &Inode,
+        logical_idx: usize,
+    ) -> Result<u64, DiskManagerError> {
         let Some(path) = BlockPath::from_logical_with_ptrs(logical_idx, self.ppb) else {
             return Ok(0);
         };
@@ -364,7 +388,6 @@ impl<'a> IndirectOverlay<'a> {
     #[allow(clippy::too_many_arguments)]
     fn set_slot(
         &mut self,
-        inner: &SharedVolumeInner,
         sb: &mut SuperBlock,
         db_buf: &mut Vec<u8>,
         block_hint: &mut u64,
@@ -378,24 +401,27 @@ impl<'a> IndirectOverlay<'a> {
             match path {
                 BlockPath::Direct(i) => inode.blocks[i] = 0,
                 BlockPath::Single(i) => {
-                    if SharedVolumeInner::is_data_block(sb, inode.blocks[10]) {
+                    if self.inner.ensure_data_block(self.file, sb, inode.blocks[10])? {
                         self.write_ptr(sb, inode.blocks[10], i, 0)?;
                     }
                 }
                 BlockPath::Double(a, b) => {
-                    if SharedVolumeInner::is_data_block(sb, inode.blocks[11]) {
+                    if self.inner.ensure_data_block(self.file, sb, inode.blocks[11])? {
                         let sib = self.read_ptr(sb, inode.blocks[11], a)?;
-                        if SharedVolumeInner::is_data_block(sb, sib) {
+                        if self.inner.ensure_data_block(self.file, sb, sib)? {
                             self.write_ptr(sb, sib, b, 0)?;
                         }
                     }
                 }
                 BlockPath::Triple(a, b, c) => {
-                    if SharedVolumeInner::is_data_block(sb, inode.triple_indirect) {
+                    if self
+                        .inner
+                        .ensure_data_block(self.file, sb, inode.triple_indirect)?
+                    {
                         let dib = self.read_ptr(sb, inode.triple_indirect, a)?;
-                        if SharedVolumeInner::is_data_block(sb, dib) {
+                        if self.inner.ensure_data_block(self.file, sb, dib)? {
                             let sib = self.read_ptr(sb, dib, b)?;
-                            if SharedVolumeInner::is_data_block(sb, sib) {
+                            if self.inner.ensure_data_block(self.file, sb, sib)? {
                                 self.write_ptr(sb, sib, c, 0)?;
                             }
                         }
@@ -409,34 +435,33 @@ impl<'a> IndirectOverlay<'a> {
             BlockPath::Direct(i) => inode.blocks[i] = val,
             BlockPath::Single(i) => {
                 if inode.blocks[10] == 0 {
-                    inode.blocks[10] = self.alloc_indirect_block(inner, sb, db_buf, block_hint)?;
+                    inode.blocks[10] = self.alloc_indirect_block(sb, db_buf, block_hint)?;
                 }
                 self.write_ptr(sb, inode.blocks[10], i, val)?;
             }
             BlockPath::Double(a, b) => {
                 if inode.blocks[11] == 0 {
-                    inode.blocks[11] = self.alloc_indirect_block(inner, sb, db_buf, block_hint)?;
+                    inode.blocks[11] = self.alloc_indirect_block(sb, db_buf, block_hint)?;
                 }
                 let mut sib = self.read_ptr(sb, inode.blocks[11], a)?;
                 if sib == 0 {
-                    sib = self.alloc_indirect_block(inner, sb, db_buf, block_hint)?;
+                    sib = self.alloc_indirect_block(sb, db_buf, block_hint)?;
                     self.write_ptr(sb, inode.blocks[11], a, sib)?;
                 }
                 self.write_ptr(sb, sib, b, val)?;
             }
             BlockPath::Triple(a, b, c) => {
                 if inode.triple_indirect == 0 {
-                    inode.triple_indirect =
-                        self.alloc_indirect_block(inner, sb, db_buf, block_hint)?;
+                    inode.triple_indirect = self.alloc_indirect_block(sb, db_buf, block_hint)?;
                 }
                 let mut dib = self.read_ptr(sb, inode.triple_indirect, a)?;
                 if dib == 0 {
-                    dib = self.alloc_indirect_block(inner, sb, db_buf, block_hint)?;
+                    dib = self.alloc_indirect_block(sb, db_buf, block_hint)?;
                     self.write_ptr(sb, inode.triple_indirect, a, dib)?;
                 }
                 let mut sib = self.read_ptr(sb, dib, b)?;
                 if sib == 0 {
-                    sib = self.alloc_indirect_block(inner, sb, db_buf, block_hint)?;
+                    sib = self.alloc_indirect_block(sb, db_buf, block_hint)?;
                     self.write_ptr(sb, dib, b, sib)?;
                 }
                 self.write_ptr(sb, sib, c, val)?;
@@ -446,17 +471,30 @@ impl<'a> IndirectOverlay<'a> {
     }
 }
 
-fn push_chunk_run_blocks(sb: &SuperBlock, entry: ChunkEntry, dst: &mut Vec<u64>) {
+fn push_chunk_run_blocks(
+    inner: &SharedVolumeInner,
+    file: &File,
+    sb: &mut SuperBlock,
+    entry: ChunkEntry,
+    dst: &mut Vec<u64>,
+) -> Result<(), DiskManagerError> {
     if entry.is_empty() {
-        return;
+        return Ok(());
     }
     let start = entry.start_block() as u64;
     let count = entry.block_count() as u64;
-    for b in start..start.saturating_add(count) {
-        if SharedVolumeInner::is_data_block(sb, b) {
+    if inner.ensure_data_block_range(file, sb, start, count)? {
+        for b in start..start.saturating_add(count) {
             dst.push(b);
         }
+    } else {
+        for b in start..start.saturating_add(count) {
+            if inner.ensure_data_block(file, sb, b)? {
+                dst.push(b);
+            }
+        }
     }
+    Ok(())
 }
 
 fn grow_db_buf_preserving_reserved(
@@ -647,11 +685,11 @@ impl SharedVolumeInner {
             let mut old_stored_removed = 0u64;
             let mut new_stored_added = 0u64;
             let ppb = self.ptrs_per_block();
-            let mut ind_overlay = IndirectOverlay::new(&file, self.metadata_crc, ppb);
+            let mut ind_overlay = IndirectOverlay::new(self, &file, self.metadata_crc, ppb);
 
             if !was_seekable {
                 // Convert non-seekable inode -> Seekable 64K: collect all old blocks & reset tree.
-                freed_blocks.extend(self.collect_inode_all_blocks(&file, &sb, base_inode)?);
+                freed_blocks.extend(self.collect_inode_all_blocks(&file, &mut sb, base_inode)?);
                 new_inode.blocks = [0u64; 12];
                 new_inode.triple_indirect = 0;
                 new_inode.compressed_size = 0;
@@ -659,7 +697,7 @@ impl SharedVolumeInner {
 
             // Re-ensure reserved bits are set (in case single-phase or fresh reload).
             for &b in &all_reserved {
-                if Self::is_data_block(&sb, b) {
+                if self.ensure_data_block(&file, &mut sb, b)? {
                     set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, true);
                 }
             }
@@ -674,7 +712,7 @@ impl SharedVolumeInner {
             // Update dirty chunks (only modifying touched slots).
             for (chunk, &start_blk) in prepared.iter().zip(&chunk_starts) {
                 if was_seekable {
-                    let old_raw = ind_overlay.get_slot(&sb, &new_inode, chunk.chunk_idx)?;
+                    let old_raw = ind_overlay.get_slot(&mut sb, &new_inode, chunk.chunk_idx)?;
                     if old_raw != 0 {
                         let old_entry = ChunkEntry(old_raw);
                         old_stored_removed = old_stored_removed.saturating_add(
@@ -685,7 +723,7 @@ impl SharedVolumeInner {
                                 base_inode.encrypted,
                             ),
                         );
-                        push_chunk_run_blocks(&sb, old_entry, &mut freed_blocks);
+                        push_chunk_run_blocks(self, &file, &mut sb, old_entry, &mut freed_blocks)?;
                     }
                 }
                 let entry = ChunkEntry::new(
@@ -695,7 +733,6 @@ impl SharedVolumeInner {
                     chunk.compressed_len,
                 );
                 ind_overlay.set_slot(
-                    self,
                     &mut sb,
                     &mut db_buf,
                     &mut hints.free_block_hint,
@@ -709,7 +746,7 @@ impl SharedVolumeInner {
             // Clear & free any truncated tail chunks beyond `new_chunk_count`.
             if was_seekable && new_chunk_count < old_chunk_count {
                 for cidx in new_chunk_count..old_chunk_count {
-                    let old_raw = ind_overlay.get_slot(&sb, &new_inode, cidx)?;
+                    let old_raw = ind_overlay.get_slot(&mut sb, &new_inode, cidx)?;
                     if old_raw != 0 {
                         let old_entry = ChunkEntry(old_raw);
                         old_stored_removed = old_stored_removed.saturating_add(
@@ -720,9 +757,8 @@ impl SharedVolumeInner {
                                 base_inode.encrypted,
                             ),
                         );
-                        push_chunk_run_blocks(&sb, old_entry, &mut freed_blocks);
+                        push_chunk_run_blocks(self, &file, &mut sb, old_entry, &mut freed_blocks)?;
                         ind_overlay.set_slot(
-                            self,
                             &mut sb,
                             &mut db_buf,
                             &mut hints.free_block_hint,
@@ -846,15 +882,18 @@ impl SharedVolumeInner {
         for chunk in prepared {
             let mut start_opt =
                 allocate_contiguous_run_from_buf(db_buf, sb, chunk.blocks_needed, hint);
-            if start_opt.is_none()
-                && grow_db_buf_preserving_reserved(
-                    self,
-                    file,
-                    sb,
-                    db_buf,
-                    chunk.blocks_needed as u64,
-                )?
-            {
+            for _ in 0..2 {
+                if start_opt.is_some()
+                    || !grow_db_buf_preserving_reserved(
+                        self,
+                        file,
+                        sb,
+                        db_buf,
+                        chunk.blocks_needed as u64,
+                    )?
+                {
+                    break;
+                }
                 start_opt =
                     allocate_contiguous_run_from_buf(db_buf, sb, chunk.blocks_needed, hint);
             }

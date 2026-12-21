@@ -1400,3 +1400,204 @@ fn test_shared_security_oom_bounds_legacy_v1_and_ro_dirty_wal() {
         assert!(ro_vol.is_read_only());
     }
 }
+
+// ---------------------------------------------------------------------------
+// 7. NetworkStrict: zero per-commit fstat probes & lazy peer-grow discovery
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_shared_network_strict_skips_commit_fstat_and_detects_peer_grow() {
+    use oifs::disk::AutoGrowConfig;
+    use oifs::inode::CHUNK_SIZE_64K;
+
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("net_strict_lazy_sb.img");
+
+    let no_grow_opts = SharedDiskOptions {
+        coherence: SharedCoherenceMode::NetworkStrict,
+        open_write_behavior: OpenWriteBehavior::FailFastBusy,
+        auto_grow: AutoGrowConfig {
+            enabled: false,
+            ..AutoGrowConfig::default()
+        },
+        ..SharedDiskOptions::default()
+    };
+    let grow_opts = SharedDiskOptions {
+        coherence: SharedCoherenceMode::NetworkStrict,
+        open_write_behavior: OpenWriteBehavior::FailFastBusy,
+        auto_grow: AutoGrowConfig {
+            enabled: true,
+            max_size_bytes: 8 * MB,
+            growth_factor: 2.0,
+            ..AutoGrowConfig::default()
+        },
+        ..SharedDiskOptions::default()
+    };
+
+    // Create a small 1 MiB journaled image so a single peer write forces in-place grow.
+    let vol_init = SharedVolume::create(&img, MB, no_grow_opts).unwrap();
+    let initial_block_count = vol_init.superblock().block_count;
+    drop(vol_init);
+
+    let vol_grow = SharedVolume::open(&img, grow_opts).unwrap();
+    let vol_no_grow = SharedVolume::open(&img, no_grow_opts).unwrap();
+    let vol_writer_stale = SharedVolume::open(&img, no_grow_opts).unwrap();
+    let vol_alloc_stale = SharedVolume::open(&img, no_grow_opts).unwrap();
+
+    // Run every commit path on `vol_no_grow` and confirm zero `fstat` probes occur.
+    let mut w_single = vol_no_grow.create_write("/single.bin").unwrap();
+    w_single.write_all(&vec![0x11u8; 8 * KB as usize]).unwrap();
+    w_single.commit().unwrap();
+
+    let mut w_two = vol_no_grow.create_write("/two_phase.bin").unwrap();
+    w_two.write_all(&vec![0x22u8; 80 * KB as usize]).unwrap();
+    w_two.commit().unwrap();
+
+    vol_no_grow
+        .set_xattr("/single.bin", "user.tag", b"v1", 0)
+        .unwrap();
+    assert!(vol_no_grow.remove_xattr("/single.bin", "user.tag").unwrap());
+
+    let root = vol_no_grow.superblock().root_inode;
+    let mut batch = vol_no_grow.begin_write_batch();
+    batch.create_file_with_data(root, "batch.bin", b"batch-payload".to_vec(), CompressionMode::Never);
+    batch.commit().unwrap();
+
+    vol_no_grow.rename("/batch.bin", "/batch_renamed.bin").unwrap();
+
+    let mut w_seek = vol_no_grow.create_write("/seek.bin").unwrap();
+    w_seek.set_compression(CompressionMode::Seekable {
+        chunk_size: CHUNK_SIZE_64K as u32,
+        level: 1,
+    });
+    w_seek.write_all(&vec![0x33u8; 2 * CHUNK_SIZE_64K]).unwrap();
+    w_seek.commit().unwrap();
+    vol_no_grow
+        .write_chunked_64k("/seek.bin", 70_000, b"patched!", 1)
+        .unwrap();
+
+    vol_no_grow.remove("/batch_renamed.bin").unwrap();
+
+    assert_eq!(
+        vol_no_grow.debug_sb_fstat_probes(),
+        0,
+        "commits must not trigger unconditional fstat probes"
+    );
+
+    // Trigger in-place grow from `vol_grow` and allocate regular, Seekable 64K, and xattr
+    // blocks strictly inside the newly grown region.
+    let mut peer_big = vec![0u8; (900 * KB) as usize];
+    for (ci, chunk) in peer_big.chunks_mut(64 * 1024).enumerate() {
+        fill_incompressible_chunk(chunk, 0xA5A5_0000_0000_0001 ^ ci as u64);
+    }
+    let mut wg = vol_grow.create_write("/peer_big.bin").unwrap();
+    wg.write_all(&peer_big).unwrap();
+    wg.commit().unwrap();
+
+    let grown_block_count = vol_grow.superblock().block_count;
+    assert!(
+        grown_block_count > initial_block_count,
+        "expected peer auto-grow from {initial_block_count} blocks (got {grown_block_count})"
+    );
+
+    let mut peer_seek = vec![0u8; 4 * CHUNK_SIZE_64K];
+    for (ci, chunk) in peer_seek.chunks_mut(CHUNK_SIZE_64K).enumerate() {
+        fill_incompressible_chunk(chunk, 0xB6B6_0000_0000_0002 ^ ci as u64);
+    }
+    let mut wgs = vol_grow.create_write("/peer_seek.bin").unwrap();
+    wgs.set_compression(CompressionMode::Seekable {
+        chunk_size: CHUNK_SIZE_64K as u32,
+        level: 1,
+    });
+    wgs.write_all(&peer_seek).unwrap();
+    wgs.commit().unwrap();
+
+    vol_grow
+        .set_xattr("/peer_big.bin", "user.peer", b"grown-xattr", 0)
+        .unwrap();
+
+    let mut peer_del = vec![0u8; (32 * KB) as usize];
+    fill_incompressible_chunk(&mut peer_del, 0xC7C7_0000_0000_0003);
+    let mut wgd = vol_grow.create_write("/peer_after.bin").unwrap();
+    wgd.write_all(&peer_del).unwrap();
+    wgd.commit().unwrap();
+
+    // 1. `vol_no_grow` lazily refreshes ONCE when encountering blocks beyond initial_block_count.
+    assert_eq!(
+        vol_no_grow.open_read("/peer_big.bin").unwrap().read_all().unwrap(),
+        peer_big
+    );
+    assert_eq!(
+        vol_no_grow.open_read("/peer_seek.bin").unwrap().read_all().unwrap(),
+        peer_seek
+    );
+    assert_eq!(
+        vol_no_grow.get_xattr("/peer_big.bin", "user.peer").unwrap().as_deref(),
+        Some(b"grown-xattr".as_slice())
+    );
+    assert_eq!(
+        vol_no_grow.debug_sb_fstat_probes(),
+        1,
+        "stale handle should perform a single lazy fstat refresh after peer grow"
+    );
+
+    // Subsequent commits on `vol_no_grow` still incur zero extra `fstat` probes.
+    let mut w_after = vol_no_grow.create_write("/after_refresh.bin").unwrap();
+    w_after.write_all(b"still-zero-fstat").unwrap();
+    w_after.commit().unwrap();
+    assert_eq!(vol_no_grow.debug_sb_fstat_probes(), 1);
+
+    // 2. `vol_writer_stale` (never refreshed yet, auto_grow disabled) overwrites and deletes
+    // files living in the grown region without leaking orphan blocks.
+    let mut peer_big_new = vec![0u8; (256 * KB) as usize];
+    fill_incompressible_chunk(&mut peer_big_new, 0xD8D8_0000_0000_0004);
+    let mut ws = vol_writer_stale.open_write("/peer_big.bin").unwrap();
+    ws.truncate(0).unwrap();
+    ws.write_all(&peer_big_new).unwrap();
+    ws.commit().unwrap();
+    vol_writer_stale.remove("/peer_after.bin").unwrap();
+    assert_eq!(
+        vol_writer_stale.reclaim_orphan_blocks().unwrap(),
+        0,
+        "no orphan blocks may leak in the peer-grown region"
+    );
+    assert_eq!(
+        vol_writer_stale
+            .open_read("/peer_big.bin")
+            .unwrap()
+            .read_all()
+            .unwrap(),
+        peer_big_new
+    );
+
+    // 3. `vol_alloc_stale` (auto_grow disabled, stale block_count) allocates past the initial
+    // 1 MiB capacity by discovering the peer grow inside `try_grow_in_place`.
+    let mut extra_fill = vec![0u8; (600 * KB) as usize];
+    for (ci, chunk) in extra_fill.chunks_mut(64 * 1024).enumerate() {
+        fill_incompressible_chunk(chunk, 0xE9E9_0000_0000_0005 ^ ci as u64);
+    }
+    let mut wa = vol_alloc_stale.create_write("/alloc_after_grow.bin").unwrap();
+    wa.write_all(&extra_fill).unwrap();
+    wa.commit().unwrap();
+    assert_eq!(
+        vol_alloc_stale
+            .open_read("/alloc_after_grow.bin")
+            .unwrap()
+            .read_all()
+            .unwrap(),
+        extra_fill
+    );
+    assert!(vol_alloc_stale.debug_sb_fstat_probes() >= 1);
+
+    drop(vol_alloc_stale);
+    drop(vol_writer_stale);
+    drop(vol_no_grow);
+    drop(vol_grow);
+
+    let dm = open_dm(&img, false);
+    let report = dm.verify_integrity().unwrap();
+    assert!(
+        report.is_clean,
+        "verify_integrity failed after peer grow and stale-handle ops: {report:?}"
+    );
+}

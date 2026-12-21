@@ -766,7 +766,7 @@ impl<'a> BatchOverlay<'a> {
         if let Some(&blk) = self.dir_blocks.get(&phys) {
             return Ok(blk);
         }
-        if !SharedVolumeInner::is_data_block(&self.sb, phys) {
+        if !self.inner.ensure_data_block(self.file, &mut self.sb, phys)? {
             return Err(DiskManagerError::CorruptedSuperblock(
                 "Directory block pointer out of bounds",
             ));
@@ -793,7 +793,7 @@ impl<'a> BatchOverlay<'a> {
         for i in 0..n_blocks {
             let Some(phys) = self
                 .inner
-                .resolve_block_read(self.file, &self.sb, dir_inode, i)?
+                .resolve_block_read(self.file, &mut self.sb, dir_inode, i)?
             else {
                 continue;
             };
@@ -822,7 +822,7 @@ impl<'a> BatchOverlay<'a> {
         for i in 0..n_blocks {
             let Some(phys) = self
                 .inner
-                .resolve_block_read(self.file, &self.sb, dir_inode, i)?
+                .resolve_block_read(self.file, &mut self.sb, dir_inode, i)?
             else {
                 continue;
             };
@@ -853,7 +853,7 @@ impl<'a> BatchOverlay<'a> {
         for i in 0..n_blocks {
             let Some(phys) = self
                 .inner
-                .resolve_block_read(self.file, &self.sb, dir_inode, i)?
+                .resolve_block_read(self.file, &mut self.sb, dir_inode, i)?
             else {
                 continue;
             };
@@ -920,29 +920,33 @@ impl<'a> BatchOverlay<'a> {
             needed,
             &mut self.free_block_hint,
         );
-        if allocated.len() < needed {
+        for _ in 0..2 {
+            if allocated.len() >= needed {
+                break;
+            }
             let missing = (needed - allocated.len()) as u64;
             let old_len = self.alloc_db_buf.len();
             let old_alloc = self.alloc_db_buf.clone();
-            if self
+            if !self
                 .inner
                 .try_grow_in_place(self.file, &mut self.sb, missing)?
             {
-                let mut fresh = load_data_bitmap(self.file, &self.sb)?;
-                let copy_len = old_len.min(fresh.len());
-                fresh[..copy_len].copy_from_slice(&old_alloc[..copy_len]);
-                self.alloc_db_buf = fresh;
-                if self.disk_db_buf.len() < self.alloc_db_buf.len() {
-                    self.disk_db_buf.resize(self.alloc_db_buf.len(), 0);
-                }
-                let extra = allocate_data_blocks_from_buf(
-                    &mut self.alloc_db_buf,
-                    &self.sb,
-                    needed - allocated.len(),
-                    &mut self.free_block_hint,
-                );
-                allocated.extend(extra);
+                break;
             }
+            let mut fresh = load_data_bitmap(self.file, &self.sb)?;
+            let copy_len = old_len.min(fresh.len());
+            fresh[..copy_len].copy_from_slice(&old_alloc[..copy_len]);
+            self.alloc_db_buf = fresh;
+            if self.disk_db_buf.len() < self.alloc_db_buf.len() {
+                self.disk_db_buf.resize(self.alloc_db_buf.len(), 0);
+            }
+            let extra = allocate_data_blocks_from_buf(
+                &mut self.alloc_db_buf,
+                &self.sb,
+                needed - allocated.len(),
+                &mut self.free_block_hint,
+            );
+            allocated.extend(extra);
         }
         if allocated.len() < needed {
             return Err(DiskManagerError::Allocator(AllocatorError::NoSpace));
@@ -960,7 +964,7 @@ impl<'a> BatchOverlay<'a> {
         for i in 0..n_blocks {
             if let Some(phys) = self
                 .inner
-                .resolve_block_read(self.file, &self.sb, dir_inode, i)?
+                .resolve_block_read(self.file, &mut self.sb, dir_inode, i)?
                 && phys != 0
             {
                 let mut blk = self.load_dir_block(phys)?;
@@ -1009,7 +1013,7 @@ impl<'a> BatchOverlay<'a> {
         for i in 0..n_blocks {
             if let Some(phys) = self
                 .inner
-                .resolve_block_read(self.file, &self.sb, dir_inode, i)?
+                .resolve_block_read(self.file, &mut self.sb, dir_inode, i)?
                 && phys != 0
             {
                 let mut blk = self.load_dir_block(phys)?;
@@ -1035,15 +1039,21 @@ impl<'a> BatchOverlay<'a> {
             for (ind_blk, _) in staged.indirect_bufs {
                 freed.push(ind_blk);
             }
-            if SharedVolumeInner::is_data_block(&self.sb, inode.xattr_block) {
+            if self
+                .inner
+                .ensure_data_block(self.file, &mut self.sb, inode.xattr_block)?
+            {
                 freed.push(inode.xattr_block);
             }
             return Ok(freed);
         }
         let mut freed = self
             .inner
-            .collect_inode_all_blocks(self.file, &self.sb, inode)?;
-        if SharedVolumeInner::is_data_block(&self.sb, inode.xattr_block) {
+            .collect_inode_all_blocks(self.file, &mut self.sb, inode)?;
+        if self
+            .inner
+            .ensure_data_block(self.file, &mut self.sb, inode.xattr_block)?
+        {
             freed.push(inode.xattr_block);
         }
         Ok(freed)

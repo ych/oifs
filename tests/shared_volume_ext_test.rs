@@ -1178,3 +1178,225 @@ fn test_shared_page_cache_and_indirect_cache_coherence() {
         assert!(report.is_clean, "{label}: verify_integrity failed: {report:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// 6. Security regressions: encrypted auto-grow MAC re-signing, OOM/bomb bounds,
+//    legacy v1 write-freeze, and read-only dirty WAL rejection
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_shared_encrypted_auto_grow_resigns_block0_macs_and_reopens() {
+    use oifs::disk::AutoGrowConfig;
+
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("enc_autogrow.img");
+    let grow_opts = SharedDiskOptions {
+        coherence: SharedCoherenceMode::LocalFast,
+        open_write_behavior: OpenWriteBehavior::FailFastBusy,
+        auto_grow: AutoGrowConfig {
+            enabled: true,
+            max_size_bytes: 16 * MB,
+            growth_factor: 2.0,
+            ..AutoGrowConfig::default()
+        },
+        ..SharedDiskOptions::default()
+    };
+
+    let vol = SharedVolume::create_with_password(
+        &img,
+        2 * MB,
+        PASSWORD,
+        EncryptionCipher::Aes256Gcm,
+        grow_opts,
+    )
+    .unwrap();
+    let initial_blocks = vol.superblock().block_count;
+
+    // Write > 2 MiB of incompressible data so `try_grow_in_place` must fire.
+    let mut payload = vec![0u8; (2 * MB + 256 * KB) as usize];
+    for chunk in payload.chunks_mut(64 * 1024) {
+        fill_incompressible_chunk(chunk, 0xDEAD_BEEF_1234_5678 ^ chunk.len() as u64);
+    }
+    let mut w = vol.create_write("/grown.bin").unwrap();
+    w.write_all(&payload).unwrap();
+    w.commit().unwrap();
+
+    let grown_blocks = vol.superblock().block_count;
+    assert!(
+        grown_blocks > initial_blocks,
+        "expected image to auto-grow from {initial_blocks} blocks (got {grown_blocks})"
+    );
+    drop(vol);
+
+    // Must reopen cleanly with BOTH SharedVolume and DiskManager (all Block 0 MACs valid).
+    let vol2 = SharedVolume::open_with_password(&img, PASSWORD, grow_opts).unwrap();
+    assert_eq!(vol2.superblock().block_count, grown_blocks);
+    assert_eq!(vol2.open_read("/grown.bin").unwrap().read_all().unwrap(), payload);
+    drop(vol2);
+
+    let dm = open_dm(&img, true);
+    let root = dm.superblock().root_inode;
+    let id = dm.lookup(root, "grown.bin").unwrap();
+    assert_eq!(dm.read_data(id).unwrap(), payload);
+    let report = dm.verify_integrity().unwrap();
+    assert!(report.is_clean, "verify_integrity failed after encrypted auto-grow: {report:?}");
+}
+
+#[test]
+fn test_shared_security_oom_bounds_legacy_v1_and_ro_dirty_wal() {
+    use oifs::inode::{ChunkEntry, INODE_FLAG_SEEKABLE_64K};
+    use oifs::inode_format::{decode_for, encode_v2};
+    use oifs::journal::{JOURNAL_HEADER_LEN, JournalState};
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    let dir = tempdir().unwrap();
+
+    // A. OOM / Zstd bomb / forged Seekable chunk block_count bounds
+    {
+        let img = dir.path().join("sec_bounds.img");
+        let vol = create_shared(&img, 8 * MB, false, SharedCoherenceMode::LocalFast);
+        let mut w1 = vol.create_write("/huge.bin").unwrap();
+        let huge_id = w1.inode_id();
+        w1.write_all(b"small").unwrap();
+        w1.commit().unwrap();
+
+        let mut w2 = vol.create_write("/zbomb.bin").unwrap();
+        let zbomb_id = w2.inode_id();
+        w2.set_compression(CompressionMode::Always);
+        w2.write_all(&vec![b'A'; 16 * 1024]).unwrap();
+        w2.commit().unwrap();
+
+        let mut w3 = vol.create_write("/bad_chunk.bin").unwrap();
+        let bad_chunk_id = w3.inode_id();
+        w3.set_compression(CompressionMode::Seekable {
+            chunk_size: 64 * 1024,
+            level: 1,
+        });
+        w3.write_all(&vec![b'B'; 64 * 1024]).unwrap();
+        w3.commit().unwrap();
+
+        let sb = vol.superblock();
+        drop(vol);
+
+        let patch_inode = |id: u64, f: &mut dyn FnMut(&mut oifs::inode::Inode)| {
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&img)
+                .unwrap();
+            let off = sb.inode_table_block * BLOCK_SIZE as u64 + id * 256;
+            let mut slot = [0u8; 256];
+            file.seek(SeekFrom::Start(off)).unwrap();
+            file.read_exact(&mut slot).unwrap();
+            let mut inode = decode_for(&slot, sb.inode_record_version_for(id)).unwrap();
+            f(&mut inode);
+            let encoded = encode_v2(&inode);
+            file.seek(SeekFrom::Start(off)).unwrap();
+            file.write_all(&encoded).unwrap();
+            file.sync_all().unwrap();
+        };
+
+        // 1. Forged raw size > MAX_READ_DATA_BYTES
+        patch_inode(huge_id, &mut |ino| {
+            ino.size = (DiskManager::MAX_READ_DATA_BYTES as u64) + 4096;
+            ino.compressed_size = 0;
+        });
+        // 2. Forged compressed_size > data area & decompressed size > MAX_DECOMPRESSED_STREAM_BYTES
+        patch_inode(zbomb_id, &mut |ino| {
+            ino.size = (DiskManager::MAX_DECOMPRESSED_STREAM_BYTES as u64) + 4096;
+            ino.compressed_size = 1024;
+        });
+        // 3. Forged Seekable chunk block_count = 200 (> 17)
+        patch_inode(bad_chunk_id, &mut |ino| {
+            ino.flags |= INODE_FLAG_SEEKABLE_64K;
+            ino.blocks[0] = ChunkEntry::new(sb.data_block_start as u32, 200, ChunkEntry::FLAG_RAW, 4096).0;
+        });
+
+        let vol = open_shared(&img, false, SharedCoherenceMode::LocalFast);
+        assert!(vol.open_read_inode(huge_id).unwrap().read_all().is_err());
+        assert!(vol.open_read_inode(zbomb_id).unwrap().read_all().is_err());
+        let mut small_buf = [0u8; 64];
+        assert!(vol.open_read_inode(bad_chunk_id).unwrap().read_at(0, &mut small_buf).is_err());
+        drop(vol);
+
+        // Also verify compressed_size > data_area_bytes
+        patch_inode(zbomb_id, &mut |ino| {
+            ino.size = 1024;
+            ino.compressed_size = sb.block_count * BLOCK_SIZE as u64;
+        });
+        let vol = open_shared(&img, false, SharedCoherenceMode::LocalFast);
+        assert!(vol.open_read_inode(zbomb_id).unwrap().read_all().is_err());
+    }
+
+    // B. Read-only SharedVolume rejects unrecovered dirty WAL
+    {
+        let img = dir.path().join("sec_dirty_wal.img");
+        let vol = create_shared(&img, 8 * MB, false, SharedCoherenceMode::LocalFast);
+        let sb = vol.superblock();
+        drop(vol);
+
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&img)
+            .unwrap();
+        let dirty = JournalState {
+            cleanly_unmounted: false,
+            head: 64,
+            tail: 0,
+            tx_seq: 1,
+        };
+        let hdr: [u8; JOURNAL_HEADER_LEN] = dirty.encode();
+        file.seek(SeekFrom::Start(sb.journal_header_block() * BLOCK_SIZE as u64))
+            .unwrap();
+        file.write_all(&hdr).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+
+        let err = SharedVolume::open_read_only(&img, opts(SharedCoherenceMode::LocalFast));
+        assert!(
+            matches!(err, Err(DiskManagerError::ReadOnly)),
+            "expected ReadOnly on dirty WAL, got {}",
+            err.err().map(|e| format!("{e:?}")).unwrap_or_else(|| "Ok".to_string())
+        );
+    }
+
+    // C. Legacy v1 encrypted image refuses writable SharedVolume mount but allows read-only
+    {
+        let img = dir.path().join("sec_legacy_v1.img");
+        let vol = create_shared(&img, 8 * MB, true, SharedCoherenceMode::LocalFast);
+        let mut sb = vol.superblock();
+        drop(vol);
+
+        sb.encryption_version = oifs::encryption::ENCRYPTION_SCHEME_LEGACY;
+        sb.header_mac = [0u8; 32];
+        let mut b0 = [0u8; BLOCK_SIZE];
+        let sb_bytes = bincode::serialize(&sb).unwrap();
+        b0[..sb_bytes.len()].copy_from_slice(&sb_bytes);
+        // Leave FeatureFlagsHeader / KeyslotTable zeroed to simulate a pre-v3 legacy v1 header.
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&img)
+            .unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.write_all(&b0).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+
+        let rw_res =
+            SharedVolume::open_with_password(&img, PASSWORD, opts(SharedCoherenceMode::LocalFast));
+        assert!(
+            matches!(rw_res, Err(DiskManagerError::ReadOnly)),
+            "expected ReadOnly freeze for legacy v1 encrypted image, got {}",
+            rw_res.err().map(|e| format!("{e:?}")).unwrap_or_else(|| "Ok".to_string())
+        );
+        let ro_vol = SharedVolume::open_read_only_with_password(
+            &img,
+            PASSWORD,
+            opts(SharedCoherenceMode::LocalFast),
+        )
+        .unwrap();
+        assert!(ro_vol.is_read_only());
+    }
+}

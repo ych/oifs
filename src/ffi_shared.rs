@@ -187,7 +187,23 @@ unsafe fn byte_slice<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], &'stati
     if ptr.is_null() {
         return Err("Null buffer with non-zero length");
     }
+    if len > isize::MAX as usize {
+        return Err("Buffer length exceeds isize::MAX");
+    }
     Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+unsafe fn byte_slice_mut<'a>(ptr: *mut u8, len: usize) -> Result<&'a mut [u8], &'static str> {
+    if len == 0 {
+        return Ok(&mut []);
+    }
+    if ptr.is_null() {
+        return Err("Null output buffer with non-zero length");
+    }
+    if len > isize::MAX as usize {
+        return Err("Buffer length exceeds isize::MAX");
+    }
+    Ok(unsafe { std::slice::from_raw_parts_mut(ptr, len) })
 }
 
 #[inline]
@@ -596,10 +612,7 @@ pub extern "C" fn oifs_shared_reader_read_at(
         if len == 0 {
             return Ok(0);
         }
-        if out_buf.is_null() {
-            return Err("Null output buffer with non-zero length".to_string());
-        }
-        let buf = unsafe { std::slice::from_raw_parts_mut(out_buf, len) };
+        let buf = unsafe { byte_slice_mut(out_buf, len) }.map_err(str::to_string)?;
         let n = unsafe { &*reader }
             .reader
             .read_at(offset, buf)
@@ -784,10 +797,7 @@ pub extern "C" fn oifs_shared_writer_read_at(
         if len == 0 {
             return Ok(0);
         }
-        if out_buf.is_null() {
-            return Err("Null output buffer with non-zero length".to_string());
-        }
-        let buf = unsafe { std::slice::from_raw_parts_mut(out_buf, len) };
+        let buf = unsafe { byte_slice_mut(out_buf, len) }.map_err(str::to_string)?;
         let n = w.read_at(offset, buf).map_err(|e| e.to_string())?;
         i64::try_from(n).map_err(|_| "Read length exceeds i64".to_string())
     })

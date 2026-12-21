@@ -1109,7 +1109,7 @@ impl<'a> BatchOverlay<'a> {
                 } else {
                     0
                 };
-                if is_compressed || is_encrypted || (has_filters && orig_len > 0) {
+                if is_compressed {
                     child_inode.size = orig_len as u64;
                     child_inode.compressed_size = disk_bytes.len() as u64;
                 } else {

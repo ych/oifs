@@ -102,6 +102,30 @@ fn test_ffi_shared_null_and_error_guards() {
     oifs_shared_reader_close(ptr::null_mut());
     oifs_shared_writer_close(ptr::null_mut());
     oifs_shared_pool_free(ptr::null_mut());
+
+    // Reject lengths > isize::MAX before creating any Rust slice (UB guard).
+    let huge_len = (isize::MAX as usize) + 1;
+    let mut dummy = [0u8; 1];
+    let tmp = tempfile::tempdir().unwrap();
+    let p_ok = CString::new(tmp.path().join("ub_guard.img").to_str().unwrap()).unwrap();
+    let v_ok = oifs_shared_volume_create(p_ok.as_ptr(), 8 * 1024 * 1024, ptr::null(), 0, &default_opts());
+    assert!(!v_ok.is_null(), "{}", last_err());
+    let w_ok = oifs_shared_volume_create_write(v_ok, CString::new("/f.bin").unwrap().as_ptr());
+    assert!(!w_ok.is_null(), "{}", last_err());
+    assert_eq!(oifs_shared_writer_write_all(w_ok, dummy.as_ptr(), huge_len), -1);
+    assert!(last_err().contains("isize::MAX"));
+    assert_eq!(oifs_shared_writer_write_at(w_ok, 0, dummy.as_ptr(), huge_len), -1);
+    assert!(last_err().contains("isize::MAX"));
+    assert_eq!(oifs_shared_writer_read_at(w_ok, 0, dummy.as_mut_ptr(), huge_len), -1);
+    assert!(last_err().contains("isize::MAX"));
+    assert_eq!(oifs_shared_writer_commit(w_ok, ptr::null_mut()), 0);
+    oifs_shared_writer_close(w_ok);
+    let r_ok = oifs_shared_volume_open_read(v_ok, CString::new("/f.bin").unwrap().as_ptr());
+    assert!(!r_ok.is_null(), "{}", last_err());
+    assert_eq!(oifs_shared_reader_read_at(r_ok, 0, dummy.as_mut_ptr(), huge_len), -1);
+    assert!(last_err().contains("isize::MAX"));
+    oifs_shared_reader_close(r_ok);
+    oifs_shared_volume_close(v_ok);
 }
 
 #[test]

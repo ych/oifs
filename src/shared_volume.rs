@@ -519,10 +519,18 @@ impl SharedVolume {
             } else {
                 crate::encryption::derive_key(pwd, &sb.encryption_salt)?
             };
+            if !read_only && DiskManager::is_legacy_v1_encryption_write_frozen(&sb) {
+                return Err(DiskManagerError::ReadOnly);
+            }
             if sb.has_header_mac() && !verify_superblock_mac(&key, &sb) {
                 return Err(DiskManagerError::DecryptionFailed);
             }
             if sb.encryption_version >= ENCRYPTION_SCHEME_AES256_GCM_V3 && !sb.has_header_mac() {
+                return Err(DiskManagerError::DecryptionFailed);
+            }
+            if let Some(ref table) = keyslots
+                && !table.verify_mac(&key, &sb)
+            {
                 return Err(DiskManagerError::DecryptionFailed);
             }
             if feature_mac.is_some() {
@@ -571,6 +579,44 @@ impl SharedVolume {
             two_phase_cow_commits: CachePadded::new(AtomicU64::new(0)),
             orphan_blocks_reclaimed: CachePadded::new(AtomicU64::new(0)),
         });
+
+        // Pre-MAC encrypted images authenticate by checking encrypted root directory entries.
+        if sb.encrypted
+            && !sb.has_header_mac()
+            && let Some(ref key) = inner.encryption_key
+        {
+            let root_inode = inner.read_inode_direct(sb.root_inode)?;
+            let entries = inner.read_raw_dir_entries(&root_inode)?;
+            let mut total_enc = 0usize;
+            let mut valid_enc = 0usize;
+            for entry in &entries {
+                if entry.name.starts_with("_e_") {
+                    total_enc += 1;
+                    if decrypt_filename_authenticated(
+                        key,
+                        sb.root_inode,
+                        &entry.name,
+                        sb.encryption_version,
+                    )
+                    .is_ok()
+                    {
+                        valid_enc += 1;
+                    }
+                }
+            }
+            if total_enc > 0 && valid_enc != total_enc {
+                return Err(DiskManagerError::DecryptionFailed);
+            }
+        }
+
+        // Refuse read-only mounts of unrecovered dirty journals so callers never read stale state.
+        if read_only
+            && sb.has_journal_layout()
+            && let Some(state) = read_journal_state(&file, &sb)?
+            && (!state.cleanly_unmounted || state.head != state.tail)
+        {
+            return Err(DiskManagerError::ReadOnly);
+        }
 
         // If writable and WAL shows uncheckpointed frames, recover under full metadata lock.
         if !read_only
@@ -1673,7 +1719,10 @@ impl SharedFileReader {
         if self.is_raw {
             let len = usize::try_from(self.inode.logical_size())
                 .map_err(|_| io_invalid_input("File too large for memory"))?;
-            let mut out = vec![0u8; len];
+            if len > DiskManager::MAX_READ_DATA_BYTES {
+                return Err(io_invalid_input("File exceeds MAX_READ_DATA_BYTES"));
+            }
+            let mut out = DiskManager::try_alloc_zeroed_vec(len)?;
             if len > 0 {
                 self.vol.read_raw_range_cached(
                     self.inode_id,
@@ -1838,7 +1887,10 @@ impl SharedFileWriter {
         if self.has_chunk_staging() {
             let total = usize::try_from(self.size())
                 .map_err(|_| io_invalid_input("File too large for memory"))?;
-            let mut out = vec![0u8; total];
+            if total > DiskManager::MAX_READ_DATA_BYTES {
+                return Err(io_invalid_input("File exceeds MAX_READ_DATA_BYTES"));
+            }
+            let mut out = DiskManager::try_alloc_zeroed_vec(total)?;
             let chunk_size = CHUNK_SIZE_64K;
             let n_chunks = total.div_ceil(chunk_size);
             for cidx in 0..n_chunks {
@@ -2118,7 +2170,7 @@ impl SharedFileWriter {
             return self.vol.commit_seekable_64k_partial(
                 self.inode_id,
                 &self.base_inode,
-                self.staged_chunks,
+                std::mem::take(&mut self.staged_chunks),
                 new_size,
                 level,
             );
@@ -2127,7 +2179,7 @@ impl SharedFileWriter {
         if self.has_chunk_staging() {
             self.materialize_from_chunks()?;
         }
-        let Some(plaintext) = self.staged else {
+        let Some(mut plaintext) = self.staged.take() else {
             return Ok(self.base_inode.generation);
         };
 
@@ -2148,7 +2200,7 @@ impl SharedFileWriter {
                 Some(if level == 0 { 3 } else { level })
             }
         };
-        let (payload_plain, is_compressed) = match zstd_level {
+        let (mut payload_plain, is_compressed) = match zstd_level {
             None => (filtered, false),
             Some(level) => {
                 let comp = compress_frame(&filtered, level).map_err(DiskManagerError::Io)?;
@@ -2160,6 +2212,7 @@ impl SharedFileWriter {
             }
         };
 
+        let orig_len = plaintext.len();
         let (disk_bytes, enc_nonce, is_encrypted) = if let Some(ref key) = self.vol.encryption_key {
             let nonce = generate_nonce();
             let (aad_buf, aad_len) =
@@ -2170,8 +2223,10 @@ impl SharedFileWriter {
                 &nonce,
                 &aad_buf[..aad_len],
                 sb.encryption_version,
-            )?;
-            (ct, nonce, true)
+            );
+            zeroize::Zeroize::zeroize(&mut payload_plain);
+            zeroize::Zeroize::zeroize(&mut plaintext);
+            (ct?, nonce, true)
         } else {
             (payload_plain, [0u8; 24], false)
         };
@@ -2182,17 +2237,16 @@ impl SharedFileWriter {
         new_inode.flags &= !INODE_FLAG_SEEKABLE_64K;
         new_inode.encrypted = is_encrypted;
         new_inode.encryption_nonce = enc_nonce;
-        new_inode.filter_delta = has_filters && self.filters.delta && !plaintext.is_empty();
-        new_inode.filter_shuffle = has_filters && self.filters.shuffle && !plaintext.is_empty();
-        new_inode.filter_bitshuffle =
-            has_filters && self.filters.bitshuffle && !plaintext.is_empty();
-        new_inode.filter_typesize = if has_filters && !plaintext.is_empty() {
+        new_inode.filter_delta = has_filters && self.filters.delta && orig_len > 0;
+        new_inode.filter_shuffle = has_filters && self.filters.shuffle && orig_len > 0;
+        new_inode.filter_bitshuffle = has_filters && self.filters.bitshuffle && orig_len > 0;
+        new_inode.filter_typesize = if has_filters && orig_len > 0 {
             self.filters.typesize
         } else {
             0
         };
-        if is_compressed || is_encrypted || (has_filters && !plaintext.is_empty()) {
-            new_inode.size = plaintext.len() as u64;
+        if is_compressed {
+            new_inode.size = orig_len as u64;
             new_inode.compressed_size = disk_bytes.len() as u64;
         } else {
             new_inode.size = disk_bytes.len() as u64;
@@ -2208,6 +2262,19 @@ impl SharedFileWriter {
             &disk_bytes,
         )?;
         Ok(new_gen)
+    }
+}
+
+impl Drop for SharedFileWriter {
+    fn drop(&mut self) {
+        if self.vol.encryption_key.is_some() {
+            if let Some(ref mut buf) = self.staged {
+                zeroize::Zeroize::zeroize(buf);
+            }
+            for buf in self.staged_chunks.values_mut() {
+                zeroize::Zeroize::zeroize(buf);
+            }
+        }
     }
 }
 
@@ -3189,7 +3256,10 @@ impl SharedVolumeInner {
         if (inode.flags & INODE_FLAG_SEEKABLE_64K) != 0 {
             let len = usize::try_from(inode.logical_size())
                 .map_err(|_| io_invalid_input("File too large for memory"))?;
-            let mut out = vec![0u8; len];
+            if len > DiskManager::MAX_READ_DATA_BYTES {
+                return Err(io_invalid_input("File exceeds MAX_READ_DATA_BYTES"));
+            }
+            let mut out = DiskManager::try_alloc_zeroed_vec(len)?;
             self.read_seekable_64k_range(inode_id, inode, 0, &mut out)?;
             return Ok(out);
         }
@@ -3200,12 +3270,33 @@ impl SharedVolumeInner {
         } else {
             inode.size
         };
+        if on_disk_len > DiskManager::MAX_READ_DATA_BYTES as u64 {
+            return Err(io_invalid_input("File exceeds MAX_READ_DATA_BYTES"));
+        }
+        if inode.compressed_size > 0 {
+            let data_area_bytes = sb
+                .block_count
+                .saturating_sub(sb.data_block_start)
+                .saturating_mul(BLOCK_SIZE as u64);
+            if on_disk_len > data_area_bytes {
+                return Err(DiskManagerError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Compressed file size exceeds data area",
+                )));
+            }
+            if inode.size > DiskManager::MAX_DECOMPRESSED_STREAM_BYTES as u64 {
+                return Err(DiskManagerError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Decompressed stream size exceeds MAX_DECOMPRESSED_STREAM_BYTES",
+                )));
+            }
+        }
         let on_disk_usize = usize::try_from(on_disk_len)
             .map_err(|_| io_invalid_input("File payload exceeds platform memory"))?;
-        let mut raw = vec![0u8; on_disk_usize];
+        let mut raw = DiskManager::try_alloc_zeroed_vec(on_disk_usize)?;
         self.read_raw_range(inode, 0, &mut raw)?;
 
-        let decrypted = if inode.encrypted {
+        let mut decrypted = if inode.encrypted {
             let key = self
                 .encryption_key
                 .as_ref()
@@ -3226,7 +3317,11 @@ impl SharedVolumeInner {
             let expected = usize::try_from(inode.size)
                 .map_err(|_| io_invalid_input("Decompressed size exceeds platform memory"))?;
             if decrypted.len() >= 4 && decrypted[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
-                decompress_frame_to_vec(&decrypted, expected).map_err(DiskManagerError::Io)?
+                let res = decompress_frame_to_vec(&decrypted, expected).map_err(DiskManagerError::Io);
+                if inode.encrypted {
+                    zeroize::Zeroize::zeroize(&mut decrypted);
+                }
+                res?
             } else {
                 decrypted
             }
@@ -3281,16 +3376,22 @@ impl SharedVolumeInner {
             return Ok(vec![0u8; chunk_logical_len]);
         }
         let entry = ChunkEntry(entry_raw);
-        let phys_bytes = (entry.block_count() as usize) * BLOCK_SIZE;
+        let blk_cnt = entry.block_count() as usize;
+        if blk_cnt == 0 || blk_cnt > 17 {
+            return Err(DiskManagerError::CorruptedSuperblock(
+                "Seekable chunk block count out of bounds",
+            ));
+        }
+        let phys_bytes = blk_cnt * BLOCK_SIZE;
         let start_blk = entry.start_block() as u64;
         if start_blk < sb.data_block_start
-            || start_blk.saturating_add(entry.block_count() as u64) > sb.block_count
+            || start_blk.saturating_add(blk_cnt as u64) > sb.block_count
         {
             return Err(DiskManagerError::CorruptedSuperblock(
                 "Seekable chunk run out of bounds",
             ));
         }
-        let mut raw = vec![0u8; phys_bytes];
+        let mut raw = DiskManager::try_alloc_zeroed_vec(phys_bytes)?;
         file_read_exact_at(&file, start_blk * BLOCK_SIZE as u64, &mut raw)?;
         let valid_len = if entry.is_raw() {
             if inode.encrypted {
@@ -3307,7 +3408,7 @@ impl SharedVolumeInner {
             entry.compressed_len() as usize
         };
         let slice = &raw[..valid_len.min(raw.len())];
-        let dec = if inode.encrypted {
+        let mut dec = if inode.encrypted {
             let key = self
                 .encryption_key
                 .as_ref()
@@ -3334,7 +3435,11 @@ impl SharedVolumeInner {
             slice.to_vec()
         };
         let mut chunk_plain = if entry.is_compressed() {
-            decompress_frame_to_vec(&dec, chunk_logical_len).map_err(DiskManagerError::Io)?
+            let res = decompress_frame_to_vec(&dec, chunk_logical_len).map_err(DiskManagerError::Io);
+            if inode.encrypted {
+                zeroize::Zeroize::zeroize(&mut dec);
+            }
+            res?
         } else {
             dec
         };
@@ -3528,16 +3633,42 @@ impl SharedVolumeInner {
         let new_len = target_blocks
             .checked_mul(BLOCK_SIZE as u64)
             .ok_or_else(|| io_invalid_input("Grow target overflows u64"))?;
-        file.set_len(new_len)?;
-        sb.block_count = target_blocks;
-        if let Some(ref key) = self.encryption_key
-            && sb.has_header_mac()
-        {
-            sb.header_mac = compute_superblock_mac(key, sb);
-        }
-        let sb_bytes = bincode::serialize(sb)?;
         let mut b0 = [0u8; BLOCK_SIZE];
         file_read_exact_at(file, 0, &mut b0)?;
+        let feat_opt = FeatureFlagsHeader::decode_from_block0(&b0, sb.encrypted)
+            .map_err(DiskManagerError::CorruptedSuperblock)?;
+        let fence_opt = crate::superblock::MasterFencingSlot::decode_from_block0(&b0, sb.encrypted)
+            .map_err(DiskManagerError::CorruptedSuperblock)?;
+        let keyslots_opt = crate::keyslot::KeyslotTable::decode_from_block0(&b0)
+            .map_err(DiskManagerError::CorruptedSuperblock)?;
+
+        file.set_len(new_len)?;
+        sb.block_count = target_blocks;
+        if let Some(ref key) = self.encryption_key {
+            if sb.has_header_mac() {
+                sb.header_mac = compute_superblock_mac(key, sb);
+            }
+            if let Some((feat, _)) = feat_opt {
+                let encoded = feat.encode_into_slice(sb, Some(key));
+                let start = crate::superblock::FEATURE_FLAGS_OFFSET;
+                let end = start + crate::superblock::FEATURE_FLAGS_LEN;
+                b0[start..end].copy_from_slice(&encoded);
+            }
+            if let Some((fence, _)) = fence_opt {
+                let encoded = fence.encode_into_slice(sb, Some(key));
+                let start = crate::superblock::MASTER_FENCING_OFFSET;
+                let end = start + crate::superblock::MASTER_FENCING_LEN;
+                b0[start..end].copy_from_slice(&encoded);
+            }
+            if let Some(mut table) = keyslots_opt {
+                table.recompute_mac(key, sb);
+                let region = table
+                    .encode_into_region()
+                    .map_err(DiskManagerError::Encryption)?;
+                b0[crate::keyslot::KEYSLOT_BLOCK_OFFSET..BLOCK_SIZE].copy_from_slice(&region);
+            }
+        }
+        let sb_bytes = bincode::serialize(sb)?;
         b0[..sb_bytes.len()].copy_from_slice(&sb_bytes);
         file_write_all_at(file, 0, &b0)?;
         if self.coherence == EffectiveCoherence::NetworkStrict

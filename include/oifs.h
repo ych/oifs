@@ -867,6 +867,147 @@ int64_t oifs_list_xattrs(const OIFSHandle *handle, const char *path, uint8_t *ou
 int32_t oifs_remove_xattr(OIFSHandle *handle, const char *path, const char *name);
 
 /*
+ * Daemonless Shared-Disk Multi-Process API (SharedVolume / SharedImagePool)
+ *
+ * Uses narrow byte-range fcntl locks (256-byte inode slots + bitmap/WAL region)
+ * for Local FS, NFSv3/v4, and Lustre with zero sidecar files.
+ */
+
+typedef struct OIFSSharedVolume OIFSSharedVolume;
+typedef struct OIFSSharedFileReader OIFSSharedFileReader;
+typedef struct OIFSSharedFileWriter OIFSSharedFileWriter;
+typedef struct OIFSSharedImagePool OIFSSharedImagePool;
+
+#define OIFS_SHARED_COHERENCE_AUTO           0
+#define OIFS_SHARED_COHERENCE_LOCAL_FAST     1
+#define OIFS_SHARED_COHERENCE_NETWORK_STRICT 2
+
+#define OIFS_SHARED_OPEN_WRITE_FAIL_FAST     0
+#define OIFS_SHARED_OPEN_WRITE_WAIT_TIMEOUT  1
+
+#define OIFS_SHARED_PATH_WALK_OPTIMISTIC     0
+#define OIFS_SHARED_PATH_WALK_STRICT_LOCKED  1
+
+typedef struct {
+    uint8_t coherence;                 /* OIFS_SHARED_COHERENCE_* */
+    uint8_t open_write_behavior;       /* OIFS_SHARED_OPEN_WRITE_* */
+    uint8_t path_walk_mode;            /* OIFS_SHARED_PATH_WALK_* */
+    uint8_t durability;                /* OIFS_DURABILITY_LAZY or OIFS_DURABILITY_STRICT */
+    uint8_t fadvise_dontneed_on_stale; /* 0 = off, 1 = on (Linux NetworkStrict) */
+    uint8_t auto_grow_enabled;         /* 0 = off, 1 = on (InPlace only) */
+    uint8_t _reserved[2];
+    uint64_t lock_timeout_ms;          /* 0 uses default 10,000 ms */
+    uint64_t auto_grow_max_size_bytes; /* 0 = uncapped */
+} OIFSSharedDiskOptions;
+
+typedef struct {
+    OIFSLatencyStats lock_wait;
+    uint64_t dir_cache_hits;
+    uint64_t dir_cache_misses;
+    uint64_t single_phase_cow_commits;
+    uint64_t two_phase_cow_commits;
+    uint64_t orphan_blocks_reclaimed;
+} OIFSSharedVolumeMetrics;
+
+typedef struct {
+    size_t open_volumes;
+    size_t max_open_volumes;
+    uint64_t hits;
+    uint64_t misses;
+    uint64_t evictions;
+    uint64_t eviction_skipped_busy;
+} OIFSSharedPoolStats;
+
+typedef struct {
+    uint64_t inode_id;
+    uint64_t size;
+    uint64_t compressed_size;
+    uint64_t generation;
+    uint64_t modified_at;
+    uint8_t is_dir;
+    uint8_t encrypted;
+    uint8_t seekable_64k;
+    uint8_t _reserved[5];
+} OIFSSharedStat;
+
+/* SharedVolume lifecycle & metadata */
+OIFSSharedVolume* oifs_shared_volume_create(
+    const char *path,
+    uint64_t size,
+    const char *password,
+    uint8_t cipher,
+    const OIFSSharedDiskOptions *opts
+);
+OIFSSharedVolume* oifs_shared_volume_open(
+    const char *path,
+    const char *password,
+    uint8_t read_only,
+    const OIFSSharedDiskOptions *opts
+);
+void oifs_shared_volume_close(OIFSSharedVolume *vol);
+int32_t oifs_shared_volume_is_read_only(const OIFSSharedVolume *vol);
+int32_t oifs_shared_volume_coherence_mode(const OIFSSharedVolume *vol);
+int32_t oifs_shared_volume_metrics(const OIFSSharedVolume *vol, OIFSSharedVolumeMetrics *out_metrics);
+int32_t oifs_shared_volume_reclaim_orphan_blocks(const OIFSSharedVolume *vol, uint64_t *out_reclaimed);
+int32_t oifs_shared_volume_lookup(const OIFSSharedVolume *vol, const char *path, uint64_t *out_inode);
+int32_t oifs_shared_volume_stat(const OIFSSharedVolume *vol, const char *path, OIFSSharedStat *out_stat);
+int32_t oifs_shared_volume_list_dir(
+    const OIFSSharedVolume *vol,
+    const char *path,
+    ListCallback cb,
+    void *user_data
+);
+int32_t oifs_shared_volume_mkdir(const OIFSSharedVolume *vol, const char *path, uint64_t *out_inode);
+int32_t oifs_shared_volume_remove(const OIFSSharedVolume *vol, const char *path);
+int32_t oifs_shared_volume_rename(const OIFSSharedVolume *vol, const char *old_path, const char *new_path);
+
+/* SharedFileReader (thread-safe shared reader lease) */
+OIFSSharedFileReader* oifs_shared_volume_open_read(const OIFSSharedVolume *vol, const char *path);
+OIFSSharedFileReader* oifs_shared_volume_open_read_inode(const OIFSSharedVolume *vol, uint64_t inode_id);
+void oifs_shared_reader_close(OIFSSharedFileReader *reader);
+uint64_t oifs_shared_reader_inode_id(const OIFSSharedFileReader *reader);
+uint64_t oifs_shared_reader_size(const OIFSSharedFileReader *reader);
+uint64_t oifs_shared_reader_generation(const OIFSSharedFileReader *reader);
+int64_t oifs_shared_reader_read_at(const OIFSSharedFileReader *reader, uint64_t offset, uint8_t *out_buf, size_t len);
+
+/* SharedFileWriter (single-thread exclusive writer lease; commit consumes inner writer) */
+OIFSSharedFileWriter* oifs_shared_volume_open_write(const OIFSSharedVolume *vol, const char *path);
+OIFSSharedFileWriter* oifs_shared_volume_open_write_inode(const OIFSSharedVolume *vol, uint64_t inode_id);
+OIFSSharedFileWriter* oifs_shared_volume_create_write(const OIFSSharedVolume *vol, const char *path);
+void oifs_shared_writer_close(OIFSSharedFileWriter *writer);
+uint64_t oifs_shared_writer_inode_id(const OIFSSharedFileWriter *writer);
+uint64_t oifs_shared_writer_base_generation(const OIFSSharedFileWriter *writer);
+uint64_t oifs_shared_writer_size(const OIFSSharedFileWriter *writer);
+int32_t oifs_shared_writer_set_policy(OIFSSharedFileWriter *writer, uint32_t policy_flags, int32_t zstd_level);
+int32_t oifs_shared_writer_set_filters(OIFSSharedFileWriter *writer, const OIFSFilterConfig *filters);
+int32_t oifs_shared_writer_write_all(OIFSSharedFileWriter *writer, const uint8_t *data, size_t len);
+int32_t oifs_shared_writer_write_at(OIFSSharedFileWriter *writer, uint64_t offset, const uint8_t *data, size_t len);
+int64_t oifs_shared_writer_read_at(const OIFSSharedFileWriter *writer, uint64_t offset, uint8_t *out_buf, size_t len);
+int32_t oifs_shared_writer_truncate(OIFSSharedFileWriter *writer, uint64_t new_size);
+int32_t oifs_shared_writer_commit(OIFSSharedFileWriter *writer, uint64_t *out_generation);
+int32_t oifs_shared_writer_commit_if_generation(
+    OIFSSharedFileWriter *writer,
+    uint64_t expected_generation,
+    uint64_t *out_generation
+);
+
+/* SharedImagePool (64-shard bounded-FD Second-Chance Clock handle pool) */
+OIFSSharedImagePool* oifs_shared_pool_new(
+    size_t max_open_volumes,
+    const OIFSSharedDiskOptions *default_opts
+);
+void oifs_shared_pool_free(OIFSSharedImagePool *pool);
+OIFSSharedVolume* oifs_shared_pool_get_or_open(
+    const OIFSSharedImagePool *pool,
+    const char *path,
+    const char *password,
+    uint8_t read_only
+);
+int32_t oifs_shared_pool_evict_idle(const OIFSSharedImagePool *pool, size_t *out_evicted);
+int32_t oifs_shared_pool_remove(const OIFSSharedImagePool *pool, const char *path, uint8_t read_only);
+int32_t oifs_shared_pool_stats(const OIFSSharedImagePool *pool, OIFSSharedPoolStats *out_stats);
+
+/*
  * Dynamic Library Versioning & Compatibility Handshake
  *
  * Policy: "Only block older versions; do NOT block newer versions."

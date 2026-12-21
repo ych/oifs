@@ -2652,6 +2652,732 @@ private:
     OIFSHandle* handle_ = nullptr;
 };
 
+// ============================================================================
+// Daemonless Shared-Disk Multi-Process API (SharedVolume / SharedImagePool)
+// ============================================================================
+
+/**
+ * Cache-coherence strategy for daemonless shared-disk volumes.
+ */
+enum class SharedCoherenceMode : uint8_t {
+    Auto = OIFS_SHARED_COHERENCE_AUTO,
+    LocalFast = OIFS_SHARED_COHERENCE_LOCAL_FAST,
+    NetworkStrict = OIFS_SHARED_COHERENCE_NETWORK_STRICT,
+};
+
+/**
+ * Contention policy when opening an inode already held for writing.
+ */
+enum class SharedOpenWriteBehavior : uint8_t {
+    FailFastBusy = OIFS_SHARED_OPEN_WRITE_FAIL_FAST,
+    WaitTimeout = OIFS_SHARED_OPEN_WRITE_WAIT_TIMEOUT,
+};
+
+/**
+ * Directory lookup traversal strategy for shared-disk volumes.
+ */
+enum class SharedPathWalkMode : uint8_t {
+    OptimisticGeneration = OIFS_SHARED_PATH_WALK_OPTIMISTIC,
+    StrictLockedWalk = OIFS_SHARED_PATH_WALK_STRICT_LOCKED,
+};
+
+/**
+ * Configuration options for opening or creating a shared-disk volume.
+ */
+struct SharedDiskOptions {
+    SharedCoherenceMode coherence = SharedCoherenceMode::Auto;
+    SharedOpenWriteBehavior open_write_behavior = SharedOpenWriteBehavior::FailFastBusy;
+    SharedPathWalkMode path_walk_mode = SharedPathWalkMode::OptimisticGeneration;
+    DurabilityMode durability = DurabilityMode::Lazy;
+    bool fadvise_dontneed_on_stale = false;
+    bool auto_grow_enabled = false;
+    uint64_t lock_timeout_ms = 0;  // 0 uses the library default (10,000 ms).
+    uint64_t auto_grow_max_size_bytes = 0;
+
+    constexpr OIFSSharedDiskOptions to_c() const noexcept {
+        return OIFSSharedDiskOptions{
+            static_cast<uint8_t>(coherence),
+            static_cast<uint8_t>(open_write_behavior),
+            static_cast<uint8_t>(path_walk_mode),
+            static_cast<uint8_t>(durability),
+            static_cast<uint8_t>(fadvise_dontneed_on_stale ? 1 : 0),
+            static_cast<uint8_t>(auto_grow_enabled ? 1 : 0),
+            {0, 0},
+            lock_timeout_ms,
+            auto_grow_max_size_bytes,
+        };
+    }
+};
+
+/**
+ * Latency histogram snapshot for shared-volume lock waits.
+ */
+struct SharedLatencyStats {
+    uint64_t count = 0;
+    uint64_t sum_ns = 0;
+    uint64_t mean_ns = 0;
+    uint64_t p50_ns = 0;
+    uint64_t p95_ns = 0;
+    uint64_t p99_ns = 0;
+    uint64_t max_ns = 0;
+};
+
+/**
+ * Observability counters for a SharedVolume.
+ */
+struct SharedVolumeMetrics {
+    SharedLatencyStats lock_wait;
+    uint64_t dir_cache_hits = 0;
+    uint64_t dir_cache_misses = 0;
+    uint64_t single_phase_cow_commits = 0;
+    uint64_t two_phase_cow_commits = 0;
+    uint64_t orphan_blocks_reclaimed = 0;
+};
+
+/**
+ * Snapshot counters for a SharedImagePool.
+ */
+struct SharedPoolStats {
+    std::size_t open_volumes = 0;
+    std::size_t max_open_volumes = 0;
+    uint64_t hits = 0;
+    uint64_t misses = 0;
+    uint64_t evictions = 0;
+    uint64_t eviction_skipped_busy = 0;
+};
+
+/**
+ * Entry metadata returned by SharedVolume::stat().
+ */
+struct SharedStat {
+    uint64_t inode_id = 0;
+    uint64_t size = 0;
+    uint64_t compressed_size = 0;
+    uint64_t generation = 0;
+    uint64_t modified_at = 0;
+    bool is_dir = false;
+    bool encrypted = false;
+    bool seekable_64k = false;
+};
+
+/**
+ * Move-only RAII wrapper around an OIFSSharedFileReader lease.
+ * Thread-safe for concurrent reads across std::thread instances.
+ */
+class SharedFileReader {
+public:
+    SharedFileReader() noexcept = default;
+    explicit SharedFileReader(OIFSSharedFileReader* raw) noexcept : handle_(raw) {}
+
+    SharedFileReader(const SharedFileReader&) = delete;
+    SharedFileReader& operator=(const SharedFileReader&) = delete;
+
+    SharedFileReader(SharedFileReader&& other) noexcept
+        : handle_(std::exchange(other.handle_, nullptr)) {}
+
+    SharedFileReader& operator=(SharedFileReader&& other) noexcept {
+        if (this != &other) {
+            close();
+            handle_ = std::exchange(other.handle_, nullptr);
+        }
+        return *this;
+    }
+
+    ~SharedFileReader() noexcept {
+        close();
+    }
+
+    bool is_open() const noexcept { return handle_ != nullptr; }
+
+    void close() noexcept {
+        if (handle_ != nullptr) {
+            oifs_shared_reader_close(handle_);
+            handle_ = nullptr;
+        }
+    }
+
+    uint64_t inode_id() const {
+        ensure_open();
+        return oifs_shared_reader_inode_id(handle_);
+    }
+
+    uint64_t size() const {
+        ensure_open();
+        return oifs_shared_reader_size(handle_);
+    }
+
+    uint64_t generation() const {
+        ensure_open();
+        return oifs_shared_reader_generation(handle_);
+    }
+
+    std::size_t read_at(uint64_t offset, MutableByteSpan out) const {
+        ensure_open();
+        int64_t n = oifs_shared_reader_read_at(handle_, offset, out.data(), out.size());
+        if (n < 0) {
+            throw Error(detail::fetch_thread_error("SharedFileReader::read_at failed"));
+        }
+        return static_cast<std::size_t>(n);
+    }
+
+    std::vector<uint8_t> read_all() const {
+        ensure_open();
+        const uint64_t sz = oifs_shared_reader_size(handle_);
+        const std::size_t len = detail::checked_narrow_size(
+            sz, std::numeric_limits<std::size_t>::max(), "SharedFileReader::read_all");
+        std::vector<uint8_t> out(len);
+        if (len > 0) {
+            const std::size_t n = read_at(0, MutableByteSpan(out.data(), out.size()));
+            out.resize(n);
+        }
+        return out;
+    }
+
+    template <typename T>
+    std::vector<T> read_as() const {
+        static_assert(std::is_trivially_copyable_v<T>,
+                      "read_as<T>() requires a trivially copyable type");
+        std::vector<uint8_t> bytes = read_all();
+        if (bytes.size() % sizeof(T) != 0) {
+            throw Error("SharedFileReader::read_as: byte length not aligned to sizeof(T)");
+        }
+        std::vector<T> result(bytes.size() / sizeof(T));
+        if (!bytes.empty()) {
+            std::memcpy(result.data(), bytes.data(), bytes.size());
+        }
+        return result;
+    }
+
+private:
+    void ensure_open() const {
+        if (handle_ == nullptr) {
+            throw Error("Operation on closed oifs::SharedFileReader");
+        }
+    }
+
+    OIFSSharedFileReader* handle_ = nullptr;
+};
+
+/**
+ * Move-only RAII wrapper around an exclusive single-thread OIFSSharedFileWriter lease.
+ * Uncommitted writes are automatically discarded when dropped or closed.
+ */
+class SharedFileWriter {
+public:
+    SharedFileWriter() noexcept = default;
+    explicit SharedFileWriter(OIFSSharedFileWriter* raw) noexcept : handle_(raw) {}
+
+    SharedFileWriter(const SharedFileWriter&) = delete;
+    SharedFileWriter& operator=(const SharedFileWriter&) = delete;
+
+    SharedFileWriter(SharedFileWriter&& other) noexcept
+        : handle_(std::exchange(other.handle_, nullptr)) {}
+
+    SharedFileWriter& operator=(SharedFileWriter&& other) noexcept {
+        if (this != &other) {
+            close();
+            handle_ = std::exchange(other.handle_, nullptr);
+        }
+        return *this;
+    }
+
+    ~SharedFileWriter() noexcept {
+        close();
+    }
+
+    bool is_open() const noexcept { return handle_ != nullptr; }
+
+    void close() noexcept {
+        if (handle_ != nullptr) {
+            oifs_shared_writer_close(handle_);
+            handle_ = nullptr;
+        }
+    }
+
+    uint64_t inode_id() const {
+        ensure_open();
+        return oifs_shared_writer_inode_id(handle_);
+    }
+
+    uint64_t base_generation() const {
+        ensure_open();
+        return oifs_shared_writer_base_generation(handle_);
+    }
+
+    uint64_t size() const {
+        ensure_open();
+        return oifs_shared_writer_size(handle_);
+    }
+
+    SharedFileWriter& set_policy(WritePolicy policy, int32_t zstd_level = 3) {
+        ensure_open();
+        check_rc(oifs_shared_writer_set_policy(
+                     handle_, static_cast<uint32_t>(policy), zstd_level),
+                 "SharedFileWriter::set_policy failed");
+        return *this;
+    }
+
+    SharedFileWriter& set_filters(const FilterConfig& filters) {
+        ensure_open();
+        OIFSFilterConfig raw = filters.to_c();
+        check_rc(oifs_shared_writer_set_filters(handle_, &raw),
+                 "SharedFileWriter::set_filters failed");
+        return *this;
+    }
+
+    void write_all(ByteView data) {
+        ensure_open();
+        check_rc(oifs_shared_writer_write_all(handle_, data.data(), data.size()),
+                 "SharedFileWriter::write_all failed");
+    }
+
+    template <typename T>
+    void write_span(const T* ptr, std::size_t count) {
+        static_assert(std::is_trivially_copyable_v<T>,
+                      "write_span<T>() requires a trivially copyable type");
+        if (count > 0 && ptr == nullptr) {
+            throw Error("SharedFileWriter::write_span: null pointer with non-zero count");
+        }
+        write_all(ByteView(reinterpret_cast<const uint8_t*>(ptr), count * sizeof(T)));
+    }
+
+    void write_at(uint64_t offset, ByteView data) {
+        ensure_open();
+        check_rc(oifs_shared_writer_write_at(handle_, offset, data.data(), data.size()),
+                 "SharedFileWriter::write_at failed");
+    }
+
+    std::size_t read_at(uint64_t offset, MutableByteSpan out) const {
+        ensure_open();
+        int64_t n = oifs_shared_writer_read_at(handle_, offset, out.data(), out.size());
+        if (n < 0) {
+            throw Error(detail::fetch_thread_error("SharedFileWriter::read_at failed"));
+        }
+        return static_cast<std::size_t>(n);
+    }
+
+    void truncate(uint64_t new_size) {
+        ensure_open();
+        check_rc(oifs_shared_writer_truncate(handle_, new_size),
+                 "SharedFileWriter::truncate failed");
+    }
+
+    uint64_t commit() {
+        ensure_open();
+        uint64_t new_gen = 0;
+        int32_t rc = oifs_shared_writer_commit(handle_, &new_gen);
+        close();
+        check_rc(rc, "SharedFileWriter::commit failed");
+        return new_gen;
+    }
+
+    uint64_t commit_if_generation(uint64_t expected_generation) {
+        ensure_open();
+        uint64_t new_gen = 0;
+        int32_t rc =
+            oifs_shared_writer_commit_if_generation(handle_, expected_generation, &new_gen);
+        close();
+        check_rc(rc, "SharedFileWriter::commit_if_generation failed");
+        return new_gen;
+    }
+
+private:
+    static void check_rc(int32_t rc, const char* fallback) {
+        if (rc != 0) {
+            throw Error(detail::fetch_thread_error(fallback));
+        }
+    }
+
+    void ensure_open() const {
+        if (handle_ == nullptr) {
+            throw Error("Operation on closed or committed oifs::SharedFileWriter");
+        }
+    }
+
+    OIFSSharedFileWriter* handle_ = nullptr;
+};
+
+/**
+ * Move-only RAII wrapper around a daemonless shared-disk OIFSSharedVolume.
+ */
+class SharedVolume {
+public:
+    SharedVolume() noexcept = default;
+    explicit SharedVolume(OIFSSharedVolume* raw) noexcept : handle_(raw) {}
+
+    SharedVolume(const SharedVolume&) = delete;
+    SharedVolume& operator=(const SharedVolume&) = delete;
+
+    SharedVolume(SharedVolume&& other) noexcept
+        : handle_(std::exchange(other.handle_, nullptr)) {}
+
+    SharedVolume& operator=(SharedVolume&& other) noexcept {
+        if (this != &other) {
+            close();
+            handle_ = std::exchange(other.handle_, nullptr);
+        }
+        return *this;
+    }
+
+    ~SharedVolume() noexcept {
+        close();
+    }
+
+    static SharedVolume create(std::string_view path,
+                               uint64_t size,
+                               const SharedDiskOptions& opts = SharedDiskOptions{},
+                               std::string_view password = {},
+                               EncryptionCipher cipher = EncryptionCipher::Default) {
+        std::string c_path = detail::to_c_string(path);
+        std::string c_pwd = detail::to_c_string(password);
+        OIFSSharedDiskOptions raw_opts = opts.to_c();
+        OIFSSharedVolume* raw = oifs_shared_volume_create(
+            c_path.c_str(),
+            size,
+            detail::optional_c_str(c_pwd),
+            static_cast<uint8_t>(cipher),
+            &raw_opts);
+        if (raw == nullptr) {
+            throw Error(detail::fetch_thread_error("SharedVolume::create failed"));
+        }
+        return SharedVolume(raw);
+    }
+
+    static SharedVolume open(std::string_view path,
+                             const SharedDiskOptions& opts = SharedDiskOptions{},
+                             std::string_view password = {}) {
+        return open_impl(path, password, false, opts);
+    }
+
+    static SharedVolume open_read_only(std::string_view path,
+                                       const SharedDiskOptions& opts = SharedDiskOptions{},
+                                       std::string_view password = {}) {
+        return open_impl(path, password, true, opts);
+    }
+
+    bool is_open() const noexcept { return handle_ != nullptr; }
+
+    void close() noexcept {
+        if (handle_ != nullptr) {
+            oifs_shared_volume_close(handle_);
+            handle_ = nullptr;
+        }
+    }
+
+    bool is_read_only() const {
+        ensure_open();
+        int32_t rc = oifs_shared_volume_is_read_only(handle_);
+        if (rc < 0) {
+            throw Error(detail::fetch_thread_error("SharedVolume::is_read_only failed"));
+        }
+        return rc != 0;
+    }
+
+    SharedCoherenceMode coherence_mode() const {
+        ensure_open();
+        int32_t rc = oifs_shared_volume_coherence_mode(handle_);
+        if (rc < 0) {
+            throw Error(detail::fetch_thread_error("SharedVolume::coherence_mode failed"));
+        }
+        return static_cast<SharedCoherenceMode>(rc);
+    }
+
+    SharedVolumeMetrics metrics() const {
+        ensure_open();
+        OIFSSharedVolumeMetrics raw{};
+        check_rc(oifs_shared_volume_metrics(handle_, &raw), "SharedVolume::metrics failed");
+        SharedVolumeMetrics out;
+        out.lock_wait = SharedLatencyStats{
+            raw.lock_wait.count,  raw.lock_wait.sum_ns, raw.lock_wait.mean_ns,
+            raw.lock_wait.p50_ns, raw.lock_wait.p95_ns, raw.lock_wait.p99_ns,
+            raw.lock_wait.max_ns,
+        };
+        out.dir_cache_hits = raw.dir_cache_hits;
+        out.dir_cache_misses = raw.dir_cache_misses;
+        out.single_phase_cow_commits = raw.single_phase_cow_commits;
+        out.two_phase_cow_commits = raw.two_phase_cow_commits;
+        out.orphan_blocks_reclaimed = raw.orphan_blocks_reclaimed;
+        return out;
+    }
+
+    uint64_t reclaim_orphan_blocks() const {
+        ensure_open();
+        uint64_t reclaimed = 0;
+        check_rc(oifs_shared_volume_reclaim_orphan_blocks(handle_, &reclaimed),
+                 "SharedVolume::reclaim_orphan_blocks failed");
+        return reclaimed;
+    }
+
+    uint64_t lookup(std::string_view path) const {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        uint64_t inode_id = 0;
+        check_rc(oifs_shared_volume_lookup(handle_, c_path.c_str(), &inode_id),
+                 "SharedVolume::lookup failed");
+        return inode_id;
+    }
+
+    SharedStat stat(std::string_view path) const {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        OIFSSharedStat raw{};
+        check_rc(oifs_shared_volume_stat(handle_, c_path.c_str(), &raw),
+                 "SharedVolume::stat failed");
+        return SharedStat{
+            raw.inode_id,
+            raw.size,
+            raw.compressed_size,
+            raw.generation,
+            raw.modified_at,
+            raw.is_dir != 0,
+            raw.encrypted != 0,
+            raw.seekable_64k != 0,
+        };
+    }
+
+    std::vector<DirEntry> list_dir(std::string_view path = "/") const {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        detail::LsCaptureContext<DirEntry> ctx;
+        int32_t rc = oifs_shared_volume_list_dir(
+            handle_, c_path.c_str(), &SharedVolume::ls_callback, &ctx);
+        if (ctx.error) {
+            std::rethrow_exception(ctx.error);
+        }
+        check_rc(rc, "SharedVolume::list_dir failed");
+        return ctx.entries;
+    }
+
+    uint64_t mkdir(std::string_view path) const {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        uint64_t inode_id = 0;
+        check_rc(oifs_shared_volume_mkdir(handle_, c_path.c_str(), &inode_id),
+                 "SharedVolume::mkdir failed");
+        return inode_id;
+    }
+
+    void remove(std::string_view path) const {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        check_rc(oifs_shared_volume_remove(handle_, c_path.c_str()),
+                 "SharedVolume::remove failed");
+    }
+
+    void rename(std::string_view old_path, std::string_view new_path) const {
+        ensure_open();
+        std::string c_old = detail::to_c_string(old_path);
+        std::string c_new = detail::to_c_string(new_path);
+        check_rc(oifs_shared_volume_rename(handle_, c_old.c_str(), c_new.c_str()),
+                 "SharedVolume::rename failed");
+    }
+
+    SharedFileReader open_read(std::string_view path) const {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        OIFSSharedFileReader* raw = oifs_shared_volume_open_read(handle_, c_path.c_str());
+        if (raw == nullptr) {
+            throw Error(detail::fetch_thread_error("SharedVolume::open_read failed"));
+        }
+        return SharedFileReader(raw);
+    }
+
+    SharedFileReader open_read_inode(uint64_t inode_id) const {
+        ensure_open();
+        OIFSSharedFileReader* raw = oifs_shared_volume_open_read_inode(handle_, inode_id);
+        if (raw == nullptr) {
+            throw Error(detail::fetch_thread_error("SharedVolume::open_read_inode failed"));
+        }
+        return SharedFileReader(raw);
+    }
+
+    SharedFileWriter open_write(std::string_view path) const {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        OIFSSharedFileWriter* raw = oifs_shared_volume_open_write(handle_, c_path.c_str());
+        if (raw == nullptr) {
+            throw Error(detail::fetch_thread_error("SharedVolume::open_write failed"));
+        }
+        return SharedFileWriter(raw);
+    }
+
+    SharedFileWriter open_write_inode(uint64_t inode_id) const {
+        ensure_open();
+        OIFSSharedFileWriter* raw = oifs_shared_volume_open_write_inode(handle_, inode_id);
+        if (raw == nullptr) {
+            throw Error(detail::fetch_thread_error("SharedVolume::open_write_inode failed"));
+        }
+        return SharedFileWriter(raw);
+    }
+
+    SharedFileWriter create_write(std::string_view path) const {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        OIFSSharedFileWriter* raw = oifs_shared_volume_create_write(handle_, c_path.c_str());
+        if (raw == nullptr) {
+            throw Error(detail::fetch_thread_error("SharedVolume::create_write failed"));
+        }
+        return SharedFileWriter(raw);
+    }
+
+private:
+    static SharedVolume open_impl(std::string_view path,
+                                  std::string_view password,
+                                  bool read_only,
+                                  const SharedDiskOptions& opts) {
+        std::string c_path = detail::to_c_string(path);
+        std::string c_pwd = detail::to_c_string(password);
+        OIFSSharedDiskOptions raw_opts = opts.to_c();
+        OIFSSharedVolume* raw = oifs_shared_volume_open(
+            c_path.c_str(),
+            detail::optional_c_str(c_pwd),
+            static_cast<uint8_t>(read_only ? 1 : 0),
+            &raw_opts);
+        if (raw == nullptr) {
+            throw Error(detail::fetch_thread_error("SharedVolume::open failed"));
+        }
+        return SharedVolume(raw);
+    }
+
+    static void ls_callback(const char* name,
+                            uint64_t size,
+                            uint64_t mtime,
+                            void* user_data) noexcept {
+        auto* ctx = static_cast<detail::LsCaptureContext<DirEntry>*>(user_data);
+        detail::ls_callback_capture(ctx, [&](std::vector<DirEntry>& out) {
+            out.push_back(
+                DirEntry{name != nullptr ? std::string(name) : std::string{}, size, mtime});
+        });
+    }
+
+    static void check_rc(int32_t rc, const char* fallback) {
+        if (rc != 0) {
+            throw Error(detail::fetch_thread_error(fallback));
+        }
+    }
+
+    void ensure_open() const {
+        if (handle_ == nullptr) {
+            throw Error("Operation on closed oifs::SharedVolume");
+        }
+    }
+
+    OIFSSharedVolume* handle_ = nullptr;
+};
+
+/**
+ * Move-only RAII wrapper around the 64-shard bounded-FD OIFSSharedImagePool.
+ */
+class SharedImagePool {
+public:
+    explicit SharedImagePool(std::size_t max_open_volumes = 128,
+                             const SharedDiskOptions& default_opts = SharedDiskOptions{}) {
+        OIFSSharedDiskOptions raw_opts = default_opts.to_c();
+        handle_ = oifs_shared_pool_new(max_open_volumes, &raw_opts);
+        if (handle_ == nullptr) {
+            throw Error(detail::fetch_thread_error("SharedImagePool creation failed"));
+        }
+    }
+
+    SharedImagePool(const SharedImagePool&) = delete;
+    SharedImagePool& operator=(const SharedImagePool&) = delete;
+
+    SharedImagePool(SharedImagePool&& other) noexcept
+        : handle_(std::exchange(other.handle_, nullptr)) {}
+
+    SharedImagePool& operator=(SharedImagePool&& other) noexcept {
+        if (this != &other) {
+            close();
+            handle_ = std::exchange(other.handle_, nullptr);
+        }
+        return *this;
+    }
+
+    ~SharedImagePool() noexcept {
+        close();
+    }
+
+    bool is_open() const noexcept { return handle_ != nullptr; }
+
+    void close() noexcept {
+        if (handle_ != nullptr) {
+            oifs_shared_pool_free(handle_);
+            handle_ = nullptr;
+        }
+    }
+
+    SharedVolume get_or_open(std::string_view path, std::string_view password = {}) const {
+        return get_or_open_impl(path, password, false);
+    }
+
+    SharedVolume get_or_open_read_only(std::string_view path,
+                                       std::string_view password = {}) const {
+        return get_or_open_impl(path, password, true);
+    }
+
+    std::size_t evict_idle() const {
+        ensure_open();
+        std::size_t evicted = 0;
+        if (oifs_shared_pool_evict_idle(handle_, &evicted) != 0) {
+            throw Error(detail::fetch_thread_error("SharedImagePool::evict_idle failed"));
+        }
+        return evicted;
+    }
+
+    bool remove(std::string_view path, bool read_only = false) const {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        int32_t rc = oifs_shared_pool_remove(
+            handle_, c_path.c_str(), static_cast<uint8_t>(read_only ? 1 : 0));
+        if (rc < 0) {
+            throw Error(detail::fetch_thread_error("SharedImagePool::remove failed"));
+        }
+        return rc != 0;
+    }
+
+    SharedPoolStats stats() const {
+        ensure_open();
+        OIFSSharedPoolStats raw{};
+        if (oifs_shared_pool_stats(handle_, &raw) != 0) {
+            throw Error(detail::fetch_thread_error("SharedImagePool::stats failed"));
+        }
+        return SharedPoolStats{
+            raw.open_volumes,
+            raw.max_open_volumes,
+            raw.hits,
+            raw.misses,
+            raw.evictions,
+            raw.eviction_skipped_busy,
+        };
+    }
+
+private:
+    SharedVolume get_or_open_impl(std::string_view path,
+                                  std::string_view password,
+                                  bool read_only) const {
+        ensure_open();
+        std::string c_path = detail::to_c_string(path);
+        std::string c_pwd = detail::to_c_string(password);
+        OIFSSharedVolume* raw = oifs_shared_pool_get_or_open(
+            handle_,
+            c_path.c_str(),
+            detail::optional_c_str(c_pwd),
+            static_cast<uint8_t>(read_only ? 1 : 0));
+        if (raw == nullptr) {
+            throw Error(detail::fetch_thread_error("SharedImagePool::get_or_open failed"));
+        }
+        return SharedVolume(raw);
+    }
+
+    void ensure_open() const {
+        if (handle_ == nullptr) {
+            throw Error("Operation on closed oifs::SharedImagePool");
+        }
+    }
+
+    OIFSSharedImagePool* handle_ = nullptr;
+};
+
 }  // namespace oifs
 
 #endif  // OIFS_HPP

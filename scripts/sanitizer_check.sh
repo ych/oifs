@@ -48,6 +48,7 @@ run_asan() {
             --test ffi_delete_test \
             --test ffi_extended_test \
             --test ffi_robustness_test \
+            --test ffi_shared_test \
             --test async_and_ffi_test \
             --test protocol_ffi_stability_regressions_test
 }
@@ -60,7 +61,7 @@ run_cpp_asan() {
     OIFS_CPP_EXTRA_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
     ASAN_OPTIONS="detect_leaks=${ASAN_DETECT_LEAKS}:strict_string_checks=1:abort_on_error=1" \
     UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1" \
-        cargo test --test ffi_c_cpp_test --test cpp_api_test
+        cargo test --test ffi_c_cpp_test --test cpp_api_test --test ffi_shared_test
 }
 
 run_tsan() {

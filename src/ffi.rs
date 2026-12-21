@@ -4121,6 +4121,10 @@ mod verification {
     }
 }
 
+#[path = "ffi_shared.rs"]
+mod shared;
+pub use shared::*;
+
 #[cfg(test)]
 mod wave1_tests {
     use super::*;

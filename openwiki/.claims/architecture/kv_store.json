@@ -1,0 +1,162 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:9c0b9e0665d41beffff08acac083b031b73b4512c94c5ed87cb9ef40fb5c6dd6",
+  "claims": [
+    {
+      "id": "claim_a244c9c2b5f349e58215e8f666c633c1",
+      "statement": "The embedded KV store uses an LSM-lite architecture with MemTable, L0 SSTs (overlapping), and L1+ leveled SSTs (non-overlapping) stored in `/.oifs_kv/<table>/` within the OIFS container.",
+      "evidence": [
+        {
+          "resource": "repo://src/kv/mod.rs#L1-L50",
+          "version": "repo-lines-v1:sha256:50871eb57234c4ebbcf906531a8dcf948c47d4f638fa558846dfd8dd345b8688:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNkNzI2NGI5ZTc4OWM3ZWNjOTEyZjExODk5NGZlODhjYjJlMDg1OWJhNDRlMDcwMzQ3NGQ0NWI0OTU0OWQ5NTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNkNzZkODcyNzZmNjFkNWNhZjUxYWFiMDM2YWE3ZjRkYmE3ZDFiNzcyYjljYmZjYjQzZjAwMDNiZmQ1ZDk1ZWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA3OTNiYzRiMGFmYmMyYTUxOGRmMmVlZTI0NzMwMjQ5MDE4NTg4ZTUwMGUwN2RlZmIxZGJkNzIzZjE5ZmZkODkifQ"
+        },
+        {
+          "resource": "repo://src/kv/mod.rs#L600-L700",
+          "version": "repo-lines-v1:sha256:dc3a03d9d91298b7cb68dfdd97dec70cceddab3e5418cc7d440cf0a1ffe6082d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4NzNmMzExNGVlZDkyYTQ3YWVjMjZlNmU2N2VmMmUyMzQ5NmU0ZjcxNzgwNmUyY2UwYTBjODVlN2ZlNjJmYTllIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4MTRkOWFlOTk2NGU0YTc0YjQxOWFkYTQwNDU1OGE1OTA0YmU0MjVhNDZjOTVkNGI2NDRlYjBjYzYzOWExYmJiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiYWQ2YzkxYjUyOTlmMDM3MTU3Y2M0NTQ5ODZkMmZjOGYwNmRmZWY3MWVlYjMzMDk5YTUzYTNlZjZjYWY0YjNhIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_5a57d876146b4d43b0243de35cbc5960",
+      "statement": "Small values (< inline_threshold, default 4 KiB) are stored inline in 4 KiB block-aligned OIFSSST2 SST files with prefix compression and MVCC (user_key ASC, seq_no DESC); large values use external blob inodes under blobs/b_<id>.",
+      "evidence": [
+        {
+          "resource": "repo://src/kv/mod.rs#L1-L50",
+          "version": "repo-lines-v1:sha256:50871eb57234c4ebbcf906531a8dcf948c47d4f638fa558846dfd8dd345b8688:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNkNzI2NGI5ZTc4OWM3ZWNjOTEyZjExODk5NGZlODhjYjJlMDg1OWJhNDRlMDcwMzQ3NGQ0NWI0OTU0OWQ5NTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNkNzZkODcyNzZmNjFkNWNhZjUxYWFiMDM2YWE3ZjRkYmE3ZDFiNzcyYjljYmZjYjQzZjAwMDNiZmQ1ZDk1ZWMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA3OTNiYzRiMGFmYmMyYTUxOGRmMmVlZTI0NzMwMjQ5MDE4NTg4ZTUwMGUwN2RlZmIxZGJkNzIzZjE5ZmZkODkifQ"
+        },
+        {
+          "resource": "repo://src/kv/mod.rs#L130-L150",
+          "version": "repo-lines-v1:sha256:cba1e80697f4bf383798242db9fefc54c95dfc2ce8e3e28d3f1e557431d7a773:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU2N2Q0YjgxYzI3YTQ1MGIxNjU5NzZhZDU2YTExODhjMjUzNzRmY2Y4ODI2MzkxYmJiMDY5NWMzNjIxMDgzYmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ2YmQ3ZTI2YmE5ZjdkOGYyYjliODA2ZWU5ZjM3MTk3MWE4YmU5NmQ2YjU5Mjk4OTZmOGU4N2M4NzMxZTlkNGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkwZTA1Y2E3ZGRiOWU5MTIyZDdjYmM3M2Q2MTIwMDk2MjFkNjFhN2YwZTYxNTdkNjliOTc3NTRlYjUyMjBlOGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAyYmM5NWNkZWUyNzlmZDVlYTdjOGE4ZDdmYjM5Mzc3ZTY3N2Y0N2ZmMDUzMGQyMzJmZmVlODU3NzM5MzQzNTIifQ"
+        },
+        {
+          "resource": "repo://src/kv/sst.rs#L1-L80",
+          "version": "repo-lines-v1:sha256:1cce04bb7291ddf7904b09fee204b9e436125a07333e66185ce01a065855c62f:eyJzZWxlY3RlZExpbmVDb3VudCI6ODAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYwNzY5NmNhMDM0YmVlYTU4YTU3Y2E5MDNmMzBjN2RiNDY3MDU5ZWY5MjNjMGE5YTk3YjczMjliNTYzYzc1MzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhkZDc1Y2QyMWU2ODNkZDUxNDVhZGQzMjEzYmMwMzI4NGVlODY2ZDViMDRlM2FlY2I0ZmMwN2I5ZDE1MGNjMGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFlM2NmOWZiYjMyZTc3NjA5NWIyMGRmMzI1OWVlMjM1YWUyYzM5NTRlNzQ0MDRiYjMzZTkyM2JlMWIyMWRlYWUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_9f414277279048f3b5386b2d0444d044",
+      "statement": "MVCC snapshots are created via KvTable::snapshot() which pins the current committed seq_no; snapshots are non-blocking and protect visible versions/blobs from compaction GC until dropped.",
+      "evidence": [
+        {
+          "resource": "repo://src/kv/mod.rs#L2400-L2450",
+          "version": "repo-lines-v1:sha256:88f52dabc481e234001abff64bbb35c24aaf3300ddf26450631c39e877a0e512:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZkMGMwMWM1ODFhYjBmYTkxZDhlNGZhM2ZmMjM5ODU0ZDUwYmEzOWExNTI2NDEzYmJlMmVjMjhiMjNhMmI2NjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE5ZDk3YjBmMDQwNjE0NzdjNmE2NDk2YWZjYmJjOWQxMGY2MjZkYzg4NTgxZmQwMDA2YWM5YjI5NmJjMWE4ZTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNlY2RhMWQ4ZGFiMTZlNDA3OTNmMGUwNTRlNDkyZTM1OTc4YmI1YWQ0NjdlY2E0YmY4ZDgzMDAyZDExZmNmZDAifQ"
+        },
+        {
+          "resource": "repo://src/kv/mod.rs#L900-L950",
+          "version": "repo-lines-v1:sha256:008f58238c0e8134e2810770daeacf51e2775830b055ba849aeeaf34bc48fdd4:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUzMzI4Mjc5M2ZhZDNhNjZkMmQ1M2FjNGNhYWZmY2JmZDhiYWZmOGZmMTkzY2MyNzNjNGIwYjNjMjhmZjY1YzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5MDlhNTNhNjE4ZDAyOGUxZDMwMDBjMGE3YWJjZWVjYmU1ZmIzN2Y0ZTUxMWVmZTQ2NjQzZmFkNmU2Njg3MmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU3ZGJjMWNiMzZhMjVjMjg5MGY5ZWQ2MzAzMjNlZGJlZDAzMjg4ZjU2MTllOGY3ZWNiZmQxODhiNzQ3MjZlNTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM3ZTA2M2VmNGQ3ZjE4MzRjNTE4YmE2N2FjZjQwMzliNjgwNDExMTJhZmRlNmZiODczMmIyZTAyMTNkYTg0YzEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_3f3741c11dd1475fb754b41f45c943f4",
+      "statement": "WAL uses KVW2 frames (CRC32C, explicit seq_no) appended before MemTable updates; legacy KVWL frames without seq_no are supported and get synthesized sequence on replay.",
+      "evidence": [
+        {
+          "resource": "repo://src/kv/mod.rs#L750-L820",
+          "version": "repo-lines-v1:sha256:a7bc5ac906aea2be985238b5b764a2ceba437a21f4916886a93b1ea8bdffdc2f:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3MDI5ZDdmYjU3ZGJjYWQzNjEwOWNiOTdhZDM3NjBmM2QxYzlmMjIzYzY5YjhmYzQ3NzIxOTAwZDVkNjg3NDMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkYmYwMzE1YjM3OTk5ZTY1NDZhOWQwYjk3OWE2ZGM5ZDRlYzFkYTQ1ZDFiOWZhMzMwMWY5ZDg0YTc1NDQxNWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhlMzVjYmJjYTJlZjBhMzcyYjVkZTlkMWEwNzczYzc3NjhjNDcwYjBmNWJmNzg4NjRkNWIzZjFmZDFhMTk0MGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ3MDA1ODkwZGIwMjRkODIzODMxNTU5NDc5YjVlN2JhNjg5ODBkNTFiNzhlZDlhMmVmNzFkMGY1NzdkOTNiNTAifQ"
+        },
+        {
+          "resource": "repo://src/kv/wal.rs#L1-L50",
+          "version": "repo-lines-v1:sha256:e022af3e80d14cd9e363b2830306a41f92476576b56b004e98fab5b110801e36:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3Y2ViNmFjZmExYjcxMjA4OThkY2MzMjZjYmJhODg5OGNlM2EyZTBmMjVhODkwOTUwYjUwNGYzYTc0ZDM2ZmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJmNmE5NjZhMWY4ZGY5MDRlNDM5YjY1MDcwMjhlZTIzNTc2MGIxODM0MjU0NTJhNjJlOTQ4MmQ4NzBlZWNmNGUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUyNGRjY2FjZTc1ZTgwYmE0ODMwM2QzMDk1ZDQxNDgyYTFjNTg5MDEyZTlhZjVmYTcwZGRkZWQzOGY3NTMwMWYifQ"
+        },
+        {
+          "resource": "repo://src/kv/wal.rs#L200-L300",
+          "version": "repo-lines-v1:sha256:f915953205810b8cc25c6c5a0c56941d1fbbb0fc424e70c3646a452aa197181f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlOGUyNTNkODFjZGU5ZTBiMWRkMGY2YTVhNDdiZGQxYTVmM2JkYzFjOTRiY2NkZGIyY2VmYmJjNzhjNDUyNmNmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkMzZlMDhiODUwMGM1YjFhZDFiMTljN2Q1MDg0ZmNlMmMxMDNjMzVhNTgzODQwMjlhNTc1NjUyZDgxNDdkNDViIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0NDhhNjZiMzNmZDZhNjAxMzY1ZTg5Y2M2NjM3OGY1NTJkZWRlOTY2YWEyOTE2ZmQxM2QyN2Y0NGYzYTkyOTkyIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_b5d2612d36564c889ab939feb526920b",
+      "statement": "MANIFEST (OIFSKVM2) records multi-level SST topology with up to 7 levels, last_seq, and atomic switching via MANIFEST.tmp -> rename; legacy OIFSKVM1 (L0+L1) remains supported.",
+      "evidence": [
+        {
+          "resource": "repo://src/kv/mod.rs#L700-L750",
+          "version": "repo-lines-v1:sha256:7fed5f44cf44f1db3c8f4f01d47c097e8c1b16a32fad57d64e374b07f297d908:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg3M2YzMTE0ZWVkOTJhNDdhZWMyNmU2ZTY3ZWYyZTIzNDk2ZTRmNzE3ODA2ZTJjZTBhMGM4NWU3ZmU2MmZhOWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3MDI5ZDdmYjU3ZGJjYWQzNjEwOWNiOTdhZDM3NjBmM2QxYzlmMjIzYzY5YjhmYzQ3NzIxOTAwZDVkNjg3NDMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVmZDI1Mjk1YWE4NTMwZDAxYjhhNjA2MTEyYWQ1MTcyN2JlNTJmNThjOTgxZTFmYjgxZTkxYzQ3MzQ2MmI5MjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRjMThhMTUwYjRmMzE1NTY1OGZkN2U0YThhYmU2YTE1MmM1MTY3YzcwMzc2YmQyYzUyODZjMTVlZTEyNTQyZGIifQ"
+        },
+        {
+          "resource": "repo://src/kv/wal.rs#L400-L500",
+          "version": "repo-lines-v1:sha256:da486458151940516c2ba7bacebb5607625f3b9e88e9d1721f04862ce2368c01:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwNmEwNmRkYjdmMDBmNDAzMzViYjdlNzgzOWFlZTllOGQzMDI2YzFmOTcwYWJiZGY2OTVmODM1YTcxMDkxNGZlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhMzRlZDkxZGY0MDQ4MjNlMTZlNzQwOGQ2OGYyNGY0Y2VkMjllMTExZWMwNDY3ZjgzN2M4MTFkMmQ0YWYxZmRhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkMTM2MGU3ODkzNzI3NDkwNzY5YWMzOGU2MTI0YTc2YTBiMjhmZGRiYmYxZWEzNWQyYjk5ODA2MzIzYjFmYzg1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_c99a4a2aaab54b0aa85e9632a46a335a",
+      "statement": "Per-SST Bloom filters use double-hashed 128-bit split (h1, h2 with h2 odd) with k=ln(2)*bits_per_key probes; serialized with bounds-checked decode and integrated into SstMeta::may_contain_key for fast negative lookups.",
+      "evidence": [
+        {
+          "resource": "repo://src/kv/bloom.rs#L1-L100",
+          "version": "repo-lines-v1:sha256:e9b751cf7782d7e3e6d74ced55aa074a496ca8bbee701790130a3e3d31cb2823:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwNTNiMzBlYTQ2ZGE5MDQyZjBkMTY5MzM2ZWIxMmEzOTE0ZmRmY2RlNWQ5OGY0MDA2NmEzM2M2MWIxMzU0ZThhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4NDE2ODc5NjIzYzc2NzdkMDg0N2NmNDRkY2Y4NTg4MDFlODg2NDE1M2VkMjI1MDVjMWVjNjc1NmUyYjQwZmYxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1ZjZiMzFiMzNiMDQ5OWQ3ODY1NGJmMTcyOWUzNTliMWRhZWUxMmViMzlmYjBmZmJjMGM3N2M5ZTJhZDcwYTQ5In0"
+        },
+        {
+          "resource": "repo://src/kv/sst.rs#L600-L650",
+          "version": "repo-lines-v1:sha256:0b798a7b6846d35eb60772f97be067b7b9bb050cb45f10c9ed742054237fb416:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJiMjZmOGFhMjhlZThkNDdlMDZjMTU4NGQxNDcyOTkyNmVhODliNmJlMDZjYzE3YTA3NGM1MjRlNGMyNTlkNWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIwNzY3MDM3OWZmMzEzNjczZWI3ZmMxZjM3ZjFhMTIyNDBiODE4MmM4NWFjNDllZjcwYTdiNGFjOGQ1MDdlYjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk5NjhjODQ2Y2ZiZmEyMzY0YmI2MDc0Mjg4YTEwNjNkOTUwZWE2M2M4YmVjYjhjNjE4MGVhMzI3MDg4N2FlZmMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_b63bddd11ce046029570a7c2f4bc94aa",
+      "statement": "Compaction uses stripe-based MVCC retention: snapshot_stripe maps seq_no to visibility stripe; retain_version_step keeps exactly one version per stripe during flush and compaction, dropping older versions in same stripe.",
+      "evidence": [
+        {
+          "resource": "repo://src/kv/mod.rs#L1400-L1500",
+          "version": "repo-lines-v1:sha256:ff96f314d097d8f06e1ad9b409adb440f472d916f02bc99b475d1f28d820734b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlNmIwNDQ5MTQ2OTcyMmU4MzYzYTk0ZTQwNDQ1MzhlMDEzYTJhMjE3ZTM2YjFlNTY4YmE2MGFjYjdiNGM4ZjJlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyZjk0OTZmYzAyNTVkZDcxMzk2ZGEzZDIxNGMwMGQ2NGUyYjIyMTczNjg0OTg0N2ZjYzI4ZWE2OTFjYjdkNjNkIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhYTM2N2EyZGEzMzE3MTY5Nzg0MTc1ZGYyNzgzZTQ1Y2YyM2VhMjUzZDFlNzQxYmJiNjY0ZTA4MDdhYmU3NDg4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4ODk5ZTBhN2EwMDU1ZDdlYTVmMjM5ZDE4ODY1Y2MyYmRmYzFkY2I1NmFkYzMxYmZjZjRjMDg4ZGU2ZTFlMWJjIn0"
+        },
+        {
+          "resource": "repo://src/kv/mod.rs#L1900-L2000",
+          "version": "repo-lines-v1:sha256:bb2af63f83a1d48f7d1fa8c5cb44f63e62b503dbf9099bc4d3ad8ead00815f4a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ZDg2NGMyMThkNTRmZWIzZjYwNzgyMzc1YmM0Y2M2ODkwNDdiNGJjOTk3MWRkMTcyNDRjYzgwODRmOWVkNTZmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxYWQwNzE1MGY1ZjU2OWRlNDRhYWFjNmU1OTE2NWFhNDMwMTA1ZGFhYjQwNDczNDYzMzVmMzg3YTU2YmQ2YjhlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwODE1ZmZkMjcwOGY2YjQxZGJjOTBhYjgyNzE1YmJlNDRjNGJjOGFlYTBhMmFjMjYxZDVlOGU0Y2NiOWJjYzQ5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2ZThmMDBmOTk3ZjVmMGI1MmMxMzA3MWFmMGNiNjRjMGFlYzhlNDJjMGU3YWQwMDliYjZjMTAyNmM2NDQ1MGFmIn0"
+        },
+        {
+          "resource": "repo://src/kv/mod.rs#L200-L250",
+          "version": "repo-lines-v1:sha256:68a9f6b7db0babd6145b2e611d4df315d88a526cc34e39b76ea22a6d5c520b1d:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQzZDgwMDU0NmI2M2I1NTE4YjMxMzZmYWUxY2JiYWNhZjZiZjMzZjBlMDQ2M2E1YmVlMGQxZmE3OTk3NTljYzciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlhNGQyMDY5YjA4OGMzMDAxY2MzNTc4NDc3NjJkNjNlZTg2NmYxNjczNzAzYzNhNzQzZjgwNGVkMTY3MzJkYzEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_2baf5aaf3aac478fa48ce8ad1fac529e",
+      "statement": "Leveled compaction (compact_leveled) drains L0->L1 via partial-overlap merge, then cascades L1->L2+ when level byte budget (level1_max_bytes * multiplier^(level-1)) is exceeded, picking SST with fewest overlaps.",
+      "evidence": [
+        {
+          "resource": "repo://src/kv/mod.rs#L1600-L1750",
+          "version": "repo-lines-v1:sha256:6ffb1904691fca84408e429c46111390ea0a1a04862610dcc37fcafc6abed8d2:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMDVhMzBiMGQwMTJhMjUzMTZjMzliODVkODY1YTEwYjY1ZDA4YTdmYzliYjU2YzhhYTNkODZkOTZhNWYyN2QwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4YjY4OWU4Zjk5YTZkNzAyMzY5YTc3NTE5MTE4NTAyYzVkYmNiMmI2MGVmNGIxOGMxYzE0MTVkM2NiMTUwYzhiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwM2FiNjJlMDU0Mjg3OWJhMGRmZjZhZjg2NmM2OTUwOTExODY1YjZjOGFjYmQ3N2ZhNjlmZDBhZjJiOWZiNjM3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwODE1ZmZkMjcwOGY2YjQxZGJjOTBhYjgyNzE1YmJlNDRjNGJjOGFlYTBhMmFjMjYxZDVlOGU0Y2NiOWJjYzQ5In0"
+        },
+        {
+          "resource": "repo://src/kv/mod.rs#L1750-L1900",
+          "version": "repo-lines-v1:sha256:95461c60126e4fa8d7dabd5324cd71d0e28770d8576df1652b49da4887eb9845:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4YjY4OWU4Zjk5YTZkNzAyMzY5YTc3NTE5MTE4NTAyYzVkYmNiMmI2MGVmNGIxOGMxYzE0MTVkM2NiMTUwYzhiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ZDg2NGMyMThkNTRmZWIzZjYwNzgyMzc1YmM0Y2M2ODkwNDdiNGJjOTk3MWRkMTcyNDRjYzgwODRmOWVkNTZmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxYTExNzcyZmY2OWVkNzg5NTFjOWYxNGRiYzdkOTU1NjM4MmNmNjdlZDI0NTlmMjkxZmZiZmYyZjc1ZGVkMWMwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxNzE3NmMzN2ZhMDgxZTcwODgzYTBiYzI3NTQzZjA2ZWJmYWExODMwYjc1YjFhMTYzOGM4NzIzMDA5NmJlMTc0In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_f209b89209cc4509b7013769932383e9",
+      "statement": "Read path uses zero-copy KvValue::Pinned (Mmap/FileIo DataPageCache) for inline SST values and blobs; KvReadSession holds RwLockReadGuard and OIFS ReadSession for consistent snapshot.",
+      "evidence": [
+        {
+          "resource": "repo://src/kv/mod.rs#L2450-L2600",
+          "version": "repo-lines-v1:sha256:2375e786cd0dfa6935699e17314405d33b89eab801937cb9e7789d97cb5df365:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1NmQwNGQ5ODA1MzAxM2NkN2FlY2E1NWNhMjhhZTUyM2RiOTVlZTRlOWQ1YTk4YzRmZThiYmUxMmVlZGNhNjExIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhMjhhMTRhZjE3ZTE5YjA2ZTU0ZTY2NjQ3NmJmYjZhODM5ZGMxY2Y4OWY3YzcwNTgyNTY2NzcwYjcxOGZhYmJiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxYmIyMzE1YjlmZjY0MzM0NDViNTJmM2JjYmM1MzAwMWIzNzQ0N2Y2NjMyZmUwYjgwZDQ2ZjAzZjdiNGMxYmI4In0"
+        },
+        {
+          "resource": "repo://src/kv/mod.rs#L2800-L3100",
+          "version": "repo-lines-v1:sha256:2cef7b651da3a64e4af92b30565316bf790f78711351068682d7ec5d7f20bacb:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyMGVmNGQxNTg1Nzk3NDA3OGNmM2EwYTQ2ODNjODdmNWQzM2Y3OWJjMmE4Y2FlYmY5ODU4ODUzNTQyYjJiZDU0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlYjljZDMxY2U1MDdjNmJhYzhhYWEzNjllMjVkNTBlODM4Yzg3OTA3Mzk2YjAxOWNjYjBmM2Y2YTFmOTM2NGYxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjNWJkNjZiYjRlZWE5NGYzZTlhZjZjN2M1MjM5MzhhNGFiM2M2NDNjYWE0NmUxZWM0NTIwZmRlZWJjZmNjNTc2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5ZWQ0MjBlZGVlNmYyMjg0MjRiMTVkMjYwNDBjZjA4Yjc5MjAyMzExMzQyMjFmZDkxZmZjZmZkNzAxMDQ1MGU2In0"
+        },
+        {
+          "resource": "repo://src/kv/mod.rs#L3300-L3600",
+          "version": "repo-lines-v1:sha256:d96ffd9f2029296834d88cf792017971611ef6ec20bd200b2c060be3dd90db09:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJiMjcyNjE1MzEyMWEzN2NkM2Y1ZmI1MGZhNjVhNjNkOTJlMWI0M2ZlYWQ5MThmMTk3OWQxN2FjM2M5ZGVmMzg1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwYzY0NzljYzIzMDQ0MGZkNDFlODIyNDIxODY3OTY5ODU1OWQyODkzYmQ2N2I0MzgwYWZhYjgxMWIzOGE1NWFhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlNjQ0ZDEyYTEwMTk1ZmIxOWYyN2M4NjFhOTI1MjUzYzhlOTdlNGY0NGY4YWUxYjYzY2E1NzhmM2I2MTc0MDljIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmZDQ2ZjEyZDQ5MjJlMjYzODAxMDQ2MWEwNGJkMzI4MTJhZTk1ZDYwNDYzOWZhOTQ3ZTE5MjRhNGRiZTJkMzNiIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_21093e8ea0ff4a5ca2ee28b991bd93d3",
+      "statement": "KvTable::verify() performs full integrity check: reloads MANIFEST, verifies every SST footer/metadata/block CRC32C, validates MVCC internal key ordering, L1+ non-overlap invariant, and blob inode existence/size.",
+      "evidence": [
+        {
+          "resource": "repo://src/kv/mod.rs#L2300-L2400",
+          "version": "repo-lines-v1:sha256:dd744bcada7b47d8d57f8684bbec45d28b4aa29767a4846248c57bc4a335b430:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3NjYzMDQ3MDQyNGM0MzRmODYyZWZiYmIxZDZmOTdiMzk5ZmQwMGU1ZDFjZjYxOTcwY2I5YjZkYzQ0ZDE3OTFiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmZDBjMDFjNTgxYWIwZmE5MWQ4ZTRmYTNmZjIzOTg1NGQ1MGJhMzlhMTUyNjQxM2JiZTJlYzI4YjIzYTJiNjYyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjNWJkNTYzYmJiNDY1YzNhZmNjZjVjNmViZDcyMWFlMWVkOGUyYzU2NzE4MGMxZDFjZmIxZGE5NWNkODIwNjk4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwNjI1NDllNDc3NTFhZDIxZTEyNTk0NGYwNzFmYWRiMjhkYWUwNmFkNWQ4OWNkOWQ3YzRkNDJmYmRhODcyZWNiIn0"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-22T15:22:16.334Z"
+  }
+}

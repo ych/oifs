@@ -5,7 +5,7 @@ description: Step-by-step guide for creating, opening, and using encrypted OIFS 
 tags: [encryption, workflow, cli, security, key-derivation, aead, siv, keyslot]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-17T14:42:28.745Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -23,7 +23,7 @@ sources:
     resource: repo://src/session.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 # Encrypted Filesystem Workflows
@@ -80,10 +80,12 @@ When you create an encrypted image with `--encrypt`:
 
 ### Cipher Selection
 
+The `EncryptionCipher` enum (`src/encryption.rs`) defines the available cipher suites. The CLI `--cipher` flag accepts the following values (case-insensitive, with aliases):
+
 | `--cipher` Value | Encryption Version | Payload AEAD | Filename AEAD |
 |------------------|-------------------|--------------|---------------|
-| `aes256-gcm` (default) | 3 | C2SP XAES-256-GCM (24-byte nonce) | RFC 8452 AES-256-GCM-SIV |
-| `xchacha20-poly1305` | 2 | XChaCha20-Poly1305 (24-byte nonce) | XChaCha20-Poly1305 SIV |
+| `aes256-gcm` (default), `aes`, `xaes`, `xaes-256-gcm`, `v3` | 3 | C2SP XAES-256-GCM (24-byte nonce) | RFC 8452 AES-256-GCM-SIV |
+| `xchacha20-poly1305`, `chacha`, `xchacha20`, `v2` | 2 | XChaCha20-Poly1305 (24-byte nonce) | XChaCha20-Poly1305 SIV |
 
 Version 3 (AES-256-GCM) is the default for new images because it benefits from AES-NI hardware acceleration on modern CPUs. Version 2 (XChaCha20-Poly1305) remains fully supported and is preferred on platforms without AES-NI or for compliance requirements.
 
@@ -332,6 +334,9 @@ oifs -i secure.img keyslot add-password --new-password newpass --argon2-mem-kib 
 
 # Add a raw 256-bit recovery key slot (generate key_id + raw_kek externally)
 # Note: This requires programmatic use of DiskManager::add_raw_key_slot()
+
+# Add a post-quantum X-Wing KEM slot (programmatic only)
+# Note: Requires DiskManager::add_kem_keyslot() with a KemWrapper implementation
 
 # Remove a keyslot by ID (refuses to remove the last remaining slot)
 oifs -i secure.img keyslot remove 2

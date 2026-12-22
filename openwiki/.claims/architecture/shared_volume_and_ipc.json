@@ -1,0 +1,242 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:eb52c748520b9a1c7e144a8f4c785cbbe78102ba9fd4e06e3034f7f42110d04c",
+  "claims": [
+    {
+      "id": "claim_00b46352ca924760b40fa1578cea8673",
+      "statement": "SharedVolume provides lock-free multi-process access using 256-byte inode slot locks (Level 1) and bitmap+WAL region locks (Level 2) with no outer RwLock over the image.",
+      "evidence": [
+        {
+          "resource": "repo://src/shared_lock.rs#L101-L130",
+          "version": "repo-lines-v1:sha256:83ac169eae012e2624bce1a6e2ca0e597cc6132ba3a6930c0e831b3004878f69:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMzOTkxMzRiMWE1M2UyMGYwOTRlNDU0MmM4OWFhNmNiNzA1ZmFmNjE2MGQ3NzBkZmU0NmU3N2RkOTVkOTczNjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZhNzMxMDcwY2Q5N2FjNjY5MGFhMzQ1OTRlNDExODcwZDNlZGUzMzBmNGFkMzkwYTAwYzI3YmE3OWNlMTRhZmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMwNTc4MWU1ZWFkN2RjMThkZWVmOWVjODgzNDVkNGUyYzlmMTlkNGE4ZjhlMzEyOWU1NGEwMjQwN2Y3MjE3MjIifQ"
+        },
+        {
+          "resource": "repo://src/shared_volume.rs#L1-L50",
+          "version": "repo-lines-v1:sha256:f2739d572a96991c581c431c7b45e5e3f0acbdce2b65e8ae72fc80c3fa3cef4f:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVjMTkwNzhlZGFmMGY1MGVmNzRjNWI5MzU0MTY0YTgxZTg2NmRiNGM0ODlkZTgyMTAyMjQyMzY1MTg1Mzg2ODMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQwMjZlNmIzNzllMWZiMGU0ODFmYzI4NWFjNDBlMjcwY2EzYzUwNTM1NzQ0MDdlZDUxNjcxYTMxOTJiZDUxNDUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgxZGJkNTM0ZGVjMjE0NTAyZjA5ZjM1Mzc0MjQ3MDdjNmViYjMzZWE5Mjk0ODI5ZmI2NTY1NmRmYTk0ZTM3MzYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_8db40e0e1fd24b7da054cd37b8a3716d",
+      "statement": "SharedVolume strictly uses StorageMode::FileIo (zero mmap, zero sidecar files) and bypasses the 4 KiB MetadataBlockCache for 256-byte inode slot I/O to avoid false sharing across processes.",
+      "evidence": [
+        {
+          "resource": "repo://src/shared_volume.rs#L1-L50",
+          "version": "repo-lines-v1:sha256:f2739d572a96991c581c431c7b45e5e3f0acbdce2b65e8ae72fc80c3fa3cef4f:eyJzZWxlY3RlZExpbmVDb3VudCI6NTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVjMTkwNzhlZGFmMGY1MGVmNzRjNWI5MzU0MTY0YTgxZTg2NmRiNGM0ODlkZTgyMTAyMjQyMzY1MTg1Mzg2ODMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQwMjZlNmIzNzllMWZiMGU0ODFmYzI4NWFjNDBlMjcwY2EzYzUwNTM1NzQ0MDdlZDUxNjcxYTMxOTJiZDUxNDUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgxZGJkNTM0ZGVjMjE0NTAyZjA5ZjM1Mzc0MjQ3MDdjNmViYjMzZWE5Mjk0ODI5ZmI2NTY1NmRmYTk0ZTM3MzYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_7ee8b21e5465404992e9a1e3688f2051",
+      "statement": "SharedFileReader acquires a refcounted Level 1 shared lock (F_RDLCK) on the inode slot at open time and serves reads with zero additional locks or fcntl syscalls.",
+      "evidence": [
+        {
+          "resource": "repo://src/shared_volume.rs#L130-L160",
+          "version": "repo-lines-v1:sha256:38422fd9246a80c7b3e01ce17402ee5547f987f06736c422010b7945d2e8725c:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJjMThkMjlmOWNkZWIxNTk0NWQ0MjY1NjY5MDQ3NjJiMjYwMWY5ZmYzNWQzMWYxMmQ5NWMxNWJiYjBiMzE5N2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlZGM3Y2JiZDNjNzg3NmNiZjQ3MGQ2MTg5NGEwZjFlY2VhMDVkMmZhM2YxZTI2MmJiNjNhOGJjNWU5MzljMzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkxZWNjYTlkNjM4M2M2MmExNjg4YTMzZjA3NjA1ZjU4NGVmNWM1N2Y0ZDc3YWFjZjVkODIzNGRhZGY2YWIxOTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFlNTU5NGZmN2UzZGQ4ZWEwNDdmNmI0OThjMzNmMzgwZmU5OWE3MzRkMmQxOTNhOTc4Y2E0YTU3NjI0ZTY2MjkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_e83f4c9feba147d38d078dba88afa87c",
+      "statement": "SharedFileWriter enforces single-thread and single-process exclusivity via compile-time (!Sync + &mut self) and runtime (64-shard has_writer + kernel F_WRLCK) mechanisms.",
+      "evidence": [
+        {
+          "resource": "repo://src/shared_volume.rs#L160-L190",
+          "version": "repo-lines-v1:sha256:5e538881e1b7ee14e68c15fcfdcb50950362bb97c50415ba95ae1704cef18fbd:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlZGM3Y2JiZDNjNzg3NmNiZjQ3MGQ2MTg5NGEwZjFlY2VhMDVkMmZhM2YxZTI2MmJiNjNhOGJjNWU5MzljMzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZlYWM0YmQ5YjA4NzMyZDEwZDkwOTUxNTBlOWY4NjFlYzQyYmNmMThhNmEwOGJlMWVmZWQxZGFiNjEyOWM0MGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRkZTFjMDU4OGNlMDk5ZmU1NGY2NGQ0NTY0NDMxYzA4ZmM3Zjk4Y2YxM2U5NjVlMzNmOTkxNGI4MDNjMTY5OTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJmM2UzN2Y2NzljZDY2NzAyYjcxZjNmOThkN2IyYjYyZTAwMGEzM2FkYjQ4OTE1NDdjNjZhOTJkNDEyNGIxNzkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_d54bb99c69cf4123acfd6fca7398088e",
+      "statement": "ProcessVolumeRegistry retains one canonical lock descriptor per (st_dev, st_ino) in a 64-shard map so POSIX F_SETLK fallback never loses locks on unrelated close(2) calls.",
+      "evidence": [
+        {
+          "resource": "repo://src/shared_lock.rs#L450-L480",
+          "version": "repo-lines-v1:sha256:dfe8407cbd03929d71fa25ea5454e69721a8be370c05cfb590065c135eeb193b:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5M2ZjOTc4OTQxNDA2MjMwOTZjYTlkYjcxNTQ0MjJkNDA0NGNkZGJmYzk1YWQ0MGRhYTc4NWY5YjkzNDJjZmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI2ZGYyZWRkMzdjMGFhMzBkZDk4MDIwNmZmMTBjNmUyOGQ3MDA4OThiMWZlNThjZTM4NmNhNTk2Y2VkMGU1NzciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNkOGU0YTNhMGI4NmUzOTVlMjVhOTQ5NWU0MTBiNzA0YTQzZjMzZjg0M2EyMTY4MDY5MDhmNzE5ZTQyMzkwNGIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_a147caa1fda34dccabf5ea1c11fc21dd",
+      "statement": "EffectiveCoherence resolves to LocalFast for local filesystems and NetworkStrict for NFS/Lustre/SMB (via fstatfs detection); NetworkStrict flushes dirty writes via sync_data() before releasing write locks and optionally issues posix_fadvise(POSIX_FADV_DONTNEED) on generation advance.",
+      "evidence": [
+        {
+          "resource": "repo://src/shared_lock.rs#L130-L170",
+          "version": "repo-lines-v1:sha256:bbcc3988353fbd342f4267a6d1573cc626fb4b6c00beb9b8f4c2636e18ee2ab4:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxNjk1YjgyODgwNGIyNzc0ZTBlYzc5ZDJmMjY0ZTA4YzIxMjRjMzIxZmYxMWI3MDQyMjNmZGZlYzBjYTQwOWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ0MDIyYzMwMjhiZTNlYzU2N2RlZWQ4MjkwYWYzMTFhOTg4NDA0MDZmYTY4ZDI1NDEwY2RlMDI5ZTVlMzU3MDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUxMmI4MTExNDBhMDkxNjdjMmExMzlkMmIwY2ExN2U4NDgxZDQ5Y2NkM2U3ZWE5MTg1ZGQ3NjBkNTdkOGU1YzcifQ"
+        },
+        {
+          "resource": "repo://src/shared_lock.rs#L200-L250",
+          "version": "repo-lines-v1:sha256:bee09455c5969ceef8ae1f36348d5bc9c03f8560fb9e16182b979b31b7cdb4ef:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxYmFiYjk0NzYwNWI5NzI2ZWY1MThmMWM5ZDk0MTA3YTU0YzIxMDQ0OWE3MTliNjFmZWI1NDU5OTM3MWYwODYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxYmFiYjk0NzYwNWI5NzI2ZWY1MThmMWM5ZDk0MTA3YTU0YzIxMDQ0OWE3MTliNjFmZWI1NDU5OTM3MWYwODYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVmZDYxNDk4OTA0OTYxZjhkMzc3NjM0MWU1ODY2ZjhjZTY4NDkxYmNkYWZlOGQxMWUzZTFjODYyMGQzOWE5MjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAyYTI0YWFkZDM5YjFlYzdjZDVjODMyNmIzMGJhNmMxMzNkZDg4MjM5MGYyOWJiYTI5NWUxODVhZmJkMjBlYTIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_93e86f220afb4f899cf1bc1276cec4c3",
+      "statement": "SharedImagePool uses 64 cache-line-padded shards with second-chance clock eviction; eviction skips volumes with active leases (active_lease_count > 0) and opens happen outside shard locks for zero-contention hits.",
+      "evidence": [
+        {
+          "resource": "repo://src/shared_pool.rs#L100-L180",
+          "version": "repo-lines-v1:sha256:09190f016c0306549227217eb2cf06083ff9c4fe7ef5e7a72770ac841b41d0db:eyJzZWxlY3RlZExpbmVDb3VudCI6ODEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE1Zjc1NmIzZTc0OGIzNWFmODBmNTQ3NTNkYjBkMTI2ODI3ZmU1M2QwOThmN2Y3M2Q2NGYzNjE0OGI0MTNhMzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZjNjBkYTAzMGMxMTI5NGY4NzVjMGQ1ZWQ1ZjIwZTM3ZDFjMTc1NzVjMTkwMWZkMDA3Mzk3ZGM0MGM1YTgwN2UiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY1MWNhYmQwOTNhYmM5ZTM0ZGU4Mzk0Mjk5YTBkNGEzOThjNjI2YTIxODk3YjUyNTQwNTk5Y2IyMzM5MDQzZDEifQ"
+        },
+        {
+          "resource": "repo://src/shared_pool.rs#L180-L250",
+          "version": "repo-lines-v1:sha256:99fe9a21c90c38995619d20b8d64ffd766d5a66995861008ef06cb3376a63a56:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5OTQxYWQyZTgwNDM2MWI2YWUxZjk3M2NiMmIwYzY5Yjc0ZDI0Yjk2MGRkZWYwMTk1Nzk1YzI3OTBiMTU2MTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJhYWEwNjU5ZDBlM2NiYjkwYTEyOWI1YzdkZjM2ZGUwZmY4OTdmZDA1MTZkZTYxNTJjZDUxMGQ3Nzc4NmFkOWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhhZTA5ZTZhOTY4YjMzOWJjMmFkYmMzY2RlYjYyYTYzNjhkMTk5OTA4YWQ3OWNhODI0ZjY4MGIyYWVlMzNjZWQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_93f07b4b61684cf2b8d280db271dce1d",
+      "statement": "DiskManager::clone_image performs whole-image CoW fork via APFS clonefile(2) on macOS, ioctl(FICLONE) on Linux Btrfs/XFS/bcachefs/Lustre Lreflink, with standard copy fallback; destination created with O_EXCL for crash safety.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk/transfer.rs#L1300-L1450",
+          "version": "repo-lines-v1:sha256:cfa7cd8bbac43939937a3828faf97b8cc0a26736ea91ffd56ef1a0b9609772e4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI1MDcxYzZlOTIyZDY0ZTNjMmQxMmQxYjQwMDg0YzMxY2M0ZTc4MDdmYjQyZTdmNzIyOWNjODg2MDVlN2ZjOGI1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjNDk0NTc5ZDk1NzlhZjE2ZGM1MzZmZTNiYjM2YjA3MGYzMjc1NzE2NDk4YTIzNmJlYzM5NDMzY2VmNjQzNGNlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmY2U4ZDEzN2ZhNDRhYzY2NDhiM2E0YTZmNTZmNTBiYWJhNjc3MzQxNDVkMDQ3NGE0ZTU1NTY5N2ZkMjZiZWM4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlZGI5MDFlNjJmYjYwZTFhMThmNzRmMjkyNWFhNTYyNDRkNzMxZTk1ZGUwZDZiZDAyMGFhYTUzM2FjZGIxZDA0In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_0c57af894add4a5b8fbf575c39136d2a",
+      "statement": "3-tier cross-image transfer pipeline: Tier 1 FICLONERANGE (zero-copy CoW), Tier 2 copy_file_range (kernel/server-side copy), Tier 3 raw pread/pwrite of compressed blocks; automatic fallback on EOPNOTSUPP/ENOTTY/EXDEV/EINVAL/EPERM/ETXTBSY with negative device-pair caching.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk/transfer.rs#L1000-L1150",
+          "version": "repo-lines-v1:sha256:69e108848b54be7c4b16533d267767f384b1aad3585935859aa9b53b74df19d4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5Y2MyMGNlZDJhZThjOTRlZjViYjYzY2E0N2M5ZjliYWQ0MWRkMjU2NTEwNzRiMGU0NWNlYjNhMTliMjg5MWE4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5YmMwYTljZWM4MzI1NTlmMWNmYjc3ZjI0ZTY5MGZlMDQ0NGZmYjU4OGVlOWRjN2IyMzM0ZDBkZmQxNWEyNjg5IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyNmI3OTNjYTQ3YWFlMTVkMzAxNTExZTdkZWNjMmJlZDc0MTlmZjgzODczMWZhZWJiZjg0NTgwZmMxN2U2YmRmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJjYmUyOTIyOTk0YzE2YjAxY2ViZWZjYmQ2NDk3NzQzZThiYWE2ZTc4ZDJkNWRmOGNjNDM2Mjg1NDI2YTM2Zjk4In0"
+        },
+        {
+          "resource": "repo://src/disk/transfer.rs#L700-L800",
+          "version": "repo-lines-v1:sha256:23fc0990241537b29c2390b48ad9937d2dbb5603c1dc558878126b8dfe41aa76:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzZGIzZjBiMjkzOWY2YmU3N2NiMjBhYjE2ZDJhMGI2YWMzNjcyNjhhNTk3OWJkMjVmYTRhNzE3ODc1OTViMDI0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ODZhNjU2N2FkMzBjNzkxMDhiNzAyZjJiNTMyYzM2NGM2NTk1NTgyOWJiYzg5OGUxODliYTUxNGIxNTBjMGNlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiZjNlMzdmNjc5Y2Q2NjcwMmI3MWYzZjk4ZDdiMmI2MmUwMDBhMzNhZGI0ODkxNTQ3YzY2YTkyZDQxMjRiMTc5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiM2I4MGVhYTdlMTNiODYwOWU1MGM3ZDc4NWYxY2FjYjIwM2RhNTc2MTcxMTZkZTQ2ODc0NzM4NDVmOGVhYzdhIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_730adc4866aa4b878a4dd26f75f29b79",
+      "statement": "Encrypted image boundary forces LogicalReencode fallback because each .img has unique Argon2id salt/master key and AEAD AAD bound to inode_id; whole-image clonefile/FICLONE works for encrypted images as clone retains identical keys and inode_ids.",
+      "evidence": [
+        {
+          "resource": "repo://docs/cross_image_reflink_design.md#L50-L80",
+          "version": "repo-lines-v1:sha256:8073553e63791a3d100a51891c50d033dd451d4355ca6dc4779350995a8036f5:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVhYTAxNzBhNGIyODEyYmU0NDRjZWY3NzYzMDkyOWYxMjI5MTM4NmIwYzk3MTM5OWE2NTMyZDUyNGIxZTFlMjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MzMwZWZhMWVkNWYyY2ZmYzk2ZjVlYmQ1MDgwNzA0ODY3MGFmZjNmYjFkNzhlNjA3ZmEyYTg5N2VlMjdlMmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRlYTRjNDI0Yzk4ZWUzNDgxZGMxYmMxYzA0NjVhMzIxNTQyZDI5Nzk4M2NjZTU5ZDI2MDhjY2UyOGE4ZmVhMjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE4ZWQ2ZGMyM2RlZjE0OGZiZmQxYmViNDJkZmQ1MTg4YjAxNjUxOTM5N2VmYjcwYjNmMGVlNzRlZjY1OGM2NjIifQ"
+        },
+        {
+          "resource": "repo://src/disk/transfer.rs#L400-L450",
+          "version": "repo-lines-v1:sha256:a49002df047ea2e01305620ed1f9ae2edde2b80c67b5a9fd9aa3c6679184a4bc:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVhMjI3YzkwZmVlODQwNzAxNzRlYmVjOGNkMmM4ZTk5NTQ0M2Y3ZjU0ZTc4ZjY3Nzk4Y2UwZjZmOTM5MTk1MmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUzYzFiMjc2OWYzODY2Y2Y2OGNhNDI2NzA3Y2QzYTdkY2JiNWJkNDVlZTg2YmNjNjM1NGNmNDMxYjlhMzNjNDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgyYzc3MGQ1MzViNDg2NjMzZTU3N2QyMzZhMDU2ZDY5NTM1YmJmZTcyMDU1YmFmOTYxYTk4M2Y0MDk4ZjkxNTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYxNmFmZDAxNzFhN2I1OGYyYjdmMGM2ZTEzZDFhMmZhMzVhODY4NDE5ZTZmMTA2Yzk4NzYxZWQ3MGFmZjFlOWIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_694802076bfb4fd0b8b2c30ea8650a5b",
+      "statement": "TransferMethod forms a commutative, associative, idempotent, monotone join semilattice with Reflink (rank 0) ≤ CopyFileRange (rank 1) ≤ RawBlockCopy (rank 2) ≤ LogicalReencode (rank 3); conservative tier reported in TransferStats.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk/transfer.rs#L100-L130",
+          "version": "repo-lines-v1:sha256:3c3c1ba7dce0f71bcb7efa149e0c4d1c78dc3cdbd06ebc306d5097ce4a0fcc22:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk2YmEzMjk2YjQwYjEyMzk5YzdhODJiMGVmYTBhNDgxNTlmMjc3ZTc0ZGM5YzJjMTliOWRlMDU4YTYyY2Q0NTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ3ODI0NjAyNjA2NDBiYTNhZTkxNWNiMzIzNjE0NjI0ZmRmNzAxYTg4MTkzOTU4MDkyZGE2MmEyYzBhODZhMjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkxNzRlYWM4MTE3MTUzNDU3NmI2ZDVjNTA0OTI0YmM5ZTk5NWFiYzFjYjBjNmYyYTUyY2Y3ZTUyODE0MDIzOTEifQ"
+        },
+        {
+          "resource": "repo://src/disk/transfer.rs#L700-L750",
+          "version": "repo-lines-v1:sha256:d250e2ceb849d94239193968763ce5783ebfd58e6ff543b1d92bf960f511074c:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNkYjNmMGIyOTM5ZjZiZTc3Y2IyMGFiMTZkMmEwYjZhYzM2NzI2OGE1OTc5YmQyNWZhNGE3MTc4NzU5NWIwMjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI2NjczOTgyOTJjMmUzYTYyNDVkNTI3NzY5ZDc4MTA5OTRkNzhlMWYxZTAyN2ZmZmQxNDU2Nzc5ZWM0YzExODQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJmM2UzN2Y2NzljZDY2NzAyYjcxZjNmOThkN2IyYjYyZTAwMGEzM2FkYjQ4OTE1NDdjNjZhOTJkNDEyNGIxNzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQwMjhjZDRlYzQyOWQyMDFkYjUyMGQ3ZmU3N2I4MGQ1ODlhMmY0OGNkNzY1ODNjOTdhZWJlMGIzOTRiOGVjMzgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_189048037aaa4dfbbe67798e14f72180",
+      "statement": "splice_range_to uses Sandwich (Head/Body/Tail) partition at unit_size (4 KiB raw, 64 KiB Seekable 64K) with Copy-Commit-Then-Trim crash safety: destination populated and flushed before source trim in separate atomic WAL transaction.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk/transfer.rs#L2200-L2500",
+          "version": "repo-lines-v1:sha256:8f5c93c224e9e8e4ee3fa0f766194e7f44d756daae29402c6bff09bf398cbfcb:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhNjY3M2I5MDE2ODBiM2FjNDQyYzg4NjU0NGYzZTczNjkxMjU1ZjM5MDMxMjQ5YmM5MzE4ZjYzNGUyMTQ2MmY3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhMTE3ODBkY2QzMTE2OGIxNDcxODkzMGU5NjhkMzA0N2UxMDVjYTNmNWM1M2IwODViYWJmZTYwMzFjMDI4OGE4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzZjJmZDI0M2YwM2E1MDBlZThmNDU5YTBjNzg2NjY4NmYyOTdkMWJkNmVmOGUxMGNlNzFjNWJmYzRiMDdjYjQyIn0"
+        },
+        {
+          "resource": "repo://src/disk/transfer.rs#L3100-L3200",
+          "version": "repo-lines-v1:sha256:891024cdd5eeaac2266624e59d66d06a0acc363387de8cbb64b7cf7b25ca8538:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3MDA3NmQxMTc4NmVhZWMyZDU5ZmY2YmJhYWMxNjcwYzYyY2I0NzE3ZDU2MzU2NWJjZGQ2YWNiYTYyODE2NWE4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyZDVmMTIyNGM2ZDQyZTY1YWVjMzZmNmRjYjBiMTc2Y2FkMGJjYjU0M2U1ZjM3MDMzOGQ4ZjYzZjk0ZGEwZWM3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2NDMyNTU4OTA2YWVkMDkwMmU3OWU1ZTA4MmE3ZTk4YjRmNmVkOTlkMzE5MGE0NDI1OGQ5N2E0MjNjMmE4YWY2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI2YjNkMGRkZGNjYjk5Mjk1ZjhhNmZiYjNkNzkzZmEzYWYxY2ExZTBlNDM5NTFkODE1MjlkNDczMzAwZWU3ZTAxIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_c9aafa627cfc4c1fbf027e91f1c7d86f",
+      "statement": "SpliceTrimMode::PunchHole clears aligned units to zero preserving size, frees OIFS blocks, and issues fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE); CollapseRange removes range and shrinks size with O(remaining units) pointer shift when aligned on unencrypted files.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk/transfer.rs#L3200-L3400",
+          "version": "repo-lines-v1:sha256:5dba7accb0a4f09e648a1421729e2a477d7fb72010cab6833a3a5005c709584c:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyZDVmMTIyNGM2ZDQyZTY1YWVjMzZmNmRjYjBiMTc2Y2FkMGJjYjU0M2U1ZjM3MDMzOGQ4ZjYzZjk0ZGEwZWM3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwYWRiOGQzMjMzYzE1Zjc1YzBhOWY1ZjY1YWRhNjQ3YzZlODllZDkxOGM4ODk1NzU3MzRlNTgwMDQwODJmNjgzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyYTZlNDc4NTAzMDRiOWVkNzhkZDJmZjk2YTk0ZDk3ZDc0Y2I4YmMzZTIxY2FhZGZhZTMzZDA2YmFmNjU4ZjAxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiMTk1NjM3ZGQ5MGNiZDFjMmFkOWE3ZTE0NzZlNDA2OWM4NDhjNmEyMGExZmM1NGQ0MTA2YTFjMjUzNjBmZjMxIn0"
+        },
+        {
+          "resource": "repo://src/disk/transfer.rs#L3400-L3700",
+          "version": "repo-lines-v1:sha256:86519fdca14159be28c90d216385d6ec32acc149b2ce8d01c1440ae5b5c53ef2:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwYWRiOGQzMjMzYzE1Zjc1YzBhOWY1ZjY1YWRhNjQ3YzZlODllZDkxOGM4ODk1NzU3MzRlNTgwMDQwODJmNjgzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxNzc3NTdlMjMxYzJhNWZkZGMxMTU1MTJkM2YzNTk2ZGU4ZTc3NWZjN2E4YjdmY2M1NWU0Yzc1NDRlNDUyMzNlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxMTZjMGI1ZDQzN2IyNDkxY2E4YTE1OTc2MTNhYzViNjgzNjgzM2ZiN2JjYjE4YTU1NDgyMjU5NGY4NGViZTAyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJhMzIxZTRkNzk3OWNkOTRhMjNiOGJhMTNmNTkxNjIyYjM0NTMwN2RiMjQ0OGQxOTdmMmY2YjQ0MTkyN2ZlNDE5In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_25fb445b715542348e9eebd8924f6ed6",
+      "statement": "IPC dual-mode: Local uses UDS in per-user private directory (0700) with token file (0600) and kernel peer credential verification (SO_PEERCRED/getpeereid); Network uses TCP + .image.master rendezvous file with Clock-Free Active Ping Probe (500ms) for liveness.",
+      "evidence": [
+        {
+          "resource": "repo://src/ipc.rs#L300-L400",
+          "version": "repo-lines-v1:sha256:9bcfce1c89fb16d699a9c0b801687398c3aa8853fcb81a1b0ad571174a91d0e1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3MTc3YTc4NWFjMThmNzdkNDhkODMzZTU5MjE0Mzg3YmQ5ODU2ZDYyMDEyZTk2NmNlNWE1YWNjZGJhYTM4MTgwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjOTI0NWUzMmE4NDNhMDE5OTYyZTk2OWMxZjY2M2I1ZTVmN2ZkNDNlMjI2MTY2NDY3MTA5ZGQwNTRjZmQ2YzU4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3NTAzNWMyZjc4YzA5ZGZjOWM2ZTlkZDZkZGJmYzkxZDhmYmZiODlkY2YzZDkxYzFlZGZkMGJlZWJmYTI1NTMzIn0"
+        },
+        {
+          "resource": "repo://src/ipc.rs#L800-L900",
+          "version": "repo-lines-v1:sha256:c9f889b06baccedb4940bd52628cbfe75adbbf98e36a8edac5154610478721c4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZjBjZGI5NzJhN2JmYjdlZDI0NmY5ZmY2NzIzODVlNTVmNDk2OGZjMTEwNDNkYzViNjg0ZDUxZGZhMzFkYmNiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2MTk4MjdiYzU4MGVkYmFiYjMxNGRmOTFhMGRlYzNkMGU1MGE0ZjUyYTAwMDQ0OTI0OWU4ZGRlYmUwNTMzODQxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyYTFhMjhmNTQ3ZDc3NTljMWFmOTU4ZmNhYzVhMjRmMjQ4NmI0MDA1OTNhZTU0ZjcxNDJiYzAyM2NkZjJmZDBjIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_603de0ddc9a7429b9683bc1522743eb0",
+      "statement": "Mutual authentication via keyed BLAKE2b MAC (Blake2bMac512) with domain separator oifs-ipc-auth-v1; master_key = auth_secret (unencrypted) or HKDF(auth_secret, dek_auth_key) (encrypted); nonces prevent replay; AuthVerify proves master holds same key.",
+      "evidence": [
+        {
+          "resource": "repo://src/ipc.rs#L1600-L1750",
+          "version": "repo-lines-v1:sha256:4c5799aab7b1815a87c95323505436917c6babca3c98401d1c3e537688fee4cb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3ZmRhNzlhNWVmNGY5OTdhMTU3YjNlNjU3ZjMwZTIyZjhmZGVkNjVkOTNjYjJhODU1ZmVkMjVlN2JjMjE2ZjEzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjMWYzNDIwOWQzOTZlMjI1ZTgyYzY1MTk3YzUzZTExNzM0MjIxZWExZjJkM2I2YjFiZjNmNGQ4M2I1YTY3OTk3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzMGI5MDUwMWNiNjQwMzk1OGVkODlmNDVhZjQzNDhhNDIxOTk0NDBjMmY4OTEzZmM1MGE1NjA4NjRkMzBhZGM5In0"
+        },
+        {
+          "resource": "repo://src/ipc.rs#L600-L700",
+          "version": "repo-lines-v1:sha256:38b06db26cae4703372dc71f68bceedb06e331af46666db3718b3c0d352ca048:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0MTA1YmYxODg4NWMyY2I1NmZkYjNiY2IxMjAwNjkwOGM1NmNlODRkNWYwMDgyMjkyYWU3YjAwMmZjZmRkMjk0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhZTY4YmNhMzcyNWZlMDQzMWFhNTQ0ZjE3MDllYTlkZmJhZjYzOWQzMjZjZDMxYzdkZTk1Mjc3NGE0ZTcyMDAyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5NzNlNjIxNjE1MTk4OGU4Nzc3N2E1ZTZhOWZiMmY4M2U4YTMxM2MwMzI4ODc3ZTE2NjM2MWQ4MmQ0YzAxZjE3In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_01cd3400e6ea4cd08e4e062448044bde",
+      "statement": "Frame protocol: length-prefixed bincode with MAX_FRAME_BYTES=128MiB, PRE_AUTH_MAX_FRAME_BYTES=4KiB, streaming 64KiB chunk reads with validation before allocation, per-frame I/O timeout 30s, handshake timeout 10s.",
+      "evidence": [
+        {
+          "resource": "repo://src/ipc.rs#L900-L950",
+          "version": "repo-lines-v1:sha256:4010b53c33cc5cac3dd1a097291326b476c97beb13b8a2968b71a8ba7e9577eb:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmMGNkYjk3MmE3YmZiN2VkMjQ2ZjlmZjY3MjM4NWU1NWY0OTY4ZmMxMTA0M2RjNWI2ODRkNTFkZmEzMWRiY2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIxZTk3MTg5NDcwZGY1ZTFhYjI4NzM3MWUzM2E5OWFlZTg2YzhmMDlmNmFiMWQzYjM3Yzc5OTNkNGJiYWQ5ZDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY2NDgyODg2ZTU1YzZhNTVhYjAyMDRlMDFmOTU4ZjNjMjdjMjBjODYyMzcxNDc0ZDJkOTIwMThlNjViOGUxOGQifQ"
+        },
+        {
+          "resource": "repo://src/ipc.rs#L950-L1000",
+          "version": "repo-lines-v1:sha256:387119fb863162f4072f5c49bc39b6d86f4ffba50234cd62f3ca527ef19e5fb3:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmMGNkYjk3MmE3YmZiN2VkMjQ2ZjlmZjY3MjM4NWU1NWY0OTY4ZmMxMTA0M2RjNWI2ODRkNTFkZmEzMWRiY2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxMWU4YjYyZTMzYmM0ODQxYzg2YTUyYmJmZDQyNGFlNDFlMGJiZWE4MjQyMmQxMGUwZDIwYjlmMzA1ZmI0MGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA5ZDRmZWFiMDhiMDIyZWJlYWQwNmRjNjdkYmIxZmNmNTMxM2U3NTk1YmI0ZDZiODY2YWU4NzMxMzNhZmVlM2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJkZTkwNmMwNWRjYzU3ZmY4ODFjOWEwOGRjOGFkNWI1ZGNmOWY5N2ExMjJjMjY0MWFiYzQ0MDhiYjc3MWRiZWUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_8444175c18fa46dfa3c754d235fac34d",
+      "statement": "Master epoch fencing: monotonic master_epoch in Block 0 published in .image.master; clients wrap mutating requests in Fenced {expected_epoch, inner}; master rejects on epoch mismatch to prevent split-brain on NFS/Lustre.",
+      "evidence": [
+        {
+          "resource": "repo://src/ipc.rs#L1000-L1050",
+          "version": "repo-lines-v1:sha256:24d11ea592215fceb68cb9ef0490690e4cbca80970eacf98471fd2eba957a30c:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxMWU4YjYyZTMzYmM0ODQxYzg2YTUyYmJmZDQyNGFlNDFlMGJiZWE4MjQyMmQxMGUwZDIwYjlmMzA1ZmI0MGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY5MDllOGM2NWE4OWY1ZDc2YmI0YzQwY2ViYjFjOTQxNDhkODQ4MmFlMTRiMTVlOWJjYzZkNzk1MDg3OTA3YjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNiMDI5ZjM2YmQ0MjkyYjc4NzkzMmExNzYzYzU2NmY5NDE0OWM3YTg0ZDgzYjFmMDMzMDdiMmM0NWJkY2NhNGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYwY2U5ODMyOGJjM2VlZDg4NmEyNWM0YjQ4ODUzMWI5Mjg5ZjQ4NDBkYjBjZjQ1MTIyZjgwMjUzY2JhNzhhMDcifQ"
+        },
+        {
+          "resource": "repo://src/ipc.rs#L200-L250",
+          "version": "repo-lines-v1:sha256:c185ee580ab8c7a9dcddf65d418cd3be04240fe3fbe61beab99b8fb291e962c6:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlNmMzNzdhMzVjOGQ4Nzg2OWQxNjdmYjVlZTQyZGVjYjc2YjE1YTQ4YTFiZGNkYzRlZGY0M2NiYzZmMTVmNWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY1ZjA0Y2NlMTg0MjZlYmQyMjBlZmUyYjc0NWE3NDViNGYxZGM4NTY2NzlhYjNmOGRlOWRhZmVlNWYyZDhmODciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY2NWQ0NDkyZGYzNTk2MzhiNTE5NDI3MDc4MTEzM2FiZjM1YmQ0Yjk0NjVkZWM2YjNmN2VlZmQ4YTVlODk5YWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjUxODMwMjFkZDIzMGQ3ZGE4YzAwNDZhNGY1N2I1YTc1ODhmNTc4NjA5NzA4YjRhOTZmOWY0ZGZkZDNmNjhjMWIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_6c9348998ac045579904a66804914cbd",
+      "statement": "IpcServer bounds concurrency with MAX_CONCURRENT_PEERS=256, per-connection auth handshake timeout, per-frame I/O timeout; spawns per-peer worker threads; emits SessionEvent (PeerConnected/PeerDisconnected/RequestHandled) via optional SyncSender.",
+      "evidence": [
+        {
+          "resource": "repo://src/ipc.rs#L1500-L1650",
+          "version": "repo-lines-v1:sha256:21f4a101f9b21f00f395f009b3aeaac472e2a932a30adbc5bbd5923ad8d02a93:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2ZjFmMGEwYjg3NmRkOWYyODJlZTgyYmMyZmE1OGQ3ODY1YWQ2ZTNiOTMxNmIzN2U0MTc0MTQ3MmM0ZjQ5NWIzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjYjJiZDM1Y2UyMDllYTUyOThlMGRjNDk3MGIyOWMwM2UxYmMwYTFmNzc2Y2RiNTMwNmM0OWZkMWI4MmViMGI2IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjYWZhZTcyYWU5MDU4YzUxZDM3ZGQ0YTczNTM4OWMwZjUwMzE3YTQxMWM0YzlmNzc4YWMwODMxY2YyMzk0ODMxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiMGRkMmI1NmU4NzM4ODAxNWNjOWQ4ZDQ2NTY5NjEzM2Q4OTQ1MjcwNmYxMzllMjkxYjk2ZjdiMzZmMzZmNjEyIn0"
+        },
+        {
+          "resource": "repo://src/ipc.rs#L1750-L1850",
+          "version": "repo-lines-v1:sha256:ffdb69101aacc8fe5a6b48f1de699ab3c7f3b6feafb4adc744e88534db96e991:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNmIwNDQ5MTQ2OTcyMmU4MzYzYTk0ZTQwNDQ1MzhlMDEzYTJhMjE3ZTM2YjFlNTY4YmE2MGFjYjdiNGM4ZjJlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJhODFlOTYzMjM4MzcxYjIxOWQxYjgxOTUzNmRkZDY4OTMxYTdlNWQwOTFlYjY0Yjg0ZWRhZDg3YjE4Yjk4M2I3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlNWYxMTNjZTgwYzhkYjU0NTY0NjMxYjk4Y2E5YmQyZTFiZTRjNGVhMjAxYjVmZmQ0NmEwMWUyZGFmM2JlODM3In0"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-22T15:22:16.334Z"
+  }
+}

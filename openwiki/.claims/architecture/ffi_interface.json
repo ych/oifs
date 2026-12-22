@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:bedd6228741ef9ee2c64de1279b25af8839ae89b0e7e2adfbc7d2672588b1c6f",
+  "pageVersion": "sha256:080ad45fdd2cc0afcaf6e9214c3fe9b97ed3c74faf2c6692b0717d7901c0d84f",
   "claims": [
     {
       "id": "claim_fa4050d6cc934a0e8248f7e9c261db33",
       "statement": "The C FFI provides oifs_open and oifs_open_with_password for direct image opening, and oifs_get_or_open and oifs_get_or_open_with_password to reuse existing process-level sessions through OifsSession.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L346-L390",
+          "resource": "repo://src/ffi.rs#L351-L395",
           "version": "repo-lines-v1:sha256:752126722842e5e8a261da387e27b4ab1a97656ee105a08f810b9023a5b10b73:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI4MDJlY2RhMDMwYWM3YWZmNjk3NjU5OWFiYzNiZWFkMDNlZWI5MjI1Y2FlNDZmZmQ5Y2VkZjJmOTVhMzVjZTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFjMGE5NDE2ODQyOWM0YTFiZGE3ZWU2YjA0ZGZkYzA4NzQ4YmYwZjFlMDU1MDZmYzY0ZGFhNjQ0ZTUxMmRlYTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0N2JlNGI2YzlkMWNmYzZjNmRiMTFiOWNmZTZjN2IxNjQxZTgyMGMxZDc1ZWZlNWY3MWY1MjBhYzQwN2JjYzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE4MjhjMDY2ODkxMjViYWYyNjMwMTVjMGM0NWU0MjQ0ZWFjNGQzNWJiOTdlMDA5Yjg4MWU3NDVhNWMwZjJkNjUifQ"
         }
       ]
@@ -17,7 +17,7 @@
       "statement": "oifs_ls uses a C-compatible ListCallback function pointer (name, size, mtime, user_data) with user_data context to stream directory entries, reporting entry names, file sizes, and modification timestamps.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L427-L455",
+          "resource": "repo://src/ffi.rs#L467-L495",
           "version": "repo-lines-v1:sha256:2128461d764f2e33b440a03e08f5c5289ef437e41b67acd5c8a30b49a49b54e1:eyJzZWxlY3RlZExpbmVDb3VudCI6MjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNlOGFlYzUxNzU3MTdlZTNjMTEyNGJmZTdkMTQ1NGE0MDY0NmE5MTMyYjAzNjU0OTIyNzlkNzIxNjg0MzhlMjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg4NTUxYjVjZDQ0N2UzOTY0NDdlYmFkMDk3NzExNjQ0ZTM2MWUyZTQwYTc1OWI5ZWQ5OTJiZmFjYWI3MjI1NGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY1NDMyOTgyZWI4YzU0NzYwZmNhYWU2OGMwYWEwN2IzZjc2MmU0ODI4ZDdjZDI5MzcxYTk4ZGI5YTNhOTFiMmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE5ZjliYTVmMWUyM2JiMjJiODljMTIwODIyOTJmY2EyOTFmNjhhMTk4Yjk4YmI2MjY4M2ZkMGFlMTFlODZmYjAifQ"
         }
       ]
@@ -27,7 +27,7 @@
       "statement": "All FFI functions validate against null pointers. For non-UTF-8 strings, constructor functions return NULL without setting last_error, while other functions set last_error and return -1. Functions that return an error code export detailed error messages via oifs_last_error with guaranteed null-termination.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L561-L578",
+          "resource": "repo://src/ffi.rs#L601-L618",
           "version": "repo-lines-v1:sha256:dd5935120bb5a0952e29c8e6a450555dc7b4b0251805fea3cfea0acba5f50680:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM5OTkzZmUwZmJhZGVjMjNiMjI5ZWZlMTlhZjhhOWJiZjk5OTI4NWE1MGU3MmU1N2I5NDhiMTliMzFhOTEyOTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNkM2MxOTQ0MDQ0M2Y4MjNlYzE4MmUwYjgwNjM3Mjc0MmFkYTdhZjZkOGRjYzFkYTJhOWRmMzFlODYzZTJkNDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZmZTNhMDg3NzFiZjZlNzY2NTRkY2VjZGE2NDgzNDFjZGQ0ODM5ZjQwOWUxMjg3NDQwZjVmOGVlNDhhMTNmMTQifQ"
         }
       ]
@@ -37,7 +37,7 @@
       "statement": "oifs_set_io_backend and oifs_get_io_backend expose runtime I/O engine configuration to foreign C callers, converting backend discriminants and returning the effective backend after automatic fallback.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L694-L725",
+          "resource": "repo://src/ffi.rs#L734-L765",
           "version": "repo-lines-v1:sha256:4c5f9d58a6e6e1ffb58ce33019311679be42c573262e03904015a0df069396f2:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ5ODEzZGJlMDJkNGJiMzcyNDI5YzdiNmU1Zjk1YWFjNTU2ODg5ZDg5Zjk2ZjVkZTZiMTdmZDE1NTgzNmY0ZjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFiYmQ5Y2NiOWMzMTUzNDQyNzdmNzkyYjg2MGJkYTJjZGJmNDY2MzEzZjIxZjNlOGIwMDM4NGI0YmE2ODUwN2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJhNmNjOGFjZTY5NWViYTQ1NzM5ZjZkNTRiOGJjMTQ4NDZjMjMwNGMwZmMyODBkYzExMGY2ZTgwZWQxN2NjNzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIyZTA4ZmE1ZjMwYjkxMDM0M2ViZTY3YmNiYmM5ZTdiMzBjY2NkNTRmNmJiMzQwZTliMmUzMWEwM2I2NGJkM2EifQ"
         }
       ]
@@ -47,7 +47,7 @@
       "statement": "The C FFI exposes version handshake functions: oifs_version_major, oifs_version_minor, oifs_version_patch, oifs_version_code, oifs_version_string, and oifs_check_version to allow host programs to verify compatibility with the loaded dynamic library.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L695-L760",
+          "resource": "repo://src/ffi.rs#L735-L800",
           "version": "repo-lines-v1:sha256:7b1ea9176c3986554f97ef3f94322d4ffd7beca23b3a1726ce3e17f5950653bb:eyJzZWxlY3RlZExpbmVDb3VudCI6NjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlYmI3MzVlM2RjNzcxYWNiZWRlMmNlZTU1MzYyZTc1YjZjZmQ2OTQzYjZjOTZjNWQ3MDNhMjRlYzI2MDBlZmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMxNGVhZjY0OWM0YTIzOTkzMTk0NDYzMDNkNmM0MTg2Yzc0MTZhZDZiYWUyZTdiNWQ5ODUyZmI5MzNjYTlmZjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNiNjg2ZmVmYzNhMTgzNjYxMGJlZGZiM2M5ZjllOWRhY2VlNTM0MDA2ODI5MGVjM2JhZmMwNWZmN2ZjZmM4MTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0ZGU1YWZiODkzOTNhYzgxNWU1MWIzMjliNGM4NDE2Y2EyMDFmZTk2Y2Q0NWQwNzBhMjA5NGUzOGU4N2U3YmIifQ"
         }
       ]
@@ -57,7 +57,7 @@
       "statement": "The C FFI provides a complete zero-copy read path via oifs_begin_read, oifs_session_open_file/inode, oifs_file_mmap_slice, and oifs_file_read_at, amortizing RwLock acquisition and inode lookups across multiple reads.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L1568-L1630",
+          "resource": "repo://src/ffi.rs#L1608-L1670",
           "version": "repo-lines-v1:sha256:f89ead5abeedf841ba540c541db88b8a736157a7b11a9b646088d95f07a23240:eyJzZWxlY3RlZExpbmVDb3VudCI6NjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxYjQ0MmUyMzdiM2U1OTAyOGE0NWIyNDlhM2VhYmMwNTI3MjBkMjA0Y2QwNDg0OTRjZDBjMjc1MGNkNDNjOTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYjU5OTk1YmFjOTcwOTBkMmQ2OTRlODNkOThjNWFlZDgyZGZhZmZjMTA2ZjczNTgwNWFmOTVjOWNhYjk2MWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI3ZmVkNjFmNjI5ZGU4YzhlZDFmZjhkZjMzYjJiMDVmZTMwZGFmYjEwNzZiOGY4MTczMTAyN2IzNGE2MWRlYmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAyYzFmZmIyZGExZjk3MTVhN2QyYTBkYjgzZDdkMmRkNGRhMTU1YzMzOWEwZDY2YjFhYjc4OWNkOWEwNWQ0NTIifQ"
         }
       ]
@@ -77,7 +77,7 @@
       "statement": "Group Commit write pipeline: concurrent async writes under OIFS_DURABILITY_STRICT share a single physical flush() per batch via submit_group_write_op, preserving WAL-first crash consistency while amplifying throughput 10-30x.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L1679-L1690",
+          "resource": "repo://src/ffi.rs#L1719-L1730",
           "version": "repo-lines-v1:sha256:bda7c279382af85d5286380127e88a44b5ddd013b203d7114ffb4f7e52b18230:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNhZWUyNzcwOGY1NWFmOWZkNWE1MTI3YTVkYzg3YzBkZGQwZGJkZTA1Y2IyODdkNGY2ZmQ5NWM0ZTIzYWE5OWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUzNThlNzYzYWRlYjI1ZTBlMzA0Nzg1ZmJkN2NkYzM5YTZkMjRlN2Q3MjFmYTE1OGFmOGE0M2E4MzhlYmZjMGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAxNGE1ZDYzZmQxYjJjMDQ1OWQ3ZGExNDJhZTY3NWQ4MmQwMGYyNDAzYzM5MTYyMmY2ZTRkYjI4YzAzYjYxMTkifQ"
         }
       ]
@@ -121,7 +121,7 @@
       "statement": "The C async API implements an Inline Fast-Path + Background Pool model: oifs_read_at_async probes try_read_at_inline_into for immediate cache/mmap completion (~50ns), otherwise spawns to persistent background pool with drop barrier (wait_on_drop=true) preventing Use-After-Free on caller buffers.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L1568-L1630",
+          "resource": "repo://src/ffi.rs#L1608-L1670",
           "version": "repo-lines-v1:sha256:f89ead5abeedf841ba540c541db88b8a736157a7b11a9b646088d95f07a23240:eyJzZWxlY3RlZExpbmVDb3VudCI6NjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxYjQ0MmUyMzdiM2U1OTAyOGE0NWIyNDlhM2VhYmMwNTI3MjBkMjA0Y2QwNDg0OTRjZDBjMjc1MGNkNDNjOTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYjU5OTk1YmFjOTcwOTBkMmQ2OTRlODNkOThjNWFlZDgyZGZhZmZjMTA2ZjczNTgwNWFmOTVjOWNhYjk2MWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI3ZmVkNjFmNjI5ZGU4YzhlZDFmZjhkZjMzYjJiMDVmZTMwZGFmYjEwNzZiOGY4MTczMTAyN2IzNGE2MWRlYmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAyYzFmZmIyZGExZjk3MTVhN2QyYTBkYjgzZDdkMmRkNGRhMTU1YzMzOWEwZDY2YjFhYjc4OWNkOWEwNWQ0NTIifQ"
         }
       ]
@@ -131,7 +131,7 @@
       "statement": "OIFSReadSession and OIFSFileHandle both hold Arc<FfiSharedSession> (owning DiskManager + RwLockReadGuard), enabling out-of-order destruction safety: C callers can destroy the session before the file handle or vice versa without UAF.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L1201-L1270",
+          "resource": "repo://src/ffi.rs#L1241-L1310",
           "version": "repo-lines-v1:sha256:5de671e51fb60dce8080a7e358fcfe0f5ba54085ef483a320474740e43fcc06e:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIxMDlkNGE2MjQwODU5ZmQ3YTg2YzhhOTkyY2YwNzA2ZTYwNDFmNDRkNzEyYWYyNGM5NjdhNDdiYjQ3ZDg3MGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxOGIwNWFmMDUzMTEwNDE5NWIyNmE0NGY4NGI4MzY5MmVhYTFjNGYyOGZkNzM3N2Q5MzE5OGJhZjdlZTMxYmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJiMDgzYTJlMTA0OGFmN2ExZjYwOGQwZTQ0ZWZiN2U5NDAwN2I2OGUyM2VhM2U3NDViZGQzYzg2YjYxZmRkZDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgzZGE3YzY0MTgzMDFiY2U0ZDAwNWY4ZTUwYTRjMjBlMTg0YWFjYTVkMjlmODQyMGUyOWEzZGE1NjFjNTM1ZmMifQ"
         }
       ]
@@ -161,6 +161,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-08T19:50:59.331Z"
+    "at": "2026-12-22T15:22:16.334Z"
   }
 }

@@ -5,11 +5,11 @@ description: "End-to-end workflows: create/mount image, file/directory CRUD, rea
 tags: ["workflow", "cli", "api", "session", "error-handling", "atomicity", "crud", "fuse", "nfs", "ffi"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T15:14:14.331Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 # Basic Filesystem Operations
@@ -94,6 +94,10 @@ OIFS_PASSWORD=secret oifs -i disk.img create --size 10 --encrypt --json
 
 # Specify cipher (default: XChaCha20-Poly1305 v3)
 oifs -i disk.img create --size 10 --encrypt --cipher xchacha20-poly1305-v3
+
+# Custom Argon2id parameters
+oifs -i disk.img create --size 10 --encrypt \
+  --argon2-mem-kib 131072 --argon2-time 4 --argon2-lanes 8
 ```
 
 **Exit codes**: `0` success, `1` error (image exists, invalid size, password mismatch, I/O error).
@@ -120,6 +124,25 @@ let dm = DiskManager::open_with_options(
 let dm = DiskManager::open_journaled("disk.img", 10 * 1024 * 1024)?;
 ```
 
+### FFI (Fluent Builder - Recommended)
+
+```rust
+use oifs::prelude::*;
+use oifs::disk::{AutoGrowConfig, DurabilityMode, StorageMode};
+
+// Recommended: use OpenOptions for new code
+let dm = OpenOptions::new()
+    .size_mb(32)
+    .journal(true)
+    .storage_mode(StorageMode::Mmap)
+    .password("secret")
+    .cipher(EncryptionCipher::Aes256Gcm)
+    .argon2_params(Argon2Params::new(65536, 3, 4)?)
+    .durability(DurabilityMode::Strict)
+    .auto_grow(AutoGrowConfig::enabled().with_max_size_bytes(1024 * 1024 * 1024))
+    .open("workspace.img")?;
+```
+
 ---
 
 ## Opening / Mounting an Existing Image
@@ -135,6 +158,12 @@ oifs -i disk.img ls
 
 # Non-interactive
 OIFS_PASSWORD=secret oifs -i disk.img ls --json
+
+# Password from file (avoids argv exposure)
+oifs -i disk.img --password-file /run/secrets/oifs_pwd ls
+
+# Password from file descriptor
+oifs -i disk.img --password-fd 3 ls
 ```
 
 ### CLI (Read-Only)
@@ -167,6 +196,9 @@ oifs -i disk.img mount /mnt/oifs --allow-other
 
 # Read-only FUSE mount
 oifs -i disk.img --read-only mount /mnt/oifs
+
+# Register Zstd dictionary
+oifs -i disk.img mount /mnt/oifs --dict /path/to/dict.zst
 ```
 
 ### NFS v3 Mount (macOS native, zero kext)
@@ -204,6 +236,9 @@ let session = OifsSession::open_read_only_with_password("disk.img", Some("pwd"))
 // Different session modes
 let session = OifsSession::open_local("disk.img", 0)?;
 let session = OifsSession::open_network("disk.img", 0, None)?;
+
+// Open with automatic session mode detection and fallback
+let session = OifsSession::open_with_mode("disk.img", 0, SessionMode::Standalone, None, false)?;
 ```
 
 ---
@@ -543,6 +578,21 @@ let requests = vec![
 dm.read_at_batch(&requests)?;
 ```
 
+### Standard Library Cursor (Read/Seek)
+
+```rust
+use std::io::{Read, Seek, SeekFrom};
+
+// Pinned read session + standard library Read/Seek cursor
+let session = dm.begin_read();
+let handle = session.open_file(file_id)?;
+let mut cursor = handle.cursor();
+cursor.seek(SeekFrom::Start(65_536))?;
+let mut slice = [0u8; 16];
+cursor.read_exact(&mut slice)?;
+drop(session);
+```
+
 ---
 
 ## Extended Attributes (xattrs)
@@ -778,6 +828,10 @@ let report = dm.verify_integrity()?;
 // report.is_clean
 // report.orphan_inodes, report.leaked_blocks, report.missing_blocks
 // report.cross_linked_blocks, report.corrupted_inodes
+
+// Online scrub of headers, metadata block CRCs, and embedded KV containers
+let scrub = dm.scrub()?;
+// scrub.is_clean
 ```
 
 ### Format Migration
@@ -980,6 +1034,17 @@ oifs -i disk.img put file.txt --filter both --typesize 4
 oifs -i disk.img filter-analyze /host/path/file.txt
 ```
 
+**FFI:**
+```rust
+use oifs::filters::recommend_filters;
+
+let content = std::fs::read("/host/path/file.txt")?;
+let rec = recommend_filters(&content);
+
+// rec.best_config contains the optimal FilterConfig
+// rec.candidates has all tested configurations with entropy/ratio/savings
+```
+
 ---
 
 ## Durability Modes
@@ -1023,6 +1088,12 @@ match dm.create_file(parent, "name") {
     Err(DiskManagerError::ReadOnly) => { /* EROFS */ }
     Err(DiskManagerError::PasswordRequired) => { /* encrypted, no password */ }
     Err(DiskManagerError::DecryptionFailed) => { /* wrong password */ }
+    Err(DiskManagerError::GenerationConflict { inode_id, expected, found }) => { /* CAS failure */ }
+    Err(DiskManagerError::AlreadyOpenForWrite { inode_id }) => { /* write lease held */ }
+    Err(DiskManagerError::LockTimeout { op }) => { /* lock timeout */ }
+    Err(DiskManagerError::StaleMasterEpoch { expected, found }) => { /* master fenced out */ }
+    Err(DiskManagerError::IncompatibleFeatures { unknown_incompat }) => { /* unknown flags */ }
+    Err(DiskManagerError::MissingDictionary { dict_id }) => { /* Zstd dict not registered */ }
     Err(e) => { /* other */ }
 }
 ```

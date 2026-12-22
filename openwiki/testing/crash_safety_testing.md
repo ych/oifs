@@ -5,7 +5,7 @@ description: "Documents crash safety validation including power-loss simulation 
 tags: [crash-safety, testing, journal, wal, durability, fsck, power-loss, recovery]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-17T14:42:28.745Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
@@ -23,7 +23,7 @@ sources:
     resource: repo://tests/dst_fault_injection_test.rs
   - id: openwiki-source-2ec9751b57600f8825a045e7
     resource: repo://tests/wal_and_concurrency_regressions_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 OIFS ensures crash safety through a combination of memory-mapped I/O, explicit flushing mechanisms, automatic flushing on object drop, journal-based write-ahead logging (WAL) for metadata, and structural consistency checking (fsck). This page documents the test scenarios and mechanisms that verify data persistence across system crashes and power loss events.
@@ -235,21 +235,40 @@ for n in 1..=max_n {
 }
 ```
 
+The `run_nth_fault_loop_for_op` helper ([repo://tests/dst_fault_injection_test.rs#L62-L130](repo://tests/dst_fault_injection_test.rs#L62-L130)) parameterizes this pattern across operations:
+- **Inline small create_file_with_data** (≤ 8 KiB Strict WAL data-journaling path)
+- **Large ordered-mode create_file_with_data** (32 KiB)
+- **Rename overwriting target with xattr**
+- **WriteBatch** (create + delete + rename in single atomic commit)
+- **SetXattr + Truncate Seekable 64K + Defragment(InPlace)**
+
 ### Torn-Write Simulation
 
 The framework simulates 512-byte atomic disk sector torn writes by truncating a recorded write event to a prefix (512 bytes or 32 bytes for WAL ring frames) and filling the remainder with `0x00` or `0xFF` ([repo://tests/dst_fault_injection_test.rs#L470-L520](repo://tests/dst_fault_injection_test.rs#L470-L520)). This tests:
 - CRC32C detection of torn WAL frames (32-byte header truncation)
 - Filesystem integrity when data block writes are partially persisted
 
+The `test_systematic_sector_torn_write_recovery_journaled_strict` test ([repo://tests/dst_fault_injection_test.rs#L401-L470](repo://tests/dst_fault_injection_test.rs#L401-L470)) exercises torn writes on:
+- Single-transaction Seekable 64K `write_data`
+- Single-transaction large raw `create_file_with_data` (32 KiB)
+
 ### Seeded DST with Reference Model
 
-Beyond N-th I/O loops, the framework supports seeded deterministic simulation with an in-memory Reference Model (`FsState`) that mirrors the filesystem's directory tree, file contents, and xattrs. The simulation:
+Beyond N-th I/O loops, the framework supports seeded deterministic simulation with an in-memory Reference Model (`FsState`) that mirrors the filesystem's directory tree, file contents, and xattrs. The simulation ([repo://tests/dst_fault_injection_test.rs#L600-L800](repo://tests/dst_fault_injection_test.rs#L600-L800)):
 1. Executes a random operation sequence against both the real `DiskManager` and the Reference Model
 2. At each step, optionally injects faults (power loss, I/O error)
 3. After each crash/recovery, compares the real filesystem state to the Reference Model state
 4. Verifies `verify_integrity().is_clean` and state equivalence
 
 This provides authoritative equivalence checking for both plaintext and encrypted images.
+
+The `adversarial_power_loss_replays` function ([repo://tests/dst_fault_injection_test.rs#L530-L600](repo://tests/dst_fault_injection_test.rs#L530-L600)) partitions the trace into unsynced intervals strictly between `Sync` barriers, then for each interval:
+- **Drops random writes** (simulating power loss before flush)
+- **Reorders writes** (simulating out-of-order disk completion)
+- **Injects torn writes** (512-byte for data, 32-byte for WAL ring frames)
+- Mounts the corrupted image and asserts recovered state matches a valid atomic commit point
+
+The `test_dst_seeded_random_workload_and_power_loss_crash_replay` test ([repo://tests/dst_fault_injection_test.rs#L600-L800](repo://tests/dst_fst_fault_injection_test.rs#L600-L800)) runs 45 steps per seed with operations: create/overwrite files (raw, compressed, seekable), mkdir, set/remove xattr, rename, delete, truncate, defragment — crashing every 7th step.
 
 ## Crash VFS Power-Loss Test Harness
 
@@ -259,7 +278,7 @@ The `crash_vfs_power_loss_test` suite ([repo://tests/crash_vfs_power_loss_test.r
 
 #### 1. Exhaustive Prefix Cuts (`test_crash_vfs_exhaustive_prefix_cuts_all_strict_operations`)
 
-Records a workload trace covering all major Strict WAL operations:
+Records a workload trace covering all major Strict WAL operations ([repo://tests/crash_vfs_power_loss_test.rs#L100-L180](repo://tests/crash_vfs_power_loss_test.rs#L100-L180)):
 - Small WAL-inline `create_file_with_data` (≤ 8 KiB)
 - Ordered-mode large write (> 8 KiB) with `write_data_truncated`
 - Seekable 64K write (two distinct commit points: create + payload)
@@ -268,14 +287,14 @@ Records a workload trace covering all major Strict WAL operations:
 - Online `defragment` (InPlace mode)
 - In-place `grow` + post-grow write
 
-Then replays **every prefix** of the trace (0..=N events applied), mounting and verifying each crashed image recovers to a valid atomic commit point ([repo://tests/crash_vfs_power_loss_test.rs#L100-L180](repo://tests/crash_vfs_power_loss_test.rs#L100-L180)).
+Then replays **every prefix** of the trace (0..=N events applied), mounting and verifying each crashed image recovers to a valid atomic commit point.
 
 #### 2. Intra-Barrier Reordering, Drops, and 512B Torn Sectors (`test_crash_vfs_intra_barrier_reordering_drops_and_512b_torn_sectors`)
 
-Groups trace events by `Sync` barriers (epochs). Within each epoch:
+Groups trace events by `Sync` barriers (epochs). Within each epoch ([repo://tests/crash_vfs_power_loss_test.rs#L200-L350](repo://tests/crash_vfs_power_loss_test.rs#L200-L350)):
 - **Case A**: Only the LAST write hits disk (all prior writes in epoch dropped)
 - **Case B**: Random subsets with reordered flush (simulating out-of-order disk completion)
-- **Case C**: 512-byte torn writes on each write event; 32-byte torn WAL ring frames (header truncation) ([repo://tests/crash_vfs_power_loss_test.rs#L200-L350](repo://tests/crash_vfs_power_loss_test.rs#L200-L350))
+- **Case C**: 512-byte torn writes on each write event; 32-byte torn WAL ring frames (header truncation)
 
 #### 3. Encrypted WAL Strict Power Loss (`test_crash_vfs_encrypted_wal_strict_power_loss`)
 
@@ -283,10 +302,15 @@ Repeats the prefix cuts and intra-barrier scenarios against an Argon2id-encrypte
 
 #### 4. Real `SIGKILL` Subprocess Recovery (`test_real_subprocess_sigkill_strict_wal_recovery`)
 
-Spawns a live child worker writing self-checksumming payloads in `Strict` mode (both `Mmap` and `FileIo`), abruptly sends `SIGKILL` at randomized intervals, then verifies:
+Spawns a live child worker writing self-checksumming payloads in `Strict` mode (both `Mmap` and `FileIo`), abruptly sends `SIGKILL` at randomized intervals, then verifies ([repo://tests/crash_vfs_power_loss_test.rs#L550-L641](repo://tests/crash_vfs_power_loss_test.rs#L550-L641)):
 - WAL recovery completes
 - `verify_integrity().is_clean`
-- All surviving file payloads pass CRC32C self-check ([repo://tests/crash_vfs_power_loss_test.rs#L550-L641](repo://tests/crash_vfs_power_loss_test.rs#L550-L641))
+- All surviving file payloads pass CRC32C self-check
+
+The worker (`sigkill_worker_helper`) continuously:
+- Overwrites 12 rotating files with self-checksumming payloads (`OIFS_CHK:<seq>:<crc>:<body>`)
+- Every 4th step executes a `WriteBatch` (delete + create)
+- Runs until `SIGKILL` terminates it
 
 ### Invariants Checked
 
@@ -297,9 +321,44 @@ For every crash image, the harness asserts:
 
 These invariants ensure the WAL provides **crash atomicity** (each operation either fully commits or fully rolls back) and **durability** (committed operations survive power loss).
 
+## Bit-Flip & Hostile Image Fuzz Testing
+
+The `bitflip_corrupt_image_fuzz_test` suite ([repo://tests/bitflip_corrupt_image_fuzz_test.rs](repo://tests/bitflip_corrupt_image_fuzz_test.rs)) validates robustness against arbitrary corruption:
+
+### Targeted Region Bit-Flips
+
+Flips single bits in critical regions across plain, WAL, and encrypted images with Zstd dictionaries ([repo://tests/bitflip_corrupt_image_fuzz_test.rs#L100-L200](repo://tests/bitflip_corrupt_image_fuzz_test.rs#L100-L200)):
+- Superblock magic and fields
+- Inode and data bitmaps
+- WAL header and ring
+- Inode table slots (raw and seekable)
+- Root directory block
+- Data area blocks
+
+Tests both `StorageMode::Mmap` and `StorageMode::FileIo`, asserting no panics, OOMs, or hangs across `open` → `list_dir` → `read_data` → `read_at` → `verify_integrity` → `defragment` → `vacuum`.
+
+### Encrypted Image Corruption
+
+For encrypted images, additionally tests ([repo://tests/bitflip_corrupt_image_fuzz_test.rs#L200-L350](repo://tests/bitflip_corrupt_image_fuzz_test.rs#L200-L350)):
+- Ciphertext payload bit-flips → clean decryption failure
+- Inode v3 CRC32C corruption → `read_inode` fails, `verify_integrity` reports `corrupted_inodes`
+- Argon2id salt/superblock corruption → password derivation handled gracefully
+- Wrong key / no key access → clean authentication failure
+
+### CRC-Valid Forged Hostile Inodes
+
+Constructs inodes with valid CRC32C but malicious contents ([repo://tests/bitflip_corrupt_image_fuzz_test.rs#L350-L494](repo://tests/bitflip_corrupt_image_fuzz_test.rs#L350-L494)):
+- Block pointers outside image bounds (`block_count`, `block_count + 1`)
+- Indirect block pointers targeting superblock/bitmaps/inode table
+- Seekable 64K chunks with invalid `chunk_index` or `start_block`
+- Directory entries with `inode_id` ≥ `usable_inode_count`
+
+Verifies all such images open safely, `read_inode`/`read_data` return errors cleanly, and `verify_integrity` reports corruption without panicking.
+
 ## Related Pages
 
 - [Disk Manager and Persistence](../architecture/disk_manager_and_persistence.md) — durability modes, flushing, mmap vs FileIo
 - [Journal Architecture](../architecture/journal.md) — WAL internals, frame format, recovery algorithm
 - [Integration Testing](../testing/integration_testing.md) — broader test strategy
 - [Encrypted Workflows](../workflows/encrypted_workflows.md) — encryption and crash safety interaction
+- [Fsck Workflow](../workflows/fsck_workflow.md) — structural consistency checking

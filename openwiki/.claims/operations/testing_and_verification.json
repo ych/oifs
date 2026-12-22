@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:faceafc1b4dbec7a7418f4d9564bbcc61b93ea1a7a90e222548075ca3d52af72",
+  "pageVersion": "sha256:41b5c9370e8ceaed0ec660bb41d7875b82e04c3cec3e6fa2d0c39d6032000fdb",
   "claims": [
     {
       "id": "claim_24ccddb574a5445b9214d61443534bd2",
@@ -27,7 +27,7 @@
       "statement": "Kani formal verification in src/bitmap.rs proves set-clear idempotency, bit-modification isolation, and out-of-bounds access safety of the bit operations used for block and inode allocation.",
       "evidence": [
         {
-          "resource": "repo://src/bitmap.rs#L717-L802",
+          "resource": "repo://src/bitmap.rs#L562-L647",
           "version": "repo-lines-v1:sha256:7b84c462293ba60aa868e38c1e1d3257f7694d58f65ae96410fd33122704e480:eyJzZWxlY3RlZExpbmVDb3VudCI6ODYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI4NmI0MjYxOTUxZTZhYTFmZDc2ZTg2ZTc0Y2UzNjkwOTJhNjQ5MTQ2OWNkYjk3MTkwZTBhYzFkYzFkYTI3NTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ0YTQ4NTQwZTM4YTQ4OGUxMDA5NzVlZDRhODQyZjQ0NGRkYjY4MWY2ZTg1ZTlmYzExMDVhODk2Zjg0ZWFlMDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkzM2U2NTcwNDZmYTljMzRlNDljMGEwMzQxYjIyMTRhOWZlN2RhZDM1ZWEyZDAxZWQzMmYyOGMxZDBmM2Y4MWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFmOTQ3ZTk0MzNhNjk4NjNjOWYxZTc0ZmViY2U0OWE3MjA4ODYwNDcxZjRlMmU3Mjc5OGI4Y2Q5NThlYWVkNjEifQ"
         }
       ]
@@ -91,260 +91,68 @@
       ]
     },
     {
-      "id": "claim_1a08ce424d354fe3b25fe6cddbc29678",
-      "statement": "Kani formal verification embeds 172 proofs across 30 modules (filters, inode, inode_format, superblock, journal, allocator, bitmap, directory, disk, disk/batch, disk/caches, disk/maintenance, disk/resize, disk/transfer, encryption, zstd_pool, io_engine, auto_defrag, ipc, ffi, fuse, nfs, storage, keyslot, kv/bloom, kv/mod, kv/sst, kv/wal, xattr, metrics, columnar) under #[cfg(kani)] modules in production source files, not separate test files.",
-      "evidence": [
-        {
-          "resource": "repo://docs/formal_verification/README.md#L1-L55",
-          "version": "repo-lines-v1:sha256:d8f3e9cb730ff0fc4a8604e26b6a8f5f3652d7dddfd8c2f5b669ab815495b507:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmZDZkNjJhZjFkYmQ1M2U2YzI1YWY5YjI5NThlNGFhMTllYWFhNmI5NWQyOTk4ZGE2OTMyZDJmYzAzODgwOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3YzA2YzU2MWQ1YzMyNzM0MzY4NTI2OGE0NmIzMzkxZjM5OThlZWU4OTBkMmJlNTFmMGQyMWNjNGE1M2FlNmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://src/allocator.rs",
-          "version": "repo-file-v1:sha256:e6f1cd54bbedc33afcbd30e9dbe9466c2a4cd54bc2d0303fd2c799218e7519a2"
-        },
-        {
-          "resource": "repo://src/auto_defrag.rs",
-          "version": "repo-file-v1:sha256:31c0b010463cf02119bad5538aac3b969c811c73f7e8958d437dec196257e414"
-        },
-        {
-          "resource": "repo://src/bitmap.rs",
-          "version": "repo-file-v1:sha256:836b1f36b8c8382d3bbab53b26fc2e6f5d4737f563caf119aead360ff9095e22"
-        },
-        {
-          "resource": "repo://src/columnar.rs",
-          "version": "repo-file-v1:sha256:12bdcfc0668f6a61da7b6303327845ee54642da177d37141f2fcb5ccc9f8be94"
-        },
-        {
-          "resource": "repo://src/directory.rs",
-          "version": "repo-file-v1:sha256:c3348ca4a84787fa985d51c42c538b49828f7e6ec7cbbc6b65ac2db2da1d83f5"
-        },
-        {
-          "resource": "repo://src/disk.rs",
-          "version": "repo-file-v1:sha256:355bc28b6843f75100d0b247929f09e9c676680c9f0835dbb36d02110a39a5fd"
-        },
-        {
-          "resource": "repo://src/disk/batch.rs",
-          "version": "repo-file-v1:sha256:ee6652e29dfd60b7cd9b72306763c2cf8ff05269a63dc38323988eac37a87f4a"
-        },
-        {
-          "resource": "repo://src/disk/caches.rs",
-          "version": "repo-file-v1:sha256:1fa8ab6d4a58b467f1df8842ed84649ec5ef62d44311b53d1ab53116d129cb55"
-        },
-        {
-          "resource": "repo://src/disk/maintenance.rs",
-          "version": "repo-file-v1:sha256:07125391c0ac655536f1ac7f6d73501ce4dd8e30a582494be04cdef18bc45932"
-        },
-        {
-          "resource": "repo://src/disk/resize.rs",
-          "version": "repo-file-v1:sha256:42a9cbe459fec60bd68c91a49ba4406536c9e052c00ccc2299b75f1b3dd4b101"
-        },
-        {
-          "resource": "repo://src/disk/transfer.rs",
-          "version": "repo-file-v1:sha256:20d6cb30d47d1694c3fa002151fc6099287e2e152bfc8702033756361c5ce2d0"
-        },
-        {
-          "resource": "repo://src/encryption.rs",
-          "version": "repo-file-v1:sha256:d69ec7f4d686a0d816283d990b9cbf1eae474dfcdb8b50415e483ddc29553be8"
-        },
-        {
-          "resource": "repo://src/ffi.rs",
-          "version": "repo-file-v1:sha256:26503ae087291b6b3cae7cc3b7010579b9d9e8bfdf0197bcc1c7ecdc63c982be"
-        },
-        {
-          "resource": "repo://src/filters.rs",
-          "version": "repo-file-v1:sha256:9b8279e2e35559a6e9fcb8c6f5a34b3fc26ee79754b3ae0045c7acbc0056b43d"
-        },
-        {
-          "resource": "repo://src/fuse.rs",
-          "version": "repo-file-v1:sha256:d81d7e15898481cc7a63bf7221192fb8763e2c4d828f54601c32ffde237a46d8"
-        },
-        {
-          "resource": "repo://src/inode.rs",
-          "version": "repo-file-v1:sha256:71563f4dd2ab2804f25390d4a7d08827b4a0c2e2189c31bfb6737557a68f8682"
-        },
-        {
-          "resource": "repo://src/inode_format.rs",
-          "version": "repo-file-v1:sha256:6ae0dc6db88ff400f457b80fdf7e609d63a240ad84827ab028ed1ea3b30f76bf"
-        },
-        {
-          "resource": "repo://src/io_engine.rs",
-          "version": "repo-file-v1:sha256:cac8d25aafe1f6500c259e5b1c95de2b5e3d1a32f18240909d14e34c882131f1"
-        },
-        {
-          "resource": "repo://src/ipc.rs",
-          "version": "repo-file-v1:sha256:8a0070d402a3b60c4324c04cb6ef7492aa38d9006b7a2724ff346eefd236002d"
-        },
-        {
-          "resource": "repo://src/journal.rs",
-          "version": "repo-file-v1:sha256:d709ce6f728026c9ff5d707cb2a39eb5624ca3179e2f0facdcc9efc0c2caefcc"
-        },
-        {
-          "resource": "repo://src/keyslot.rs",
-          "version": "repo-file-v1:sha256:f8ab68ed93c57311018960bbfccbb08739d8ffcf998ee020901852aed1cfd23a"
-        },
-        {
-          "resource": "repo://src/kv/bloom.rs",
-          "version": "repo-file-v1:sha256:6ecdb9af5809728f807fc29b24fb805be7ff1baeb777006a711540506f32119c"
-        },
-        {
-          "resource": "repo://src/kv/mod.rs",
-          "version": "repo-file-v1:sha256:db5bd5270d56a3714701a375bfd52e494aedec29be4ee3eca29a05a2bc13f1fe"
-        },
-        {
-          "resource": "repo://src/kv/sst.rs",
-          "version": "repo-file-v1:sha256:8d664587c72e9dd4559dd89ef8049ecb8a1464c152473457ea89b1e5ea93de79"
-        },
-        {
-          "resource": "repo://src/kv/wal.rs",
-          "version": "repo-file-v1:sha256:d52fcb2d2658e95dc1b1fc2c8193a5f6c0baaa7199904fafb97f7fad5cb12172"
-        },
-        {
-          "resource": "repo://src/metrics.rs",
-          "version": "repo-file-v1:sha256:e2186afb7fdeff82ad91496b55c750d9b90463e9e2a969f0d8fc959fbcf52096"
-        },
-        {
-          "resource": "repo://src/nfs.rs",
-          "version": "repo-file-v1:sha256:e1d1c9bfafd0756370364a8c97e55154b9da8a193a37eda0fafcb97404baa9a9"
-        },
-        {
-          "resource": "repo://src/storage.rs",
-          "version": "repo-file-v1:sha256:a2fc243ee303b06d7eebef9a4781cc7bba84a270aefb59a5d31857d42267c0b6"
-        },
-        {
-          "resource": "repo://src/superblock.rs",
-          "version": "repo-file-v1:sha256:4ced56cf7df5efac185f5322aaefb44b5ec4c6bd6aa7ab852bcf5f59ef73ceda"
-        },
-        {
-          "resource": "repo://src/xattr.rs",
-          "version": "repo-file-v1:sha256:4b23d4a1e8913ae31ad1b327c7f68e32ff3bd34342d54227cb311a11f0121247"
-        },
-        {
-          "resource": "repo://src/zstd_pool.rs",
-          "version": "repo-file-v1:sha256:a8179b9d0080a2ae3f9402abbd7b30a94692ee96ebb630b7f6ef5927c63b63aa"
-        }
-      ]
-    },
-    {
-      "id": "claim_ec937173d8904a7ea495c4ee030ecd7d",
-      "statement": "ThreadSanitizer testing requires nightly toolchain with -Zsanitizer=thread flag; no tsan Cargo feature exists. Key targets: concurrency_stress_test.rs (6 threads × 20 iterations + live fsck), rwlock_concurrency_test.rs (16 readers, mixed R/W, 32-shard inode cache), session_ipc_test.rs (multi-process failover), and shuttle_concurrency_test.rs under TSAN instrumentation.",
-      "evidence": [
-        {
-          "resource": "repo://Cargo.toml#L1-L92",
-          "version": "repo-lines-v1:sha256:d4240018093257a682d5605ca9be2df261f4675bd3d349896dab23c5672af899:eyJzZWxlY3RlZExpbmVDb3VudCI6OTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhhM2NkNWE4MWIzZjlhNjIxYWE0OTNkOTBjNDVmNDJhYjU3MWQ0ZTQyYjhhZTVhZmYzNTFjYjBhMDJkMDZkODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://tests/concurrency_stress_test.rs",
-          "version": "repo-file-v1:sha256:9fd1e531c31eaaabfc04e58ce5c0b2a42e28f0e629e56c8fe4c85dfb0756207e"
-        },
-        {
-          "resource": "repo://tests/rwlock_concurrency_test.rs",
-          "version": "repo-file-v1:sha256:210b3f2e873bffa28e04618a33680aac8c946c0366d8d658e67af72a48891613"
-        },
-        {
-          "resource": "repo://tests/session_ipc_test.rs",
-          "version": "repo-file-v1:sha256:1d3f763fa9a2dfbdfe9b7633323c66b0785bdd0bbdfb601a4e8ebb0f4d5f8de2"
-        },
-        {
-          "resource": "repo://tests/shuttle_concurrency_test.rs",
-          "version": "repo-file-v1:sha256:e784b2765ae32b3fa687c1e11e9678727b5f05ba2c3f27b71561fe4166ad78b7"
-        }
-      ]
-    },
-    {
-      "id": "claim_4d1b5d610aa841b4b9a419407a41b8b4",
-      "statement": "The tests/ directory contains 20+ test files covering integration, CLI, FFI, encryption, fsck, defragmentation, crash safety, network mode, FUSE, NFS, MCP server, Bolero fuzzing, Shuttle concurrency, stress testing, session/IPC, resize/vacuum, transfer/splice, performance benchmarks, fault injection, and stateful differential fuzzing.",
-      "evidence": [
-        {
-          "resource": "repo://tests/bolero_fuzz_test.rs",
-          "version": "repo-file-v1:sha256:60e1bdbec1c6de730b67befc0075c66b738c5595644f4da6c818397c4d6e2729"
-        },
-        {
-          "resource": "repo://tests/cli_test.rs",
-          "version": "repo-file-v1:sha256:b8f5bd7bf8601cc105ff6c919d4ce4ea2482e33da5750c6c558d73cee8beeb14"
-        },
-        {
-          "resource": "repo://tests/concurrency_stress_test.rs",
-          "version": "repo-file-v1:sha256:9fd1e531c31eaaabfc04e58ce5c0b2a42e28f0e629e56c8fe4c85dfb0756207e"
-        },
-        {
-          "resource": "repo://tests/crash_safety_test.rs",
-          "version": "repo-file-v1:sha256:e0f36249db06f6770b9942b74d7edb0835e04871f5191d9a9ec2ea16e64987f7"
-        },
-        {
-          "resource": "repo://tests/defrag_test.rs",
-          "version": "repo-file-v1:sha256:7099d764a891f54d83f7689947ef6ec8889570e7007c6aa09d2c8bcd1f702612"
-        },
-        {
-          "resource": "repo://tests/dst_fault_injection_test.rs",
-          "version": "repo-file-v1:sha256:4ff8b2144485f532dcc9761ff70db2fb7b1ab864c0a37a1321d76c4b1da7699d"
-        },
-        {
-          "resource": "repo://tests/encryption_test.rs",
-          "version": "repo-file-v1:sha256:64a7cbabad9246994a4d1ae1bb1ade16c4ec5f337214fafdf74da8a4f2164bb5"
-        },
-        {
-          "resource": "repo://tests/ffi_test.rs",
-          "version": "repo-file-v1:sha256:029d3a648199b1b7672e5de4a0b70d4cac271e66f57746e59b4f34a6dca28720"
-        },
-        {
-          "resource": "repo://tests/fsck_test.rs",
-          "version": "repo-file-v1:sha256:c5e292f104705dbd48bad2faf76ecf0bc180d9dd1d55a88e1f7d8b965c34a996"
-        },
-        {
-          "resource": "repo://tests/fuse_live_mount_test.rs",
-          "version": "repo-file-v1:sha256:2f45c5cf3fbf061d831f0830f573e4d1810b8136ed2cea8fa5d9ac3d9cd6eb05"
-        },
-        {
-          "resource": "repo://tests/integration_test.rs",
-          "version": "repo-file-v1:sha256:5b140b8375daa1b39f90ad1e07024353250dbfeb87ecd6d7b9e048752e4fa28f"
-        },
-        {
-          "resource": "repo://tests/mcp_server_test.rs",
-          "version": "repo-file-v1:sha256:c37c5f6e05ef732756d7331e9f4a429a77b1255aa546413f0e160dda4d7a9d3a"
-        },
-        {
-          "resource": "repo://tests/nfs_live_mount_test.rs",
-          "version": "repo-file-v1:sha256:e5090b279889c4c5f8dc073e7675c1a7323ff9105cd5d4c8dfbfbe0cce3220e1"
-        },
-        {
-          "resource": "repo://tests/perf_comparison.rs",
-          "version": "repo-file-v1:sha256:def7f117580ec95b5d1af46f78f258e0da59e8c686f2146246c16519d126fe59"
-        },
-        {
-          "resource": "repo://tests/resize_vacuum_autogrow_test.rs",
-          "version": "repo-file-v1:sha256:26f50080f0c3c5bb040060ef04ea0a1cf85fdef7eef4464b40b77727382fc2da"
-        },
-        {
-          "resource": "repo://tests/session_ipc_test.rs",
-          "version": "repo-file-v1:sha256:1d3f763fa9a2dfbdfe9b7633323c66b0785bdd0bbdfb601a4e8ebb0f4d5f8de2"
-        },
-        {
-          "resource": "repo://tests/shuttle_concurrency_test.rs",
-          "version": "repo-file-v1:sha256:e784b2765ae32b3fa687c1e11e9678727b5f05ba2c3f27b71561fe4166ad78b7"
-        },
-        {
-          "resource": "repo://tests/stateful_differential_fuzz_test.rs",
-          "version": "repo-file-v1:sha256:2ea54984736fc490458d82af3e04fc33f327505ef3a9fffa3b00c5dd03ae36ff"
-        },
-        {
-          "resource": "repo://tests/transfer_test.rs",
-          "version": "repo-file-v1:sha256:dfc75b0aacd1295b6209dccf0fcf9611ee35883c0dc88b9119d6a9406b278362"
-        }
-      ]
-    },
-    {
       "id": "claim_b7190d763a9c40619f6e91e978d3362c",
       "statement": "TLA+ specification OifsCowProtection.tla verifies COW extent pointer swap linearizability under arbitrary preemptive interleavings with three invariants: NoTornReadInvariant, InodePointsToValidData, and NoDanglingBlockPointer.",
       "evidence": [
         {
+          "resource": "repo://docs/formal_verification/README.md#L1-L177",
+          "version": "repo-lines-v1:sha256:ff26839ef83a538e55879992a8e14627dd76bab4d667f38940256ba367ba7a6d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZmQ2ZDYyYWYxZGJkNTNlNmMyNWFmOWIyOTU4ZTRhYTE5ZWFhYTZiOTVkMjk5OGRhNjkzMmQyZmMwMzg4MDk1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhMDNkYmFlNDFlMjIyMDlhM2VlYWU3YmFmMWIzNTNjOGJiZGJkZWU4ZWVlNDlkMjY0NDc2YmU0YTQ3OTJlYTE1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_19098874ac564d71889bfe7565226335",
+      "statement": "Kani formal verification embeds 192 proof harnesses (8 function contracts + 179 standard harnesses + 5 compositional #[kani::stub_verified] proofs) across 30+ modules (filters, inode, inode_format, superblock, journal, allocator, bitmap, directory, disk, disk/batch, disk/caches, disk/maintenance, disk/resize, disk/transfer, encryption, zstd_pool, io_engine, auto_defrag, ipc, ffi, fuse, nfs, storage, keyslot, kv/bloom, kv/mod, kv/sst, kv/wal, xattr, metrics, columnar, shared_lock, shared_pool, shared_volume) under #[cfg(kani)] modules in production source files.",
+      "evidence": [
+        {
           "resource": "repo://docs/formal_verification/README.md#L1-L55",
-          "version": "repo-lines-v1:sha256:d8f3e9cb730ff0fc4a8604e26b6a8f5f3652d7dddfd8c2f5b669ab815495b507:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmZDZkNjJhZjFkYmQ1M2U2YzI1YWY5YjI5NThlNGFhMTllYWFhNmI5NWQyOTk4ZGE2OTMyZDJmYzAzODgwOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3YzA2YzU2MWQ1YzMyNzM0MzY4NTI2OGE0NmIzMzkxZjM5OThlZWU4OTBkMmJlNTFmMGQyMWNjNGE1M2FlNmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+          "version": "repo-lines-v1:sha256:9098eb474bb41c142f94dd1b0d43926261a0dc27ee34a50eb09e2dfdd3eece6a:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmZDZkNjJhZjFkYmQ1M2U2YzI1YWY5YjI5NThlNGFhMTllYWFhNmI5NWQyOTk4ZGE2OTMyZDJmYzAzODgwOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImViMmM3OTM3NDJkMzVlMGZhMTE4MDJiOGY4ZTI1MTNjOGFjOTUyM2I4NzFhZTFiZDU1NTQ2NGU4YjAyN2YyM2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJlYjZmYzgyMzEyY2U2N2Q4OTEyZWNlMmY5ZjBlZGUyOWRiZjBkMDViZjZiNjA0YmU0ZmExNGI5ZDljMGFmMzQifQ"
+        },
+        {
+          "resource": "repo://scripts/kani_fast_check.sh#L1-L119",
+          "version": "repo-lines-v1:sha256:0bafa0bea147ded25bcfa2369a3b41cc22e12395c9c318e315837641d2743812:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZDk1ZmMwNGE4MGM5NTJmNDljZTQxODg2MjdjNTNiMGZiZThjNDQwNDFiOTUyZDU5MmFjZDFkZTk5ODYxNDY2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5MjEwZWEzZTQxNGJhYWI4NTZjYzAyYTcxNDllZjI0YThkYzhkOTNjNGRiYWM2ZWU2MWU3M2EzNTZiMzgxNzZjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_184e19660865408788d1c382fca7d1b3",
+      "statement": "ThreadSanitizer testing requires nightly toolchain with -Zsanitizer=thread flag; no tsan Cargo feature exists. Key targets from scripts/sanitizer_check.sh: rwlock_concurrency_test.rs (16 readers, mixed R/W, 32-shard inode cache), concurrent_same_file_test.rs, fuse_test.rs, zstd_context_pool_test.rs, session_and_cache_test.rs, cache_coherence_and_simd_filter_test.rs, shared_pool_test.rs, seekable_chunked_concurrency_test.rs, shared_volume_test.rs, and shuttle_concurrency_test.rs under TSAN instrumentation.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/rust.yml#L101-L139",
+          "version": "repo-lines-v1:sha256:b05efcf4d5e0a40c30968b0d1f585f37aa568d0a7357ff910d4598d7b5569b15:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyYmQ3ZjM0NmY0NTEzNGZhNGY4OTAwZWYzZWM3YmE3OGJjMzcxNjNlYzRhYzhkYTk1NTRiOTBkNTI0MTA5NmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYwMmU3NGQyMjMxOGQ5NDdiMjZhYTJlZGVjNGJkNDZjNDljYjI2ZTU2YmI0ZDQ1ZjY5OTE2NjZkMzE2NWFlMTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjODhhNGNjODZkYWIzZmNjNGM4ZWQ2ZDAyZWZiNGNlZmUxZDk4Y2M3MGIxNmJkOGFjNzExMmVkMTMzYWQyY2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://scripts/sanitizer_check.sh#L1-L118",
+          "version": "repo-lines-v1:sha256:1d24f29952f15f6690f5341611e04f6281a8b68632c1028661c42eec8c57517b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZDk1ZmMwNGE4MGM5NTJmNDljZTQxODg2MjdjNTNiMGZiZThjNDQwNDFiOTUyZDU5MmFjZDFkZTk5ODYxNDY2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjODQ4NzhmMjg2ZTRlM2I1YjRlMGMxOWJhMjI2OTkzY2QxZGUxNzdlODI1NDMyOTk3M2Q5YmI1MzZhNmI2OTRmIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_2f8c39da52c54f838826b0eb3a04a481",
+      "statement": "The tests/ directory contains 60+ test files covering integration, CLI, FFI, encryption, fsck, defragmentation, crash safety, network mode, FUSE, NFS, MCP server, Bolero fuzzing (16 harnesses), Shuttle concurrency (8 scenarios), stress testing, session/IPC, resize/vacuum, transfer/splice, performance benchmarks, fault injection (DST + power-loss), stateful differential fuzzing, bitflip corruption, cache coherence, and more.",
+      "evidence": [
+        {
+          "resource": "repo://tests/bolero_fuzz_test.rs#L1-L100",
+          "version": "repo-lines-v1:sha256:f1a10503b6c0833e76ad8dd269ddc8ebce9808c8e4e834c67a44c28b3f1cc7f6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyMDZjNzQxYzg0OTgwODgzYjBkNDZiNzYwZTk2NzhmZTQwM2VjNmNlNzMzM2NmM2Y4NGZiNGM4MzMyMGIzYmQyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyZjA3NDU3YWRlMjc2MWE4YzIxMTRkZTZhNDM5NzliMmI0NzJiNzBiMjkyNjRmZmFhMzkzNjc5NzMyYWYzM2EwIn0"
+        },
+        {
+          "resource": "repo://tests/crash_safety_test.rs#L1-L100",
+          "version": "repo-lines-v1:sha256:465fd6c66989c20e98109641cb2f7b0b4c7881e476d575281ac03a9f280b7355:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2MjYzZmFjNzU0YjE1YTA5YmYyMTY0NDBhYTRjZWFhODg4ODkzYWI0YTI1YTc2ZmZjZmZjMWYxNzI5YjExYzU4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3MjRmZmFiODI1NTI5Yzk3YTAzMjMyZGU3NGI1ZWEyYTg3Y2I5NTdmZWNiMDg1ZDE3NjE4NzQ4ZDIyM2E1OTIzIn0"
+        },
+        {
+          "resource": "repo://tests/integration_test.rs#L1-L66",
+          "version": "repo-lines-v1:sha256:5b140b8375daa1b39f90ad1e07024353250dbfeb87ecd6d7b9e048752e4fa28f:eyJzZWxlY3RlZExpbmVDb3VudCI6NjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYyNjNmYWM3NTRiMTVhMDliZjIxNjQ0MGFhNGNlYWE4ODg4OTNhYjRhMjVhNzZmZmNmZmMxZjE3MjliMTFjNTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://tests/shuttle_concurrency_test.rs#L1-L100",
+          "version": "repo-lines-v1:sha256:392380c3dcad0bf710a5a398869da9a74c08cea8059b11b970ee4d1a4c89ff79:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmNWRiMzVjZmNjZWI3ODIwMjJjMTk2MzEzYWYzMDllN2MwYjYxNzJiNjhmMzkwMDhhOTRmOTdkODI1ZmNjNmFmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyZmMxOTZkZGVkMGVjOWNkNDZmZjNhYTg1ODZiZDNhYTliYzc5Yzg3ZGY4ZGQwOTJkMGQ0N2JhMGMxMTI0MGVmIn0"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-19T13:40:22.687Z"
+    "at": "2026-12-22T15:22:16.334Z"
   }
 }

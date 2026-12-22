@@ -1,11 +1,11 @@
 ---
 type: "Reference"
 title: "Superblock & On-Disk Layout"
-description: "Comprehensive documentation of the OIFS superblock structure, format versioning (v1/v2/v3), block layout geometry, journal region placement, encryption fields, feature flags, and migration cursor mechanics for in-place format upgrades."
-tags: ["superblock", "on-disk-format", "layout", "journal", "encryption", "migration", "fsck", "feature-flags"]
+description: "Comprehensive documentation of the OIFS superblock structure, format versioning (v1/v2/v3), block layout geometry, journal region placement, encryption fields, feature flags, migration cursor mechanics for in-place format upgrades, and master writer fencing."
+tags: ["superblock", "on-disk-format", "layout", "journal", "encryption", "migration", "fsck", "feature-flags", "master-epoch"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-17T14:42:28.745Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-115024023ade9f243c6b4ec3
     resource: repo://src/disk/maintenance.rs
@@ -15,7 +15,7 @@ sources:
     resource: repo://src/journal.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 ## Responsibility and ownership
@@ -72,7 +72,7 @@ The filesystem is identified by a 4-byte magic number ([`SuperBlock::MAGIC = 0x4
 | `encryption_version` | Cryptographic suite version: `1` = legacy XChaCha20-Poly1305 without AAD (`ENCRYPTION_SCHEME_LEGACY`), `2` = context-bound with associated data (`ENCRYPTION_SCHEME_CONTEXT_BOUND`), `3` = C2SP XAES-256-GCM + AES-256-GCM-SIV for filenames (`ENCRYPTION_SCHEME_AES256_GCM_V3`). |
 | `format_version` | On-disk format version. Determines the inode encoding layout and bitmap sizing strategy. Must remain the last field before `migration_cursor` to preserve backward compatibility (see below). |
 | `migration_cursor` | During format migration, indicates which inode IDs have been converted to the new format. Zero means no migration in progress. |
-| `header_mac` | BLAKE2b-256 keyed authentication MAC over the canonical 94-byte header (fields preceding `header_mac`). Zero on unencrypted images and legacy pre-MAC encrypted images; always non-zero and mandatory on v3 (`ENCRYPTION_SCHEME_AES256_GCM_V3`) and newly created/updated v2 encrypted images to prevent silent version-downgrade and salt/format tampering attacks. |
+| `header_mac` | BLAKE2b-256 keyed authentication MAC over the canonical 94-byte header (fields preceding `header_mac`, i.e., bytes `[0..94)` of the `SuperBlock`). Zero on unencrypted images and legacy pre-MAC encrypted images; always non-zero and mandatory on v3 (`ENCRYPTION_SCHEME_AES256_GCM_V3`) and newly created/updated v2 encrypted images to prevent silent version-downgrade and salt/format tampering attacks. |
 
 ### Format versions
 
@@ -99,50 +99,57 @@ pub fn inode_record_version_for(&self, inode_id: u64) -> u32 {
 }
 ```
 
-## Block 0 extension slots
+**Key distinction**: `SuperBlock.format_version` selects the *decoder family* (v1 bincode vs v2+ fixed 256-byte records), while [`Inode::record_version`](../../src/inode_format.rs#L43) (a byte inside each inode slot) selects the *record revision* within the fixed family (enabling additive future fields at offsets ≥ 166 without moving existing fields).
 
-Beyond the core `SuperBlock` (bytes `[0..126)`), Block 0 reserves two 64-byte extension slots at fixed offsets:
+## Block 0 layout and extension slots
 
-| Slot | Offset | Size | Magic | Purpose |
-|------|--------|------|-------|---------|
-| [`FeatureFlagsHeader`](../../src/superblock.rs#L725) | 128 | 64 | `OIFX` | ext4/ZFS-style `compat`/`ro_compat`/`incompat` feature bitmasks |
-| [`MasterFencingSlot`](../../src/superblock.rs#L850) | 192 | 64 | `OFEN` | Monotonic writer fencing token (epoch, timestamp, owner ID) |
+Block 0 (4096 bytes) is partitioned as follows:
 
-Both slots are CRC32C-protected and, on encrypted images, carry a 28-byte keyed MAC keyed by the volume master key to prevent tampering.
+| Range | Size | Content |
+|-------|------|---------|
+| `[0..126)` | 126 bytes | `SuperBlock` struct (94 bytes payload + 32 bytes `header_mac` = 126 bytes) |
+| `[126..128)` | 2 bytes | Reserved / padding (zero) |
+| `[128..192)` | 64 bytes | [`FeatureFlagsHeader`](../../src/superblock.rs#L714) slot (`OIFX` magic) |
+| `[192..256)` | 64 bytes | [`MasterFencingSlot`](../../src/superblock.rs#L850) slot (`OFEN` magic) |
+| `[256..4096)` | 3840 bytes | [`KeyslotTable`](../../src/keyslot.rs) (encrypted key slots for multi-passphrase / hardware-backed unlock) |
+
+Both extension slots are CRC32C-protected and, on encrypted images, carry a 28-byte keyed MAC (BLAKE2b-256 truncated) keyed by the volume master key to prevent tampering.
 
 ### FeatureFlagsHeader
 
 ```rust
 pub struct FeatureFlagsHeader {
-    pub ext_version: u16,
-    pub compat_flags: u64,
-    pub ro_compat_flags: u64,
-    pub incompat_flags: u64,
+    pub ext_version: u16,      // = 1 (FEATURE_FLAGS_VERSION)
+    pub compat_flags: u64,     // Unknown bits → mount read-write (ignored)
+    pub ro_compat_flags: u64,  // Unknown bits → force read-only mount
+    pub incompat_flags: u64,   // Unknown bits → reject mount (fail-closed)
 }
 ```
 
 The three flag sets follow the ext4/ZFS compatibility model evaluated in strict priority order:
-1. **`incompat_flags`** — Unknown bits → **reject mount** (fail-closed).
-2. **`ro_compat_flags`** — Unknown bits → **force read-only** mount.
-3. **`compat_flags`** — Unknown bits → **mount read-write** (ignored).
+1. **`incompat_flags`** — Unknown bits → **reject mount** (writer would produce metadata the reader cannot verify).
+2. **`ro_compat_flags`** — Unknown bits → **force read-only** mount (reader can understand metadata but not safely modify it).
+3. **`compat_flags`** — Unknown bits → **mount read-write** (purely informational, safe to ignore).
 
-Currently defined `incompat` flag:
-- `FEATURE_INCOMPAT_METADATA_CRC` (`1 << 0`) — Enables CRC32C trailers on indirect pointer blocks (`OIND` magic) and directory blocks (`ODIR` magic).
+**Currently defined flags:**
+- `FEATURE_INCOMPAT_METADATA_CRC` (`1 << 0`) — Enables CRC32C trailers on indirect pointer blocks (`[4088..4096)`, 511×u64 + `OIND` magic) and directory blocks (4088 bytes data + `ODIR` magic). Enables end-to-end metadata integrity verification.
 
-`compat_flags` and `ro_compat_flags` are reserved for future use (`SUPPORTED_COMPAT_FLAGS = 0`, `SUPPORTED_RO_COMPAT_FLAGS = 0`).
+`SUPPORTED_COMPAT_FLAGS = 0`, `SUPPORTED_RO_COMPAT_FLAGS = 0`, `SUPPORTED_INCOMPAT_FLAGS = FEATURE_INCOMPAT_METADATA_CRC`.
 
 ### MasterFencingSlot
 
 ```rust
 pub struct MasterFencingSlot {
-    pub slot_version: u16,
-    pub master_epoch: u64,
-    pub updated_at_ms: u64,
-    pub owner_id: [u8; 8],
+    pub slot_version: u16,       // = 1 (MASTER_FENCING_VERSION)
+    pub master_epoch: u64,       // Monotonic writer fencing token
+    pub updated_at_ms: u64,      // Unix milliseconds when epoch was last advanced
+    pub owner_id: [u8; 8],       // Opaque writer identifier (e.g., hostname hash + PID)
 }
 ```
 
-The active writer (FUSE/NFS server) atomically increments `master_epoch` on startup and writes the slot. A concurrent opener seeing a newer epoch treats the image as **stale** and refuses to become master, preventing dual-writer corruption without an external lock manager.
+The active writer (FUSE/NFS server) atomically increments `master_epoch` on startup and writes the slot. A concurrent opener seeing a newer epoch treats the image as **stale** and refuses to become master, returning `DiskManagerError::StaleMasterEpoch`, preventing dual-writer corruption without an external lock manager.
+
+The `master_epoch` is also embedded in journal transaction headers (`TX_MAGIC_V2`) so that a crashed writer's partial transactions can be distinguished from a new writer's replay.
 
 ## Layout geometry
 
@@ -252,7 +259,21 @@ The superblock carries encryption parameters directly:
 | `encryption_version` | Selects cryptographic suite: `1`=legacy, `2`=context-bound (AAD), `3`=C2SP XAES-256-GCM + AES-256-GCM-SIV |
 | `header_mac` | BLAKE2b-256 keyed MAC over the 94-byte canonical header (prevents downgrade/tampering) |
 
-On v3 encrypted images (`ENCRYPTION_SCHEME_AES256_GCM_V3`), `header_mac` is **mandatory**. Legacy v1/v2 encrypted images may have zero `header_mac` (backward compatibility), but any mutation upgrades it.
+### Encryption scheme versions
+
+| Version | Constant | Cipher suite | AAD / context binding | Filename encryption |
+|---------|----------|--------------|----------------------|---------------------|
+| 0 | — | Unencrypted | N/A | N/A |
+| 1 | `ENCRYPTION_SCHEME_LEGACY` | XChaCha20-Poly1305 | None | XChaCha20-Poly1305 (deterministic nonce) |
+| 2 | `ENCRYPTION_SCHEME_CONTEXT_BOUND` | XChaCha20-Poly1305 | Yes (domain `OIFS-AAD-v1`, kind, inode, chunk, flags) | XChaCha20-Poly1305 (deterministic nonce) |
+| 3 | `ENCRYPTION_SCHEME_AES256_GCM_V3` | AES-256-GCM (payloads), AES-256-GCM-SIV (filenames) | Yes (same domain) | AES-256-GCM-SIV (RFC 8452) |
+
+### Validation rules (enforced by `SuperBlock::validate`)
+
+- `encrypted == false` ⇒ `encryption_version == 0` and `header_mac == [0; 32]`
+- `encrypted == true` ⇒ `encryption_version ∈ {1, 2, 3}`
+- `encryption_version == 3` ⇒ `header_mac != [0; 32]` (mandatory MAC)
+- Legacy v1/v2 encrypted images may have zero `header_mac` (backward compatibility), but any mutation upgrades it to non-zero.
 
 The `FeatureFlagsHeader` and `MasterFencingSlot` slots also carry their own 28-byte keyed MACs when the filesystem is encrypted, bound to the superblock via `compute_block0_ext_mac`.
 
@@ -302,7 +323,7 @@ Upgrading `encryption_version` (e.g., v1 → v2 → v3) requires re-encrypting a
 | Region ordering | Overlaps or wrong order (superblock < inode bitmap < data bitmap ≤ inode table ≤ data start) |
 | Data block availability | `data_block_start >= block_count` or `data_block_start == block_count` |
 | Inode count | `inode_count == 0` or `inode_count > MAX_TRACKED_INODES (32,768)` |
-| Table capacity vs data area | Inode table would overlap data region |
+| Table capacity vs data area | Inode table would overlap data region (`usable_inode_count()` check) |
 | Root inode bounds | `root_inode >= usable_inode_count()` |
 | Format version | `format_version > 3` |
 | Migration cursor | `migration_cursor > usable_inode_count()` |
@@ -319,6 +340,8 @@ The v3 geometry checks derive `data_bitmap_blocks` by solving the layout equatio
 - **v3**: Range derived from current `N, M, J, T` spans. `max_blocks = base + M * 32,768` (data bitmap at current span covers max data area). `min_blocks` ensures data bitmap doesn't shrink below what current data blocks need.
 - **Legacy**: `min = data_block_start + 1`, `max = data_block_start + 32,768` (single data bitmap block).
 
+[`SuperBlock::new_v3_with_min_inodes`](../../src/superblock.rs#L295-L350) allows creating a v3 image with a minimum inode table size, useful when pre-allocating for a known workload.
+
 ## Constants reference
 
 | Constant | Value | Location |
@@ -334,8 +357,16 @@ The v3 geometry checks derive `data_bitmap_blocks` by solving the layout equatio
 | `JOURNAL_RESERVED_BLOCKS` | `33` | `journal.rs` |
 | `FEATURE_FLAGS_OFFSET` | `128` | `superblock.rs:672` |
 | `FEATURE_FLAGS_LEN` | `64` | `superblock.rs:674` |
-| `MASTER_FENCING_OFFSET` | `192` | `superblock.rs:680` |
-| `MASTER_FENCING_LEN` | `64` | `superblock.rs:682` |
+| `FEATURE_FLAGS_MAGIC` | `OIFX` (`0x5846494F`) | `superblock.rs:676` |
+| `FEATURE_FLAGS_VERSION` | `1` | `superblock.rs:678` |
+| `FEATURE_INCOMPAT_METADATA_CRC` | `1 << 0` | `superblock.rs:680` |
+| `MASTER_FENCING_OFFSET` | `192` | `superblock.rs:682` |
+| `MASTER_FENCING_LEN` | `64` | `superblock.rs:684` |
+| `MASTER_FENCING_MAGIC` | `OFEN` (`0x4E45464F`) | `superblock.rs:686` |
+| `MASTER_FENCING_VERSION` | `1` | `superblock.rs:688` |
+| `ENCRYPTION_SCHEME_LEGACY` | `1` | `encryption.rs:836` |
+| `ENCRYPTION_SCHEME_CONTEXT_BOUND` | `2` | `encryption.rs:843` |
+| `ENCRYPTION_SCHEME_AES256_GCM_V3` | `3` | `encryption.rs:848` |
 
 ## Related pages
 

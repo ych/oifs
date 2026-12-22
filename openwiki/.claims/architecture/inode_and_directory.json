@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:eee0787273349b3aaea3d7754c8f3c0ae1ff8a070fcf5da30bd9784865c2e3cf",
+  "pageVersion": "sha256:0a357db62ea9250334ba9cbb02d81d4993018e72ce2a5716ea6b4e93ba126e60",
   "claims": [
     {
       "id": "claim_eee6149ed80a41e688eb92aa53776a94",
@@ -17,7 +17,7 @@
       "statement": "Formal verification proofs using Kani prove that Inode::new produces zero-initialized sizes, default-disabled filter flags, and correct FileType for both File and Directory cases.",
       "evidence": [
         {
-          "resource": "repo://src/inode.rs#L615-L660",
+          "resource": "repo://src/inode.rs#L649-L694",
           "version": "repo-lines-v1:sha256:7b4a505e77ee576c1870aab4e9f2c65cbf380470c813668d531dcad2055033dc:eyJzZWxlY3RlZExpbmVDb3VudCI6NDYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRlOTZmNmUyOTY1N2M3ZGE3YTAwM2QwZDAxODY3NTFlZjFiMzg1NDNmOTVlZWM3MGI0ZTE0NmIzZGZhYTJhMTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5OGUxZTcxY2ZkMTc2Y2Y5YmZiNzhlNGRlY2Q4MTY3OTliZTg2NzI4YzRkMTQ4ZjM1MjcwMWNmNGM5MjlhMjgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU5MGVlYjYxMzA2Njc2NGI5YjMxNTI1MmNhYzk5N2Q2ZTQ1ODE5MzFiZDc3ZTJmMjg3NmQ2ZTMwZWNjZGRlMWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFjZjg1OWI5ZTczNTk5MmU5ZGZlNDc4ZjhiYThkZjVhNWY1YmZkZGJhZjBiNTVkYzM0MjM5NDA3YTcxODZkYzMifQ"
         }
       ]
@@ -53,28 +53,6 @@
       ]
     },
     {
-      "id": "claim_936c03439557401fa0ab25f94b374520",
-      "statement": "DirIndex promotion logic promotes directories to complete in-memory indexes after 8 cold scans or on negative lookup, using a 32-shard ShardedDirCache with Fibonacci hashing for O(1) lookups and O(1) inserts via tail_offset tracking.",
-      "evidence": [
-        {
-          "resource": "repo://src/disk.rs#L3967-L4130",
-          "version": "repo-lines-v1:sha256:de37d833295677ff0b939e9575bf7a4f76ac342aaf75222e666428ce8b2827dd:eyJzZWxlY3RlZExpbmVDb3VudCI6MTY0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ZTdmYTBmMzFhZWNhYjZlZjdkNmNkMzc3NmY3Y2YxMzAzMTg0OWRjMGZiYjJlNzVhYzlmMjVhYTM5ZGI3NDYzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5OTliZGVmZWVhY2E2MzQwZTAyOTBkYzg2ZTg4OWM4OWQ1ZTE4OWFhNWJhNDRiNTg1YjNiNzA3MzRmNGE2MmQ4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwZTg0ZWJkM2ExNTZlMjM0ZTdmMDVhNzEzMWY3ZWUyNzgxYmUyZDg5YzlkNmI4NWY1YzQ0MmY1MmYwODhhZWNkIn0"
-        },
-        {
-          "resource": "repo://src/disk/caches.rs#L301-L328",
-          "version": "repo-lines-v1:sha256:f5033d9158cc314f9d19125928252b6a71a2b7bf6e2552d000a41138bf0bea61:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg3YmMzNDc1MTlhMmRiZjcyOWEzMGY1ZDZhOTYwYjU0N2M3ZTc3ODJiNDQ2YjhkZDRkMTMwNTQwMTI1M2VmY2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJjYWM3MDAzMDI4OTk1MTgxNGQyNTY4MzBjZGY1ZWNmZmNkY2ZhZDc4MjQxYWQ0ZTIxNWVkNTY1NGIzZDU5NzEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY5NjU1YjNmMWMzMmY0OGU1YWNiNjU1MWNiNmUxYmM2ODI2NWVjMTAzYTQxZDk3OWU1MTRhYWNlODAyMzllYTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIwNzg4YzQxMGVmODAxODcyNGExMzk4ZGNkZWVmNTQwMTQ0MzZiNDJlYzg3YWI0YTc2ODk1YThhOWM2NzBmY2EifQ"
-        },
-        {
-          "resource": "repo://src/disk/caches.rs#L353-L395",
-          "version": "repo-lines-v1:sha256:d763a07dba088e806406c7045dfc7a11d6f49411b4311e95d577276e7929c50d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjRiODA5NDJiOGY5MWRhYTJmZThkMzAzZmZhNDQ0NmExMjRiOWQ1MmJmYzAxMjM1MjczODg4Nzc0MjgyMzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY5MTBiNGJmMmUxY2ViYzhmNzlkNzkxMjdiYWM2YWI4NmM0ZWMzMjU5MjEzOTJjY2MzMjA4ZmJhNGY2YjNlNTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk5OWJkZWZlZWFjYTYzNDBlMDI5MGRjODZlODg5Yzg5ZDVlMTg5YWE1YmE0NGI1ODViM2I3MDczNGY0YTYyZDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZlYjEwNzc4YmYwMGFjOWZhZjhlZGRhMzBhM2ZkNTIxMzFkYTlmMDgxYmYxNGQwZjI3OTU1MzUxNjVlYjhlMWEifQ"
-        },
-        {
-          "resource": "repo://src/disk/caches.rs#L408-L427",
-          "version": "repo-lines-v1:sha256:50f750d97363ef924c79d503ece369730daddc49991fcd731b2799aba73743a3:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY0ZDk1MjI0YWQ3NzRhNmU3NzRiMDM5NGJlMGMwODQxYzFjM2JhZWJjYWMyNDVhN2U2MTQ1OTM1ZTJjZGQ2MDUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkNDk2OGQyYjYyMTVlM2MyYjAzOWQ1N2E3YjEwYmNjYWFkZTUyYTQwNTE3MTBiYTI5OTk2Nzc0MmRhMjE1ZjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU3YjFiYTFkMWFjYzhjYWM4ZTg2NDVmNmI4NzRhMTBmNWE2MjkxMGMyOGM1MTY0YjIwOTEyMGVkZjQ3ZWRiMmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg3NTk5M2MwMDNlZGI0OGY5YmUzZWYyYzdlYTU2ZDkyZWFkNWRiYWE5N2Y0MDAwYzAwODYzODQ4M2ZmZTQ5ZDIifQ"
-        }
-      ]
-    },
-    {
       "id": "claim_944674665d3a429294c3ae885c614063",
       "statement": "Filename encryption v2 uses deterministic SIV construction: BLAKE2b-512 derives a 192-bit XNonce from a domain-separated key, parent_inode, and plaintext name; XChaCha20-Poly1305 AEAD encrypts with parent_inode bound in 20-byte AAD (kind + domain + parent_inode); output is unpadded Base64URL prefixed with '_e_'. Decryption re-derives the SIV nonce from candidate plaintext and verifies it constant-time against the payload nonce. Legacy v1 (12-byte ChaCha20Poly1305 with BLAKE2b SIV) fallback is attempted only when encryption_version < ENCRYPTION_SCHEME_CONTEXT_BOUND (pre-v2 images). Encryption v3 (ENCRYPTION_SCHEME_AES256_GCM_V3) uses RFC 8452 AES-256-GCM-SIV with deterministic 12-byte nonce (\"OFN3\" + parent_inode) and the same AAD, with no fallback to legacy schemes.",
       "evidence": [
@@ -84,7 +62,7 @@
         },
         {
           "resource": "repo://src/encryption.rs#L1242-L1530",
-          "version": "repo-lines-v1:sha256:a051184c53705286bffc4bfc4b5894bd2d639d56e56129fac9b60889650cf4df:eyJzZWxlY3RlZExpbmVDb3VudCI6Mjg5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjY2EwODczNTY5OWEzYzU0MTczZjAwODM4NGQ1N2Y4NmU2N2E1Y2MzMDQwZjk3MmQyYWYxN2VjNDhlYzYwYThmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNWI3YmVmMzQ1NDEzYWRhY2EwOGJjMmY2NzhlYzJiMzgwOWM5MjcyMzJhMDgzYTI5MmU0NTY5ZDQ1YzkyMmQxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5Y2VhNDYyMmRhZDIxYWM3ZTIzYjMyMDk4N2MxOTg1ZGE4MGQ3ZDI2YTRkYTJiZDJkODlmYzRhMzc2NTFiNTZiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxYjYzYmNkNmIxZjBlNTAxYTMxZGI0MGE0NDk3Y2VkOGQzYTA2OGMwM2FmMmEyMmYyNzc2Njg3OWY5YjJmOTQyIn0"
+          "version": "repo-lines-v1:sha256:1ddfaa261c0f3d2eeb913c82dd44ab7f717c2d96927437ba562019e064bac425:eyJzZWxlY3RlZExpbmVDb3VudCI6Mjg5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjY2EwODczNTY5OWEzYzU0MTczZjAwODM4NGQ1N2Y4NmU2N2E1Y2MzMDQwZjk3MmQyYWYxN2VjNDhlYzYwYThmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNWI3YmVmMzQ1NDEzYWRhY2EwOGJjMmY2NzhlYzJiMzgwOWM5MjcyMzJhMDgzYTI5MmU0NTY5ZDQ1YzkyMmQxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5Y2VhNDYyMmRhZDIxYWM3ZTIzYjMyMDk4N2MxOTg1ZGE4MGQ3ZDI2YTRkYTJiZDJkODlmYzRhMzc2NTFiNTZiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxYjYzYmNkNmIxZjBlNTAxYTMxZGI0MGE0NDk3Y2VkOGQzYTA2OGMwM2FmMmEyMmYyNzc2Njg3OWY5YjJmOTQyIn0"
         },
         {
           "resource": "repo://src/encryption.rs#L942-L972",
@@ -119,10 +97,168 @@
           "version": "repo-lines-v1:sha256:17233d6a605956b17cdb4d5709ef35b1e4ee98bed6dcddbc0bbddba7a7f4cfb6:eyJzZWxlY3RlZExpbmVDb3VudCI6NzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI2OTY4YjA2MjFhMGE0NTk5NWE0N2JiNDRiM2VmNGQyYjA0NDE5YzY1OGVmNDM5MWU1Y2U4MTE0NzBlZDBkODgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjAzMWZhMDkzMTg0NDU4ZWU2YTU0YjI2N2MxYjRlZGQ2YTkyYzZkYTIxNTNjYWEwNWZiMzFmNTFkMjE3N2MxNTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0ZDUwNWE4MmFlZDE0OTg0ZmM2OTA2NWJhMmY0MWNkOGNjY2MzZjE1NWRkMTA3MWFhOWNmNDI1OGNiNmQ3ZDYifQ"
         }
       ]
+    },
+    {
+      "id": "claim_532cc1a30f194727938a44858a59da9e",
+      "statement": "DirIndex promotion logic promotes directories to complete in-memory indexes on negative lookup, after 8 cold scans (DIR_INDEX_BUILD_AFTER_SCANS), or when the directory is large (INODE_FLAG_LARGE_DIR set or directory spans more than LARGE_DIR_BLOCK_THRESHOLD=4 blocks), using a 32-shard ShardedDirCache with 64-bit Fibonacci hashing for O(1) lookups and O(1) inserts via tail_offset tracking.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk.rs#L4161-L4182",
+          "version": "repo-lines-v1:sha256:8a99c4d0beaee5a92db4b9f5a2ea5c652ea30b71a2e69a41c35e5f9174426100:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5YmZlNzg4MzkxNGUwZGEyOWU5MmZlMWNhMWUwZTRiMTAxN2QzZjJjZmQ3NzYxMTI4NzYxNjBlMDQ4ODJhMTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZjODIzNjA3N2Y3MDYyMGI2MGEwYWVhN2Q4YTMwYTg0NDU1MDYyZTUwZTNkZTQ3MmE5Yzg4MTZiZWRjOGJlNjIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcxZTNmZjMzYjdjYjlhNjU0YmU2MTAxNWYxZGQwNWU0OTE4NThlODM3ZWNkMmJlNjViMTNhMTZkY2Q2MGM4MjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg0N2U4OTQ2NTljZGM0NmMwNWMyN2VmM2ZiYjdkZDA3ZTU5MzMyOWYzMDI2ZTEyZmM1NzgxYzE5MTViN2I5ZjkifQ"
+        },
+        {
+          "resource": "repo://src/disk/caches.rs#L301-L328",
+          "version": "repo-lines-v1:sha256:23c65a84c4c9ccab95acfade7a535d96b34dbe05dc38a1e8545674a0319f31f5:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFlYTg0YzM5Yjg1ZGFhNThjNTc3YTVjZTgzNTcwN2RmM2E1Y2IzZDhiZjE5ODc3MTgzNjUzMTEwZTgxM2JhNmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjNjQ3OWNjMjMwNDQwZmQ0MWU4MjI0MjE4Njc5Njk4NTU5ZDI4OTNiZDY3YjQzODBhZmFiODExYjM4YTU1YWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQwMmM1YzU0ZTYwYzE0MzY0ZmY5NDU2MmJhOGM2OWQ3NzM2Y2ZjNGYxYWQyM2ZjZDQ0ZTJkYmY3MmIxMzU3ZTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI3MmJiNjE2MGNkNWU0MzkwNDAzOWJkMmJkNzNkMWE4YmU5NjQwYjdmY2ZkYWNiMDdjOGRhMmQxMzQyZWY2MGMifQ"
+        },
+        {
+          "resource": "repo://src/disk/caches.rs#L353-L395",
+          "version": "repo-lines-v1:sha256:34ff7e5265a89f73296eb9a32d0b3147c6d3ea960ec47bd4a60f63e073c45f8a:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc1NjNkYmRhMjVjM2I2ZjAyOGQ1M2E0N2U4MTEwYjhjM2NlNGE2NzZkOTM4ZDYzOTQ1ODNkOWNkZDE3ZDIyYWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY1NWJiZDM2MjNlOTk2MTU1NWY3NDM0ZjljNjUzNjU3MGYwMzNmNjFmMTBlZDZlNDliYWUzNjQ5ODVkOWUxODIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQyNmIyZGU0OGY4NzU1YzkyY2VjNTRiZWM3MmU1N2Q2MWQ3NzIyODNkN2VhNzg4YTJkZDE0M2UxYzY0OTVkOTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQwM2RiZjY3YzVlMmQ4OThiMzhjZWEwYWYzNzVkMzljOTVkYjZjMDA3ZWRlYmM3OTMxOWEyOWZhMGM4ZDVlZGIifQ"
+        },
+        {
+          "resource": "repo://src/inode.rs#L28-L35",
+          "version": "repo-lines-v1:sha256:ff9cb03cd49dd825ca952359eb9e0f1f32f8320e505ba5cde9b5a689e082876d:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjYwZmMwOWJlM2NjOWZhOWQ0YzU4YWM3NzViMTBhN2Q1YjJiMzBlYTVkMzIxYWI1OGU1NWVjY2RlNDYxZmFhYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzc1OWQwZGVmYTFlMmUwNjFlNWM4ZWFjNzNjZjU5OTZmNjlmMDAwNTdhOTFjYTg3NjJhOTQ4MzJhZDdiZWMzYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDI2Zjg3MTFjYjA3MGIzODEyMmRkNTliOGM3MTkwNDVhYWM3OTYyMGZhMjI3ZTljZDRiZDcwODc3OTlhNDhmYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOTI1MGZiZjFlYjgyYWVjZDEzYzhlNWViMmEyMDdhODdiMzI5ZTBkNjQxMWI0ZDliN2U5M2YyODgzNmFiNjZiOCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_9ca8dd676c8244eabf058ca296bdb7bf",
+      "statement": "The 256-byte inode format v5 (INODE_SLOT_SIZE=256) has a frozen field region [0..166) containing mode, size, compressed_size, timestamps, 12 direct block pointers, encryption fields, filter fields, and triple_indirect; a versioned tail with record_version at offset 166, flags (u32) at 167, CRC32C at 171, xattr_block at 175 (v4), generation at 183 (v5), and zero padding to 256 bytes. CRC32C covers [0..171) for v3, [0..171)+[175..183) for v4, and [0..171)+[175..191) for v5.",
+      "evidence": [
+        {
+          "resource": "repo://src/inode.rs#L19-L96",
+          "version": "repo-lines-v1:sha256:34603b4c63be86c6e78815a0f67f171f01085c52ccde1b4af4e443b73b299210:eyJzZWxlY3RlZExpbmVDb3VudCI6NzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNkOWRmOTZkNDkwZGVkMDEwODM2NDUxMjYwNzJkZDZkY2NlZDUwZDU1Mzc1MGZlMzI1ZmU0YWUxODljYjFkZGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJiODVhNjVkNjUwMDc2Mzg5MzAyMzZmNDE5ZDg1NmE1ZmQ5NzU2YzNmZGFlZmYzM2M3ZWVjYTk0ZDQ2MmY2YjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0ZDhkODY0NTA4NTgyMjk3NWVhNDkyMmE1NmJhNjUwOGQ1YThlZGMzY2RlODEzNzM0MGYwYmQ4ZTI5NDk1NzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFjMTA4NWM2ODViZjRjNTc1YjY3NDRiMGI3ZWQ4ODkwMTQ5MGExYWY4MjRiMGExMTFlMTkxYmUzMzJjN2NiOWUifQ"
+        },
+        {
+          "resource": "repo://src/inode_format.rs#L1-L100",
+          "version": "repo-lines-v1:sha256:7c9a32646aae8e0b0cc9e27eb8a8556d45317b89a7b56297a1adf42c3c4a671a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5ZDVjYzBhNDI5Zjg2MGE1NzVkMzhkZDJmM2IyMTJhZTQzNWFkYzFhMmU1NWZkNTA3ZDlmMTdkMzZmZjRiMWMzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxOGM2ZTZjNjBkOTlhMmI0Njg5YzI2MWE1NzdiNGZjOTczYjEzNzA3OTk4NTg0ZTFjOWVkYTRjYWQzODlkNjljIn0"
+        },
+        {
+          "resource": "repo://src/inode_format.rs#L301-L400",
+          "version": "repo-lines-v1:sha256:38b93c0a6876e7986e7432652f469383a11aeae125c1abcb2f708aaea5bce119:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2ZDkwODQ5NzZlNjFjZmViZjk1NGQxOTk2ZTRkMjRmMmFiNzQ1ZTNjMjVkNzdmN2YzZWFjMTg3YTc4Y2Y0ZWIzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5MDgxNzNkZmQyYzNhYWM1NzA2NTcyNTVmMTE3NjIzMmYyNDRiZGZhZmIzODE2YmU5ZWY0ZjhmZDY3ZjVkODQ4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxZmEwMWVjYzczMmZhZWRiOTc4YzQzMTM2ZTVmNGE3OTUxMWU1NWUzMDU4N2YwNGE1MTU2MGU0ZmE1MTEzMzFhIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_370b6ef19cdd415abd49ebb623cca43b",
+      "statement": "BlockPath enum encodes four-tier block addressing: Direct (10 blocks), Single (512/511 pointers per indirect block), Double, and Triple indirect, supporting ~134M logical blocks (~513 GiB at 4 KiB). from_logical/ to_logical round-trip and bounds are Kani-verified.",
+      "evidence": [
+        {
+          "resource": "repo://src/inode.rs#L349-L427",
+          "version": "repo-lines-v1:sha256:a07acac5e02522a01c416e80db91273b26dccfe3c2d180f523b135ef6cc2965a:eyJzZWxlY3RlZExpbmVDb3VudCI6NzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjRiODA5NDJiOGY5MWRhYTJmZThkMzAzZmZhNDQ0NmExMjRiOWQ1MmJmYzAxMjM1MjczODg4Nzc0MjgyMzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI1MzdmNDc1MGRlYTA4NGRkMTYwMTFlMmRjMzQ2YTE2MGFiNzliYTBhZTA4MmY5OGFlMGNiNTUwYWEyZDI1ZTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYzNDEwY2Y1NTMzZGIwYWEwNzNmN2Q2MGZjNzY2ZTVkZjE1NDk3ZWEwYzlhMDdlZjA3YzI0ODZjMzU2OGU5NjYifQ"
+        },
+        {
+          "resource": "repo://src/inode.rs#L470-L500",
+          "version": "repo-lines-v1:sha256:e6368ad0cd2d8c9a671e5d731b5a6065913cf99e62a3404ac1da9e5d2bd5176d:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzMGY5MGJmN2ZhZjBhNTY2ODA4OTlhMjhjMTEyYjQxYmUyZmIxNjk1MWYyNjMzZGY5OGI2ZjFhYTI3Y2RlY2IiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYzYjdhY2JmMzA1ZjQ2M2IxMGJmMTA0OWNkOGIzZmYwYmU4ZjUyNzE5YjJjYjZkOGI4ZDI5M2Q4NDUyM2I3ZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc5YjNlODY0Nzc1NmQwNzFmMGM0NjcyYWNlOGZjN2RjYTJmNGNhYWJjMjk1ZGFmMTk0ZTRkY2I5MWRlYTcxZDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI0YTM2NWE5MGVjMTFlOTA0MzI3NTJjZjkzNzZlYzVlZDM2YjgwYmE1ZThlNjg1NGZjZjk4OTcwZDMwNDQ0NjkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_4af80c06ddb842aba7f956e276dc5d59",
+      "statement": "ChunkEntry packs a 64 KiB logical chunk into 64 bits: start_block (u32, bits 0-31), block_count (u8, bits 32-39, 1..16), flags (u8, bits 40-47: EMPTY=0, COMPRESSED=1, RAW=2), compressed_len (u16, bits 48-63). Used when INODE_FLAG_SEEKABLE_64K is set.",
+      "evidence": [
+        {
+          "resource": "repo://src/inode.rs#L107-L159",
+          "version": "repo-lines-v1:sha256:d61fd22a0dec7a61843d0df9c99f3244e1524f7f96513f9c23311e210e59e45e:eyJzZWxlY3RlZExpbmVDb3VudCI6NTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM3YWRlMmM3ZTE0Y2NjYTNkZTcwMTA5MGJhMzBhMGIyOGZlMmE0OTg0YjNkMjBiMjIyNzQ0Y2I3YmU2MGE0MWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIzYmNlNmIwM2MzMDhhYzZhYzM3ZmJmMjQzNzIxNmQ5ZDRiZDRmMTE0MmNjOWFlNzIxZTNkOTc4OTFmMTZkYTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJkZTc0YjI0NmI5MWFjNjk4OWJiMTRhZDA2MzJjM2I0MTNmNmRlODdhZmRjNzY4NTQ5ZmQzNDVlYjYxN2Q1YjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjEyOTE2ZGRjMmI4NWZmNmEwNDA1YmI2M2E5OTY3M2FmY2U5MThjMDk2YmYzOWZlYTYzODRkNDgzOWVjMTRjNDMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_cfb8277f7c7d4cd9a9160a4cd7fb1002",
+      "statement": "Directory entries are variable-length records: inode_id (u64), hash (u64, SipHash-2-4 of plaintext name or 0 for legacy), name_len (u16, 0=end), UTF-8 name (max 255 bytes). Zero-allocation lookup uses find_entry_in_block (linear scan) and find_entry_in_block_with_hash (hash filter skip).",
+      "evidence": [
+        {
+          "resource": "repo://src/directory.rs#L170-L250",
+          "version": "repo-lines-v1:sha256:fb3574179929c700c8ad6ac01efba3c0a200d896cbbb40d99726cac51be42246:eyJzZWxlY3RlZExpbmVDb3VudCI6ODEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMyNTFmNTdiMDliOGRlMWViNTBjZDZlYWNiNzI2NjZjY2IxNDY2NGI3ZjM0YTNkMjM0ZGRjMTBkNDFiMDA4YjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYxOGNlMTc2MDA3MzI0OTNlYjhiN2FhMzhjMzhiOGRhOGFkM2Q1NTgyODk2Y2Q3ODBhNDE5NDFjYmU3NjFmOGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA4MmNmNmI4YWE2ODA1NGMyOGE4ZjU2NzFjZmZmMTgxOGQwYzY3MzAzMzhkMDkzY2FmZGZhYzA3NTFiNDhmZGQifQ"
+        },
+        {
+          "resource": "repo://src/directory.rs#L5-L10",
+          "version": "repo-lines-v1:sha256:a70bdeedc369bbd08e60b3e1cf464aca94dee7ae39876cf6847670c9d1df67d8:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjY5NjhiMDYyMWEwYTQ1OTk1YTQ3YmI0NGIzZWY0ZDJiMDQ0MTljNjU4ZWY0MzkxZTVjZTgxMTQ3MGVkMGQ4OCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDMxZmEwOTMxODQ0NThlZTZhNTRiMjY3YzFiNGVkZDZhOTJjNmRhMjE1M2NhYTA1ZmIzMWY1MWQyMTc3YzE1OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiM2I4NDk0MTAwYzk0MTE4MDg2NGQwZmI4MTBkODU4ZTk4NDUzODFhOWNkMDg1NThiZTc0MWZjYTY2M2EyYmQxNiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_0c6d2e24eec84315b931e35d8635cafd",
+      "statement": "SipHash-2-4 with fixed keys (k0=0x0706050403020100, k1=0x0f0e0d0c0b0a0908) provides deterministic 64-bit filename hashes stored in directory entries for fast mismatch filtering during lookups.",
+      "evidence": [
+        {
+          "resource": "repo://src/directory.rs#L96-L158",
+          "version": "repo-lines-v1:sha256:ddfa5e90ed005bb2b101b869a7fab406710fa3605b5a7fd89dccd99e5af62194:eyJzZWxlY3RlZExpbmVDb3VudCI6NjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVkZjgzNWQ2ZDc0YWZmZmQ0MWYwOTY1YjY3MjlmNDI4MDMyNDA1YmY3ZTQ3YzhmZmNlMDMwZGJmNjlmODJhOTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU4YmRjNzkwN2FiNGY4OTFlMmIwMDczZTY0ZmQxMjU4NDRhOGIwNjQxOTNmN2RlYzJmOTBjMGFiNWY1NzhmODIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE5ZTc2MzU1Y2YxMTk5NDgwYzNmOTk4MzZiMTQ4NmM4NDFkODkxZmFhZDkwNGM2MDhlMDkzMDIyZDM3NTdhZWUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_547b419e389f4d43bb1458ba19ef909d",
+      "statement": "Multi-block directories span up to MAX_DIR_BLOCKS=65,536 blocks (256 MiB). With FEATURE_INCOMPAT_METADATA_CRC, each block has an 8-byte ODIR+CRC32C trailer at offset 4088. dir_block_count derives block count from inode size and first block pointer.",
+      "evidence": [
+        {
+          "resource": "repo://src/directory.rs#L320-L350",
+          "version": "repo-lines-v1:sha256:77fd8383cf1aef970cbb6d13d192dc65f179f82467c7466df0173928d62a8fa8:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlhNGJlOTFlZDk2MWZmYTliNDRjYjZhNDRkOTNkMTliYTU0ODdlMWYwZDU5ODJhMjlmYmQ4ZjFhZTBmZTRhMDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFhZjFkNTZmM2RkZTU0YWY2YTllZTMxMjFiNmZhZjU2MDdhN2FjZmRmY2Q2YjE3ZDA5ODA0MTI4YzhlMGIwM2QifQ"
+        },
+        {
+          "resource": "repo://src/directory.rs#L360-L380",
+          "version": "repo-lines-v1:sha256:0d14932af99602a9e5f8a477f60c3fd04ed3db7f51622633e50e94e17a020bb7:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjgyNWNiMmQ1OWU1NjlhMmQ5ZjE5Mzk3NDQyMzA1NjY1YzRiYjkwNGI2MDY3MjJlOGIzNDEzYTJlZjgzNDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVlOTc5NDlhNWY0MjI0YjZkMzU2OGEzNzJiNTVhNjYzYjA0ODMxZGMxYzNjMGM0YWY5NTJiMjVlZmJkMzc5NTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc1YmRhNDE5Njg2MTQ5ZGMzZTQxM2U4NDEzOTI3NmI5MWI3ZTMxMGQxYTY3YzdkZmZkYmNmZGY0MzhkYjc1YWUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_94ea9e8d74ab40118c8b9c7d7fe831d1",
+      "statement": "DirIndex stores two maps: stored (on-disk ciphertext name -> (inode, phys_block, stored_hash)) and plain (plaintext name -> (inode, plain_hash), encrypted FS only). It tracks complete/plain_complete flags, cold_scans counter, may_have_holes for deletion space reuse, and tail_offset (phys_block, next_insert_offset) for O(1) appends.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk/caches.rs#L301-L328",
+          "version": "repo-lines-v1:sha256:23c65a84c4c9ccab95acfade7a535d96b34dbe05dc38a1e8545674a0319f31f5:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFlYTg0YzM5Yjg1ZGFhNThjNTc3YTVjZTgzNTcwN2RmM2E1Y2IzZDhiZjE5ODc3MTgzNjUzMTEwZTgxM2JhNmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBjNjQ3OWNjMjMwNDQwZmQ0MWU4MjI0MjE4Njc5Njk4NTU5ZDI4OTNiZDY3YjQzODBhZmFiODExYjM4YTU1YWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQwMmM1YzU0ZTYwYzE0MzY0ZmY5NDU2MmJhOGM2OWQ3NzM2Y2ZjNGYxYWQyM2ZjZDQ0ZTJkYmY3MmIxMzU3ZTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI3MmJiNjE2MGNkNWU0MzkwNDAzOWJkMmJkNzNkMWE4YmU5NjQwYjdmY2ZkYWNiMDdjOGRhMmQxMzQyZWY2MGMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_5e14b713fd1349b2a6286098b6f29398",
+      "statement": "ShardedDirCache uses 32 shards with 64-bit Fibonacci hashing ((inode_id * 0x9E3779B97F4A7C15) >> 59) & 31 for shard selection. Each shard is a CachePadded<RwLock<FxHashMap<u64, DirIndex>>> allowing concurrent operations on different directories without contention.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk/caches.rs#L353-L395",
+          "version": "repo-lines-v1:sha256:34ff7e5265a89f73296eb9a32d0b3147c6d3ea960ec47bd4a60f63e073c45f8a:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc1NjNkYmRhMjVjM2I2ZjAyOGQ1M2E0N2U4MTEwYjhjM2NlNGE2NzZkOTM4ZDYzOTQ1ODNkOWNkZDE3ZDIyYWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY1NWJiZDM2MjNlOTk2MTU1NWY3NDM0ZjljNjUzNjU3MGYwMzNmNjFmMTBlZDZlNDliYWUzNjQ5ODVkOWUxODIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQyNmIyZGU0OGY4NzU1YzkyY2VjNTRiZWM3MmU1N2Q2MWQ3NzIyODNkN2VhNzg4YTJkZDE0M2UxYzY0OTVkOTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQwM2RiZjY3YzVlMmQ4OThiMzhjZWEwYWYzNzVkMzljOTVkYjZjMDA3ZWRlYmM3OTMxOWEyOWZhMGM4ZDVlZGIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_e10457b5a382463fa015a86ff7351b65",
+      "statement": "Extended attributes use a single 4 KiB block per inode (Inode::xattr_block). Plaintext OXAT blocks have 16-byte header (magic, version, count, payload_len, crc32c) followed by sorted TLV entries (k_len, v_len, key, value). Encrypted OXAE blocks have 32-byte header (magic, version, ciphertext_len, 24-byte nonce) followed by XChaCha20-Poly1305 AEAD ciphertext bound to xattr_aad_stack(inode_id). Max 128 entries, key max 255 bytes UTF-8.",
+      "evidence": [
+        {
+          "resource": "repo://src/xattr.rs#L1-L100",
+          "version": "repo-lines-v1:sha256:998b841dbca837cdf37a88a36a644e5ba0e59278b06117db48e24f6f0541c8f9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI1NjAyZDZjZWIxMmU2MGI3NDU2ZWVlYmFlMDcxZWU3YjhlODU2ZTNhYThhMGRjMmQ3MDgxMmNiMjg0ZmVlYmFkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI5YjVhYjBjZWI0YzVlYzQxMjk4NDE3OTVkZjRlNDJkN2ExM2VkMjdlMmQxZWIyYjQxZTllOWZmODhmMjI1YWQwIn0"
+        },
+        {
+          "resource": "repo://src/xattr.rs#L100-L200",
+          "version": "repo-lines-v1:sha256:916e0a44e24423884bc21dafdb765f52b9935d02f82bb37de42a3e2ef8ca12df:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiY2M5ZWU0MmQ5MDlhODk1YzcxODUzZjMxNmFlZWJmNmIxYjQxZWI5MmMxMTU2NWY4ODZjZTk0MWU5MDhmOGQ3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzMzk1Mzg2MmU0NmI1MjNhM2Y3MjJhMjU2NmUxMWM5NmVjNmE2NTUwMWQwODgwYWEzMzdkYzJmZTcyN2FlOTdhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI1MzAwY2E4NWQ4YjM5NmIyN2I2MmIxMDMwMDY4MjM3NmI4MGVhZTg0YWE0MDhkNGM1YmFhZTRiMGI1NTA3N2QzIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_b6a1ee3e20aa4c28bc96485daaf04a26",
+      "statement": "Filename encryption v2 derives 192-bit SIV nonce via BLAKE2b-512(domain || filename_siv_key || parent_inode || plaintext), encrypts with XChaCha20-Poly1305 using filename_cipher_key and 20-byte AAD (kind+domain+parent_inode), outputs unpadded Base64URL prefixed with '_e_'. v3 uses RFC 8452 AES-256-GCM-SIV with deterministic 12-byte nonce (\"OFN3\"+parent_inode) and same AAD, no fallback. Legacy v1 (12-byte ChaCha20Poly1305 SIV) fallback only when encryption_version < 2.",
+      "evidence": [
+        {
+          "resource": "repo://src/encryption.rs#L1242-L1360",
+          "version": "repo-lines-v1:sha256:70a6de8ca10279d7bd5ef23028a6c2daa671b77848feba49ea442e7a840e1627:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjY2EwODczNTY5OWEzYzU0MTczZjAwODM4NGQ1N2Y4NmU2N2E1Y2MzMDQwZjk3MmQyYWYxN2VjNDhlYzYwYThmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmYmUxYTE1YjZiMDkzNTIzZDViYmJkNWM0ZDNiMDUzNTVkNGQyOWM0MjNmM2VhMDE5ZmM5OGFmZTA1NDI4MDA0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5Y2VhNDYyMmRhZDIxYWM3ZTIzYjMyMDk4N2MxOTg1ZGE4MGQ3ZDI2YTRkYTJiZDJkODlmYzRhMzc2NTFiNTZiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJmMGRkYzM2MTQwNjIzZGRhYjM0MDRiMGFiMTdhMmFmNWRhM2M1MGZhMTYwY2U1YjA5ZjcwNzdjYzYwMGI1NGYyIn0"
+        },
+        {
+          "resource": "repo://src/encryption.rs#L1362-L1460",
+          "version": "repo-lines-v1:sha256:91e88a0f55cac7122c074a20fa592681357cd978441439700c2e95f92594114c:eyJzZWxlY3RlZExpbmVDb3VudCI6OTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhlYzBjYzdjOGRlODhiMWQ2ZGIwNWQwNDJlNjRkOWUwNDBiMTc2YmNkMmYwZTljOTVkYWJiMjQwOGIzZTc5ZDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU2ODc1ZjFiMGU4MmFjOWQ3MGE0YjkyNzNjZDRhYzE4OGEzOGU5ZTFmZjJiMGMwYzlhZjg1YWJmYTJhOGUwMDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjViNmY3Njk5OTcyMjliYmUxNjQ1ZWM3NWU4MzMyMzAwY2M3NjM4MjgyZDg1MGE2MTNhNjhjMTBhMTllYTE3MGMifQ"
+        },
+        {
+          "resource": "repo://src/encryption.rs#L1462-L1600",
+          "version": "repo-lines-v1:sha256:538f9e532f19fef37d16f9f9fad2fd1ad67ae18606261dd11ae16b7073ea2b24:eyJzZWxlY3RlZExpbmVDb3VudCI6MTM5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4ZTViODAwNTE1N2IzMWNkMDBiNjgyMWYyNWUxNGM4YTQ1YTRmZDgyNmY1ZWQ1NTcxYzhhMWM5ZDRlY2FhNzhmIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJlNDNhMWQ5ZmUwMTc1MWNiMDE5NmFiOThkN2NmNTZhM2MxZTM2OGNkYzBkYzdlZTJlN2RmNjkwYjU4YjkzNzZlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkNDE5YmY4OWU4NjdhOTM1ZTkyODU3OTI0NzhhZjM1N2Y0NTJjZjEwMGNhMmM1MWE1YWRjZjA2YTRlNzA3OGFkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzMzUzMzJmMDQ0OTEzZDI2ZDYxMmVhMmM5Y2JjMDdkZDFkNWRhZjBlNGQwNjcyYTgxZGQ2MDU4ZTEyNGJkMTY2In0"
+        },
+        {
+          "resource": "repo://src/encryption.rs#L836-L851",
+          "version": "repo-lines-v1:sha256:7abb8635b37f2dae648677d39f134498da3bc7c7564316c1cef820dbb4d3bcd3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJjOWIxNjUzZjEwNzk4MjQ0ZTdiMDk3ODc2N2VlZWRhMjZiNGYwMWUyNjBjOTYzZTZlNWE2YzE3NjhjZjdhYjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRjMjI5MmRkYzc1ZTg3NzE4YWFlMGQxNDhkM2JiOWVhOTg1YzhlNzM2MzkzZTVkZWI5NDJiM2E5MTZhMzZhNWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZhMGIyZWYwMzg4ZDFkOTVkOWYxMmY4NGExM2EyNGJjNzNmMzJhMmE2OTc5ZTE2NDMzMjhlMzcxYjc4ZDVmMmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQwOTc0NDUzMGFkYTBlN2I1ZTZiNDBkZTkyYmVhMjJlZmE1OTdkNWNkMGVhNzM3M2VjOTA5YTk2NjQ1MjQ1ZWMifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-17T14:42:28.745Z"
+    "at": "2026-12-22T15:22:16.334Z"
   }
 }

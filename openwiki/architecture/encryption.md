@@ -5,7 +5,7 @@ description: "Argon2id KDF, BLAKE2b-512 subkey derivation, XChaCha20-Poly1305 an
 tags: ["encryption", "cryptography", "security", "argon2id", "xchacha20-poly1305", "xaes-256-gcm", "aes-256-gcm-siv", "siv", "blake2b", "keyslot"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-17T14:42:28.745Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-01ceb1b2a92015c2306721dc
     resource: repo://src/disk/chunked.rs
@@ -17,7 +17,7 @@ sources:
     resource: repo://src/ipc.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 ## Responsibility and ownership
@@ -33,7 +33,7 @@ The encryption subsystem (`src/encryption.rs`) provides cryptographic privacy an
 5. **IPC Authentication**: Dedicated subkey (`ipc_auth_key`) for challenge-response mutual authentication using keyed BLAKE2b-MAC over a transcript with direction byte, client/server nonces, and filesystem salt.
 6. **Superblock Integrity**: Dedicated subkey (`superblock_mac_key`) for BLAKE2b-MAC over superblock canonical bytes, preventing downgrade and parameter tampering.
 7. **Keyslot Table Integrity**: Dedicated subkey (`keyslot_mac_key`) for BLAKE2b-MAC over the Block 0 keyslot region, binding all KEK-wrapped DEK slots to the superblock.
-8. **O(1) Password Change via Keyslot Re-encryption**: Replace a single password slot in the Keyslot table without re-encrypting file data, using the stable DEK and a new KEK derived from the new password ([`replace_password_slot`](repo://src/keyslot.rs#L430-L457)).
+8. **O(1) Password Change via Keyslot Re-encryption**: Replace a single password slot in the Keyslot table without re-encrypting file data, using the stable DEK and a new KEK derived from the new password ([`replace_password_slot`](repo://src/keyslot.rs#L628-L671)).
 
 ```mermaid
 flowchart TD
@@ -162,7 +162,7 @@ Directory entries store encrypted filenames as ASCII strings prefixed with `_e_`
 1. **Synthetic nonce** (SIV): `BLAKE2b-512("OIFS_SIV_FILENAME_V2_XCHACHA20" || filename_siv_key || parent_inode_le || plaintext)[:24]`
 2. **AAD**: `filename_aad_stack(parent_inode)` → `[AAD_KIND_FILENAME(0x03) | "OIFS-AAD-v1" | parent_inode_le]`
 3. **AEAD**: XChaCha20-Poly1305 with `filename_cipher_key`, synthetic nonce, and AAD.
-4. **Output**: `_e_` + Base64URL(`nonce || ciphertext || tag`).
+3. **Output**: `_e_` + Base64URL(`nonce || ciphertext || tag`).
 
 Decryption ([`decrypt_filename_authenticated`](repo://src/encryption.rs#L1320-L1480)) re-derives the expected SIV nonce from the candidate plaintext and compares in constant time. A legacy v1 fallback (12-byte ChaCha20Poly1305 nonce, `OIFS_SIV_FILENAME_V1`) is supported only for `encryption_version < 2`.
 
@@ -212,7 +212,7 @@ The MAC is verified on every unlock ([`verify_mac`](repo://src/keyslot.rs#L674-L
 
 ### O(1) password change
 
-[`replace_password_slot`](repo://src/keyslot.rs#L430-L457) locates the slot matching the old password (by unwrapping and constant-time comparing the DEK), then replaces **only that slot** with a fresh salt, Argon2 params, wrap nonce, and DEK wrapped under the new KEK. The stable DEK means **no file data re-encryption** is needed. The table MAC is updated atomically.
+[`replace_password_slot`](repo://src/keyslot.rs#L628-L671) locates the slot matching the old password (by unwrapping and constant-time comparing the DEK), then replaces **only that slot** with a fresh salt, Argon2 params, wrap nonce, and DEK wrapped under the new KEK. The stable DEK means **no file data re-encryption** is needed. The table MAC is updated atomically.
 
 ### Unlock flow
 
@@ -298,18 +298,3 @@ This binds the authentication to the specific filesystem instance and prevents c
 | Create encrypted image | `DiskManager::create_encrypted` / `format_encrypted` | Generates DEK, derives master key from password, creates Keyslot table, writes SuperBlock v3 |
 | Mount encrypted image | `DiskManager::open_encrypted` | `unlock_key_from_block0` → Keyslot or legacy KDF → verify MACs |
 | Change password | `DiskManager::change_password` | `KeyslotTable::replace_password_slot` (O(1), no data re-encryption) |
-| Add recovery key | `KeyslotTable::add_raw_key_slot` | Raw 32-byte KEK with 16-byte `key_id` |
-| Add post-quantum slot | `KeyslotTable::add_kem_slot` | Requires `KemWrapper` implementation |
-| List slots | `KeyslotTable::list_info` | Returns `KeyslotInfo` without secrets |
-| Remove slot | `KeyslotTable::remove_slot` | Refuses removing last slot; updates `table_mac` |
-
-## Testing highlights
-
-- **Kani proofs** for `Argon2Params::validate` bounds, keyslot header/TLV parsing panic-freedom, AAD domain separation injectivity ([`keyslot.rs`](repo://src/keyslot.rs#L1070-L1140)).
-- **Round-trip tests** for password, raw key, and X-Wing slots with tamper guards (bit-flip in MAC/params fails verification) ([`keyslot.rs`](repo://src/keyslot.rs#L950-L1030)).
-- **Block path exhaustive proofs** for inode pointer tree (direct/single/double/triple) including 511-slot CRC layout ([`inode.rs`](repo://src/inode.rs#L280-L420)).
-- **Short-message fast path** validation for XChaCha20-Poly1305 scalar implementation matching NEON output byte-for-byte ([`encryption.rs`](repo://src/encryption.rs#L736-L830)).
-
----
-
-**Related pages**: [Inode & Directory](../architecture/inode_and_directory.md), [Journal & WAL](../architecture/journal.md), [Superblock & Layout](../architecture/superblock_and_layout.md), [Encrypted Workflows](../workflows/encrypted_workflows.md)

@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:46a50657140f94d2a1967dff6d006911759117e6fb0b163a3739a7b804a3d78c",
+  "pageVersion": "sha256:d93074cc824cf14f984f13280c9831438e49a890eba726f2fd94d9575982dc15",
   "claims": [
     {
       "id": "claim_269cf6c26a6f4bf59d8a091af2ac4c4c",
       "statement": "OIFS supports five compression modes: Always (compress all data regardless of size), Never (store data uncompressed with compressed_size = 0), Auto (default: compress when data size >= 8KB and only if compression reduces size), Stream (full-file stream compression with explicit Zstd compression level), and Seekable (seekable chunked compression with 64KB independent chunks and explicit Zstd level).",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L195-L214",
+          "resource": "repo://src/disk.rs#L214-L233",
           "version": "repo-lines-v1:sha256:37d238f80248c74a1d3e75f5573cc3e2617215d653068336962b725654d33c4a:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMyOTYxNjVmMTdkODUyNzhkNzI3ODYwMDRiZDQ5MjlhMGI2ZTRlMjQxNGJmZjI3ODBmMWM5ZDQ4OTYwZWUxMzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmMGNkYjk3MmE3YmZiN2VkMjQ2ZjlmZjY3MjM4NWU1NWY0OTY4ZmMxMTA0M2RjNWI2ODRkNTFkZmEzMWRiY2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ0ZThhYjg1YzJjYmQ5NjRiMmY1Y2ZkMjVjOTY5YTBiZTFlYWY1OTViOTA5ZmM2NmYwNzk2MzBiYTAzNDdkNTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMxZDYxZjhlZmQyNTNmMGVjNTk3ZjY4MjQxODM2N2QzNzk5NjZhOTU0N2FkMzU5OWQ1M2ZhNzI1MjMzZTk1MWEifQ"
         },
         {
@@ -73,7 +73,7 @@
           "version": "repo-lines-v1:sha256:e4537c8f234e64b8ce41f8a467ec8e1056e50d1ebbb891690a65ad0052d5ce28:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ1MjQwODE3Nzk1MDY1ZDNiNmFhYmEzZDQxYzFhODFhZWIxMTlmZmNlNmQxNTY3MTgyMTFmZjNhZmM3OTU2ODMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJhYzJiYzc1YjdhMWI4N2QwZjFlMjJjMGMyNDVmYmM5MzZiNmVkYzAyYzI2NjQ4OWMxMzliYWMxNjJhMjIwNzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEyNGMwYzc0NmMzYTZmYjRjMTY5ZDQ4NjczZTBiNDdiMGZjYzgwYjBhNGYyYTA1MTEwNGVmMGIwZjI0ODdkODQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUwMjQwODFiYmMzNTJmODU2ZTU4ODk2OWQ1YWRiM2UwMTYwN2NiZGZmZGVkMGE4NDBhNmVmOGZlNTVhMTJmYjQifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L195-L203",
+          "resource": "repo://src/disk.rs#L214-L222",
           "version": "repo-lines-v1:sha256:6c396ba560a453838ae62670186a157ae98b2ee068ab21c480473ba80689e385:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzI5NjE2NWYxN2Q4NTI3OGQ3Mjc4NjAwNGJkNDkyOWEwYjZlNGUyNDE0YmZmMjc4MGYxYzlkNDg5NjBlZTEzNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODgxZDhlYzZiZTI2Yjk0MjZhODg2OTUzNmE2ODFkMDExZGE4YjcxMmZhMjI4MDJjNzkwYzBkYzdiNGUwY2UzZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDRlOGFiODVjMmNiZDk2NGIyZjVjZmQyNWM5NjlhMGJlMWVhZjU5NWI5MDlmYzY2ZjA3OTYzMGJhMDM0N2Q1OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDhlYzE4YWJlNjkxNzMwYTUzNjQzZDFmNWQ1N2U0MzVjM2NiZWEyNmRlODVmZjc2NDJkZTNiYmJiMzMxMjIxZSJ9"
         },
         {
@@ -106,7 +106,7 @@
     },
     {
       "id": "claim_9226a6495223498ea3f41c4bdf73390d",
-      "statement": "The persistent scoped worker pool (`zstd_pool::par_for_index`) provides thread-local Zstd contexts (one CCtx and one DCtx per thread per compression level for single-frame operations, plus dedicated contexts for dictionary and streaming operations) and global context pools (up to 32 pooled CCtx per level, 32 pooled DCtx total). The ZstdDictRegistry caches raw dictionaries (max 64), DDicts (max 64, one per dict_id), and CDicts (max 256, keyed by (dict_id, level)). The calling thread always participates inline to avoid thundering-herd wakeups on small workloads.",
+      "statement": "The persistent scoped worker pool (`zstd_pool::par_for_index`) provides thread-local Zstd contexts: one compressor (CCtx) per compression level, one shared decompressor (DCtx) for single-frame operations, plus dedicated contexts for dictionary compression (DICT_COMPRESSOR), dictionary decompression (DICT_DECOMPRESSOR), zero-memset vector decompression (FAST_VEC_DECOMPRESSOR), and streaming decompression (STREAM_DECOMPRESSOR with 64 KiB scratch buffer and dictionary fingerprint caching). Global pools hold up to 32 pooled compressors per level and 32 pooled decompressors total. The ZstdDictRegistry caches raw dictionaries (max 64), DDicts (max 64, one per dict_id), and CDicts (max 256, keyed by (dict_id, level)). The calling thread always participates inline to avoid thundering-herd wakeups on small workloads.",
       "evidence": [
         {
           "resource": "repo://src/zstd_pool.rs#L18-L19",
@@ -125,18 +125,22 @@
           "version": "repo-lines-v1:sha256:9897d1496db933a015c8445f1a24241bbe596eef824b4f3cb90e8555bd8844c0:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTg5N2QxNDk2ZGI5MzNhMDE1Yzg0NDVmMWEyNDI0MWJiZTU5NmVlZjgyNGI0ZjNjYjkwZTg1NTViZDg4NDRjMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTg5N2QxNDk2ZGI5MzNhMDE1Yzg0NDVmMWEyNDI0MWJiZTU5NmVlZjgyNGI0ZjNjYjkwZTg1NTViZDg4NDRjMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDg0NDk1Y2NhOTI1MzA2YWE1MDE1OTk2NWMxOTliYTI2MDM5ODZlZjUyODlmNjZlZTc2MzEwM2YwNjMwYzQwOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDNkZmYzZTQ5ZTliZWFmODAzOWQwY2VlNjVlNjc1MjgxZDhhZmZjNjVjZjcwYTljOTdhOTVmMmNlODg1NmY0YyJ9"
         },
         {
-          "resource": "repo://src/zstd_pool.rs#L42-L56",
-          "version": "repo-lines-v1:sha256:8c28d5f92b91bcd1b9ec775266d4df5d700a3ffad943e3bdcf67d72f880b283b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRhYzEyYzIyYTMyOWU1Yzg1MWJlMmRlN2NiOThlYjIxZTdiMDhmNjQyNDE3ZWM1ZDM0MmIyZThjYzMwOTA5OWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM1OTVjZGI1NDdiYmVjM2FkMWYzYmIxYzU3NjUxNzdkYjRjMmExZmM4OWUwZTI0ZTlmYmRmZDkxYmMxYTFmZjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVhNmE2ZTZjMTMxNGNlMWRlNzllMDVhZTM4NjNmMTA5N2U2ZjUzN2M2NjMyM2IxNjU5N2IzMmVhNTQwZWExMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhjOWFmYjU0MjFiZjRjYjE4NDczZGM5ZDhkNDhkOGQ5YWEzNWFhOWU1MmNkMzgwNGNkN2NlZjM4OWY0OWM3MTMifQ"
+          "resource": "repo://src/zstd_pool.rs#L42-L94",
+          "version": "repo-lines-v1:sha256:691fc04b2bd6a6cc07b14da1fa612283e36a8bbd30423d2536d587c435fccde4:eyJzZWxlY3RlZExpbmVDb3VudCI6NTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRhYzEyYzIyYTMyOWU1Yzg1MWJlMmRlN2NiOThlYjIxZTdiMDhmNjQyNDE3ZWM1ZDM0MmIyZThjYzMwOTA5OWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRkZTFmYTFmN2Q2ZDY3NjFlZTVmYWI1MzRlNTg0MDgyNmNhNmZjZWRhMDVmZTY0NzU1ZGI2ODlkODk5MjIzMGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVhNmE2ZTZjMTMxNGNlMWRlNzllMDVhZTM4NjNmMTA5N2U2ZjUzN2M2NjMyM2IxNjU5N2IzMmVhNTQwZWExMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc2NzQ3OTZmZGNlZTFiMTUyMThlZGQxMjcyMDQyOWQwMDFkNjk1ZGI4MTJjMjIyOGM4NjUwOGYzODc3ZmMyYjMifQ"
         },
         {
-          "resource": "repo://src/zstd_pool.rs#L580-L900",
-          "version": "repo-lines-v1:sha256:7ecdc40b96e353d8b60d82ea23245242a5ad425e17fa2b9202ed7d5299cd6191:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5NGM3YjRmNzY4MTY2NDBiNzEwY2NmMDI4NjIyOTY5NzEyMDc4YmQxODQwOWVjMDEwYWVjNzliMWY3OTFlMDJkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmZDNhM2Y5ZTA3YTRhZDY2NDAwZTNkMDYwYTU2MTIyZTM4OTcyNjcwY2YyYTBkMDNlMDM1NDU3OWJiYWUwYTIyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkZjc3NWY4MWRhM2E0MDg2ODJmOGM0NTJkNWFiNzQ0OGE3MGQ0YjQ4MzAzYjFkYmMxZWQxODFlNzA4OGMwY2IyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkN2FkNzY5NGIyNTNjYzdhYjU2NmQ5MWNhYmM2MzZhYjJkNjc2NTlkYjY1MTU5NTQzNzBlMjEyYWJjNzZmYTcxIn0"
+          "resource": "repo://src/zstd_pool.rs#L700-L770",
+          "version": "repo-lines-v1:sha256:440d7ece6fd0f720c13e5e571e0343af39649a40e508bd7260b006d6729ff9c2:eyJzZWxlY3RlZExpbmVDb3VudCI6NzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkwZWNhMTUyM2NhNGQ0NmRlZWNjZTE5YzZhOWJjZThlZjBjOGZjOWMyODkxYzUwN2YxNjNlZmU1YjE0MmZjZWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFmNmMwYzEyMTBhZjM4NWVkNWYxMjBiMmQ1ZDg5ZmIyZjg1ODkzZGIzMDg4ZjY0NmRhN2Q0ZDc2YzBhODJkMWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUyOWQ5OGQ4YWVmMzQwMzhiODYzNWMxNDg2Zjg2YWRlNjk2ZjYyZmQ4ZjA3YzA2YjkyODVmMTg1YmRlMGFkOWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhiYzdhM2ZmZDNhODRjODc0MTc2MWFlZDNiMjlhZTdmNmNhYWQyNzY5MTZmMDRhNzBlYWIwMGE2NDAxM2UyYTQifQ"
+        },
+        {
+          "resource": "repo://src/zstd_pool.rs#L771-L880",
+          "version": "repo-lines-v1:sha256:327861e6818f602d9141cd72a8066d46cc1cf8f089cdd6f5032309813176fc0b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4OGE1MWY4YmExOTlmOWViODU4MzcxNWE0OTg3OGMxMjZiYmY0MWNjYzdmZjdjMmI1NGRmNTRmMzY0M2U0MTg4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1OTk2NWYzNjEzZWJiMDFjNjRkNDYzZjQ5ZDQ3NTc4YmYzNjhiNzdkOTNjZTY2MjJkODEyZjBkMjNkNjc3N2M4IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1NTQ3MTUyMTk0ZjA2M2U0MzE4MzA0MTIyMGE4ODhiZWQ1M2ZhODEyMmZlMTk4ZmIxOGVlYzk4MWVkMjEyYmYxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyZjY3MTRkOThlYzgwNWFhNGZkOGYxZGZiMmM5MGMzYmIxOGY2OGExNTZiNDczNDA5ODRlYjliMmNkZTdkMGU3In0"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-17T14:42:28.745Z"
+    "at": "2026-12-22T15:22:16.334Z"
   }
 }

@@ -5,11 +5,11 @@ description: "Central coordinator for OIFS storage: image open/create, superbloc
 tags: ["disk-manager", "persistence", "storage", "durability", "encryption", "compression", "superblock", "inode", "reflink", "atomic-rename", "resize"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-17T14:42:28.745Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 # DiskManager & Persistence
@@ -18,7 +18,7 @@ generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
 
 ## DiskManagerInner State
 
-Internally, state is maintained by `DiskManagerInner` ([`src/disk.rs#L191-L213`](../../src/disk.rs#L191-L213)), wrapped in an `Arc<SendRwLock<CachePadded<DiskManagerInner>>>` ([`src/disk.rs#L941-L944`](../../src/disk.rs#L941-L944)) using a custom writer-preferring read-write lock whose guards are `Send` + `Sync`:
+Internally, state is maintained by `DiskManagerInner` ([`src/disk.rs#L191-L213`](../../src/disk.rs#L191-L213)), wrapped in an `Arc<SendRwLock<CachePadded<DiskManagerInner>>>` ([`src/disk.rs#L1168-L1168`](../../src/disk.rs#L1168-L1168)) using a custom writer-preferring read-write lock whose guards are `Send` + `Sync` ([`src/sync.rs#L19-L56`](../../src/sync.rs#L19-L56)):
 
 - **`file`**: The underlying host image file handle with an exclusive POSIX advisory lock (`F_OFD_SETLK` with `F_WRLCK` for read-write, `F_RDLCK` for read-only).
 - **`backing`**: The active storage engine (`ImageBacking`) supporting `Mmap` (shared `PROT_READ|PROT_WRITE`), `MmapReadOnly` (shared `PROT_READ`), `Pread`, and `IoUring` backends.
@@ -41,9 +41,37 @@ Internally, state is maintained by `DiskManagerInner` ([`src/disk.rs#L191-L213`]
 - **`sync_mutex`**: `Mutex<()>` — serializes `flush`/`flush_async` to prevent redundant writeback storms.
 - **`fencing_slot` / `fencing_slot_raw`**: Monotonic master-epoch token in Block 0 `[192..256)` for writer fencing across remounts.
 
-## Open / Create / Mount Flows
+## OpenOptions — Fluent Builder for Open/Create/Mount
 
-`DiskManager` exposes a family of factory methods that cover all common provisioning scenarios:
+[`OpenOptions`](../../src/open_options.rs#L1-L271) is the preferred fluent builder for configuring and opening or creating a `DiskManager` image, replacing the positional `DiskManager::open_*` helpers.
+
+```rust
+use oifs::prelude::*;
+
+let dm = OpenOptions::new()
+    .size_mb(32)
+    .journal(true)
+    .storage_mode(StorageMode::Mmap)
+    .open("workspace.img")?;
+```
+
+### Configuration Options
+
+| Method | Effect |
+|--------|--------|
+| `size_bytes(bytes)` / `size_mb(mib)` | Initial container size when creating a new image (default 16 MiB). |
+| `journal(enabled)` | Enable/disable the CRC32C Metadata WAL when creating a new image (default `true`). |
+| `read_only(read_only)` | Open existing image in strictly read-only mode (`O_RDONLY`, shared OS lock, `PROT_READ` mmap, zero disk writes). |
+| `password(passphrase)` | Passphrase used to create or unlock an encrypted image (redacted from `Debug`, zeroed on drop). |
+| `cipher(cipher)` | AEAD cipher suite for new encrypted images (`Aes256Gcm`, `XChaCha20Poly1305`). |
+| `argon2_params(params)` | Persisted Argon2id parameters for new encrypted images. |
+| `storage_mode(mode)` | Explicit backing storage engine (`Mmap`, `MmapReadOnly`, `FileIo`, `IoUring`). |
+| `durability(mode)` | Override the `DurabilityMode` immediately after opening (read-write only). |
+| `auto_grow(config)` | Apply `AutoGrowConfig` immediately after opening (read-write only). |
+
+### Factory Methods (Legacy, Still Supported)
+
+All factory methods converge on the internal `init_or_open_with_key_and_cipher_and_argon2` ([`src/disk.rs#L2873`](../../src/disk.rs#L2873)):
 
 | Method | Use Case | Journal | Encryption | StorageMode |
 |--------|----------|---------|------------|-------------|
@@ -57,8 +85,6 @@ Internally, state is maintained by `DiskManagerInner` ([`src/disk.rs#L191-L213`]
 | `open_read_only_with_storage_mode(path, pwd, mode)` | Encrypted read-only + explicit I/O | N/A | Optional | Explicit |
 
 ### Mount Sequence (`init_or_open_with_key_and_cipher_and_argon2`)
-
-All factory methods converge on the internal `init_or_open_with_key_and_cipher_and_argon2` ([`src/disk.rs#L2873`](../../src/disk.rs#L2873)) which performs the following atomic mount sequence:
 
 1. **File Lock Acquisition** ([`src/disk.rs#L3150-L3180`](../../src/disk.rs#L3150-L3180))
    - Read-write: `fcntl(F_OFD_SETLK, F_WRLCK)` — exclusive open-file-description lock; fails if another process holds any lock.
@@ -107,7 +133,7 @@ The resulting `DiskManager` is `Clone` + `Send + Sync`; all public methods acqui
 
 ### ReadSession
 
-[`ReadSession`](../../src/disk.rs#L12871-L13100) holds a shared read lock (`SendRwLockReadGuard`) over the filesystem for its entire lifetime. Created via [`DiskManager::begin_read`](../../src/disk.rs#L7338-L7347), it eliminates per-call `RwLock` atomic reader-count contention across concurrent reader threads.
+[`ReadSession`](../../src/disk.rs#L12962-L13100) holds a shared read lock (`SendRwLockReadGuard`) over the filesystem for its entire lifetime. Created via [`DiskManager::begin_read`](../../src/disk.rs#L7425-L7429), it eliminates per-call `RwLock` atomic reader-count contention across concurrent reader threads.
 
 Key properties:
 - **Send + Sync** — safe to move across threads.
@@ -147,9 +173,9 @@ pub enum PinnedReadSlice<'s> {
 
 Derefs to `&[u8]` for seamless use with any byte-slice consumer.
 
-## OIFSAsyncTask (Inline Fast-Path & Group-Commit)
+## OifsAsyncTask (Inline Fast-Path & Group-Commit)
 
-[`OifsAsyncTask<T>`](../../src/disk.rs#L13377-L13570) is a unified async handle implementing `Future` for zero-dependency `.await` in any Rust runtime (`tokio`, `smol`, `futures::executor::block_on`), while also supporting synchronous polling (`is_ready`, `try_take`) and blocking wait (`wait`).
+[`OifsAsyncTask<T>`](../../src/disk.rs#L13466-L13660) is a unified async handle implementing `Future` for zero-dependency `.await` in any Rust runtime (`tokio`, `smol`, `futures::executor::block_on`), while also supporting synchronous polling (`is_ready`, `try_take`) and blocking wait (`wait`).
 
 ### Inline Fast-Path
 
@@ -165,7 +191,7 @@ When work cannot complete inline, `OifsAsyncTask::spawn(work)` submits a closure
 
 ## Durability Modes
 
-[`DurabilityMode`](../../src/disk.rs#L220-L260) controls when and how `msync` is called on the backing memory map. Shared mappings (`MAP_SHARED`) write directly to the OS page cache, ensuring modifications survive process crashes. Durability policies balance power-loss resilience against write throughput.
+[`DurabilityMode`](../../src/disk.rs#L329-L365) controls when and how `msync` is called on the backing memory map. Shared mappings (`MAP_SHARED`) write directly to the OS page cache, ensuring modifications survive process crashes. Durability policies balance power-loss resilience against write throughput.
 
 | Mode | Behavior | Guarantees | Typical Use Case |
 |------|----------|------------|------------------|
@@ -176,9 +202,9 @@ When work cannot complete inline, `OifsAsyncTask::spawn(work)` submits a closure
 
 ### Implementation Details
 
-- **`sync_mutation_ranges`** ([`src/disk.rs#L752`](../../src/disk.rs#L752)): Dispatches based on `durability_mode`.
+- **`sync_mutation_ranges`** ([`src/disk.rs#L771`](../../src/disk.rs#L771)): Dispatches based on `durability_mode`.
   - `Lazy`: no-op.
-  - `RangeAsync`: coalesces adjacent/overlapping ranges with a `BLOCK_SIZE` bridge, accumulates in `pending_async_ranges`; triggers inline drain when thresholds exceeded (`RANGE_ASYNC_BATCH_OPS=64`, `RANGE_ASYNC_BATCH_BYTES=1 MiB`, 256 ranges); otherwise sets `async_drain_ready` for background drain.
+  - `RangeAsync`: coalesces adjacent/overlapping ranges with a `BLOCK_SIZE` bridge, accumulates in `pending_async_ranges`; triggers inline drain when thresholds exceeded (`RANGE_ASYNC_BATCH_OPS=64`, `RANGE_ASYNC_BATCH_BYTES=4 MiB`, 256 ranges); otherwise sets `async_drain_ready` for background drain.
   - `Strict`: coalesces ranges with `STRICT_GAP_BRIDGE_BYTES=64 KiB`; uses ranged `flush_range` when backed by Mmap or ≤4 ranges; falls back to full `flush()` otherwise.
   - `LegacyWholeMmapAsync`: calls `flush_async()` on the backing.
 
@@ -233,9 +259,55 @@ The `inode_write_gen` (4096 slots, indexed by `inode_id & 4095`) provides lock-f
 
 Zero-copy contiguous Mmap fast path for unencrypted compressed files avoids allocating/copying compressed blocks.
 
+## WriteBatch & BatchCommitResult (Explicit Multi-Operation Batches)
+
+[`WriteBatch`](../../src/disk/batch.rs#L61-L135) allows coalescing multiple `CreateFileWithData`, `Mkdir`, `Delete`, and `Rename` operations into a single atomic commit.
+
+### BatchOp Types
+
+```rust
+pub enum BatchOp {
+    CreateFileWithData { parent_inode_id: u64, name: String, data: Vec<u8>, compression_mode: CompressionMode, filter_config: FilterConfig },
+    Mkdir { parent_inode_id: u64, name: String },
+    Delete { parent_inode_id: u64, name: String },
+    Rename { old_parent_inode_id: u64, old_name: String, new_parent_inode_id: u64, new_name: String },
+}
+```
+
+### Usage
+
+```rust
+let mut batch = dm.begin_write_batch();
+batch.create_file_with_data(parent, "file1.txt", b"data", CompressionMode::Zstd { level: 3 });
+batch.mkdir(parent, "subdir");
+batch.rename(old_parent, "old.txt", new_parent, "new.txt");
+let result = batch.commit()?;
+```
+
+### BatchCommitResult
+
+[`BatchCommitResult`](../../src/disk/batch.rs#L45-L53) summarizes the commit outcome:
+
+```rust
+pub struct BatchCommitResult {
+    pub created_inodes: Vec<u64>,      // Inode IDs allocated for CreateFileWithData and Mkdir ops, in batch order
+    pub ops_executed: usize,            // Total number of operations executed from the batch
+    pub wal_transactions: usize,        // Number of WAL transactions committed (0 when journaling is disabled)
+}
+```
+
+### Execution Stages
+
+1. **Validation**: Validates filenames syntactically before any lock acquisition.
+2. **Stage 1 + 2 (Lock-Free Compression)**: Prepares all payloads (compression, encryption, filters) outside locks.
+3. **Capacity Reservation**: Ensures sufficient free blocks/inodes via `ensure_capacity_for`.
+4. **Stage 3 (Exclusive Write Lock)**: Atomic pre-validation (no partial commits on logical errors), then commits via:
+   - **Journaled**: One or more WAL transactions (capped at `BATCH_WAL_BUDGET=96 KiB` per commit to stay within the 128 KiB ring).
+   - **Legacy**: Single exclusive lock acquisition with one coalesced range-sync pass.
+
 ## Atomic Rename Implementation
 
-[`rename_detailed_inner`](../../src/disk.rs#L10688) implements POSIX `renameat2` semantics with `RENAME_NOREPLACE` option. All mutations are staged in memory as post-images of directory blocks and inodes, then committed atomically.
+[`rename_detailed_inner`](../../src/disk.rs#L10769) implements POSIX `renameat2` semantics with `RENAME_NOREPLACE` option. All mutations are staged in memory as post-images of directory blocks and inodes, then committed atomically.
 
 ### Crash-Safe Algorithm
 
@@ -269,8 +341,9 @@ Zero-copy contiguous Mmap fast path for unencrypted compressed files avoids allo
 
 On mount of a journaled image:
 1. `JournalRing::open` reads header, validates magic.
-2. `recover(|ops| ...)` walks frames from `tail` to `head`, decodes each (CRC32C verified), applies `MetadataOp` in-place.
-3. After replay, header updated: `cleanly_unmounted = true`, `tail = head`, `tx_seq` preserved.
+2. `recover(|ops| ...)` ([`src/journal.rs#L1875-L1910`](../../src/journal.rs#L1875-L1910)) walks frames from `tail` to `head`, decodes each (CRC32C verified), applies `MetadataOp` in-place.
+3. `recover_with_min_epoch(min_epoch, apply)` filters out stale zombie frames (`0 < tx.master_epoch < min_epoch`).
+4. After replay, header updated: `cleanly_unmounted = true`, `tail = head`, `tx_seq` preserved.
 
 ### AllocSim (Allocation Staging)
 

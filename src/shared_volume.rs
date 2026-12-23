@@ -87,6 +87,15 @@ pub(crate) const TWO_PHASE_COW_THRESHOLD_BYTES: usize = 64 * 1024;
 
 pub(crate) use oifs_verified_extents::{estimate_indirect_blocks_needed, try_for_each_phys_run};
 
+/// Result of staging a directory entry insertion, including any newly allocated
+/// or modified `OIND` indirect pointer blocks.
+pub(crate) struct DirInsertPlan {
+    pub(crate) dir_blk_phys: u64,
+    pub(crate) dir_blk_bytes: [u8; BLOCK_SIZE],
+    pub(crate) indirect_writes: Vec<(u64, [u8; BLOCK_SIZE])>,
+    pub(crate) newly_allocated: Vec<u64>,
+}
+
 /// Snapshot observability counters for a [`SharedVolume`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SharedVolumeMetrics {
@@ -2824,9 +2833,12 @@ impl SharedVolumeInner {
         let file = self.coord.file_arc();
         let mut sb = self.superblock_copy();
         let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
+        let ind_cache = IndirectReadCache::default();
         let mut blk = [0u8; BLOCK_SIZE];
         for i in 0..n_blocks {
-            let Some(phys) = self.resolve_block_read(&file, &mut sb, dir_inode, i)? else {
+            let Some(phys) =
+                self.resolve_block_cached(&file, &mut sb, dir_inode, &ind_cache, i)?
+            else {
                 continue;
             };
             if phys == 0 {
@@ -2853,10 +2865,13 @@ impl SharedVolumeInner {
         let file = self.coord.file_arc();
         let mut sb = self.superblock_copy();
         let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
+        let ind_cache = IndirectReadCache::default();
         let mut out = Vec::new();
         let mut blk = [0u8; BLOCK_SIZE];
         for i in 0..n_blocks {
-            let Some(phys) = self.resolve_block_read(&file, &mut sb, dir_inode, i)? else {
+            let Some(phys) =
+                self.resolve_block_cached(&file, &mut sb, dir_inode, &ind_cache, i)?
+            else {
                 continue;
             };
             if phys == 0 {
@@ -4330,7 +4345,7 @@ impl SharedVolumeInner {
         };
 
         let mut db_buf = load_data_bitmap(&file, &sb)?;
-        let (dir_blk_phys, dir_blk_bytes, new_dir_blk_alloc) = self.prepare_dir_insert(
+        let plan = self.prepare_dir_insert(
             &file,
             &mut sb,
             &mut db_buf,
@@ -4342,12 +4357,14 @@ impl SharedVolumeInner {
         parent_inode.modified_at = now_unix_secs();
         parent_inode.generation = parent_inode.generation.wrapping_add(1).max(1);
 
-        let mut ops = Vec::with_capacity(5);
+        let db_dirty = !plan.newly_allocated.is_empty();
+        let mut ops =
+            Vec::with_capacity(4 + plan.newly_allocated.len() + plan.indirect_writes.len());
         ops.push(MetadataOp::SetInodeBitmap {
             inode_id: child_id,
             allocated: true,
         });
-        if let Some(b) = new_dir_blk_alloc {
+        for &b in &plan.newly_allocated {
             ops.push(MetadataOp::SetDataBitmap {
                 block_id: b,
                 allocated: true,
@@ -4357,10 +4374,17 @@ impl SharedVolumeInner {
             inode_id: child_id,
             inode_bytes: Box::new(encode_v2(&child_inode)),
         });
+        for (ind_blk, ind_bytes) in &plan.indirect_writes {
+            ops.push(MetadataOp::WriteBlockSlice {
+                block_id: *ind_blk,
+                offset: 0,
+                data: ind_bytes.to_vec(),
+            });
+        }
         ops.push(MetadataOp::WriteBlockSlice {
-            block_id: dir_blk_phys,
+            block_id: plan.dir_blk_phys,
             offset: 0,
-            data: dir_blk_bytes.to_vec(),
+            data: plan.dir_blk_bytes.to_vec(),
         });
         ops.push(MetadataOp::WriteInode {
             inode_id: parent_id,
@@ -4375,13 +4399,20 @@ impl SharedVolumeInner {
             &mut hints,
             &ops,
             || {
-                // Crash-safe order: child inode & bitmaps FIRST, directory entry & parent SECOND.
+                // Crash-safe order: child inode & bitmaps FIRST, indirect & dir blocks SECOND, parent LAST.
                 file_write_all_at(&file, ib_off, &ib_buf)?;
-                if new_dir_blk_alloc.is_some() {
+                if db_dirty {
                     file_write_all_at(&file, db_off, &db_buf)?;
                 }
                 self.write_inode_direct(&file, &sb, child_id, &child_inode)?;
-                file_write_all_at(&file, dir_blk_phys * BLOCK_SIZE as u64, &dir_blk_bytes)?;
+                for (ind_blk, ind_bytes) in &plan.indirect_writes {
+                    file_write_all_at(&file, *ind_blk * BLOCK_SIZE as u64, ind_bytes)?;
+                }
+                file_write_all_at(
+                    &file,
+                    plan.dir_blk_phys * BLOCK_SIZE as u64,
+                    &plan.dir_blk_bytes,
+                )?;
                 self.write_inode_direct(&file, &sb, parent_id, &parent_inode)?;
                 Ok(())
             },
@@ -4596,14 +4627,19 @@ impl SharedVolumeInner {
         } else {
             None
         };
-        let (ins_blk, ins_bytes, new_alloc) = if let Some((blk_id, existing_blk)) = reuse_dst_blk
+        let plan = if let Some((blk_id, existing_blk)) = reuse_dst_blk
             && self
                 .try_insert_into_block(&mut existing_blk.clone(), target_id, stored_dst)
                 .is_some()
         {
             let mut updated = existing_blk;
             let _ = self.try_insert_into_block(&mut updated, target_id, stored_dst);
-            (blk_id, updated, None)
+            DirInsertPlan {
+                dir_blk_phys: blk_id,
+                dir_blk_bytes: updated,
+                indirect_writes: Vec::new(),
+                newly_allocated: Vec::new(),
+            }
         } else {
             self.prepare_dir_insert(
                 &file,
@@ -4615,22 +4651,37 @@ impl SharedVolumeInner {
                 &mut hints.free_block_hint,
             )?
         };
-        if let Some(b) = new_alloc {
+        for &b in &plan.newly_allocated {
             db_dirty = true;
             ops.push(MetadataOp::SetDataBitmap {
                 block_id: b,
                 allocated: true,
             });
         }
+        for (ind_blk, ind_bytes) in plan.indirect_writes {
+            ops.push(MetadataOp::WriteBlockSlice {
+                block_id: ind_blk,
+                offset: 0,
+                data: ind_bytes.to_vec(),
+            });
+            if let Some(slot) = block_writes.iter_mut().find(|(b, _)| *b == ind_blk) {
+                slot.1 = ind_bytes;
+            } else {
+                block_writes.push((ind_blk, ind_bytes));
+            }
+        }
         ops.push(MetadataOp::WriteBlockSlice {
-            block_id: ins_blk,
+            block_id: plan.dir_blk_phys,
             offset: 0,
-            data: ins_bytes.to_vec(),
+            data: plan.dir_blk_bytes.to_vec(),
         });
-        if let Some(slot) = block_writes.iter_mut().find(|(b, _)| *b == ins_blk) {
-            slot.1 = ins_bytes;
+        if let Some(slot) = block_writes
+            .iter_mut()
+            .find(|(b, _)| *b == plan.dir_blk_phys)
+        {
+            slot.1 = plan.dir_blk_bytes;
         } else {
-            block_writes.push((ins_blk, ins_bytes));
+            block_writes.push((plan.dir_blk_phys, plan.dir_blk_bytes));
         }
 
         if same_parent {
@@ -4736,11 +4787,16 @@ impl SharedVolumeInner {
         child_id: u64,
         stored_name: &str,
         block_hint: &mut u64,
-    ) -> Result<(u64, [u8; BLOCK_SIZE], Option<u64>), DiskManagerError> {
+    ) -> Result<DirInsertPlan, DiskManagerError> {
         let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
+        let ind_cache = IndirectReadCache::default();
         let mut blk = [0u8; BLOCK_SIZE];
-        for i in 0..n_blocks {
-            if let Some(phys) = self.resolve_block_read(file, sb, dir_inode, i)?
+
+        // Probe tail block first (O(1) append fast path), then older blocks to reclaim slack.
+        if n_blocks > 0 {
+            let tail_idx = n_blocks - 1;
+            if let Some(phys) =
+                self.resolve_block_cached(file, sb, dir_inode, &ind_cache, tail_idx)?
                 && phys != 0
             {
                 file_read_exact_at(file, phys * BLOCK_SIZE as u64, &mut blk)?;
@@ -4748,22 +4804,56 @@ impl SharedVolumeInner {
                     .try_insert_into_block(&mut blk, child_id, stored_name)
                     .is_some()
                 {
-                    return Ok((phys, blk, None));
+                    return Ok(DirInsertPlan {
+                        dir_blk_phys: phys,
+                        dir_blk_bytes: blk,
+                        indirect_writes: Vec::new(),
+                        newly_allocated: Vec::new(),
+                    });
+                }
+            }
+            for i in 0..tail_idx {
+                if let Some(phys) =
+                    self.resolve_block_cached(file, sb, dir_inode, &ind_cache, i)?
+                    && phys != 0
+                {
+                    file_read_exact_at(file, phys * BLOCK_SIZE as u64, &mut blk)?;
+                    if self
+                        .try_insert_into_block(&mut blk, child_id, stored_name)
+                        .is_some()
+                    {
+                        return Ok(DirInsertPlan {
+                            dir_blk_phys: phys,
+                            dir_blk_bytes: blk,
+                            indirect_writes: Vec::new(),
+                            newly_allocated: Vec::new(),
+                        });
+                    }
                 }
             }
         }
 
-        if n_blocks >= DIRECT_BLOCKS {
+        let ppb = self.ptrs_per_block();
+        if BlockPath::from_logical_with_ptrs(n_blocks, ppb).is_none() {
             return Err(io_invalid_input(
-                "SharedVolume directory direct-block limit reached in MVP",
+                "Directory exceeds maximum inode addressing capacity",
             ));
         }
+
         let mut allocated = allocate_data_blocks_from_buf(db_buf, sb, 1, block_hint);
         for _ in 0..2 {
-            if !allocated.is_empty() || !self.try_grow_in_place(file, sb, 1)? {
+            if !allocated.is_empty() {
                 break;
             }
-            *db_buf = load_data_bitmap(file, sb)?;
+            let old_len = db_buf.len();
+            let old_buf = db_buf.clone();
+            if !self.try_grow_in_place(file, sb, 1)? {
+                break;
+            }
+            let mut fresh = load_data_bitmap(file, sb)?;
+            let copy_len = old_len.min(fresh.len());
+            fresh[..copy_len].copy_from_slice(&old_buf[..copy_len]);
+            *db_buf = fresh;
             allocated = allocate_data_blocks_from_buf(db_buf, sb, 1, block_hint);
         }
         let phys = *allocated.first().ok_or(DiskManagerError::Allocator(
@@ -4772,12 +4862,23 @@ impl SharedVolumeInner {
         blk.fill(0);
         self.try_insert_into_block(&mut blk, child_id, stored_name)
             .ok_or_else(|| io_invalid_input("Directory entry too large for block"))?;
-        dir_inode.blocks[n_blocks] = phys;
+
+        let mut ind_overlay = chunked::IndirectOverlay::new(self, file, self.metadata_crc, ppb);
+        ind_overlay.set_slot(sb, db_buf, block_hint, dir_inode, n_blocks, phys)?;
         dir_inode.size = ((n_blocks + 1) * BLOCK_SIZE) as u64;
-        if n_blocks + 1 > 4 {
+        if n_blocks + 1 > crate::inode::LARGE_DIR_BLOCK_THRESHOLD {
             dir_inode.flags |= INODE_FLAG_LARGE_DIR;
         }
-        Ok((phys, blk, Some(phys)))
+        let (indirect_writes, ind_new) = ind_overlay.take_dirty_blocks();
+        let mut newly_allocated = Vec::with_capacity(1 + ind_new.len());
+        newly_allocated.push(phys);
+        newly_allocated.extend(ind_new);
+        Ok(DirInsertPlan {
+            dir_blk_phys: phys,
+            dir_blk_bytes: blk,
+            indirect_writes,
+            newly_allocated,
+        })
     }
 
     fn prepare_dir_remove(
@@ -4794,9 +4895,11 @@ impl SharedVolumeInner {
             BLOCK_SIZE
         };
         let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
+        let ind_cache = IndirectReadCache::default();
         let mut blk = [0u8; BLOCK_SIZE];
         for i in 0..n_blocks {
-            if let Some(phys) = self.resolve_block_read(file, sb, dir_inode, i)?
+            if let Some(phys) =
+                self.resolve_block_cached(file, sb, dir_inode, &ind_cache, i)?
                 && phys != 0
             {
                 file_read_exact_at(file, phys * BLOCK_SIZE as u64, &mut blk)?;

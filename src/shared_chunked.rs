@@ -4,7 +4,7 @@
 //! and updated in the inode's direct/indirect `ChunkEntry` tree via WAL v2. Untouched
 //! chunks keep their exact existing physical block runs (zero full-file rebuild).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::sync::Mutex;
@@ -229,18 +229,19 @@ pub(super) fn chunk_entry_stored_bytes(
     }
 }
 
-/// Lazy indirect-block overlay used during Phase 3 atomic WAL v2 commits.
-struct IndirectOverlay<'a> {
+/// Lazy indirect-block overlay used during atomic WAL v2 commits.
+pub(super) struct IndirectOverlay<'a> {
     inner: &'a SharedVolumeInner,
     file: &'a File,
     metadata_crc: bool,
     ppb: usize,
     blocks: BTreeMap<u64, [u8; BLOCK_SIZE]>,
+    dirty: BTreeSet<u64>,
     new_blocks: Vec<u64>,
 }
 
 impl<'a> IndirectOverlay<'a> {
-    fn new(
+    pub(super) fn new(
         inner: &'a SharedVolumeInner,
         file: &'a File,
         metadata_crc: bool,
@@ -252,8 +253,120 @@ impl<'a> IndirectOverlay<'a> {
             metadata_crc,
             ppb,
             blocks: BTreeMap::new(),
+            dirty: BTreeSet::new(),
             new_blocks: Vec::new(),
         }
+    }
+
+    /// Drains pending dirty indirect block buffers and newly allocated indirect block IDs
+    /// while keeping all loaded blocks cached for subsequent lookups.
+    pub(super) fn take_dirty_blocks(&mut self) -> (Vec<(u64, [u8; BLOCK_SIZE])>, Vec<u64>) {
+        let dirty_bufs = std::mem::take(&mut self.dirty)
+            .into_iter()
+            .filter_map(|blk| self.blocks.get(&blk).copied().map(|buf| (blk, buf)))
+            .collect();
+        let new_blks = std::mem::take(&mut self.new_blocks);
+        (dirty_bufs, new_blks)
+    }
+
+    fn load_indirect_ptrs_vec(
+        &mut self,
+        sb: &mut SuperBlock,
+        blk_id: u64,
+    ) -> Result<Vec<u64>, DiskManagerError> {
+        let buf = self.load_block(sb, blk_id)?;
+        let mut ptrs = Vec::with_capacity(self.ppb);
+        for i in 0..self.ppb {
+            let v = u64::from_le_bytes(buf[i * 8..i * 8 + 8].try_into().unwrap());
+            if v != 0 {
+                ptrs.push(v);
+            }
+        }
+        Ok(ptrs)
+    }
+
+    /// Collects every data and indirect block referenced by `inode`, reading uncommitted
+    /// indirect blocks from this overlay before falling back to disk.
+    pub(super) fn collect_all_blocks(
+        &mut self,
+        sb: &mut SuperBlock,
+        inode: &Inode,
+    ) -> Result<Vec<u64>, DiskManagerError> {
+        let mut out = Vec::new();
+        let is_seekable = (inode.flags & INODE_FLAG_SEEKABLE_64K) != 0;
+
+        let push_leaf = |this: &Self,
+                         sb: &mut SuperBlock,
+                         val: u64,
+                         dst: &mut Vec<u64>|
+         -> Result<(), DiskManagerError> {
+            if val == 0 {
+                return Ok(());
+            }
+            if is_seekable {
+                let entry = ChunkEntry(val);
+                let start = entry.start_block() as u64;
+                let count = entry.block_count() as u64;
+                if this.inner.ensure_data_block_range(this.file, sb, start, count)? {
+                    for b in start..start.saturating_add(count) {
+                        dst.push(b);
+                    }
+                } else {
+                    for b in start..start.saturating_add(count) {
+                        if this.inner.ensure_data_block(this.file, sb, b)? {
+                            dst.push(b);
+                        }
+                    }
+                }
+            } else if this.inner.ensure_data_block(this.file, sb, val)? {
+                dst.push(val);
+            }
+            Ok(())
+        };
+
+        for i in 0..crate::inode::DIRECT_BLOCKS {
+            push_leaf(self, sb, inode.blocks[i], &mut out)?;
+        }
+        if self.inner.ensure_data_block(self.file, sb, inode.blocks[10])? {
+            let sib = inode.blocks[10];
+            for p in self.load_indirect_ptrs_vec(sb, sib)? {
+                push_leaf(self, sb, p, &mut out)?;
+            }
+            out.push(sib);
+        }
+        if self.inner.ensure_data_block(self.file, sb, inode.blocks[11])? {
+            let dib = inode.blocks[11];
+            for sib in self.load_indirect_ptrs_vec(sb, dib)? {
+                if self.inner.ensure_data_block(self.file, sb, sib)? {
+                    for p in self.load_indirect_ptrs_vec(sb, sib)? {
+                        push_leaf(self, sb, p, &mut out)?;
+                    }
+                    out.push(sib);
+                }
+            }
+            out.push(dib);
+        }
+        if self
+            .inner
+            .ensure_data_block(self.file, sb, inode.triple_indirect)?
+        {
+            let tib = inode.triple_indirect;
+            for dib in self.load_indirect_ptrs_vec(sb, tib)? {
+                if self.inner.ensure_data_block(self.file, sb, dib)? {
+                    for sib in self.load_indirect_ptrs_vec(sb, dib)? {
+                        if self.inner.ensure_data_block(self.file, sb, sib)? {
+                            for p in self.load_indirect_ptrs_vec(sb, sib)? {
+                                push_leaf(self, sb, p, &mut out)?;
+                            }
+                            out.push(sib);
+                        }
+                    }
+                    out.push(dib);
+                }
+            }
+            out.push(tib);
+        }
+        Ok(out)
     }
 
     fn load_block(
@@ -306,6 +419,7 @@ impl<'a> IndirectOverlay<'a> {
             seal_indirect_block(&mut buf);
         }
         self.blocks.insert(blk, buf);
+        self.dirty.insert(blk);
         Ok(())
     }
 
@@ -337,11 +451,12 @@ impl<'a> IndirectOverlay<'a> {
             seal_indirect_block(&mut buf);
         }
         self.blocks.insert(blk, buf);
+        self.dirty.insert(blk);
         self.new_blocks.push(blk);
         Ok(blk)
     }
 
-    fn get_slot(
+    pub(super) fn get_slot(
         &mut self,
         sb: &mut SuperBlock,
         inode: &Inode,
@@ -386,7 +501,7 @@ impl<'a> IndirectOverlay<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn set_slot(
+    pub(super) fn set_slot(
         &mut self,
         sb: &mut SuperBlock,
         db_buf: &mut Vec<u8>,
@@ -805,7 +920,7 @@ impl SharedVolumeInner {
             let mut ops = Vec::with_capacity(
                 1 + all_reserved.len()
                     + ind_overlay.new_blocks.len()
-                    + ind_overlay.blocks.len()
+                    + ind_overlay.dirty.len()
                     + freed_blocks.len(),
             );
             for &b in &all_reserved {
@@ -820,12 +935,14 @@ impl SharedVolumeInner {
                     allocated: true,
                 });
             }
-            for (&ind_blk, ind_buf) in &ind_overlay.blocks {
-                ops.push(MetadataOp::WriteBlockSlice {
-                    block_id: ind_blk,
-                    offset: 0,
-                    data: ind_buf.to_vec(),
-                });
+            for &ind_blk in &ind_overlay.dirty {
+                if let Some(ind_buf) = ind_overlay.blocks.get(&ind_blk) {
+                    ops.push(MetadataOp::WriteBlockSlice {
+                        block_id: ind_blk,
+                        offset: 0,
+                        data: ind_buf.to_vec(),
+                    });
+                }
             }
             ops.push(MetadataOp::WriteInode {
                 inode_id,
@@ -845,8 +962,10 @@ impl SharedVolumeInner {
                 &mut hints,
                 &ops,
                 || {
-                    for (&ind_blk, ind_buf) in &ind_overlay.blocks {
-                        file_write_all_at(&file, ind_blk * BLOCK_SIZE as u64, ind_buf)?;
+                    for &ind_blk in &ind_overlay.dirty {
+                        if let Some(ind_buf) = ind_overlay.blocks.get(&ind_blk) {
+                            file_write_all_at(&file, ind_blk * BLOCK_SIZE as u64, ind_buf)?;
+                        }
                     }
                     self.write_inode_direct(&file, &sb, inode_id, &new_inode)?;
                     file_write_all_at(&file, db_off, &db_buf)?;

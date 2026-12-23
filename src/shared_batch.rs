@@ -14,15 +14,14 @@ use std::sync::atomic::Ordering;
 
 use crate::allocator::AllocatorError;
 use crate::directory::{
-    DIR_BLOCK_DATA_LIMIT_CRC, DirectoryIterator, dir_block_payload_slice_raw,
-    find_entry_in_block_with_hash, hash_filename, remove_entry_in_block_bytes, seal_dir_block,
-    validate_filename,
+    DIR_BLOCK_DATA_LIMIT_CRC, DirectoryIterator, dir_block_payload_slice_raw, hash_filename,
+    remove_entry_in_block_bytes, seal_dir_block, validate_filename,
 };
 use crate::disk::{BatchCommitResult, BatchOp, CompressionMode, DiskManagerError, DurabilityMode};
 use crate::encryption::{encrypt_data_for_scheme, file_aad_for_scheme_stack, generate_nonce};
 use crate::filters::{FilterConfig, apply_filters_cow};
 use crate::inode::{
-    DIRECT_BLOCKS, FileType, INODE_FLAG_LARGE_DIR, Inode, seal_indirect_block,
+    BlockPath, DIRECT_BLOCKS, FileType, INODE_FLAG_LARGE_DIR, Inode, seal_indirect_block,
 };
 use crate::inode_format::{INODE_SLOT_SIZE, encode_v2};
 use crate::journal::MetadataOp;
@@ -706,6 +705,8 @@ struct BatchOverlay<'a> {
     modified_dirs: FxHashSet<u64>,
     inodes: BTreeMap<u64, Inode>,
     dir_blocks: BTreeMap<u64, [u8; BLOCK_SIZE]>,
+    ind_overlay: super::chunked::IndirectOverlay<'a>,
+    dir_names: FxHashMap<u64, FxHashMap<String, (u64, u64)>>,
     staged_payloads: FxHashMap<u64, StagedPayload>,
     op_deltas: Vec<OpDelta>,
     free_inode_hint: u64,
@@ -726,6 +727,7 @@ impl<'a> BatchOverlay<'a> {
     ) -> Self {
         let alloc_ib_buf = disk_ib_buf.clone();
         let alloc_db_buf = disk_db_buf.clone();
+        let ppb = inner.ptrs_per_block();
         Self {
             inner,
             file,
@@ -740,6 +742,13 @@ impl<'a> BatchOverlay<'a> {
             modified_dirs: FxHashSet::default(),
             inodes: BTreeMap::new(),
             dir_blocks: BTreeMap::new(),
+            ind_overlay: super::chunked::IndirectOverlay::new(
+                inner,
+                file,
+                inner.metadata_crc,
+                ppb,
+            ),
+            dir_names: FxHashMap::default(),
             staged_payloads: FxHashMap::default(),
             op_deltas: Vec::new(),
             free_inode_hint,
@@ -783,52 +792,31 @@ impl<'a> BatchOverlay<'a> {
         Ok(blk)
     }
 
-    fn ensure_dir_block_lookup(
+    fn resolve_dir_block(
         &mut self,
         dir_inode: &Inode,
-        stored_name: &str,
+        logical_idx: usize,
     ) -> Result<Option<u64>, DiskManagerError> {
-        let h = hash_filename(stored_name);
-        let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
-        for i in 0..n_blocks {
-            let Some(phys) = self
-                .inner
-                .resolve_block_read(self.file, &mut self.sb, dir_inode, i)?
-            else {
-                continue;
-            };
-            if phys == 0 {
-                continue;
-            }
-            let blk = self.load_dir_block(phys)?;
-            let slice = dir_block_payload_slice_raw(&blk, self.inner.metadata_crc).ok_or_else(
-                || {
-                    DiskManagerError::Io(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "Directory block CRC32C mismatch",
-                    ))
-                },
-            )?;
-            if let Some(id) = find_entry_in_block_with_hash(slice, stored_name, h) {
-                return Ok(Some(id));
-            }
-        }
-        Ok(None)
+        let phys = self
+            .ind_overlay
+            .get_slot(&mut self.sb, dir_inode, logical_idx)?;
+        Ok((phys != 0).then_some(phys))
     }
 
-    fn read_dir_child_inodes(&mut self, dir_inode: &Inode) -> Result<Vec<u64>, DiskManagerError> {
-        let mut out = Vec::new();
+    fn ensure_dir_index_loaded(
+        &mut self,
+        dir_id: u64,
+        dir_inode: &Inode,
+    ) -> Result<(), DiskManagerError> {
+        if self.dir_names.contains_key(&dir_id) {
+            return Ok(());
+        }
+        let mut idx = FxHashMap::default();
         let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
         for i in 0..n_blocks {
-            let Some(phys) = self
-                .inner
-                .resolve_block_read(self.file, &mut self.sb, dir_inode, i)?
-            else {
+            let Some(phys) = self.resolve_dir_block(dir_inode, i)? else {
                 continue;
             };
-            if phys == 0 {
-                continue;
-            }
             let blk = self.load_dir_block(phys)?;
             let slice = dir_block_payload_slice_raw(&blk, self.inner.metadata_crc).ok_or_else(
                 || {
@@ -842,38 +830,46 @@ impl<'a> BatchOverlay<'a> {
                 let entry = entry_res.map_err(|e| {
                     DiskManagerError::Io(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
                 })?;
-                out.push(entry.inode);
+                idx.insert(entry.name, (entry.inode, phys));
             }
         }
-        Ok(out)
+        self.dir_names.insert(dir_id, idx);
+        Ok(())
     }
 
-    fn is_dir_empty(&mut self, dir_inode: &Inode) -> Result<bool, DiskManagerError> {
-        let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
-        for i in 0..n_blocks {
-            let Some(phys) = self
-                .inner
-                .resolve_block_read(self.file, &mut self.sb, dir_inode, i)?
-            else {
-                continue;
-            };
-            if phys == 0 {
-                continue;
-            }
-            let blk = self.load_dir_block(phys)?;
-            let slice = dir_block_payload_slice_raw(&blk, self.inner.metadata_crc).ok_or_else(
-                || {
-                    DiskManagerError::Io(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "Directory block CRC32C mismatch",
-                    ))
-                },
-            )?;
-            if DirectoryIterator::new(slice).next().is_some() {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+    fn ensure_dir_block_lookup(
+        &mut self,
+        dir_id: u64,
+        dir_inode: &Inode,
+        stored_name: &str,
+    ) -> Result<Option<u64>, DiskManagerError> {
+        self.ensure_dir_index_loaded(dir_id, dir_inode)?;
+        Ok(self
+            .dir_names
+            .get(&dir_id)
+            .and_then(|m| m.get(stored_name).map(|&(id, _)| id)))
+    }
+
+    fn read_dir_child_inodes(
+        &mut self,
+        dir_id: u64,
+        dir_inode: &Inode,
+    ) -> Result<Vec<u64>, DiskManagerError> {
+        self.ensure_dir_index_loaded(dir_id, dir_inode)?;
+        Ok(self
+            .dir_names
+            .get(&dir_id)
+            .map(|m| m.values().map(|&(id, _)| id).collect())
+            .unwrap_or_default())
+    }
+
+    fn is_dir_empty(
+        &mut self,
+        dir_id: u64,
+        dir_inode: &Inode,
+    ) -> Result<bool, DiskManagerError> {
+        self.ensure_dir_index_loaded(dir_id, dir_inode)?;
+        Ok(self.dir_names.get(&dir_id).is_none_or(FxHashMap::is_empty))
     }
 
     fn has_dir_cycle(
@@ -897,7 +893,7 @@ impl<'a> BatchOverlay<'a> {
             if cur_inode.mode != FileType::Directory {
                 continue;
             }
-            for child_id in self.read_dir_child_inodes(&cur_inode)? {
+            for child_id in self.read_dir_child_inodes(cur_id, &cur_inode)? {
                 if child_id == new_parent_id {
                     return Ok(true);
                 }
@@ -956,17 +952,17 @@ impl<'a> BatchOverlay<'a> {
 
     fn dir_insert(
         &mut self,
+        dir_id: u64,
         dir_inode: &mut Inode,
         child_id: u64,
         stored_name: &str,
-    ) -> Result<(u64, [u8; BLOCK_SIZE], Option<u64>), DiskManagerError> {
+    ) -> Result<super::DirInsertPlan, DiskManagerError> {
         let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
-        for i in 0..n_blocks {
-            if let Some(phys) = self
-                .inner
-                .resolve_block_read(self.file, &mut self.sb, dir_inode, i)?
-                && phys != 0
-            {
+
+        // Probe tail block first (O(1) append fast path), then older blocks to reclaim slack.
+        if n_blocks > 0 {
+            let tail_idx = n_blocks - 1;
+            if let Some(phys) = self.resolve_dir_block(dir_inode, tail_idx)? {
                 let mut blk = self.load_dir_block(phys)?;
                 if self
                     .inner
@@ -974,14 +970,44 @@ impl<'a> BatchOverlay<'a> {
                     .is_some()
                 {
                     self.dir_blocks.insert(phys, blk);
-                    return Ok((phys, blk, None));
+                    if let Some(idx) = self.dir_names.get_mut(&dir_id) {
+                        idx.insert(stored_name.to_string(), (child_id, phys));
+                    }
+                    return Ok(super::DirInsertPlan {
+                        dir_blk_phys: phys,
+                        dir_blk_bytes: blk,
+                        indirect_writes: Vec::new(),
+                        newly_allocated: Vec::new(),
+                    });
+                }
+            }
+            for i in 0..tail_idx {
+                if let Some(phys) = self.resolve_dir_block(dir_inode, i)? {
+                    let mut blk = self.load_dir_block(phys)?;
+                    if self
+                        .inner
+                        .try_insert_into_block(&mut blk, child_id, stored_name)
+                        .is_some()
+                    {
+                        self.dir_blocks.insert(phys, blk);
+                        if let Some(idx) = self.dir_names.get_mut(&dir_id) {
+                            idx.insert(stored_name.to_string(), (child_id, phys));
+                        }
+                        return Ok(super::DirInsertPlan {
+                            dir_blk_phys: phys,
+                            dir_blk_bytes: blk,
+                            indirect_writes: Vec::new(),
+                            newly_allocated: Vec::new(),
+                        });
+                    }
                 }
             }
         }
 
-        if n_blocks >= DIRECT_BLOCKS {
+        let ppb = self.inner.ptrs_per_block();
+        if BlockPath::from_logical_with_ptrs(n_blocks, ppb).is_none() {
             return Err(io_invalid_input(
-                "SharedVolume directory direct-block limit reached in MVP",
+                "Directory exceeds maximum inode addressing capacity",
             ));
         }
         let phys = self.alloc_blocks_with_grow(1)?[0];
@@ -990,16 +1016,39 @@ impl<'a> BatchOverlay<'a> {
             .try_insert_into_block(&mut blk, child_id, stored_name)
             .ok_or_else(|| io_invalid_input("Directory entry too large for block"))?;
         self.dir_blocks.insert(phys, blk);
-        dir_inode.blocks[n_blocks] = phys;
+        self.ind_overlay.set_slot(
+            &mut self.sb,
+            &mut self.alloc_db_buf,
+            &mut self.free_block_hint,
+            dir_inode,
+            n_blocks,
+            phys,
+        )?;
+        if self.disk_db_buf.len() < self.alloc_db_buf.len() {
+            self.disk_db_buf.resize(self.alloc_db_buf.len(), 0);
+        }
         dir_inode.size = ((n_blocks + 1) * BLOCK_SIZE) as u64;
-        if n_blocks + 1 > 4 {
+        if n_blocks + 1 > crate::inode::LARGE_DIR_BLOCK_THRESHOLD {
             dir_inode.flags |= INODE_FLAG_LARGE_DIR;
         }
-        Ok((phys, blk, Some(phys)))
+        let (indirect_writes, ind_new) = self.ind_overlay.take_dirty_blocks();
+        let mut newly_allocated = Vec::with_capacity(1 + ind_new.len());
+        newly_allocated.push(phys);
+        newly_allocated.extend(ind_new);
+        if let Some(idx) = self.dir_names.get_mut(&dir_id) {
+            idx.insert(stored_name.to_string(), (child_id, phys));
+        }
+        Ok(super::DirInsertPlan {
+            dir_blk_phys: phys,
+            dir_blk_bytes: blk,
+            indirect_writes,
+            newly_allocated,
+        })
     }
 
     fn dir_remove(
         &mut self,
+        dir_id: u64,
         dir_inode: &Inode,
         stored_name: &str,
     ) -> Result<(u64, [u8; BLOCK_SIZE]), DiskManagerError> {
@@ -1009,19 +1058,31 @@ impl<'a> BatchOverlay<'a> {
         } else {
             BLOCK_SIZE
         };
+        if let Some(&(_, phys)) = self.dir_names.get(&dir_id).and_then(|m| m.get(stored_name)) {
+            let mut blk = self.load_dir_block(phys)?;
+            if remove_entry_in_block_bytes(&mut blk[..limit], stored_name, h).is_some() {
+                if self.inner.metadata_crc {
+                    seal_dir_block(&mut blk);
+                }
+                self.dir_blocks.insert(phys, blk);
+                if let Some(idx) = self.dir_names.get_mut(&dir_id) {
+                    idx.remove(stored_name);
+                }
+                return Ok((phys, blk));
+            }
+        }
         let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
         for i in 0..n_blocks {
-            if let Some(phys) = self
-                .inner
-                .resolve_block_read(self.file, &mut self.sb, dir_inode, i)?
-                && phys != 0
-            {
+            if let Some(phys) = self.resolve_dir_block(dir_inode, i)? {
                 let mut blk = self.load_dir_block(phys)?;
                 if remove_entry_in_block_bytes(&mut blk[..limit], stored_name, h).is_some() {
                     if self.inner.metadata_crc {
                         seal_dir_block(&mut blk);
                     }
                     self.dir_blocks.insert(phys, blk);
+                    if let Some(idx) = self.dir_names.get_mut(&dir_id) {
+                        idx.remove(stored_name);
+                    }
                     return Ok((phys, blk));
                 }
             }
@@ -1047,9 +1108,7 @@ impl<'a> BatchOverlay<'a> {
             }
             return Ok(freed);
         }
-        let mut freed = self
-            .inner
-            .collect_inode_all_blocks(self.file, &mut self.sb, inode)?;
+        let mut freed = self.ind_overlay.collect_all_blocks(&mut self.sb, inode)?;
         if self
             .inner
             .ensure_data_block(self.file, &mut self.sb, inode.xattr_block)?
@@ -1075,7 +1134,7 @@ impl<'a> BatchOverlay<'a> {
                 }
                 let stored_name = self.inner.encode_entry_name(parent_id, &name)?;
                 if self
-                    .ensure_dir_block_lookup(&parent_inode, &stored_name)?
+                    .ensure_dir_block_lookup(parent_id, &parent_inode, &stored_name)?
                     .is_some()
                 {
                     return Err(DiskManagerError::Io(io::Error::new(
@@ -1170,9 +1229,8 @@ impl<'a> BatchOverlay<'a> {
                     delta.db_changes.push((*b, true));
                 }
 
-                let (dir_blk_phys, dir_blk_bytes, new_dir_blk) =
-                    self.dir_insert(&mut parent_inode, child_id, &stored_name)?;
-                if let Some(b) = new_dir_blk {
+                let plan = self.dir_insert(parent_id, &mut parent_inode, child_id, &stored_name)?;
+                for b in plan.newly_allocated {
                     delta.db_changes.push((b, true));
                 }
                 parent_inode.modified_at = now_unix_secs();
@@ -1194,7 +1252,10 @@ impl<'a> BatchOverlay<'a> {
                     );
                 }
 
-                delta.dir_blocks.push((dir_blk_phys, dir_blk_bytes));
+                delta.dir_blocks.extend(plan.indirect_writes);
+                delta
+                    .dir_blocks
+                    .push((plan.dir_blk_phys, plan.dir_blk_bytes));
                 delta.inodes.push((child_id, child_inode));
                 delta.inodes.push((parent_id, parent_inode));
                 self.op_deltas.push(delta);
@@ -1207,7 +1268,7 @@ impl<'a> BatchOverlay<'a> {
                 }
                 let stored_name = self.inner.encode_entry_name(parent_id, &name)?;
                 if self
-                    .ensure_dir_block_lookup(&parent_inode, &stored_name)?
+                    .ensure_dir_block_lookup(parent_id, &parent_inode, &stored_name)?
                     .is_some()
                 {
                     return Err(DiskManagerError::Io(io::Error::new(
@@ -1229,9 +1290,8 @@ impl<'a> BatchOverlay<'a> {
 
                 let mut delta = OpDelta::default();
                 delta.ib_changes.push((child_id, true));
-                let (dir_blk_phys, dir_blk_bytes, new_dir_blk) =
-                    self.dir_insert(&mut parent_inode, child_id, &stored_name)?;
-                if let Some(b) = new_dir_blk {
+                let plan = self.dir_insert(parent_id, &mut parent_inode, child_id, &stored_name)?;
+                for b in plan.newly_allocated {
                     delta.db_changes.push((b, true));
                 }
                 parent_inode.modified_at = now_unix_secs();
@@ -1242,8 +1302,12 @@ impl<'a> BatchOverlay<'a> {
                 self.inodes.insert(child_id, child_inode);
                 self.inodes.insert(parent_id, parent_inode);
                 self.modified_dirs.insert(parent_id);
+                self.dir_names.insert(child_id, FxHashMap::default());
 
-                delta.dir_blocks.push((dir_blk_phys, dir_blk_bytes));
+                delta.dir_blocks.extend(plan.indirect_writes);
+                delta
+                    .dir_blocks
+                    .push((plan.dir_blk_phys, plan.dir_blk_bytes));
                 delta.inodes.push((child_id, child_inode));
                 delta.inodes.push((parent_id, parent_inode));
                 self.op_deltas.push(delta);
@@ -1256,7 +1320,7 @@ impl<'a> BatchOverlay<'a> {
                 }
                 let stored_name = self.inner.encode_entry_name(parent_id, &name)?;
                 let target_id = self
-                    .ensure_dir_block_lookup(&parent_inode, &stored_name)?
+                    .ensure_dir_block_lookup(parent_id, &parent_inode, &stored_name)?
                     .ok_or_else(|| io_not_found("Target not found"))?;
                 if target_id == self.sb.root_inode {
                     return Err(io_invalid_input("Cannot remove root directory"));
@@ -1270,12 +1334,14 @@ impl<'a> BatchOverlay<'a> {
                     )));
                 }
                 let target_inode = self.load_inode(target_id)?;
-                if target_inode.mode == FileType::Directory && !self.is_dir_empty(&target_inode)? {
+                if target_inode.mode == FileType::Directory
+                    && !self.is_dir_empty(target_id, &target_inode)?
+                {
                     return Err(io_invalid_input("Directory not empty"));
                 }
 
                 let (dir_blk_phys, dir_blk_bytes) =
-                    self.dir_remove(&parent_inode, &stored_name)?;
+                    self.dir_remove(parent_id, &parent_inode, &stored_name)?;
                 parent_inode.modified_at = now_unix_secs();
                 parent_inode.generation = parent_inode.generation.wrapping_add(1).max(1);
 
@@ -1285,6 +1351,7 @@ impl<'a> BatchOverlay<'a> {
                 let zeroed = Inode::new(FileType::File);
 
                 self.freed_inodes.insert(target_id);
+                self.dir_names.remove(&target_id);
                 self.inodes.insert(target_id, zeroed);
                 self.inodes.insert(parent_id, parent_inode);
                 self.modified_dirs.insert(parent_id);
@@ -1321,7 +1388,7 @@ impl<'a> BatchOverlay<'a> {
                 let stored_src = self.inner.encode_entry_name(old_parent_id, &old_name)?;
                 let stored_dst = self.inner.encode_entry_name(new_parent_id, &new_name)?;
                 let target_id = self
-                    .ensure_dir_block_lookup(&sp_inode, &stored_src)?
+                    .ensure_dir_block_lookup(old_parent_id, &sp_inode, &stored_src)?
                     .ok_or_else(|| io_not_found("Source path not found"))?;
                 if !self.locked_set.contains(&target_id)
                     && !self.newly_created.contains(&target_id)
@@ -1331,7 +1398,7 @@ impl<'a> BatchOverlay<'a> {
                         "Source entry changed concurrently; retry write batch",
                     )));
                 }
-                let victim = self.ensure_dir_block_lookup(&dp_inode, &stored_dst)?;
+                let victim = self.ensure_dir_block_lookup(new_parent_id, &dp_inode, &stored_dst)?;
                 if let Some(vid) = victim
                     && !self.locked_set.contains(&vid)
                     && !self.newly_created.contains(&vid)
@@ -1358,7 +1425,7 @@ impl<'a> BatchOverlay<'a> {
                     {
                         return Err(io_invalid_input("Cannot overwrite directory with file"));
                     }
-                    if v_inode.mode == FileType::Directory && !self.is_dir_empty(&v_inode)? {
+                    if v_inode.mode == FileType::Directory && !self.is_dir_empty(vid, &v_inode)? {
                         return Err(io_invalid_input("Destination directory not empty"));
                     }
                 }
@@ -1371,19 +1438,22 @@ impl<'a> BatchOverlay<'a> {
                 }
 
                 let mut delta = OpDelta::default();
-                let (src_blk, src_bytes) = self.dir_remove(&sp_inode, &stored_src)?;
+                let (src_blk, src_bytes) =
+                    self.dir_remove(old_parent_id, &sp_inode, &stored_src)?;
                 delta.dir_blocks.push((src_blk, src_bytes));
 
                 let same_parent = old_parent_id == new_parent_id;
                 let mut dst_parent_ref = if same_parent { sp_inode } else { dp_inode };
 
                 if let Some(vid) = victim {
-                    let (vb, vbytes) = self.dir_remove(&dst_parent_ref, &stored_dst)?;
+                    let (vb, vbytes) =
+                        self.dir_remove(new_parent_id, &dst_parent_ref, &stored_dst)?;
                     delta.dir_blocks.push((vb, vbytes));
                     let v_inode = self.load_inode(vid)?;
                     let freed = self.collect_freed_blocks_for_inode(vid, &v_inode)?;
                     let zeroed = Inode::new(FileType::File);
                     self.freed_inodes.insert(vid);
+                    self.dir_names.remove(&vid);
                     self.inodes.insert(vid, zeroed);
                     delta.ib_changes.push((vid, false));
                     delta.inodes.push((vid, zeroed));
@@ -1392,12 +1462,15 @@ impl<'a> BatchOverlay<'a> {
                     }
                 }
 
-                let (ins_blk, ins_bytes, new_alloc) =
-                    self.dir_insert(&mut dst_parent_ref, target_id, &stored_dst)?;
-                if let Some(b) = new_alloc {
+                let plan =
+                    self.dir_insert(new_parent_id, &mut dst_parent_ref, target_id, &stored_dst)?;
+                for b in plan.newly_allocated {
                     delta.db_changes.push((b, true));
                 }
-                delta.dir_blocks.push((ins_blk, ins_bytes));
+                delta.dir_blocks.extend(plan.indirect_writes);
+                delta
+                    .dir_blocks
+                    .push((plan.dir_blk_phys, plan.dir_blk_bytes));
 
                 let now = now_unix_secs();
                 if same_parent {

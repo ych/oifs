@@ -1601,3 +1601,158 @@ fn test_shared_network_strict_skips_commit_fstat_and_detects_peer_grow() {
         "verify_integrity failed after peer grow and stale-handle ops: {report:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// 8. Indirect directory blocks (Single & Double Indirect) in SharedVolume & Batch
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_shared_volume_and_batch_indirect_directory_blocks_plain_and_encrypted() {
+    use oifs::inode::INODE_FLAG_LARGE_DIR;
+
+    let dir = tempdir().unwrap();
+
+    // 1. Single Indirect directory via SharedVolume (plain AND encrypted)
+    for (label, encrypted) in [("plain", false), ("encrypted", true)] {
+        let img = dir.path().join(format!("indirect_dir_{label}.img"));
+        let vol = create_shared(&img, 16 * MB, encrypted, SharedCoherenceMode::LocalFast);
+        let pad = "a".repeat(112); // ~120B plaintext name; encrypted stays well under 255B
+        let count = 320usize;
+
+        let mut names = Vec::with_capacity(count);
+        for i in 0..count {
+            let name = format!("f_{i:04}_{pad}");
+            let mut w = vol.create_write(&format!("/{name}")).unwrap();
+            w.write_all(format!("payload-{i}").as_bytes()).unwrap();
+            w.commit().unwrap();
+            names.push(name);
+        }
+
+        let root_inode = vol.stat("/").unwrap().1;
+        assert_ne!(
+            root_inode.blocks[10], 0,
+            "{label}: expected Single Indirect dir block to be allocated"
+        );
+        assert_ne!(
+            root_inode.flags & INODE_FLAG_LARGE_DIR,
+            0,
+            "{label}: expected INODE_FLAG_LARGE_DIR to be set"
+        );
+
+        let listed = vol.list_dir("/").unwrap();
+        assert_eq!(listed.len(), count, "{label}: list_dir count mismatch");
+
+        // Spot-check Direct (index 0) and Single Indirect (index 319) reads.
+        for idx in [0usize, 150, count - 1] {
+            let got = vol
+                .open_read(&format!("/{}", names[idx]))
+                .unwrap()
+                .read_all()
+                .unwrap();
+            assert_eq!(got, format!("payload-{idx}").as_bytes(), "{label}: idx {idx}");
+        }
+
+        // Rename an entry living in Single Indirect and remove another Single Indirect entry.
+        let renamed_name = format!("r_{:04}_{pad}", count - 1);
+        vol.rename(
+            &format!("/{}", names[count - 1]),
+            &format!("/{renamed_name}"),
+        )
+        .unwrap();
+        assert_eq!(
+            vol.open_read(&format!("/{renamed_name}"))
+                .unwrap()
+                .read_all()
+                .unwrap(),
+            format!("payload-{}", count - 1).as_bytes()
+        );
+        vol.remove(&format!("/{}", names[count - 2])).unwrap();
+        assert_eq!(vol.list_dir("/").unwrap().len(), count - 1);
+        assert_eq!(vol.reclaim_orphan_blocks().unwrap(), 0, "{label}: orphans");
+        drop(vol);
+
+        let dm = open_dm(&img, encrypted);
+        let root = dm.superblock().root_inode;
+        assert_eq!(dm.list_dir(root).unwrap().len(), count - 1, "{label}: dm list_dir");
+        let fsck = dm.verify_integrity().unwrap();
+        assert!(fsck.is_clean, "{label}: verify_integrity failed: {fsck:?}");
+        let scrub = dm.scrub().unwrap();
+        assert!(scrub.is_clean, "{label}: scrub failed: {scrub:?}");
+    }
+
+    // 2. Single & Double Indirect + same-batch create/delete via SharedWriteBatch
+    {
+        let img = dir.path().join("batch_double_indirect_dir.img");
+        let vol = create_shared(&img, 16 * MB, false, SharedCoherenceMode::LocalFast);
+        let root = vol.superblock().root_inode;
+
+        let mut mk = vol.begin_write_batch();
+        mk.mkdir(root, "double_dir");
+        let double_id = mk.commit().unwrap().created_inodes[0];
+
+        // 240B names -> 258B/entry -> 15 entries/block (4088B ODIR).
+        // 521 blocks (10 direct + 511 single indirect) hold 7,815 entries; 7,830 forces Double Indirect!
+        let pad240 = "d".repeat(230);
+        let total_files = 7_830usize;
+        let chunk_size = 1_000usize;
+        let mut start = 0usize;
+        while start < total_files {
+            let end = (start + chunk_size).min(total_files);
+            let mut batch = vol.begin_write_batch();
+            for i in start..end {
+                batch.create_file_with_data(
+                    double_id,
+                    format!("e_{i:05}_{pad240}"),
+                    Vec::new(),
+                    CompressionMode::Never,
+                );
+            }
+            let res = batch.commit().unwrap();
+            assert_eq!(res.ops_executed, end - start);
+            start = end;
+        }
+
+        let dir_inode = vol.stat("/double_dir").unwrap().1;
+        assert_ne!(dir_inode.blocks[10], 0, "expected Single Indirect dir block");
+        assert_ne!(dir_inode.blocks[11], 0, "expected Double Indirect dir block");
+        assert_ne!(dir_inode.flags & INODE_FLAG_LARGE_DIR, 0);
+
+        let entries = vol.list_dir("/double_dir").unwrap();
+        assert_eq!(entries.len(), total_files);
+        for idx in [0usize, 200, total_files - 1] {
+            let path = format!("/double_dir/e_{idx:05}_{pad240}");
+            assert_eq!(vol.open_read(&path).unwrap().read_all().unwrap(), Vec::<u8>::new());
+        }
+
+        // Same-batch create of Single Indirect subdir + 200 files, then delete all + rmdir.
+        let mut mk_eph = vol.begin_write_batch();
+        mk_eph.mkdir(root, "ephemeral_indirect");
+        let eph_id = mk_eph.commit().unwrap().created_inodes[0];
+
+        let mut eph_batch = vol.begin_write_batch();
+        for i in 0..200usize {
+            eph_batch.create_file_with_data(
+                eph_id,
+                format!("t_{i:04}_{pad240}"),
+                Vec::new(),
+                CompressionMode::Never,
+            );
+        }
+        for i in 0..200usize {
+            eph_batch.delete(eph_id, format!("t_{i:04}_{pad240}"));
+        }
+        eph_batch.delete(root, "ephemeral_indirect");
+        let eph_res = eph_batch.commit().unwrap();
+        assert_eq!(eph_res.ops_executed, 401);
+
+        assert!(vol.stat("/ephemeral_indirect").is_err());
+        assert_eq!(vol.reclaim_orphan_blocks().unwrap(), 0);
+        drop(vol);
+
+        let dm = open_dm(&img, false);
+        let fsck = dm.verify_integrity().unwrap();
+        assert!(fsck.is_clean, "verify_integrity failed on double-indirect dir: {fsck:?}");
+        let scrub = dm.scrub().unwrap();
+        assert!(scrub.is_clean, "scrub failed on double-indirect dir: {scrub:?}");
+    }
+}

@@ -1952,3 +1952,150 @@ fn test_shared_rename_overlay_no_zombie_crc_guard_and_cross_handle_cache_gen() {
         );
     }
 }
+
+#[test]
+fn test_reclaim_orphan_blocks_also_reclaims_orphan_inodes_and_blocks() {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use oifs::inode::{FileType, Inode};
+    use oifs::inode_format::{INODE_SLOT_SIZE, encode_v2};
+
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("reclaim_orphan_inodes.img");
+    let vol = create_shared(&img, 4 * MB, false, SharedCoherenceMode::LocalFast);
+
+    vol.mkdir("/sub").unwrap();
+    let live_payload = vec![0x4Au8; 16 * 1024];
+    {
+        let mut w = vol.create_write("/live.bin").unwrap();
+        w.write_all(&live_payload).unwrap();
+        w.commit().unwrap();
+    }
+    {
+        let mut w = vol.create_write("/sub/keep.txt").unwrap();
+        w.write_all(b"keep-me").unwrap();
+        w.commit().unwrap();
+    }
+
+    let sb = vol.superblock();
+    let ib_off = sb.inode_bitmap_block * BLOCK_SIZE as u64;
+    let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
+    let ib_bytes = (sb.inode_bitmap_blocks() as usize) * BLOCK_SIZE;
+    let db_bytes = (sb.data_bitmap_blocks() as usize) * BLOCK_SIZE;
+    let inode_limit = sb.usable_inode_count();
+    let data_cap = sb.block_count - sb.data_block_start;
+    assert!(inode_limit > 50 && data_cap > 200);
+
+    let set_bit = |buf: &mut [u8], idx: u64, expect_free: bool| {
+        let byte = (idx / 8) as usize;
+        let bit = 1u8 << (idx % 8);
+        if expect_free {
+            assert_eq!(buf[byte] & bit, 0, "expected bit {idx} to be free");
+        }
+        buf[byte] |= bit;
+    };
+    let get_bit = |buf: &[u8], idx: u64| -> bool {
+        let byte = (idx / 8) as usize;
+        let bit = 1u8 << (idx % 8);
+        (buf[byte] & bit) != 0
+    };
+
+    // Sub-case A: orphan inodes ONLY (0 orphan data blocks).
+    let orphan_i1 = inode_limit - 10;
+    let orphan_i2 = inode_limit - 9;
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&img)
+            .unwrap();
+        let mut ib = vec![0u8; ib_bytes];
+        f.seek(SeekFrom::Start(ib_off)).unwrap();
+        f.read_exact(&mut ib).unwrap();
+        set_bit(&mut ib, orphan_i1, true);
+        set_bit(&mut ib, orphan_i2, true);
+        f.seek(SeekFrom::Start(ib_off)).unwrap();
+        f.write_all(&ib).unwrap();
+        f.sync_data().unwrap();
+    }
+
+    assert_eq!(vol.reclaim_orphan_blocks().unwrap(), 0);
+    {
+        let mut f = std::fs::File::open(&img).unwrap();
+        let mut ib = vec![0u8; ib_bytes];
+        f.seek(SeekFrom::Start(ib_off)).unwrap();
+        f.read_exact(&mut ib).unwrap();
+        assert!(!get_bit(&ib, orphan_i1), "orphan inode bit 1 must be cleared");
+        assert!(!get_bit(&ib, orphan_i2), "orphan inode bit 2 must be cleared");
+    }
+
+    // Verify clean integrity after Sub-case A.
+    drop(vol);
+    {
+        let dm = open_dm(&img, false);
+        let fsck = dm.verify_integrity().unwrap();
+        assert!(fsck.is_clean, "Sub-case A fsck failed: {fsck:?}");
+    }
+
+    // Sub-case B: orphan inode referencing one orphan block + 2 standalone orphan data blocks.
+    let vol = open_shared(&img, false, SharedCoherenceMode::LocalFast);
+    let orphan_i3 = inode_limit - 8;
+    let orphan_rels = [data_cap - 12, data_cap - 11, data_cap - 10];
+    let orphan_ref_blk = sb.data_block_start + orphan_rels[0];
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&img)
+            .unwrap();
+        let mut ib = vec![0u8; ib_bytes];
+        f.seek(SeekFrom::Start(ib_off)).unwrap();
+        f.read_exact(&mut ib).unwrap();
+        set_bit(&mut ib, orphan_i3, true);
+        f.seek(SeekFrom::Start(ib_off)).unwrap();
+        f.write_all(&ib).unwrap();
+
+        let mut db = vec![0u8; db_bytes];
+        f.seek(SeekFrom::Start(db_off)).unwrap();
+        f.read_exact(&mut db).unwrap();
+        for &rel in &orphan_rels {
+            set_bit(&mut db, rel, true);
+        }
+        f.seek(SeekFrom::Start(db_off)).unwrap();
+        f.write_all(&db).unwrap();
+
+        let mut fake_orphan = Inode::new(FileType::File);
+        fake_orphan.size = BLOCK_SIZE as u64;
+        fake_orphan.blocks[0] = orphan_ref_blk;
+        let slot = encode_v2(&fake_orphan);
+        let slot_off = sb.inode_table_block * BLOCK_SIZE as u64
+            + orphan_i3 * INODE_SLOT_SIZE as u64;
+        f.seek(SeekFrom::Start(slot_off)).unwrap();
+        f.write_all(&slot).unwrap();
+        f.sync_data().unwrap();
+    }
+
+    let reclaimed = vol.reclaim_orphan_blocks().unwrap();
+    assert_eq!(reclaimed, 3, "must reclaim orphan inode's block plus standalone orphan blocks");
+    assert_eq!(vol.reclaim_orphan_blocks().unwrap(), 0);
+    {
+        let mut f = std::fs::File::open(&img).unwrap();
+        let mut ib = vec![0u8; ib_bytes];
+        f.seek(SeekFrom::Start(ib_off)).unwrap();
+        f.read_exact(&mut ib).unwrap();
+        assert!(!get_bit(&ib, orphan_i3), "orphan inode bit 3 must be cleared");
+    }
+
+    assert_eq!(vol.open_read("/live.bin").unwrap().read_all().unwrap(), live_payload);
+    assert_eq!(vol.open_read("/sub/keep.txt").unwrap().read_all().unwrap(), b"keep-me");
+    {
+        let mut w = vol.create_write("/sub/after.txt").unwrap();
+        w.write_all(b"post-reclaim").unwrap();
+        w.commit().unwrap();
+    }
+    assert_eq!(vol.open_read("/sub/after.txt").unwrap().read_all().unwrap(), b"post-reclaim");
+    drop(vol);
+
+    let dm = open_dm(&img, false);
+    let fsck = dm.verify_integrity().unwrap();
+    assert!(fsck.is_clean, "Sub-case B fsck failed: {fsck:?}");
+}

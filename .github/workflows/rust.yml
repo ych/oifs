@@ -97,6 +97,19 @@ jobs:
     - name: Run Kani fast contract & invariant subset
       run: ./scripts/kani_fast_check.sh fast
 
+  miri:
+    name: Miri Undefined Behavior Check
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+    - name: Install nightly-2026-08-21 with miri and rust-src
+      run: |
+        rustup toolchain install nightly-2026-08-21 --profile minimal --component miri --component rust-src
+        rustup override set nightly-2026-08-21
+    - name: Run Miri checks (CI subset)
+      run: ./scripts/miri_check.sh ci
+
   sanitizers-asan:
     name: Sanitizers (FFI ASan + LSan + UBSan)
     runs-on: ubuntu-latest

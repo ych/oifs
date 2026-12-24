@@ -25,9 +25,25 @@
 
 set -euo pipefail
 
-TARGET="${MIRI_TARGET:-x86_64-apple-darwin}"
+MODE="${1:-full}"
+case "${MODE}" in
+    full|ci) ;;
+    *)
+        echo "usage: $0 [full|ci]" >&2
+        exit 2
+        ;;
+esac
+
+if [[ -n "${MIRI_TARGET:-}" ]]; then
+    TARGET="${MIRI_TARGET}"
+elif [[ "$(uname -s)" == "Linux" ]]; then
+    TARGET="x86_64-unknown-linux-gnu"
+else
+    TARGET="x86_64-apple-darwin"
+fi
 export MIRIFLAGS="${MIRIFLAGS:--Zmiri-strict-provenance}"
 
+echo "==> Miri mode:   ${MODE}"
 echo "==> Miri target: ${TARGET}"
 echo "==> MIRIFLAGS:   ${MIRIFLAGS}"
 
@@ -38,8 +54,18 @@ cargo miri test --target "${TARGET}" -p oifs-verified-bitmap -p oifs-verified-ss
 echo "==> [2/3] pure-logic library tests (one Miri process per module, in parallel)"
 # Run modules concurrently: wall-clock is bounded by the slowest module (`directory::`,
 # a few minutes) instead of the sum (~25 min sequentially).
-MODULES=(sync:: disk::sync_slots_tests::test_sync_slots_disjoint_scoped_threads bitmap:: inode:: inode_format:: xattr:: directory:: allocator::
+MODULES=(sync:: disk::sync_slots_tests::test_sync_slots_disjoint_scoped_threads
+         disk::caches::range_coalesce_tests:: disk::caches::pure_miri_tests::
+         shared_volume::pure_tests:: shared_volume::chunked::pure_tests::
+         bitmap:: inode:: inode_format:: xattr:: allocator::
          metrics:: superblock:: kv::bloom:: kv::sst:: kv::wal::)
+if [[ "${MODE}" == "full" ]]; then
+    MODULES+=(directory::)
+fi
+EXTRA_SKIPS=()
+if [[ "${MODE}" == "ci" ]]; then
+    EXTRA_SKIPS+=(--skip test_sst_v2_restart_intervals_and_prefix_tiebreaking)
+fi
 # Build once so the parallel jobs do not contend on the build lock.
 cargo miri test --target "${TARGET}" --lib --no-run
 PIDS=()
@@ -47,7 +73,7 @@ for m in "${MODULES[@]}"; do
     # `inode::tests::test_block_path_roundtrip_boundaries_and_sweep` is a 134M-iteration
     # safe-code sweep, far too slow for Miri.
     ( cargo miri test --target "${TARGET}" --lib -- "${m}" \
-        --skip test_block_path_roundtrip_boundaries_and_sweep >"/tmp/miri_${m//:/_}.log" 2>&1 \
+        --skip test_block_path_roundtrip_boundaries_and_sweep ${EXTRA_SKIPS[@]+"${EXTRA_SKIPS[@]}"} >"/tmp/miri_${m//:/_}.log" 2>&1 \
       && echo "    ok   ${m}" || { echo "    FAIL ${m} (see /tmp/miri_${m//:/_}.log)"; exit 1; } ) &
     PIDS+=($!)
 done

@@ -67,6 +67,10 @@ impl Drop for ReservedChunkBlocksGuard<'_> {
             return;
         };
         let file = self.vol.coord.file_arc();
+        let mut hints = crate::lock_unpoisoned(&self.vol.alloc_hints);
+        let Ok(sb_snap) = self.vol.sync_alloc_state_and_wal(&file, &mut hints) else {
+            return;
+        };
         let Ok(mut db_buf) = load_data_bitmap(&file, &sb_snap) else {
             return;
         };
@@ -98,43 +102,17 @@ fn allocate_contiguous_run_from_buf(
     if run_len > data_cap {
         return None;
     }
-    let start_hint = (*hint as usize).min(data_cap.saturating_sub(1));
+    let max_start_rel = (u32::MAX as u64).checked_sub(sb.data_block_start)?;
+    let u32_end_cap = max_start_rel
+        .saturating_add(run_len as u64)
+        .min(usize::MAX as u64) as usize;
+    let effective_limit = data_cap.min(u32_end_cap);
+    if run_len > effective_limit {
+        return None;
+    }
+    let start_hint = (*hint as usize).min(effective_limit.saturating_sub(1));
     let bm = BitmapRef::new(db_buf);
-
-    let scan = |from: usize, limit: usize| -> Option<usize> {
-        let mut i = from;
-        while i + run_len <= limit {
-            let first_free = bm.find_next_free_bounded(i, limit)?;
-            if first_free + run_len > limit {
-                return None;
-            }
-            let mut ok = true;
-            for offset in 1..run_len {
-                if bm.get(first_free + offset) {
-                    i = first_free + offset + 1;
-                    ok = false;
-                    break;
-                }
-            }
-            if ok {
-                let phys_start = sb.data_block_start.checked_add(first_free as u64)?;
-                if u32::try_from(phys_start).is_ok() {
-                    return Some(first_free);
-                }
-                return None;
-            }
-        }
-        None
-    };
-
-    let rel = scan(start_hint, data_cap).or_else(|| {
-        if start_hint > 0 {
-            scan(0, (start_hint + run_len - 1).min(data_cap))
-        } else {
-            None
-        }
-    })?;
-
+    let rel = bm.find_contiguous_free_bounded(start_hint, run_len, effective_limit)?;
     for offset in 0..run_len {
         set_bitmap_bit(db_buf, rel + offset, true);
     }
@@ -1025,5 +1003,134 @@ impl SharedVolumeInner {
             }
         }
         Ok((starts, reserved))
+    }
+}
+
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+
+    fn test_sb(data_block_start: u64, data_cap: u64) -> SuperBlock {
+        let mut sb = SuperBlock::new(1024);
+        sb.data_block_start = data_block_start;
+        sb.block_count = data_block_start + data_cap;
+        sb
+    }
+
+    #[test]
+    fn test_allocate_contiguous_run_wrap_and_u32_cap() {
+        let sb = test_sb(10, 16);
+        let mut db = [0u8; 2];
+        let mut hint = 0u64;
+        assert_eq!(allocate_contiguous_run_from_buf(&mut db, &sb, 0, &mut hint), None);
+
+        // Fragmented bitmap forcing wrap-around from hint=12 to index 0..3.
+        db = [0b1111_1000, 0b1111_1111];
+        hint = 12;
+        assert_eq!(allocate_contiguous_run_from_buf(&mut db, &sb, 3, &mut hint), Some(10));
+        assert_eq!(db, [0b1111_1111, 0b1111_1111]);
+        assert_eq!(hint, 3);
+        // Full bitmap returns None without mutation.
+        assert_eq!(allocate_contiguous_run_from_buf(&mut db, &sb, 1, &mut hint), None);
+
+        // Exact u32::MAX boundary: accepts start == u32::MAX, rejects u32::MAX + 1.
+        let sb_edge = test_sb(u32::MAX as u64 - 1, 4);
+        let mut db_edge = [0b0000_0001u8]; // rel 0 busy, rel 1 == u32::MAX free, rel 2 == u32::MAX+1 free
+        let mut hint_edge = 0u64;
+        assert_eq!(
+            allocate_contiguous_run_from_buf(&mut db_edge, &sb_edge, 2, &mut hint_edge),
+            Some(u32::MAX as u64)
+        );
+        assert_eq!(db_edge, [0b0000_0111u8]);
+        assert_eq!(
+            allocate_contiguous_run_from_buf(&mut db_edge, &sb_edge, 1, &mut hint_edge),
+            None
+        );
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// Sound abstraction matching the unbounded Verus postcondition of
+    /// `oifs_verified_bitmap::find_contiguous_free_in_range`.
+    fn stub_find_contiguous_free_in_range(
+        data: &[u8],
+        start_bit_orig: usize,
+        count: usize,
+        limit: usize,
+    ) -> Option<usize> {
+        let total_bits = limit.min(data.len() * 8);
+        if count == 0 {
+            return (start_bit_orig <= total_bits).then_some(start_bit_orig);
+        }
+        if count > total_bits || start_bit_orig >= total_bits {
+            return None;
+        }
+        let found: bool = kani::any();
+        if !found {
+            return None;
+        }
+        let c: usize = kani::any();
+        kani::assume(c >= start_bit_orig && c <= total_bits && count <= total_bits - c);
+        for k in 0..count {
+            let bit = c + k;
+            kani::assume(((data[bit / 8] >> (bit % 8)) & 1) == 0);
+        }
+        Some(c)
+    }
+
+    #[kani::proof]
+    #[kani::stub(
+        oifs_verified_bitmap::find_contiguous_free_in_range,
+        stub_find_contiguous_free_in_range
+    )]
+    #[kani::unwind(18)]
+    fn proof_allocate_contiguous_run_bounds_and_u32_cap() {
+        let mut db_buf: [u8; 2] = kani::any();
+        let data_cap: usize = kani::any();
+        kani::assume(data_cap <= 16);
+        let near_u32_max: bool = kani::any();
+        let data_block_start: u64 = kani::any();
+        if near_u32_max {
+            kani::assume(
+                data_block_start >= (u32::MAX as u64) - 6
+                    && data_block_start <= (u32::MAX as u64) + 2,
+            );
+        } else {
+            kani::assume((10..=100).contains(&data_block_start));
+        }
+        let run_len: usize = kani::any();
+        kani::assume(run_len <= 6);
+        let mut hint: u64 = kani::any();
+        kani::assume(hint <= 20);
+
+        let mut sb = SuperBlock::new(1024);
+        sb.data_block_start = data_block_start;
+        sb.block_count = data_block_start + data_cap as u64;
+
+        let orig_buf = db_buf;
+        let res = allocate_contiguous_run_from_buf(&mut db_buf, &sb, run_len, &mut hint);
+        if let Some(phys) = res {
+            assert!(run_len >= 1);
+            assert!(u32::try_from(phys).is_ok());
+            assert!(phys >= data_block_start);
+            let rel = (phys - data_block_start) as usize;
+            assert!(rel + run_len <= data_cap);
+            for bit in 0..16usize {
+                let before = ((orig_buf[bit / 8] >> (bit % 8)) & 1) != 0;
+                let after = ((db_buf[bit / 8] >> (bit % 8)) & 1) != 0;
+                if bit >= rel && bit < rel + run_len {
+                    assert!(!before);
+                    assert!(after);
+                } else {
+                    assert_eq!(before, after);
+                }
+            }
+            assert!(hint < data_cap as u64);
+        } else {
+            assert_eq!(db_buf, orig_buf);
+        }
     }
 }

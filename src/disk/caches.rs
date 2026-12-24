@@ -1054,6 +1054,61 @@ mod range_coalesce_tests {
     }
 }
 
+#[cfg(test)]
+mod pure_miri_tests {
+    use super::*;
+
+    #[test]
+    fn test_decoded_blob_cache_generation_coherence_miri() {
+        let mut cache = DecodedBlobCache::new();
+        let mut inode_v1 = Inode::new(crate::inode::FileType::File);
+        inode_v1.size = 32;
+        inode_v1.compressed_size = 24;
+        inode_v1.blocks[0] = 100;
+        inode_v1.generation = 1;
+
+        let mut inode_v2 = inode_v1;
+        inode_v2.generation = 2;
+
+        let payload_v1 = Arc::new(vec![0x11u8; 32]);
+        let payload_v2 = Arc::new(vec![0x22u8; 32]);
+
+        cache.insert(7, &inode_v1, Arc::clone(&payload_v1));
+        assert_eq!(cache.get(7, &inode_v1).as_deref(), Some(payload_v1.as_ref()));
+        assert!(cache.get(7, &inode_v2).is_none(), "generation mismatch must miss");
+
+        cache.insert(7, &inode_v2, Arc::clone(&payload_v2));
+        assert_eq!(cache.get(7, &inode_v2).as_deref(), Some(payload_v2.as_ref()));
+        assert!(cache.get(7, &inode_v1).is_none());
+
+        cache.invalidate_inode_shared(7);
+        assert!(cache.get(7, &inode_v2).is_none());
+        cache.clear();
+        assert_eq!(cache.entry_count.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn test_chunk_read_cache_and_inode_cache_miri() {
+        let chunks = ChunkReadCache::new();
+        let data = Arc::new((0u8..64).collect::<Vec<_>>());
+        chunks.insert(3, 1, 55, 64, Arc::clone(&data));
+        let mut slice = [0u8; 8];
+        assert_eq!(chunks.copy_slice_if_hit(3, 1, 55, 64, 16, &mut slice), Some(8));
+        assert_eq!(slice, [16, 17, 18, 19, 20, 21, 22, 23]);
+        assert_eq!(chunks.copy_slice_if_hit(3, 1, 56, 64, 16, &mut slice), None);
+        chunks.invalidate_inode_shared(3);
+        assert_eq!(chunks.copy_slice_if_hit(3, 1, 55, 64, 16, &mut slice), None);
+
+        let inodes = BoundedInodeCache::with_capacity(4);
+        for id in 0..5u64 {
+            let mut ino = Inode::new(crate::inode::FileType::File);
+            ino.size = id * 10;
+            inodes.insert(id, ino);
+        }
+        assert!(inodes.len() <= 4);
+    }
+}
+
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;
@@ -1074,5 +1129,28 @@ mod kani_proofs {
         assert!(std::mem::size_of::<crate::CachePadded<AtomicUsize>>() >= 128);
         assert_eq!(std::mem::align_of::<ChunkCacheShard>(), 128);
         assert_eq!(std::mem::align_of::<DirCacheShard>(), 128);
+    }
+
+    #[kani::proof]
+    fn proof_decoded_blob_key_generation_coherence() {
+        let inode_id: u64 = kani::any();
+        let size: u64 = kani::any();
+        let compressed_size: u64 = kani::any();
+        let first_block: u64 = kani::any();
+        let gen_a: u64 = kani::any();
+        let gen_b: u64 = kani::any();
+
+        let mut a = Inode::new(crate::inode::FileType::File);
+        a.size = size;
+        a.compressed_size = compressed_size;
+        a.blocks[0] = first_block;
+        a.generation = gen_a;
+
+        let mut b = a;
+        b.generation = gen_b;
+
+        let ka = DecodedBlobCache::key_for(inode_id, &a);
+        let kb = DecodedBlobCache::key_for(inode_id, &b);
+        assert_eq!(ka == kb, gen_a == gen_b);
     }
 }

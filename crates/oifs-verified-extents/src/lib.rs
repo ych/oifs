@@ -126,6 +126,7 @@ pub fn next_phys_run(blocks: &[u64], cursor: usize) -> (res: Option<PhysWriteRun
 /// Proves termination, exact partition conservation over `[0, blocks.len())`,
 /// bounds (`1 <= n <= blocks.len()` for non-empty slices), and single-run
 /// optimality when the entire slice is contiguous.
+#[verifier::rlimit(25)]
 pub fn count_phys_runs(blocks: &[u64]) -> (n: usize)
     ensures
         (n == 0) <==> (blocks.len() == 0),
@@ -791,6 +792,172 @@ pub fn simulate_wire_indirect_count(data_blocks: u64, ppb: u64) -> (res: Option<
     Some(used)
 }
 
+// ---------------------------------------------------------------------------
+// 4. Part C — Directory Entry In-Place Insert Planner
+// ---------------------------------------------------------------------------
+
+/// Fixed on-disk header size for a directory entry (`8B inode + 8B hash + 2B name_len`).
+pub const DIR_ENTRY_HEADER_LEN: usize = 18;
+
+/// Verified byte span `[start, end)` for writing a directory entry into a block
+/// payload without overflowing `usize` or overwriting any trailing CRC trailer.
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct DirEntryInsertSpan {
+    pub start: usize,
+    pub end: usize,
+    pub remaining_after: usize,
+}
+
+/// Validates and computes the exact byte span for inserting a directory entry
+/// of `name_len` bytes at `ins_off` within `[0, payload_limit)`.
+#[inline]
+pub fn plan_dir_entry_insert(
+    ins_off: usize,
+    name_len: usize,
+    max_name_len: usize,
+    payload_limit: usize,
+) -> (res: Option<DirEntryInsertSpan>)
+    ensures
+        match res {
+            Some(span) =>
+                1 <= name_len
+                && name_len <= max_name_len
+                && ins_off <= payload_limit
+                && (ins_off as int) + (DIR_ENTRY_HEADER_LEN as int) + (name_len as int) <= payload_limit as int
+                && span.start == ins_off
+                && (span.end as int) == (ins_off as int) + (DIR_ENTRY_HEADER_LEN as int) + (name_len as int)
+                && span.end <= payload_limit
+                && (span.remaining_after as int) == (payload_limit as int) - (span.end as int),
+            None =>
+                name_len == 0
+                || name_len > max_name_len
+                || ins_off > payload_limit
+                || (ins_off as int) + (DIR_ENTRY_HEADER_LEN as int) + (name_len as int) > payload_limit as int,
+        },
+{
+    if name_len == 0 || name_len > max_name_len || ins_off > payload_limit {
+        return None;
+    }
+    let rem = payload_limit - ins_off;
+    if rem < DIR_ENTRY_HEADER_LEN || name_len > rem - DIR_ENTRY_HEADER_LEN {
+        return None;
+    }
+    let end = ins_off + DIR_ENTRY_HEADER_LEN + name_len;
+    Some(DirEntryInsertSpan {
+        start: ins_off,
+        end,
+        remaining_after: payload_limit - end,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 5. Part D — Bounded WAL Chunk Range Partitioner
+// ---------------------------------------------------------------------------
+
+/// Half-open contiguous range `[start, end)` yielded by chunking `0..total`.
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, Clone, Copy, PartialEq, Eq))]
+pub struct ChunkRange {
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Returns the next bounded range starting at `cursor` with length at most
+/// `max_chunk`, or `None` when `max_chunk == 0` or `cursor >= total`.
+#[inline]
+pub fn next_chunk_range(
+    total: usize,
+    cursor: usize,
+    max_chunk: usize,
+) -> (res: Option<ChunkRange>)
+    ensures
+        (max_chunk == 0 || cursor >= total) ==> res is None,
+        (max_chunk > 0 && cursor < total) ==> match res {
+            Some(r) =>
+                r.start == cursor
+                && cursor < r.end
+                && r.end <= total
+                && (r.end - r.start) <= max_chunk
+                && (r.end == total || r.end - r.start == max_chunk),
+            None => false,
+        },
+{
+    if max_chunk == 0 || cursor >= total {
+        return None;
+    }
+    let rem = total - cursor;
+    let step = if rem <= max_chunk { rem } else { max_chunk };
+    Some(ChunkRange {
+        start: cursor,
+        end: cursor + step,
+    })
+}
+
+/// Counts the exact number of bounded chunks produced by partitioning `0..total`
+/// into ranges of length at most `max_chunk`.
+///
+/// Proves termination, exact contiguous partition conservation over `[0, total)`,
+/// and exact equivalence with `ceil(total / max_chunk)`.
+pub fn count_chunk_ranges(total: usize, max_chunk: usize) -> (n: usize)
+    requires
+        max_chunk > 0,
+    ensures
+        (n == 0) <==> (total == 0),
+        n as int == div_ceil_spec(total as int, max_chunk as int),
+        n <= total,
+{
+    let mut cursor: usize = 0;
+    let mut chunks: usize = 0;
+    let ghost mut seen: Seq<ChunkRange> = Seq::empty();
+
+    while cursor < total
+        invariant
+            max_chunk > 0,
+            0 <= cursor <= total,
+            chunks <= cursor,
+            seen.len() == chunks,
+            (chunks == 0) <==> (cursor == 0),
+            cursor < total ==> (chunks as int) * (max_chunk as int) == cursor as int,
+            chunks as int == div_ceil_spec(cursor as int, max_chunk as int),
+            forall|i: int| 0 <= i < seen.len() ==>
+                (#[trigger] seen[i]).start < seen[i].end
+                && seen[i].end <= total
+                && (seen[i].end - seen[i].start) <= max_chunk
+                && (seen[i].end == total || seen[i].end - seen[i].start == max_chunk),
+            seen.len() > 0 ==> seen[0].start == 0,
+            seen.len() > 0 ==> seen[seen.len() - 1].end == cursor,
+            forall|i: int| 0 <= i && i + 1 < seen.len() ==>
+                (#[trigger] seen[i]).end == seen[i + 1].start,
+        decreases total - cursor,
+    {
+        if let Some(range) = next_chunk_range(total, cursor, max_chunk) {
+            proof {
+                let prev_cursor = cursor as int;
+                let prev_chunks = chunks as int;
+                let mc = max_chunk as int;
+                let step = (range.end - range.start) as int;
+                assert(prev_chunks * mc == prev_cursor);
+                assert(1 <= step <= mc);
+                if range.end < total {
+                    assert(step == mc);
+                    assert(((prev_chunks + 1) * mc) == prev_cursor + mc) by (nonlinear_arith)
+                        requires prev_chunks * mc == prev_cursor;
+                }
+                assert((prev_cursor + step + mc - 1) / mc == prev_chunks + 1) by (nonlinear_arith)
+                    requires
+                        mc > 0,
+                        prev_chunks >= 0,
+                        prev_chunks * mc == prev_cursor,
+                        1 <= step <= mc;
+                seen = seen.push(range);
+            }
+            cursor = range.end;
+            chunks = chunks + 1;
+        }
+    }
+
+    chunks
+}
+
 } // verus!
 
 #[cfg(verus_keep_ghost)]
@@ -1118,6 +1285,52 @@ pub proof fn lemma_reclaim_orphan_blocks_sound_and_complete(
     s2
 }
 
+/// Exclusive orphan inode + block reclamation (`SharedVolume::reclaim_orphan_blocks`):
+/// with no in-flight writers under the exclusive full-metadata recovery lock,
+/// restricting `live_inodes` to `reachable_inodes` (which always contains `root_inode`)
+/// and `allocated` to `reachable_within(s.allocated, restricted)` preserves
+/// `cow_state_wf`, retains `root_inode`, and leaves zero orphan blocks.
+pub proof fn lemma_reclaim_orphan_inodes_and_blocks_sound_and_complete(
+    s: CowVolumeState,
+    root_inode: u64,
+    reachable_inodes: Set<u64>,
+) -> (s2: CowVolumeState)
+    requires
+        cow_state_wf(s),
+        s.inflight_reserved.dom().is_empty(),
+        reachable_inodes.contains(root_inode),
+        reachable_inodes.subset_of(s.live_inodes.dom()),
+    ensures
+        cow_state_wf(s2),
+        s2.live_inodes.dom() =~= reachable_inodes,
+        s2.live_inodes.dom().contains(root_inode),
+        s2.allocated.subset_of(s.allocated),
+        forall|b: u64| s2.allocated.contains(b) <==> #[trigger] is_reachable_block(s2.live_inodes, b),
+{
+    let restricted = s.live_inodes.restrict(reachable_inodes);
+    let reach = reachable_within(s.allocated, restricted);
+    let s1 = CowVolumeState {
+        allocated: s.allocated,
+        live_inodes: restricted,
+        inflight_reserved: s.inflight_reserved,
+    };
+    assert forall|id: u64| s1.live_inodes.dom().contains(id) implies
+        (#[trigger] s1.live_inodes[id]).subset_of(s1.allocated) by {
+        assert(s.live_inodes.dom().contains(id));
+        assert(s.live_inodes[id].subset_of(s.allocated));
+    };
+    assert forall|i1: u64, i2: u64|
+        i1 != i2 && s1.live_inodes.dom().contains(i1) && s1.live_inodes.dom().contains(i2) implies
+        (#[trigger] s1.live_inodes[i1]).disjoint(#[trigger] s1.live_inodes[i2]) by {
+        assert(s.live_inodes.dom().contains(i1) && s.live_inodes.dom().contains(i2));
+        assert(s.live_inodes[i1].disjoint(s.live_inodes[i2]));
+    };
+    let s2 = lemma_reclaim_orphan_blocks_sound_and_complete(s1);
+    assert(s2.live_inodes.dom() =~= reachable_inodes);
+    assert(s2.allocated == reach);
+    s2
+}
+
     } // verus!
 } // mod cow_protocol
 
@@ -1136,6 +1349,24 @@ pub fn try_for_each_phys_run<E>(
     while let Some(run) = next_phys_run(blocks, cursor) {
         cursor += run.count;
         visit(run)?;
+    }
+    Ok(())
+}
+
+/// Iterates half-open contiguous ranges `[start, end)` partitioning `0..total`
+/// into chunks of length at most `max_chunk` with zero heap allocation.
+///
+/// Delegates every step to the Verus-verified [`next_chunk_range`].
+#[inline]
+pub fn try_for_each_chunk_range<E>(
+    total: usize,
+    max_chunk: usize,
+    mut visit: impl FnMut(ChunkRange) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut cursor: usize = 0;
+    while let Some(range) = next_chunk_range(total, cursor, max_chunk) {
+        cursor = range.end;
+        visit(range)?;
     }
     Ok(())
 }
@@ -1319,5 +1550,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_plan_dir_entry_insert_boundaries() {
+        const CRC_LIMIT: usize = 4088;
+        assert_eq!(plan_dir_entry_insert(0, 0, 255, CRC_LIMIT), None);
+        assert_eq!(plan_dir_entry_insert(0, 256, 255, CRC_LIMIT), None);
+        assert_eq!(plan_dir_entry_insert(usize::MAX, 1, 255, CRC_LIMIT), None);
+        assert_eq!(plan_dir_entry_insert(CRC_LIMIT + 1, 1, 255, CRC_LIMIT), None);
+        assert_eq!(plan_dir_entry_insert(CRC_LIMIT - 18, 1, 255, CRC_LIMIT), None);
+        assert_eq!(
+            plan_dir_entry_insert(CRC_LIMIT - 19, 1, 255, CRC_LIMIT),
+            Some(DirEntryInsertSpan {
+                start: CRC_LIMIT - 19,
+                end: CRC_LIMIT,
+                remaining_after: 0,
+            })
+        );
+        assert_eq!(
+            plan_dir_entry_insert(100, 10, 255, CRC_LIMIT),
+            Some(DirEntryInsertSpan {
+                start: 100,
+                end: 128,
+                remaining_after: CRC_LIMIT - 128,
+            })
+        );
+        // Overflow check near usize::MAX
+        assert_eq!(
+            plan_dir_entry_insert(usize::MAX - 20, 10, 255, usize::MAX),
+            None
+        );
+        assert_eq!(
+            plan_dir_entry_insert(usize::MAX - 20, 2, 255, usize::MAX),
+            Some(DirEntryInsertSpan {
+                start: usize::MAX - 20,
+                end: usize::MAX,
+                remaining_after: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn test_chunk_range_partitioner_and_short_circuit() {
+        assert_eq!(next_chunk_range(10, 0, 0), None);
+        assert_eq!(next_chunk_range(0, 0, 4), None);
+        assert_eq!(count_chunk_ranges(0, 4), 0);
+        assert_eq!(count_chunk_ranges(1, 4), 1);
+        assert_eq!(count_chunk_ranges(4, 4), 1);
+        assert_eq!(count_chunk_ranges(5, 4), 2);
+        assert_eq!(count_chunk_ranges(8, 4), 2);
+        assert_eq!(count_chunk_ranges(9, 4), 3);
+
+        // Near usize::MAX without overflow
+        let r = next_chunk_range(usize::MAX, usize::MAX - 3, 10);
+        assert_eq!(
+            r,
+            Some(ChunkRange {
+                start: usize::MAX - 3,
+                end: usize::MAX,
+            })
+        );
+
+        let mut seen = Vec::new();
+        try_for_each_chunk_range::<()>(9, 4, |range| {
+            seen.push(range);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                ChunkRange { start: 0, end: 4 },
+                ChunkRange { start: 4, end: 8 },
+                ChunkRange { start: 8, end: 9 },
+            ]
+        );
+
+        let mut visited = 0usize;
+        let err = try_for_each_chunk_range(9, 4, |range| {
+            visited += 1;
+            if range.start == 4 {
+                return Err("boom");
+            }
+            Ok(())
+        });
+        assert_eq!(err, Err("boom"));
+        assert_eq!(visited, 2);
     }
 }

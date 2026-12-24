@@ -85,7 +85,52 @@ const MAX_COALESCED_EXTENT_BLOCKS: usize = 256; // 1 MiB per pread syscall
 /// lock-free contiguous data + indirect block streaming, brief Level 2 atomic commit).
 pub(crate) const TWO_PHASE_COW_THRESHOLD_BYTES: usize = 64 * 1024;
 
-pub(crate) use oifs_verified_extents::{estimate_indirect_blocks_needed, try_for_each_phys_run};
+pub(crate) use oifs_verified_extents::{
+    estimate_indirect_blocks_needed, plan_dir_entry_insert, try_for_each_chunk_range,
+    try_for_each_phys_run,
+};
+
+/// Returns `true` when an inode slot is allocated, unreachable from `root_inode`,
+/// and is not `root_inode` itself.
+#[inline]
+pub(crate) fn is_orphan_inode(
+    allocated: bool,
+    reachable: bool,
+    inode_id: u64,
+    root_inode: u64,
+) -> bool {
+    allocated && !reachable && inode_id != root_inode
+}
+
+/// Encodes a directory entry directly into `buf[ins_off..end]` within `[0, payload_limit)`
+/// using the Verus-verified [`plan_dir_entry_insert`] bounds check.
+///
+/// Guarantees that bytes in `buf[payload_limit..]` (such as an `ODIR` CRC32C trailer)
+/// are never touched on success or failure.
+pub(crate) fn encode_dir_entry_at(
+    buf: &mut [u8],
+    ins_off: usize,
+    payload_limit: usize,
+    inode_id: u64,
+    hash: u64,
+    name_bytes: &[u8],
+) -> Option<usize> {
+    if payload_limit > buf.len() {
+        return None;
+    }
+    let span = plan_dir_entry_insert(
+        ins_off,
+        name_bytes.len(),
+        DirectoryEntry::MAX_FILENAME_LEN,
+        payload_limit,
+    )?;
+    buf[span.start..span.start + 8].copy_from_slice(&inode_id.to_le_bytes());
+    buf[span.start + 8..span.start + 16].copy_from_slice(&hash.to_le_bytes());
+    buf[span.start + 16..span.start + 18]
+        .copy_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+    buf[span.start + 18..span.end].copy_from_slice(name_bytes);
+    Some(span.end)
+}
 
 /// Result of staging a directory entry insertion, including any newly allocated
 /// or modified `OIND` indirect pointer blocks.
@@ -700,11 +745,20 @@ impl SharedVolume {
         Arc::strong_count(&self.inner) == 1 && self.inner.coord.active_lease_count() == 0
     }
 
-    /// Scans all allocated inodes under the exclusive full-metadata recovery lock
-    /// and reclaims any allocated data bitmap bits that are not referenced by any
-    /// live inode (e.g. blocks reserved by a writer that received `SIGKILL` during
-    /// Phase 2 of a large-file 2-Phase CoW write).
+    /// Walks all reachable inodes from `sb.root_inode` under the exclusive full-metadata
+    /// recovery lock and reclaims both unreachable allocated orphan inode slots (e.g.,
+    /// reserved by a writer that received `SIGKILL` during Phase B of a 2-phase
+    /// `SharedWriteBatch`) and unreferenced allocated data bitmap bits (e.g., blocks
+    /// reserved during Phase 2 of a large-file 2-Phase CoW write).
+    ///
+    /// Returns the number of reclaimed orphan data blocks.
     pub fn reclaim_orphan_blocks(&self) -> Result<u64, DiskManagerError> {
+        const RECLAIM_WAL_CHUNK_OPS: usize = 2048;
+        enum ReclaimItem {
+            Inode(u64),
+            DataBlock(u64),
+        }
+
         if self.inner.read_only {
             return Err(DiskManagerError::ReadOnly);
         }
@@ -724,18 +778,20 @@ impl SharedVolume {
         let mut hints = crate::lock_unpoisoned(&self.inner.alloc_hints);
         let _ = self.inner.refresh_superblock_if_grown(&file)?;
         let mut sb = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
-        let ib_buf = load_inode_bitmap(&file, &sb)?;
+        let mut ib_buf = load_inode_bitmap(&file, &sb)?;
         let mut db_buf = load_data_bitmap(&file, &sb)?;
 
         let data_cap = sb.block_count.saturating_sub(sb.data_block_start) as usize;
         let mut live = vec![false; data_cap];
         let inode_limit = sb.usable_inode_count() as usize;
-        let ib = crate::bitmap::BitmapRef::new(&ib_buf);
-        for inode_id in 0..inode_limit {
-            if !ib.get(inode_id) {
-                continue;
-            }
-            let inode = self.inner.read_inode_direct(inode_id as u64)?;
+        let mut reachable = vec![false; inode_limit];
+        let mut worklist = Vec::new();
+        if (sb.root_inode as usize) < inode_limit {
+            reachable[sb.root_inode as usize] = true;
+            worklist.push(sb.root_inode);
+        }
+        while let Some(inode_id) = worklist.pop() {
+            let inode = self.inner.read_inode_direct(inode_id)?;
             for b in self.inner.collect_inode_all_blocks(&file, &mut sb, &inode)? {
                 if b >= sb.data_block_start && b < sb.block_count {
                     live[(b - sb.data_block_start) as usize] = true;
@@ -743,6 +799,23 @@ impl SharedVolume {
             }
             if inode.xattr_block >= sb.data_block_start && inode.xattr_block < sb.block_count {
                 live[(inode.xattr_block - sb.data_block_start) as usize] = true;
+            }
+            if inode.mode == FileType::Directory {
+                for entry in self.inner.read_raw_dir_entries(&inode)? {
+                    let child = entry.inode as usize;
+                    if child < inode_limit && !reachable[child] {
+                        reachable[child] = true;
+                        worklist.push(entry.inode);
+                    }
+                }
+            }
+        }
+
+        let ib = crate::bitmap::BitmapRef::new(&ib_buf);
+        let mut orphan_inodes = Vec::new();
+        for (inode_id, &is_reachable) in reachable.iter().enumerate() {
+            if is_orphan_inode(ib.get(inode_id), is_reachable, inode_id as u64, sb.root_inode) {
+                orphan_inodes.push(inode_id as u64);
             }
         }
 
@@ -753,29 +826,76 @@ impl SharedVolume {
                 orphans.push(sb.data_block_start + rel as u64);
             }
         }
-        if orphans.is_empty() {
+        if orphans.is_empty() && orphan_inodes.is_empty() {
             return Ok(0);
         }
 
-        let mut ops = Vec::with_capacity(orphans.len());
-        for &b in &orphans {
-            set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, false);
-            ops.push(MetadataOp::SetDataBitmap {
-                block_id: b,
-                allocated: false,
-            });
+        let mut items = Vec::with_capacity(orphan_inodes.len() + orphans.len());
+        for &oid in &orphan_inodes {
+            items.push(ReclaimItem::Inode(oid));
         }
+        for &b in &orphans {
+            items.push(ReclaimItem::DataBlock(b));
+        }
+
+        let ib_off = sb.inode_bitmap_block * BLOCK_SIZE as u64;
         let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
-        self.inner.flush_wal_and_checkpoint(
-            &file,
-            &sb,
-            &mut hints,
-            &ops,
-            || {
-                file_write_all_at(&file, db_off, &db_buf)?;
-                Ok(())
-            },
-        )?;
+        let zero_inode = Inode::new(FileType::File);
+        try_for_each_chunk_range(items.len(), RECLAIM_WAL_CHUNK_OPS, |range| {
+            let chunk = &items[range.start..range.end];
+            let mut ops = Vec::with_capacity(chunk.len());
+            let mut chunk_inodes = Vec::new();
+            let mut touched_ib = false;
+            let mut touched_db = false;
+            for item in chunk {
+                match *item {
+                    ReclaimItem::Inode(oid) => {
+                        set_bitmap_bit(&mut ib_buf, oid as usize, false);
+                        ops.push(MetadataOp::SetInodeBitmap {
+                            inode_id: oid,
+                            allocated: false,
+                        });
+                        chunk_inodes.push(oid);
+                        touched_ib = true;
+                    }
+                    ReclaimItem::DataBlock(b) => {
+                        set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, false);
+                        ops.push(MetadataOp::SetDataBitmap {
+                            block_id: b,
+                            allocated: false,
+                        });
+                        touched_db = true;
+                    }
+                }
+            }
+            self.inner.flush_wal_and_checkpoint(
+                &file,
+                &sb,
+                &mut hints,
+                &ops,
+                || {
+                    for &oid in &chunk_inodes {
+                        self.inner.write_inode_direct(&file, &sb, oid, &zero_inode)?;
+                    }
+                    if touched_ib {
+                        file_write_all_at(&file, ib_off, &ib_buf)?;
+                    }
+                    if touched_db {
+                        file_write_all_at(&file, db_off, &db_buf)?;
+                    }
+                    Ok(())
+                },
+            )
+        })?;
+
+        for &oid in &orphan_inodes {
+            self.inner.inode_cache.remove(oid);
+            self.inner.dir_cache.remove(oid);
+            self.inner.chunk_read_cache.invalidate_inode_shared(oid);
+            self.inner.decoded_blob_cache.invalidate_inode_shared(oid);
+            self.inner.page_cache.invalidate_inode(oid);
+        }
+
         let reclaimed = orphans.len() as u64;
         self.inner
             .orphan_blocks_reclaimed
@@ -3991,6 +4111,10 @@ impl SharedVolumeInner {
                     return;
                 };
                 let file = self.vol.coord.file_arc();
+                let mut hints = crate::lock_unpoisoned(&self.vol.alloc_hints);
+                let Ok(sb_snap) = self.vol.sync_alloc_state_and_wal(&file, &mut hints) else {
+                    return;
+                };
                 let Ok(mut db_buf) = load_data_bitmap(&file, &sb_snap) else {
                     return;
                 };
@@ -4810,19 +4934,11 @@ impl SharedVolumeInner {
         } else {
             BLOCK_SIZE
         };
-        let needed = 18usize.checked_add(stored_name.len())?;
         let ins_off = find_insert_offset_in_block(&blk[..limit]);
-        let end_off = ins_off.checked_add(needed)?;
-        if end_off > limit {
-            return None;
-        }
+        plan_dir_entry_insert(ins_off, stored_name.len(), DirectoryEntry::MAX_FILENAME_LEN, limit)?;
         validate_filename(stored_name).ok()?;
         let hash = hash_filename(stored_name);
-        let name_bytes = stored_name.as_bytes();
-        blk[ins_off..ins_off + 8].copy_from_slice(&inode_id.to_le_bytes());
-        blk[ins_off + 8..ins_off + 16].copy_from_slice(&hash.to_le_bytes());
-        blk[ins_off + 16..ins_off + 18].copy_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        blk[ins_off + 18..end_off].copy_from_slice(name_bytes);
+        encode_dir_entry_at(blk, ins_off, limit, inode_id, hash, stored_name.as_bytes())?;
         if self.metadata_crc {
             seal_dir_block(blk);
         }
@@ -5234,6 +5350,106 @@ fn io_not_found(msg: &str) -> DiskManagerError {
     DiskManagerError::Io(io::Error::new(io::ErrorKind::NotFound, msg))
 }
 
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+
+    #[test]
+    fn test_encode_dir_entry_at_odir_trailer_and_bounds() {
+        // Plain 4096-byte block and ODIR CRC 4088-byte payload limit.
+        let mut blk = [0u8; BLOCK_SIZE];
+        let trailer_sentinel = *b"ODIR1234";
+        blk[DIR_BLOCK_DATA_LIMIT_CRC..].copy_from_slice(&trailer_sentinel);
+
+        // Empty and oversized names rejected.
+        assert_eq!(encode_dir_entry_at(&mut blk, 0, DIR_BLOCK_DATA_LIMIT_CRC, 1, 2, b""), None);
+        let too_long = vec![b'x'; DirectoryEntry::MAX_FILENAME_LEN + 1];
+        assert_eq!(
+            encode_dir_entry_at(&mut blk, 0, DIR_BLOCK_DATA_LIMIT_CRC, 1, 2, &too_long),
+            None
+        );
+
+        // 1-byte overflow against ODIR trailer rejected and trailer untouched.
+        assert_eq!(
+            encode_dir_entry_at(&mut blk, DIR_BLOCK_DATA_LIMIT_CRC - 18, DIR_BLOCK_DATA_LIMIT_CRC, 9, 10, b"a"),
+            None
+        );
+        assert_eq!(&blk[DIR_BLOCK_DATA_LIMIT_CRC..], &trailer_sentinel);
+
+        // Exact fit against ODIR limit preserves trailer.
+        let end = encode_dir_entry_at(
+            &mut blk,
+            DIR_BLOCK_DATA_LIMIT_CRC - 19,
+            DIR_BLOCK_DATA_LIMIT_CRC,
+            77,
+            hash_filename("z"),
+            b"z",
+        )
+        .unwrap();
+        assert_eq!(end, DIR_BLOCK_DATA_LIMIT_CRC);
+        assert_eq!(&blk[DIR_BLOCK_DATA_LIMIT_CRC..], &trailer_sentinel);
+
+        // Round-trip decoding via DirectoryIterator on offset 0.
+        let mut blk2 = [0u8; BLOCK_SIZE];
+        blk2[DIR_BLOCK_DATA_LIMIT_CRC..].copy_from_slice(&trailer_sentinel);
+        let end2 = encode_dir_entry_at(
+            &mut blk2,
+            0,
+            DIR_BLOCK_DATA_LIMIT_CRC,
+            42,
+            hash_filename("alpha.txt"),
+            b"alpha.txt",
+        )
+        .unwrap();
+        assert_eq!(end2, 18 + 9);
+        assert_eq!(&blk2[DIR_BLOCK_DATA_LIMIT_CRC..], &trailer_sentinel);
+        let entries: Vec<_> = DirectoryIterator::new(&blk2[..DIR_BLOCK_DATA_LIMIT_CRC])
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].inode, 42);
+        assert_eq!(entries[0].name, "alpha.txt");
+
+        // Plain 4096-byte limit accepts exact fit to end of block.
+        let mut plain = [0u8; BLOCK_SIZE];
+        assert_eq!(
+            encode_dir_entry_at(&mut plain, BLOCK_SIZE - 20, BLOCK_SIZE, 5, 6, b"ab"),
+            Some(BLOCK_SIZE)
+        );
+        assert_eq!(encode_dir_entry_at(&mut plain, 0, BLOCK_SIZE + 1, 5, 6, b"ab"), None);
+    }
+
+    #[test]
+    fn test_orphan_inode_selection_and_wal_chunking() {
+        assert!(!is_orphan_inode(true, false, 0, 0), "root_inode is never orphan");
+        assert!(!is_orphan_inode(true, true, 5, 0));
+        assert!(!is_orphan_inode(false, false, 5, 0));
+        assert!(is_orphan_inode(true, false, 5, 0));
+
+        for (total, expected_chunks) in [
+            (0usize, 0usize),
+            (1, 1),
+            (2048, 1),
+            (2049, 2),
+            (5000, 3),
+        ] {
+            let mut covered = 0usize;
+            let mut chunks = 0usize;
+            try_for_each_chunk_range::<()>(total, 2048, |r| {
+                assert_eq!(r.start, covered);
+                let len = r.end - r.start;
+                assert!((1..=2048).contains(&len));
+                covered = r.end;
+                chunks += 1;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(covered, total);
+            assert_eq!(chunks, expected_chunks);
+        }
+    }
+}
+
 #[cfg(kani)]
 mod kani_proofs {
     use super::*;
@@ -5263,5 +5479,99 @@ mod kani_proofs {
         assert_eq!(covered, len);
         kani::cover!(len > 1 && run_count < len, "adjacent blocks merged into run");
         kani::cover!(len > 1 && run_count == len, "disjoint blocks kept separate");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(38)]
+    fn proof_encode_dir_entry_at_bounds_and_trailer_preserved() {
+        let mut buf: [u8; 36] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= 36);
+        let payload_limit: usize = kani::any();
+        kani::assume(payload_limit <= len);
+        let ins_off: usize = kani::any();
+        kani::assume(ins_off <= payload_limit);
+        let name_buf: [u8; 12] = kani::any();
+        let name_len: usize = kani::any();
+        kani::assume(name_len <= 12);
+        let inode_id: u64 = kani::any();
+        let hash: u64 = kani::any();
+
+        let orig_trailer = buf;
+        let res = encode_dir_entry_at(
+            &mut buf[..len],
+            ins_off,
+            payload_limit,
+            inode_id,
+            hash,
+            &name_buf[..name_len],
+        );
+
+        // ODIR trailer bytes `[payload_limit..len]` must NEVER be mutated.
+        for i in payload_limit..len {
+            assert_eq!(buf[i], orig_trailer[i]);
+        }
+
+        let expected_ok = name_len >= 1 && ins_off + 18 + name_len <= payload_limit;
+        assert_eq!(res.is_some(), expected_ok);
+        if let Some(end) = res {
+            assert_eq!(end, ins_off + 18 + name_len);
+            let got_ino = u64::from_le_bytes(buf[ins_off..ins_off + 8].try_into().unwrap());
+            let got_hash = u64::from_le_bytes(buf[ins_off + 8..ins_off + 16].try_into().unwrap());
+            let got_len = u16::from_le_bytes(buf[ins_off + 16..ins_off + 18].try_into().unwrap());
+            assert_eq!(got_ino, inode_id);
+            assert_eq!(got_hash, hash);
+            assert_eq!(got_len as usize, name_len);
+            for k in 0..name_len {
+                assert_eq!(buf[ins_off + 18 + k], name_buf[k]);
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn proof_reclaim_orphan_selection_and_chunking() {
+        let ib_byte: u8 = kani::any();
+        let reachable: [bool; 8] = kani::any();
+        let root_inode: u64 = kani::any();
+        kani::assume(root_inode < 8);
+        let max_ops: usize = kani::any();
+        kani::assume((1..=4).contains(&max_ops));
+
+        let mut orphans = [0u64; 8];
+        let mut count = 0usize;
+        for i in 0..8usize {
+            let allocated = (ib_byte >> i) & 1 != 0;
+            let is_orphan = is_orphan_inode(allocated, reachable[i], i as u64, root_inode);
+            assert!(!(is_orphan && i as u64 == root_inode));
+            if is_orphan {
+                orphans[count] = i as u64;
+                count += 1;
+            }
+        }
+
+        for i in 0..8usize {
+            let allocated = (ib_byte >> i) & 1 != 0;
+            if allocated && !reachable[i] && i as u64 != root_inode {
+                let mut found = 0usize;
+                for j in 0..count {
+                    if orphans[j] == i as u64 {
+                        found += 1;
+                    }
+                }
+                assert_eq!(found, 1);
+            }
+        }
+
+        let mut covered = 0usize;
+        let res = try_for_each_chunk_range::<()>(count, max_ops, |r| {
+            assert_eq!(r.start, covered);
+            assert!(r.end > r.start);
+            assert!(r.end - r.start <= max_ops);
+            covered = r.end;
+            Ok(())
+        });
+        assert!(res.is_ok());
+        assert_eq!(covered, count);
     }
 }

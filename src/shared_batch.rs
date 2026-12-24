@@ -26,13 +26,12 @@ use crate::inode::{
 };
 use crate::inode_format::{INODE_SLOT_SIZE, encode_v2};
 use crate::journal::MetadataOp;
-use crate::shared_lock::{
-    EffectiveCoherence, OpenWriteBehavior, alloc_wal_lock_range, inode_slot_lock_range,
-};
+use crate::shared_lock::{EffectiveCoherence, OpenWriteBehavior, inode_slot_lock_range};
 use crate::shared_volume::{
-    MAX_DIR_DEPTH, SharedVolume, SharedVolumeInner, allocate_data_blocks_from_buf,
-    allocate_inode_from_buf, estimate_indirect_blocks_needed, io_invalid_input, io_not_found,
-    load_data_bitmap, load_inode_bitmap, now_unix_secs, set_bitmap_bit,
+    MAX_DIR_DEPTH, ReservedResourcesGuard, SharedVolume, SharedVolumeInner,
+    allocate_data_blocks_from_buf, allocate_inode_from_buf, estimate_indirect_blocks_needed,
+    io_invalid_input, io_not_found, load_data_bitmap, load_inode_bitmap, now_unix_secs,
+    set_bitmap_bit,
 };
 use crate::storage::{file_read_exact_at, file_write_all_at};
 use crate::superblock::SuperBlock;
@@ -230,15 +229,7 @@ impl<'a> SharedWriteBatch<'a> {
         )?;
 
         // Stage 3: Single Level 2 lock + overlay validation + ordered payload write + chunked WAL.
-        let wal_range = alloc_wal_lock_range(&sb_snap)
-            .ok_or(DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"))?;
-        let t0 = std::time::Instant::now();
-        let _wal = inner
-            .coord
-            .acquire_alloc_wal(wal_range, inner.opts.lock_timeout)?;
-        inner
-            .lock_wait
-            .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        let _wal = inner.acquire_alloc_wal_timed()?;
 
         let mut hints = crate::lock_unpoisoned(&inner.alloc_hints);
         let sb = inner.sync_alloc_state_and_wal(&file, &mut hints)?;
@@ -279,12 +270,7 @@ impl<'a> SharedWriteBatch<'a> {
 
         // Phase 1 -> 2 handoff: for batches > 64 KiB, persist reserved inode/data bits and
         // release Level 2 so payload streaming runs concurrently across processes.
-        let mut guard = BatchReservedGuard {
-            vol: inner,
-            reserved_inodes: Vec::new(),
-            reserved_blocks: Vec::new(),
-            armed: false,
-        };
+        let mut guard = ReservedResourcesGuard::inodes_and_blocks(inner, Vec::new(), Vec::new(), false);
         let single_phase_hold = if use_two_phase {
             let reserved_inodes: Vec<u64> = overlay.newly_created.iter().copied().collect();
             let mut reserved_blocks: Vec<u64> = overlay
@@ -307,9 +293,7 @@ impl<'a> SharedWriteBatch<'a> {
             if (!reserved_inodes.is_empty() || !reserved_blocks.is_empty()) && need_sync {
                 file.sync_data()?;
             }
-            guard.reserved_inodes = reserved_inodes;
-            guard.reserved_blocks = reserved_blocks;
-            guard.armed = true;
+            guard.arm_inodes_and_blocks(reserved_inodes, reserved_blocks);
             drop(hints);
             drop(_wal);
             None
@@ -341,14 +325,8 @@ impl<'a> SharedWriteBatch<'a> {
         let (_wal_owned, mut hints, sb_final, mut disk_ib, mut disk_db) = match single_phase_hold {
             Some((w, h)) => (w, h, overlay.sb, overlay.disk_ib_buf, overlay.disk_db_buf),
             None => {
-                let t0 = std::time::Instant::now();
-                let w = inner
-                    .coord
-                    .acquire_alloc_wal(wal_range, inner.opts.lock_timeout)?;
-                inner
-                    .lock_wait
-                    .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
-                guard.armed = false;
+                let w = inner.acquire_alloc_wal_timed()?;
+                guard.disarm();
                 let mut h = crate::lock_unpoisoned(&inner.alloc_hints);
                 let sb_fresh = inner.sync_alloc_state_and_wal(&file, &mut h)?;
                 let ib_fresh = load_inode_bitmap(&file, &sb_fresh)?;
@@ -391,11 +369,7 @@ impl<'a> SharedWriteBatch<'a> {
         // Phase D: Cache synchronization.
         for (&id, inode) in &overlay.inodes {
             if overlay.freed_inodes.contains(&id) {
-                inner.inode_cache.remove(id);
-                inner.dir_cache.remove(id);
-                inner.chunk_read_cache.invalidate_inode_shared(id);
-                inner.decoded_blob_cache.invalidate_inode_shared(id);
-                inner.page_cache.invalidate_inode(id);
+                inner.evict_inode_caches(id);
             } else {
                 inner.inode_cache.insert(id, *inode);
                 if overlay.modified_dirs.contains(&id) {
@@ -421,60 +395,6 @@ impl<'a> SharedWriteBatch<'a> {
             ops_executed,
             wal_transactions,
         })
-    }
-}
-
-struct BatchReservedGuard<'a> {
-    vol: &'a SharedVolumeInner,
-    reserved_inodes: Vec<u64>,
-    reserved_blocks: Vec<u64>,
-    armed: bool,
-}
-
-impl Drop for BatchReservedGuard<'_> {
-    fn drop(&mut self) {
-        if !self.armed || (self.reserved_inodes.is_empty() && self.reserved_blocks.is_empty()) {
-            return;
-        }
-        let sb_snap = self.vol.superblock_copy();
-        let Some(wal_range) = alloc_wal_lock_range(&sb_snap) else {
-            return;
-        };
-        let Ok(_wal) = self
-            .vol
-            .coord
-            .acquire_alloc_wal(wal_range, self.vol.opts.lock_timeout)
-        else {
-            return;
-        };
-        let file = self.vol.coord.file_arc();
-        let mut hints = crate::lock_unpoisoned(&self.vol.alloc_hints);
-        let Ok(sb_snap) = self.vol.sync_alloc_state_and_wal(&file, &mut hints) else {
-            return;
-        };
-        if !self.reserved_inodes.is_empty()
-            && let Ok(mut ib_buf) = load_inode_bitmap(&file, &sb_snap)
-        {
-            for &id in &self.reserved_inodes {
-                set_bitmap_bit(&mut ib_buf, id as usize, false);
-            }
-            let ib_off = sb_snap.inode_bitmap_block * BLOCK_SIZE as u64;
-            let _ = file_write_all_at(&file, ib_off, &ib_buf);
-        }
-        if !self.reserved_blocks.is_empty()
-            && let Ok(mut db_buf) = load_data_bitmap(&file, &sb_snap)
-        {
-            for &b in &self.reserved_blocks {
-                if SharedVolumeInner::is_data_block(&sb_snap, b) {
-                    set_bitmap_bit(&mut db_buf, (b - sb_snap.data_block_start) as usize, false);
-                }
-            }
-            let db_off = sb_snap.data_bitmap_block * BLOCK_SIZE as u64;
-            let _ = file_write_all_at(&file, db_off, &db_buf);
-        }
-        if self.vol.coherence == EffectiveCoherence::NetworkStrict {
-            let _ = file.sync_data();
-        }
     }
 }
 
@@ -1147,6 +1067,372 @@ impl<'a> BatchOverlay<'a> {
         Ok(freed)
     }
 
+    fn ensure_new_dir_child(
+        &mut self,
+        parent_id: u64,
+        name: &str,
+    ) -> Result<(Inode, String), DiskManagerError> {
+        let parent_inode = self.load_inode(parent_id)?;
+        if parent_inode.mode != FileType::Directory {
+            return Err(io_invalid_input("Parent is not a directory"));
+        }
+        let stored_name = self.inner.encode_entry_name(parent_id, name)?;
+        if self
+            .ensure_dir_block_lookup(parent_id, &parent_inode, &stored_name)?
+            .is_some()
+        {
+            return Err(DiskManagerError::Io(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Entry already exists",
+            )));
+        }
+        Ok((parent_inode, stored_name))
+    }
+
+    fn mark_inode_freed(
+        &mut self,
+        id: u64,
+        inode: &Inode,
+        delta: &mut OpDelta,
+    ) -> Result<(), DiskManagerError> {
+        // NOTE: Do NOT clear freed bits in `alloc_ib_buf` / `alloc_db_buf` here so
+        // Phase B payloads can never overwrite live pre-existing blocks before Phase C.
+        let freed_blocks = self.collect_freed_blocks_for_inode(id, inode)?;
+        let zeroed = Inode::new(FileType::File);
+        self.freed_inodes.insert(id);
+        self.dir_names.remove(&id);
+        self.inodes.insert(id, zeroed);
+        delta.ib_changes.push((id, false));
+        delta.inodes.push((id, zeroed));
+        for b in freed_blocks {
+            delta.db_changes.push((b, false));
+        }
+        Ok(())
+    }
+
+    fn apply_create_file(
+        &mut self,
+        parent_id: u64,
+        name: String,
+        orig_len: usize,
+        payload_plain: Vec<u8>,
+        is_compressed: bool,
+        filters: FilterConfig,
+    ) -> Result<Option<u64>, DiskManagerError> {
+        let (mut parent_inode, stored_name) = self.ensure_new_dir_child(parent_id, &name)?;
+
+        let child_id = allocate_inode_from_buf(
+            &mut self.alloc_ib_buf,
+            &self.sb,
+            &mut self.free_inode_hint,
+        )
+        .ok_or(DiskManagerError::Allocator(AllocatorError::NoSpace))?;
+        let (disk_bytes, enc_nonce, is_encrypted) =
+            if let Some(ref key) = self.inner.encryption_key {
+                let nonce = generate_nonce();
+                let (aad_buf, aad_len) =
+                    file_aad_for_scheme_stack(child_id, self.sb.encryption_version);
+                let ct = encrypt_data_for_scheme(
+                    &payload_plain,
+                    key,
+                    &nonce,
+                    &aad_buf[..aad_len],
+                    self.sb.encryption_version,
+                )?;
+                (ct, nonce, true)
+            } else {
+                (payload_plain, [0u8; 24], false)
+            };
+
+        let has_filters = filters.delta || filters.shuffle || filters.bitshuffle;
+        let mut child_inode = Inode::new(FileType::File);
+        child_inode.encrypted = is_encrypted;
+        child_inode.encryption_nonce = enc_nonce;
+        child_inode.filter_delta = has_filters && filters.delta && orig_len > 0;
+        child_inode.filter_shuffle = has_filters && filters.shuffle && orig_len > 0;
+        child_inode.filter_bitshuffle = has_filters && filters.bitshuffle && orig_len > 0;
+        child_inode.filter_typesize = if has_filters && orig_len > 0 {
+            filters.typesize
+        } else {
+            0
+        };
+        if is_compressed {
+            child_inode.size = orig_len as u64;
+            child_inode.compressed_size = disk_bytes.len() as u64;
+        } else {
+            child_inode.size = disk_bytes.len() as u64;
+            child_inode.compressed_size = 0;
+        }
+        child_inode.modified_at = now_unix_secs();
+        child_inode.generation = 1;
+
+        let data_blocks_needed = disk_bytes.len().div_ceil(BLOCK_SIZE);
+        let ppb = self.inner.ptrs_per_block();
+        let ind_upper = estimate_indirect_blocks_needed(data_blocks_needed, ppb)
+            .ok_or_else(|| io_invalid_input("File exceeds maximum inode addressing capacity"))?;
+        let total_needed = data_blocks_needed
+            .checked_add(ind_upper)
+            .ok_or_else(|| io_invalid_input("File exceeds maximum inode addressing capacity"))?;
+        let allocated = self.alloc_blocks_with_grow(total_needed)?;
+        let data_phys = allocated[..data_blocks_needed].to_vec();
+        let mut ind_pool = allocated[data_blocks_needed..].to_vec();
+        let mut indirect_bufs = Vec::new();
+        wire_block_pointers_in_memory(
+            &mut child_inode,
+            &data_phys,
+            &mut ind_pool,
+            &mut indirect_bufs,
+            ppb,
+            self.inner.metadata_crc,
+        )?;
+        // Return unused pre-reserved indirect slots back to the allocation bitmap.
+        for &unused in &ind_pool {
+            set_bitmap_bit(
+                &mut self.alloc_db_buf,
+                (unused - self.sb.data_block_start) as usize,
+                false,
+            );
+        }
+
+        let mut delta = OpDelta::default();
+        delta.ib_changes.push((child_id, true));
+        for &b in &data_phys {
+            delta.db_changes.push((b, true));
+        }
+        for (b, _) in &indirect_bufs {
+            delta.db_changes.push((*b, true));
+        }
+
+        let plan = self.dir_insert(parent_id, &mut parent_inode, child_id, &stored_name)?;
+        for b in plan.newly_allocated {
+            delta.db_changes.push((b, true));
+        }
+        parent_inode.modified_at = now_unix_secs();
+        parent_inode.generation = parent_inode.generation.wrapping_add(1).max(1);
+
+        self.newly_created.insert(child_id);
+        self.freed_inodes.remove(&child_id);
+        self.inodes.insert(child_id, child_inode);
+        self.inodes.insert(parent_id, parent_inode);
+        self.modified_dirs.insert(parent_id);
+        if !data_phys.is_empty() || !indirect_bufs.is_empty() {
+            self.staged_payloads.insert(
+                child_id,
+                StagedPayload {
+                    data_phys,
+                    disk_bytes,
+                    indirect_bufs,
+                },
+            );
+        }
+
+        delta.dir_blocks.extend(plan.indirect_writes);
+        delta
+            .dir_blocks
+            .push((plan.dir_blk_phys, plan.dir_blk_bytes));
+        delta.inodes.push((child_id, child_inode));
+        delta.inodes.push((parent_id, parent_inode));
+        self.op_deltas.push(delta);
+        Ok(Some(child_id))
+    }
+
+    fn apply_mkdir(&mut self, parent_id: u64, name: String) -> Result<Option<u64>, DiskManagerError> {
+        let (mut parent_inode, stored_name) = self.ensure_new_dir_child(parent_id, &name)?;
+
+        let child_id = allocate_inode_from_buf(
+            &mut self.alloc_ib_buf,
+            &self.sb,
+            &mut self.free_inode_hint,
+        )
+        .ok_or(DiskManagerError::Allocator(AllocatorError::NoSpace))?;
+        let mut child_inode = Inode::new(FileType::Directory);
+        child_inode.encrypted = self.inner.encryption_key.is_some();
+        child_inode.modified_at = now_unix_secs();
+        child_inode.generation = 1;
+
+        let mut delta = OpDelta::default();
+        delta.ib_changes.push((child_id, true));
+        let plan = self.dir_insert(parent_id, &mut parent_inode, child_id, &stored_name)?;
+        for b in plan.newly_allocated {
+            delta.db_changes.push((b, true));
+        }
+        parent_inode.modified_at = now_unix_secs();
+        parent_inode.generation = parent_inode.generation.wrapping_add(1).max(1);
+
+        self.newly_created.insert(child_id);
+        self.freed_inodes.remove(&child_id);
+        self.inodes.insert(child_id, child_inode);
+        self.inodes.insert(parent_id, parent_inode);
+        self.modified_dirs.insert(parent_id);
+        self.dir_names.insert(child_id, FxHashMap::default());
+
+        delta.dir_blocks.extend(plan.indirect_writes);
+        delta
+            .dir_blocks
+            .push((plan.dir_blk_phys, plan.dir_blk_bytes));
+        delta.inodes.push((child_id, child_inode));
+        delta.inodes.push((parent_id, parent_inode));
+        self.op_deltas.push(delta);
+        Ok(Some(child_id))
+    }
+
+    fn apply_delete(
+        &mut self,
+        parent_id: u64,
+        name: String,
+    ) -> Result<Option<u64>, DiskManagerError> {
+        let mut parent_inode = self.load_inode(parent_id)?;
+        if parent_inode.mode != FileType::Directory {
+            return Err(io_invalid_input("Parent is not a directory"));
+        }
+        let stored_name = self.inner.encode_entry_name(parent_id, &name)?;
+        let target_id = self
+            .ensure_dir_block_lookup(parent_id, &parent_inode, &stored_name)?
+            .ok_or_else(|| io_not_found("Target not found"))?;
+        if target_id == self.sb.root_inode {
+            return Err(io_invalid_input("Cannot remove root directory"));
+        }
+        if !self.locked_set.contains(&target_id) && !self.newly_created.contains(&target_id) {
+            return Err(DiskManagerError::Io(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Directory entry changed concurrently; retry write batch",
+            )));
+        }
+        let target_inode = self.load_inode(target_id)?;
+        if target_inode.mode == FileType::Directory && !self.is_dir_empty(target_id, &target_inode)?
+        {
+            return Err(io_invalid_input("Directory not empty"));
+        }
+
+        let (dir_blk_phys, dir_blk_bytes) =
+            self.dir_remove(parent_id, &parent_inode, &stored_name)?;
+        parent_inode.modified_at = now_unix_secs();
+        parent_inode.generation = parent_inode.generation.wrapping_add(1).max(1);
+
+        let mut delta = OpDelta::default();
+        delta.dir_blocks.push((dir_blk_phys, dir_blk_bytes));
+        delta.inodes.push((parent_id, parent_inode));
+        self.mark_inode_freed(target_id, &target_inode, &mut delta)?;
+
+        self.inodes.insert(parent_id, parent_inode);
+        self.modified_dirs.insert(parent_id);
+        self.op_deltas.push(delta);
+        Ok(None)
+    }
+
+    fn apply_rename(
+        &mut self,
+        old_parent_id: u64,
+        old_name: String,
+        new_parent_id: u64,
+        new_name: String,
+    ) -> Result<Option<u64>, DiskManagerError> {
+        if old_parent_id == new_parent_id && old_name == new_name {
+            return Ok(None);
+        }
+        let mut sp_inode = self.load_inode(old_parent_id)?;
+        if sp_inode.mode != FileType::Directory {
+            return Err(io_invalid_input("Source parent is not a directory"));
+        }
+        let mut dp_inode = self.load_inode(new_parent_id)?;
+        if dp_inode.mode != FileType::Directory {
+            return Err(io_invalid_input("Destination parent is not a directory"));
+        }
+
+        let stored_src = self.inner.encode_entry_name(old_parent_id, &old_name)?;
+        let stored_dst = self.inner.encode_entry_name(new_parent_id, &new_name)?;
+        let target_id = self
+            .ensure_dir_block_lookup(old_parent_id, &sp_inode, &stored_src)?
+            .ok_or_else(|| io_not_found("Source path not found"))?;
+        if !self.locked_set.contains(&target_id) && !self.newly_created.contains(&target_id) {
+            return Err(DiskManagerError::Io(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Source entry changed concurrently; retry write batch",
+            )));
+        }
+        let victim = self.ensure_dir_block_lookup(new_parent_id, &dp_inode, &stored_dst)?;
+        if let Some(vid) = victim
+            && !self.locked_set.contains(&vid)
+            && !self.newly_created.contains(&vid)
+        {
+            return Err(DiskManagerError::Io(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Destination entry changed concurrently; retry write batch",
+            )));
+        }
+
+        let target_inode = self.load_inode(target_id)?;
+        if victim == Some(target_id) {
+            return Ok(None);
+        }
+        if let Some(vid) = victim {
+            let v_inode = self.load_inode(vid)?;
+            if target_inode.mode == FileType::Directory && v_inode.mode != FileType::Directory {
+                return Err(io_invalid_input("Cannot overwrite file with directory"));
+            }
+            if target_inode.mode != FileType::Directory && v_inode.mode == FileType::Directory {
+                return Err(io_invalid_input("Cannot overwrite directory with file"));
+            }
+            if v_inode.mode == FileType::Directory && !self.is_dir_empty(vid, &v_inode)? {
+                return Err(io_invalid_input("Destination directory not empty"));
+            }
+        }
+        if target_inode.mode == FileType::Directory && self.has_dir_cycle(target_id, new_parent_id)?
+        {
+            return Err(io_invalid_input(
+                "Cannot move a directory into itself or its subdirectory",
+            ));
+        }
+
+        let mut delta = OpDelta::default();
+        let (src_blk, src_bytes) = self.dir_remove(old_parent_id, &sp_inode, &stored_src)?;
+        delta.dir_blocks.push((src_blk, src_bytes));
+
+        let same_parent = old_parent_id == new_parent_id;
+        let mut dst_parent_ref = if same_parent { sp_inode } else { dp_inode };
+
+        if let Some(vid) = victim {
+            let (vb, vbytes) = self.dir_remove(new_parent_id, &dst_parent_ref, &stored_dst)?;
+            delta.dir_blocks.push((vb, vbytes));
+            let v_inode = self.load_inode(vid)?;
+            self.mark_inode_freed(vid, &v_inode, &mut delta)?;
+        }
+
+        let plan = self.dir_insert(new_parent_id, &mut dst_parent_ref, target_id, &stored_dst)?;
+        for b in plan.newly_allocated {
+            delta.db_changes.push((b, true));
+        }
+        delta.dir_blocks.extend(plan.indirect_writes);
+        delta
+            .dir_blocks
+            .push((plan.dir_blk_phys, plan.dir_blk_bytes));
+
+        let now = now_unix_secs();
+        if same_parent {
+            sp_inode = dst_parent_ref;
+            sp_inode.modified_at = now;
+            sp_inode.generation = sp_inode.generation.wrapping_add(1).max(1);
+            self.inodes.insert(old_parent_id, sp_inode);
+            self.modified_dirs.insert(old_parent_id);
+            delta.inodes.push((old_parent_id, sp_inode));
+        } else {
+            sp_inode.modified_at = now;
+            sp_inode.generation = sp_inode.generation.wrapping_add(1).max(1);
+            dp_inode = dst_parent_ref;
+            dp_inode.modified_at = now;
+            dp_inode.generation = dp_inode.generation.wrapping_add(1).max(1);
+            self.inodes.insert(old_parent_id, sp_inode);
+            self.inodes.insert(new_parent_id, dp_inode);
+            self.modified_dirs.insert(old_parent_id);
+            self.modified_dirs.insert(new_parent_id);
+            delta.inodes.push((old_parent_id, sp_inode));
+            delta.inodes.push((new_parent_id, dp_inode));
+        }
+
+        self.op_deltas.push(delta);
+        Ok(None)
+    }
+
     fn apply_op(&mut self, op: PreparedOp) -> Result<Option<u64>, DiskManagerError> {
         match op {
             PreparedOp::CreateFile {
@@ -1156,376 +1442,22 @@ impl<'a> BatchOverlay<'a> {
                 payload_plain,
                 is_compressed,
                 filters,
-            } => {
-                let mut parent_inode = self.load_inode(parent_id)?;
-                if parent_inode.mode != FileType::Directory {
-                    return Err(io_invalid_input("Parent is not a directory"));
-                }
-                let stored_name = self.inner.encode_entry_name(parent_id, &name)?;
-                if self
-                    .ensure_dir_block_lookup(parent_id, &parent_inode, &stored_name)?
-                    .is_some()
-                {
-                    return Err(DiskManagerError::Io(io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        "Entry already exists",
-                    )));
-                }
-
-                let child_id = allocate_inode_from_buf(
-                    &mut self.alloc_ib_buf,
-                    &self.sb,
-                    &mut self.free_inode_hint,
-                )
-                .ok_or(DiskManagerError::Allocator(AllocatorError::NoSpace))?;
-                let (disk_bytes, enc_nonce, is_encrypted) =
-                    if let Some(ref key) = self.inner.encryption_key {
-                        let nonce = generate_nonce();
-                        let (aad_buf, aad_len) =
-                            file_aad_for_scheme_stack(child_id, self.sb.encryption_version);
-                        let ct = encrypt_data_for_scheme(
-                            &payload_plain,
-                            key,
-                            &nonce,
-                            &aad_buf[..aad_len],
-                            self.sb.encryption_version,
-                        )?;
-                        (ct, nonce, true)
-                    } else {
-                        (payload_plain, [0u8; 24], false)
-                    };
-
-                let has_filters = filters.delta || filters.shuffle || filters.bitshuffle;
-                let mut child_inode = Inode::new(FileType::File);
-                child_inode.encrypted = is_encrypted;
-                child_inode.encryption_nonce = enc_nonce;
-                child_inode.filter_delta = has_filters && filters.delta && orig_len > 0;
-                child_inode.filter_shuffle = has_filters && filters.shuffle && orig_len > 0;
-                child_inode.filter_bitshuffle = has_filters && filters.bitshuffle && orig_len > 0;
-                child_inode.filter_typesize = if has_filters && orig_len > 0 {
-                    filters.typesize
-                } else {
-                    0
-                };
-                if is_compressed {
-                    child_inode.size = orig_len as u64;
-                    child_inode.compressed_size = disk_bytes.len() as u64;
-                } else {
-                    child_inode.size = disk_bytes.len() as u64;
-                    child_inode.compressed_size = 0;
-                }
-                child_inode.modified_at = now_unix_secs();
-                child_inode.generation = 1;
-
-                let data_blocks_needed = disk_bytes.len().div_ceil(BLOCK_SIZE);
-                let ppb = self.inner.ptrs_per_block();
-                let ind_upper = estimate_indirect_blocks_needed(data_blocks_needed, ppb)
-                    .ok_or_else(|| {
-                        io_invalid_input("File exceeds maximum inode addressing capacity")
-                    })?;
-                let total_needed = data_blocks_needed
-                    .checked_add(ind_upper)
-                    .ok_or_else(|| {
-                        io_invalid_input("File exceeds maximum inode addressing capacity")
-                    })?;
-                let allocated = self.alloc_blocks_with_grow(total_needed)?;
-                let data_phys = allocated[..data_blocks_needed].to_vec();
-                let mut ind_pool = allocated[data_blocks_needed..].to_vec();
-                let mut indirect_bufs = Vec::new();
-                wire_block_pointers_in_memory(
-                    &mut child_inode,
-                    &data_phys,
-                    &mut ind_pool,
-                    &mut indirect_bufs,
-                    ppb,
-                    self.inner.metadata_crc,
-                )?;
-                // Return unused pre-reserved indirect slots back to the allocation bitmap.
-                for &unused in &ind_pool {
-                    set_bitmap_bit(
-                        &mut self.alloc_db_buf,
-                        (unused - self.sb.data_block_start) as usize,
-                        false,
-                    );
-                }
-
-                let mut delta = OpDelta::default();
-                delta.ib_changes.push((child_id, true));
-                for &b in &data_phys {
-                    delta.db_changes.push((b, true));
-                }
-                for (b, _) in &indirect_bufs {
-                    delta.db_changes.push((*b, true));
-                }
-
-                let plan = self.dir_insert(parent_id, &mut parent_inode, child_id, &stored_name)?;
-                for b in plan.newly_allocated {
-                    delta.db_changes.push((b, true));
-                }
-                parent_inode.modified_at = now_unix_secs();
-                parent_inode.generation = parent_inode.generation.wrapping_add(1).max(1);
-
-                self.newly_created.insert(child_id);
-                self.freed_inodes.remove(&child_id);
-                self.inodes.insert(child_id, child_inode);
-                self.inodes.insert(parent_id, parent_inode);
-                self.modified_dirs.insert(parent_id);
-                if !data_phys.is_empty() || !indirect_bufs.is_empty() {
-                    self.staged_payloads.insert(
-                        child_id,
-                        StagedPayload {
-                            data_phys,
-                            disk_bytes,
-                            indirect_bufs,
-                        },
-                    );
-                }
-
-                delta.dir_blocks.extend(plan.indirect_writes);
-                delta
-                    .dir_blocks
-                    .push((plan.dir_blk_phys, plan.dir_blk_bytes));
-                delta.inodes.push((child_id, child_inode));
-                delta.inodes.push((parent_id, parent_inode));
-                self.op_deltas.push(delta);
-                Ok(Some(child_id))
-            }
-            PreparedOp::Mkdir { parent_id, name } => {
-                let mut parent_inode = self.load_inode(parent_id)?;
-                if parent_inode.mode != FileType::Directory {
-                    return Err(io_invalid_input("Parent is not a directory"));
-                }
-                let stored_name = self.inner.encode_entry_name(parent_id, &name)?;
-                if self
-                    .ensure_dir_block_lookup(parent_id, &parent_inode, &stored_name)?
-                    .is_some()
-                {
-                    return Err(DiskManagerError::Io(io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        "Entry already exists",
-                    )));
-                }
-
-                let child_id = allocate_inode_from_buf(
-                    &mut self.alloc_ib_buf,
-                    &self.sb,
-                    &mut self.free_inode_hint,
-                )
-                .ok_or(DiskManagerError::Allocator(AllocatorError::NoSpace))?;
-                let mut child_inode = Inode::new(FileType::Directory);
-                child_inode.encrypted = self.inner.encryption_key.is_some();
-                child_inode.modified_at = now_unix_secs();
-                child_inode.generation = 1;
-
-                let mut delta = OpDelta::default();
-                delta.ib_changes.push((child_id, true));
-                let plan = self.dir_insert(parent_id, &mut parent_inode, child_id, &stored_name)?;
-                for b in plan.newly_allocated {
-                    delta.db_changes.push((b, true));
-                }
-                parent_inode.modified_at = now_unix_secs();
-                parent_inode.generation = parent_inode.generation.wrapping_add(1).max(1);
-
-                self.newly_created.insert(child_id);
-                self.freed_inodes.remove(&child_id);
-                self.inodes.insert(child_id, child_inode);
-                self.inodes.insert(parent_id, parent_inode);
-                self.modified_dirs.insert(parent_id);
-                self.dir_names.insert(child_id, FxHashMap::default());
-
-                delta.dir_blocks.extend(plan.indirect_writes);
-                delta
-                    .dir_blocks
-                    .push((plan.dir_blk_phys, plan.dir_blk_bytes));
-                delta.inodes.push((child_id, child_inode));
-                delta.inodes.push((parent_id, parent_inode));
-                self.op_deltas.push(delta);
-                Ok(Some(child_id))
-            }
-            PreparedOp::Delete { parent_id, name } => {
-                let mut parent_inode = self.load_inode(parent_id)?;
-                if parent_inode.mode != FileType::Directory {
-                    return Err(io_invalid_input("Parent is not a directory"));
-                }
-                let stored_name = self.inner.encode_entry_name(parent_id, &name)?;
-                let target_id = self
-                    .ensure_dir_block_lookup(parent_id, &parent_inode, &stored_name)?
-                    .ok_or_else(|| io_not_found("Target not found"))?;
-                if target_id == self.sb.root_inode {
-                    return Err(io_invalid_input("Cannot remove root directory"));
-                }
-                if !self.locked_set.contains(&target_id)
-                    && !self.newly_created.contains(&target_id)
-                {
-                    return Err(DiskManagerError::Io(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "Directory entry changed concurrently; retry write batch",
-                    )));
-                }
-                let target_inode = self.load_inode(target_id)?;
-                if target_inode.mode == FileType::Directory
-                    && !self.is_dir_empty(target_id, &target_inode)?
-                {
-                    return Err(io_invalid_input("Directory not empty"));
-                }
-
-                let (dir_blk_phys, dir_blk_bytes) =
-                    self.dir_remove(parent_id, &parent_inode, &stored_name)?;
-                parent_inode.modified_at = now_unix_secs();
-                parent_inode.generation = parent_inode.generation.wrapping_add(1).max(1);
-
-                // NOTE: Do NOT clear freed bits in `alloc_ib_buf` / `alloc_db_buf` here so
-                // Phase B payloads can never overwrite live pre-existing blocks before Phase C.
-                let freed_blocks = self.collect_freed_blocks_for_inode(target_id, &target_inode)?;
-                let zeroed = Inode::new(FileType::File);
-
-                self.freed_inodes.insert(target_id);
-                self.dir_names.remove(&target_id);
-                self.inodes.insert(target_id, zeroed);
-                self.inodes.insert(parent_id, parent_inode);
-                self.modified_dirs.insert(parent_id);
-
-                let mut delta = OpDelta::default();
-                delta.dir_blocks.push((dir_blk_phys, dir_blk_bytes));
-                delta.inodes.push((parent_id, parent_inode));
-                delta.inodes.push((target_id, zeroed));
-                delta.ib_changes.push((target_id, false));
-                for b in freed_blocks {
-                    delta.db_changes.push((b, false));
-                }
-                self.op_deltas.push(delta);
-                Ok(None)
-            }
+            } => self.apply_create_file(
+                parent_id,
+                name,
+                orig_len,
+                payload_plain,
+                is_compressed,
+                filters,
+            ),
+            PreparedOp::Mkdir { parent_id, name } => self.apply_mkdir(parent_id, name),
+            PreparedOp::Delete { parent_id, name } => self.apply_delete(parent_id, name),
             PreparedOp::Rename {
                 old_parent_id,
                 old_name,
                 new_parent_id,
                 new_name,
-            } => {
-                if old_parent_id == new_parent_id && old_name == new_name {
-                    return Ok(None);
-                }
-                let mut sp_inode = self.load_inode(old_parent_id)?;
-                if sp_inode.mode != FileType::Directory {
-                    return Err(io_invalid_input("Source parent is not a directory"));
-                }
-                let mut dp_inode = self.load_inode(new_parent_id)?;
-                if dp_inode.mode != FileType::Directory {
-                    return Err(io_invalid_input("Destination parent is not a directory"));
-                }
-
-                let stored_src = self.inner.encode_entry_name(old_parent_id, &old_name)?;
-                let stored_dst = self.inner.encode_entry_name(new_parent_id, &new_name)?;
-                let target_id = self
-                    .ensure_dir_block_lookup(old_parent_id, &sp_inode, &stored_src)?
-                    .ok_or_else(|| io_not_found("Source path not found"))?;
-                if !self.locked_set.contains(&target_id)
-                    && !self.newly_created.contains(&target_id)
-                {
-                    return Err(DiskManagerError::Io(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "Source entry changed concurrently; retry write batch",
-                    )));
-                }
-                let victim = self.ensure_dir_block_lookup(new_parent_id, &dp_inode, &stored_dst)?;
-                if let Some(vid) = victim
-                    && !self.locked_set.contains(&vid)
-                    && !self.newly_created.contains(&vid)
-                {
-                    return Err(DiskManagerError::Io(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "Destination entry changed concurrently; retry write batch",
-                    )));
-                }
-
-                let target_inode = self.load_inode(target_id)?;
-                if victim == Some(target_id) {
-                    return Ok(None);
-                }
-                if let Some(vid) = victim {
-                    let v_inode = self.load_inode(vid)?;
-                    if target_inode.mode == FileType::Directory
-                        && v_inode.mode != FileType::Directory
-                    {
-                        return Err(io_invalid_input("Cannot overwrite file with directory"));
-                    }
-                    if target_inode.mode != FileType::Directory
-                        && v_inode.mode == FileType::Directory
-                    {
-                        return Err(io_invalid_input("Cannot overwrite directory with file"));
-                    }
-                    if v_inode.mode == FileType::Directory && !self.is_dir_empty(vid, &v_inode)? {
-                        return Err(io_invalid_input("Destination directory not empty"));
-                    }
-                }
-                if target_inode.mode == FileType::Directory
-                    && self.has_dir_cycle(target_id, new_parent_id)?
-                {
-                    return Err(io_invalid_input(
-                        "Cannot move a directory into itself or its subdirectory",
-                    ));
-                }
-
-                let mut delta = OpDelta::default();
-                let (src_blk, src_bytes) =
-                    self.dir_remove(old_parent_id, &sp_inode, &stored_src)?;
-                delta.dir_blocks.push((src_blk, src_bytes));
-
-                let same_parent = old_parent_id == new_parent_id;
-                let mut dst_parent_ref = if same_parent { sp_inode } else { dp_inode };
-
-                if let Some(vid) = victim {
-                    let (vb, vbytes) =
-                        self.dir_remove(new_parent_id, &dst_parent_ref, &stored_dst)?;
-                    delta.dir_blocks.push((vb, vbytes));
-                    let v_inode = self.load_inode(vid)?;
-                    let freed = self.collect_freed_blocks_for_inode(vid, &v_inode)?;
-                    let zeroed = Inode::new(FileType::File);
-                    self.freed_inodes.insert(vid);
-                    self.dir_names.remove(&vid);
-                    self.inodes.insert(vid, zeroed);
-                    delta.ib_changes.push((vid, false));
-                    delta.inodes.push((vid, zeroed));
-                    for b in freed {
-                        delta.db_changes.push((b, false));
-                    }
-                }
-
-                let plan =
-                    self.dir_insert(new_parent_id, &mut dst_parent_ref, target_id, &stored_dst)?;
-                for b in plan.newly_allocated {
-                    delta.db_changes.push((b, true));
-                }
-                delta.dir_blocks.extend(plan.indirect_writes);
-                delta
-                    .dir_blocks
-                    .push((plan.dir_blk_phys, plan.dir_blk_bytes));
-
-                let now = now_unix_secs();
-                if same_parent {
-                    sp_inode = dst_parent_ref;
-                    sp_inode.modified_at = now;
-                    sp_inode.generation = sp_inode.generation.wrapping_add(1).max(1);
-                    self.inodes.insert(old_parent_id, sp_inode);
-                    self.modified_dirs.insert(old_parent_id);
-                    delta.inodes.push((old_parent_id, sp_inode));
-                } else {
-                    sp_inode.modified_at = now;
-                    sp_inode.generation = sp_inode.generation.wrapping_add(1).max(1);
-                    dp_inode = dst_parent_ref;
-                    dp_inode.modified_at = now;
-                    dp_inode.generation = dp_inode.generation.wrapping_add(1).max(1);
-                    self.inodes.insert(old_parent_id, sp_inode);
-                    self.inodes.insert(new_parent_id, dp_inode);
-                    self.modified_dirs.insert(old_parent_id);
-                    self.modified_dirs.insert(new_parent_id);
-                    delta.inodes.push((old_parent_id, sp_inode));
-                    delta.inodes.push((new_parent_id, dp_inode));
-                }
-
-                self.op_deltas.push(delta);
-                Ok(None)
-            }
+            } => self.apply_rename(old_parent_id, old_name, new_parent_id, new_name),
         }
     }
 }

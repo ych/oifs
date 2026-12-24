@@ -22,9 +22,10 @@ use crate::inode::{
 };
 use crate::inode_format::encode_v2;
 use crate::journal::MetadataOp;
-use crate::shared_lock::{EffectiveCoherence, alloc_wal_lock_range};
+use crate::shared_lock::EffectiveCoherence;
 use crate::shared_volume::{
-    SharedVolumeInner, io_invalid_input, load_data_bitmap, now_unix_secs, set_bitmap_bit,
+    ReservedResourcesGuard, SharedVolumeInner, io_invalid_input, load_data_bitmap, now_unix_secs,
+    set_bitmap_bit,
 };
 use crate::storage::{file_read_exact_at, file_write_all_at};
 use crate::superblock::SuperBlock;
@@ -42,49 +43,6 @@ struct PreparedChunk {
     compressed_len: u16,
     blocks_needed: usize,
     stored_bytes: u64,
-}
-
-struct ReservedChunkBlocksGuard<'a> {
-    vol: &'a SharedVolumeInner,
-    reserved: Vec<u64>,
-    armed: bool,
-}
-
-impl Drop for ReservedChunkBlocksGuard<'_> {
-    fn drop(&mut self) {
-        if !self.armed || self.reserved.is_empty() {
-            return;
-        }
-        let sb_snap = self.vol.superblock_copy();
-        let Some(wal_range) = alloc_wal_lock_range(&sb_snap) else {
-            return;
-        };
-        let Ok(_wal) = self
-            .vol
-            .coord
-            .acquire_alloc_wal(wal_range, self.vol.opts.lock_timeout)
-        else {
-            return;
-        };
-        let file = self.vol.coord.file_arc();
-        let mut hints = crate::lock_unpoisoned(&self.vol.alloc_hints);
-        let Ok(sb_snap) = self.vol.sync_alloc_state_and_wal(&file, &mut hints) else {
-            return;
-        };
-        let Ok(mut db_buf) = load_data_bitmap(&file, &sb_snap) else {
-            return;
-        };
-        for &b in &self.reserved {
-            if SharedVolumeInner::is_data_block(&sb_snap, b) {
-                set_bitmap_bit(&mut db_buf, (b - sb_snap.data_block_start) as usize, false);
-            }
-        }
-        let db_off = sb_snap.data_bitmap_block * BLOCK_SIZE as u64;
-        let _ = file_write_all_at(&file, db_off, &db_buf);
-        if self.vol.coherence == EffectiveCoherence::NetworkStrict {
-            let _ = file.sync_data();
-        }
-    }
 }
 
 /// Scans `db_buf` for `run_len` contiguous free bits starting from `*hint` (wrapping once),
@@ -610,31 +568,16 @@ fn grow_db_buf_preserving_reserved(
 }
 
 impl SharedVolumeInner {
-    /// Commits dirty 64 KiB chunks (and optional truncation) for a Seekable 64K file.
-    ///
-    /// - Existing Seekable 64K inodes keep every untouched chunk's physical block run intact.
-    /// - Small patches (`<= 16` blocks) commit in a single Level 2 acquisition; larger
-    ///   multi-chunk writes use 2-Phase CoW (release Level 2 while streaming chunk payloads).
-    pub(super) fn commit_seekable_64k_partial(
+    fn prepare_dirty_seekable_chunks(
         &self,
         inode_id: u64,
-        base_inode: &Inode,
         dirty_chunks: BTreeMap<usize, Vec<u8>>,
         new_size: u64,
+        new_chunk_count: usize,
         zstd_level: i32,
-    ) -> Result<u64, DiskManagerError> {
-        let sb_snap = self.superblock_copy();
-        let scheme = sb_snap.encryption_version;
+        scheme: u8,
+    ) -> Result<Vec<PreparedChunk>, DiskManagerError> {
         let enc_key = self.encryption_key.as_ref();
-        let new_chunk_count = new_size.div_ceil(CHUNK_SIZE_64K as u64) as usize;
-        let max_chunks = BlockPath::max_logical_blocks(self.ptrs_per_block());
-        if new_chunk_count > max_chunks {
-            return Err(io_invalid_input(
-                "Seekable file exceeds maximum inode addressing capacity",
-            ));
-        }
-
-        // Out-of-lock CPU pipeline: compress + encrypt only dirty chunks within `new_size`.
         let mut items: Vec<(usize, Vec<u8>)> = Vec::with_capacity(dirty_chunks.len());
         for (chunk_idx, mut buf) in dirty_chunks {
             if chunk_idx >= new_chunk_count {
@@ -652,7 +595,7 @@ impl SharedVolumeInner {
             items.push((chunk_idx, buf));
         }
 
-        let mut prepared: Vec<PreparedChunk> = if items.len() >= 4 {
+        if items.len() >= 4 {
             let slots: Vec<Mutex<Option<Result<PreparedChunk, DiskManagerError>>>> =
                 (0..items.len()).map(|_| Mutex::new(None)).collect();
             let items_ref = &items;
@@ -673,73 +616,299 @@ impl SharedVolumeInner {
             for slot in slots {
                 out.push(crate::lock_unpoisoned(&slot).take().unwrap()?);
             }
-            out
+            Ok(out)
         } else {
             let mut out = Vec::with_capacity(items.len());
             for (cidx, plain) in items {
                 out.push(prepare_seekable_chunk_payload(
-                    cidx,
-                    plain,
-                    inode_id,
-                    zstd_level,
-                    enc_key,
-                    scheme,
+                    cidx, plain, inode_id, zstd_level, enc_key, scheme,
                 )?);
             }
-            out
+            Ok(out)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_seekable_64k_phase3(
+        &self,
+        file: &File,
+        mut sb: SuperBlock,
+        mut db_buf: Vec<u8>,
+        inode_id: u64,
+        base_inode: &Inode,
+        prepared: &[PreparedChunk],
+        chunk_starts: &[u64],
+        all_reserved: &[u64],
+        new_size: u64,
+        new_chunk_count: usize,
+        was_seekable: bool,
+        use_two_phase: bool,
+    ) -> Result<u64, DiskManagerError> {
+        let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
+        let mut new_inode = *base_inode;
+        let mut freed_blocks = Vec::new();
+        let mut old_stored_removed = 0u64;
+        let mut new_stored_added = 0u64;
+        let ppb = self.ptrs_per_block();
+        let mut ind_overlay = IndirectOverlay::new(self, file, self.metadata_crc, ppb);
+
+        if !was_seekable {
+            // Convert non-seekable inode -> Seekable 64K: collect all old blocks & reset tree.
+            freed_blocks.extend(self.collect_inode_all_blocks(file, &mut sb, base_inode)?);
+            new_inode.blocks = [0u64; 12];
+            new_inode.triple_indirect = 0;
+            new_inode.compressed_size = 0;
+        }
+
+        // Re-ensure reserved bits are set (in case single-phase or fresh reload).
+        for &b in all_reserved {
+            if self.ensure_data_block(file, &mut sb, b)? {
+                set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, true);
+            }
+        }
+
+        let old_logical_size = base_inode.logical_size();
+        let old_chunk_count = if was_seekable {
+            old_logical_size.div_ceil(CHUNK_SIZE_64K as u64) as usize
+        } else {
+            0
         };
+
+        // Update dirty chunks (only modifying touched slots).
+        for (chunk, &start_blk) in prepared.iter().zip(chunk_starts) {
+            if was_seekable {
+                let old_raw = ind_overlay.get_slot(&mut sb, &new_inode, chunk.chunk_idx)?;
+                if old_raw != 0 {
+                    let old_entry = ChunkEntry(old_raw);
+                    old_stored_removed = old_stored_removed.saturating_add(
+                        chunk_entry_stored_bytes(
+                            old_entry,
+                            old_logical_size,
+                            chunk.chunk_idx,
+                            base_inode.encrypted,
+                        ),
+                    );
+                    push_chunk_run_blocks(self, file, &mut sb, old_entry, &mut freed_blocks)?;
+                }
+            }
+            let start_u32 = u32::try_from(start_blk).map_err(|_| {
+                io_invalid_input("Seekable chunk physical block exceeds u32 capacity")
+            })?;
+            let entry = ChunkEntry::new(
+                start_u32,
+                chunk.blocks_needed as u8,
+                chunk.flags,
+                chunk.compressed_len,
+            );
+            ind_overlay.set_slot(
+                &mut sb,
+                &mut db_buf,
+                &mut hints.free_block_hint,
+                &mut new_inode,
+                chunk.chunk_idx,
+                entry.0,
+            )?;
+            new_stored_added = new_stored_added.saturating_add(chunk.stored_bytes);
+        }
+
+        // Clear & free any truncated tail chunks beyond `new_chunk_count`.
+        if was_seekable && new_chunk_count < old_chunk_count {
+            for cidx in new_chunk_count..old_chunk_count {
+                let old_raw = ind_overlay.get_slot(&mut sb, &new_inode, cidx)?;
+                if old_raw != 0 {
+                    let old_entry = ChunkEntry(old_raw);
+                    old_stored_removed = old_stored_removed.saturating_add(
+                        chunk_entry_stored_bytes(
+                            old_entry,
+                            old_logical_size,
+                            cidx,
+                            base_inode.encrypted,
+                        ),
+                    );
+                    push_chunk_run_blocks(self, file, &mut sb, old_entry, &mut freed_blocks)?;
+                    ind_overlay.set_slot(
+                        &mut sb,
+                        &mut db_buf,
+                        &mut hints.free_block_hint,
+                        &mut new_inode,
+                        cidx,
+                        0,
+                    )?;
+                }
+            }
+        }
+
+        // Avoid freeing any block that was freshly allocated in this commit (belt-and-braces).
+        let reserved_set: FxHashSet<u64> = all_reserved
+            .iter()
+            .copied()
+            .chain(ind_overlay.new_blocks.iter().copied())
+            .collect();
+        freed_blocks.retain(|b| !reserved_set.contains(b));
+        freed_blocks.sort_unstable();
+        freed_blocks.dedup();
+        for &b in &freed_blocks {
+            set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, false);
+        }
+
+        new_inode.flags |= INODE_FLAG_SEEKABLE_64K;
+        new_inode.size = new_size;
+        new_inode.compressed_size = if was_seekable {
+            base_inode
+                .compressed_size
+                .saturating_sub(old_stored_removed)
+                .saturating_add(new_stored_added)
+        } else {
+            new_stored_added
+        };
+        new_inode.encrypted = self.encryption_key.is_some();
+        new_inode.encryption_nonce = [0u8; 24];
+        new_inode.filter_delta = false;
+        new_inode.filter_shuffle = false;
+        new_inode.filter_bitshuffle = false;
+        new_inode.filter_typesize = 0;
+        new_inode.modified_at = now_unix_secs();
+        new_inode.generation = base_inode.generation.wrapping_add(1).max(1);
+
+        let mut ops = Vec::with_capacity(
+            1 + all_reserved.len()
+                + ind_overlay.new_blocks.len()
+                + ind_overlay.dirty.len()
+                + freed_blocks.len(),
+        );
+        for &b in all_reserved {
+            ops.push(MetadataOp::SetDataBitmap {
+                block_id: b,
+                allocated: true,
+            });
+        }
+        for &b in &ind_overlay.new_blocks {
+            ops.push(MetadataOp::SetDataBitmap {
+                block_id: b,
+                allocated: true,
+            });
+        }
+        for &ind_blk in &ind_overlay.dirty {
+            if let Some(ind_buf) = ind_overlay.blocks.get(&ind_blk) {
+                ops.push(MetadataOp::WriteBlockSlice {
+                    block_id: ind_blk,
+                    offset: 0,
+                    data: ind_buf.to_vec(),
+                });
+            }
+        }
+        ops.push(MetadataOp::WriteInode {
+            inode_id,
+            inode_bytes: Box::new(encode_v2(&new_inode)),
+        });
+        for &b in &freed_blocks {
+            ops.push(MetadataOp::SetDataBitmap {
+                block_id: b,
+                allocated: false,
+            });
+        }
+
+        let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
+        self.flush_wal_and_checkpoint(
+            file,
+            &sb,
+            &mut hints,
+            &ops,
+            || {
+                for &ind_blk in &ind_overlay.dirty {
+                    if let Some(ind_buf) = ind_overlay.blocks.get(&ind_blk) {
+                        file_write_all_at(file, ind_blk * BLOCK_SIZE as u64, ind_buf)?;
+                    }
+                }
+                self.write_inode_direct(file, &sb, inode_id, &new_inode)?;
+                file_write_all_at(file, db_off, &db_buf)?;
+                Ok(())
+            },
+        )?;
+
+        self.inode_cache.insert(inode_id, new_inode);
+        self.invalidate_inode_payload_caches(inode_id);
+        if use_two_phase {
+            self.two_phase_cow_commits.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.single_phase_cow_commits.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(new_inode.generation)
+    }
+
+    /// Commits dirty 64 KiB chunks (and optional truncation) for a Seekable 64K file.
+    ///
+    /// - Existing Seekable 64K inodes keep every untouched chunk's physical block run intact.
+    /// - Small patches (`<= 16` blocks) commit in a single Level 2 acquisition; larger
+    ///   multi-chunk writes use 2-Phase CoW (release Level 2 while streaming chunk payloads).
+    pub(super) fn commit_seekable_64k_partial(
+        &self,
+        inode_id: u64,
+        base_inode: &Inode,
+        dirty_chunks: BTreeMap<usize, Vec<u8>>,
+        new_size: u64,
+        zstd_level: i32,
+    ) -> Result<u64, DiskManagerError> {
+        let sb_snap = self.superblock_copy();
+        let new_chunk_count = new_size.div_ceil(CHUNK_SIZE_64K as u64) as usize;
+        let max_chunks = BlockPath::max_logical_blocks(self.ptrs_per_block());
+        if new_chunk_count > max_chunks {
+            return Err(io_invalid_input(
+                "Seekable file exceeds maximum inode addressing capacity",
+            ));
+        }
+
+        // Out-of-lock CPU pipeline: compress + encrypt only dirty chunks within `new_size`.
+        let mut prepared = self.prepare_dirty_seekable_chunks(
+            inode_id,
+            dirty_chunks,
+            new_size,
+            new_chunk_count,
+            zstd_level,
+            sb_snap.encryption_version,
+        )?;
 
         let total_dirty_blocks: usize = prepared.iter().map(|c| c.blocks_needed).sum();
         let use_two_phase = total_dirty_blocks > CHUNKED_TWO_PHASE_THRESHOLD_BLOCKS;
         let need_sync = self.coherence == EffectiveCoherence::NetworkStrict
             || self.opts.durability == DurabilityMode::Strict;
         let was_seekable = (base_inode.flags & INODE_FLAG_SEEKABLE_64K) != 0;
-
         let file = self.coord.file_arc();
-        let wal_range = alloc_wal_lock_range(&sb_snap)
-            .ok_or(DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"))?;
 
         // Phase 1: allocate contiguous block runs for every dirty chunk.
-        let (chunk_starts, all_reserved, single_phase_wal) = if use_two_phase {
-            let t0 = std::time::Instant::now();
-            let _wal = self.coord.acquire_alloc_wal(wal_range, self.opts.lock_timeout)?;
-            self.lock_wait
-                .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
-
+        let (chunk_starts, all_reserved, single_phase_wal) = {
+            let wal = self.acquire_alloc_wal_timed()?;
             let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
             let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
             let mut db_buf = load_data_bitmap(&file, &sb)?;
-            let (starts, reserved) =
-                self.alloc_chunk_runs(&file, &mut sb, &mut db_buf, &prepared, &mut hints.free_block_hint)?;
-            if !reserved.is_empty() {
-                let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
-                file_write_all_at(&file, db_off, &db_buf)?;
-                if need_sync {
-                    file.sync_data()?;
+            let (starts, reserved) = self.alloc_chunk_runs(
+                &file,
+                &mut sb,
+                &mut db_buf,
+                &prepared,
+                &mut hints.free_block_hint,
+            )?;
+            if use_two_phase {
+                if !reserved.is_empty() {
+                    let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
+                    file_write_all_at(&file, db_off, &db_buf)?;
+                    if need_sync {
+                        file.sync_data()?;
+                    }
                 }
+                (starts, reserved, None)
+            } else {
+                drop(hints);
+                (starts, reserved, Some((wal, sb, db_buf)))
             }
-            (starts, reserved, None)
-        } else {
-            let t0 = std::time::Instant::now();
-            let wal = self.coord.acquire_alloc_wal(wal_range, self.opts.lock_timeout)?;
-            self.lock_wait
-                .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
-
-            let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
-            let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
-            let mut db_buf = load_data_bitmap(&file, &sb)?;
-            let (starts, reserved) =
-                self.alloc_chunk_runs(&file, &mut sb, &mut db_buf, &prepared, &mut hints.free_block_hint)?;
-            drop(hints);
-            (starts, reserved, Some((wal, sb, db_buf)))
         };
 
         // Guard frees Phase 1 reservations if Phase 2 fails on 2-Phase CoW.
-        let mut guard = ReservedChunkBlocksGuard {
-            vol: self,
-            reserved: all_reserved.clone(),
-            armed: use_two_phase && !all_reserved.is_empty(),
-        };
+        let mut guard = ReservedResourcesGuard::blocks(
+            self,
+            all_reserved.clone(),
+            use_two_phase && !all_reserved.is_empty(),
+        );
 
         // Phase 2: write each chunk's zero-padded contiguous payload (in-place, zero clone).
         for (chunk, &start_blk) in prepared.iter_mut().zip(&chunk_starts) {
@@ -754,218 +923,32 @@ impl SharedVolumeInner {
         }
 
         // Phase 3: atomic WAL v2 commit updating ONLY dirty/truncated slots + indirect blocks.
-        let new_gen = {
-            let (_wal_owned, mut sb, mut db_buf) = match single_phase_wal {
-                Some((w, sb, db)) => (w, sb, db),
-                None => {
-                    let t0 = std::time::Instant::now();
-                    let w = self.coord.acquire_alloc_wal(wal_range, self.opts.lock_timeout)?;
-                    self.lock_wait
-                        .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
-                    guard.armed = false;
-                    let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
-                    let sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
-                    let db_buf = load_data_bitmap(&file, &sb)?;
-                    (w, sb, db_buf)
-                }
-            };
-            guard.armed = false;
-            let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
-
-            let mut new_inode = *base_inode;
-            let mut freed_blocks = Vec::new();
-            let mut old_stored_removed = 0u64;
-            let mut new_stored_added = 0u64;
-            let ppb = self.ptrs_per_block();
-            let mut ind_overlay = IndirectOverlay::new(self, &file, self.metadata_crc, ppb);
-
-            if !was_seekable {
-                // Convert non-seekable inode -> Seekable 64K: collect all old blocks & reset tree.
-                freed_blocks.extend(self.collect_inode_all_blocks(&file, &mut sb, base_inode)?);
-                new_inode.blocks = [0u64; 12];
-                new_inode.triple_indirect = 0;
-                new_inode.compressed_size = 0;
+        let (_wal_owned, sb, db_buf) = match single_phase_wal {
+            Some((w, sb, db)) => (w, sb, db),
+            None => {
+                let w = self.acquire_alloc_wal_timed()?;
+                guard.disarm();
+                let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
+                let sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
+                let db_buf = load_data_bitmap(&file, &sb)?;
+                (w, sb, db_buf)
             }
-
-            // Re-ensure reserved bits are set (in case single-phase or fresh reload).
-            for &b in &all_reserved {
-                if self.ensure_data_block(&file, &mut sb, b)? {
-                    set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, true);
-                }
-            }
-
-            let old_logical_size = base_inode.logical_size();
-            let old_chunk_count = if was_seekable {
-                old_logical_size.div_ceil(CHUNK_SIZE_64K as u64) as usize
-            } else {
-                0
-            };
-
-            // Update dirty chunks (only modifying touched slots).
-            for (chunk, &start_blk) in prepared.iter().zip(&chunk_starts) {
-                if was_seekable {
-                    let old_raw = ind_overlay.get_slot(&mut sb, &new_inode, chunk.chunk_idx)?;
-                    if old_raw != 0 {
-                        let old_entry = ChunkEntry(old_raw);
-                        old_stored_removed = old_stored_removed.saturating_add(
-                            chunk_entry_stored_bytes(
-                                old_entry,
-                                old_logical_size,
-                                chunk.chunk_idx,
-                                base_inode.encrypted,
-                            ),
-                        );
-                        push_chunk_run_blocks(self, &file, &mut sb, old_entry, &mut freed_blocks)?;
-                    }
-                }
-                let start_u32 = u32::try_from(start_blk).map_err(|_| {
-                    io_invalid_input("Seekable chunk physical block exceeds u32 capacity")
-                })?;
-                let entry = ChunkEntry::new(
-                    start_u32,
-                    chunk.blocks_needed as u8,
-                    chunk.flags,
-                    chunk.compressed_len,
-                );
-                ind_overlay.set_slot(
-                    &mut sb,
-                    &mut db_buf,
-                    &mut hints.free_block_hint,
-                    &mut new_inode,
-                    chunk.chunk_idx,
-                    entry.0,
-                )?;
-                new_stored_added = new_stored_added.saturating_add(chunk.stored_bytes);
-            }
-
-            // Clear & free any truncated tail chunks beyond `new_chunk_count`.
-            if was_seekable && new_chunk_count < old_chunk_count {
-                for cidx in new_chunk_count..old_chunk_count {
-                    let old_raw = ind_overlay.get_slot(&mut sb, &new_inode, cidx)?;
-                    if old_raw != 0 {
-                        let old_entry = ChunkEntry(old_raw);
-                        old_stored_removed = old_stored_removed.saturating_add(
-                            chunk_entry_stored_bytes(
-                                old_entry,
-                                old_logical_size,
-                                cidx,
-                                base_inode.encrypted,
-                            ),
-                        );
-                        push_chunk_run_blocks(self, &file, &mut sb, old_entry, &mut freed_blocks)?;
-                        ind_overlay.set_slot(
-                            &mut sb,
-                            &mut db_buf,
-                            &mut hints.free_block_hint,
-                            &mut new_inode,
-                            cidx,
-                            0,
-                        )?;
-                    }
-                }
-            }
-
-            // Avoid freeing any block that was freshly allocated in this commit (belt-and-braces).
-            let reserved_set: FxHashSet<u64> = all_reserved
-                .iter()
-                .copied()
-                .chain(ind_overlay.new_blocks.iter().copied())
-                .collect();
-            freed_blocks.retain(|b| !reserved_set.contains(b));
-            freed_blocks.sort_unstable();
-            freed_blocks.dedup();
-            for &b in &freed_blocks {
-                set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, false);
-            }
-
-            new_inode.flags |= INODE_FLAG_SEEKABLE_64K;
-            new_inode.size = new_size;
-            new_inode.compressed_size = if was_seekable {
-                base_inode
-                    .compressed_size
-                    .saturating_sub(old_stored_removed)
-                    .saturating_add(new_stored_added)
-            } else {
-                new_stored_added
-            };
-            new_inode.encrypted = self.encryption_key.is_some();
-            new_inode.encryption_nonce = [0u8; 24];
-            new_inode.filter_delta = false;
-            new_inode.filter_shuffle = false;
-            new_inode.filter_bitshuffle = false;
-            new_inode.filter_typesize = 0;
-            new_inode.modified_at = now_unix_secs();
-            new_inode.generation = base_inode.generation.wrapping_add(1).max(1);
-
-            let mut ops = Vec::with_capacity(
-                1 + all_reserved.len()
-                    + ind_overlay.new_blocks.len()
-                    + ind_overlay.dirty.len()
-                    + freed_blocks.len(),
-            );
-            for &b in &all_reserved {
-                ops.push(MetadataOp::SetDataBitmap {
-                    block_id: b,
-                    allocated: true,
-                });
-            }
-            for &b in &ind_overlay.new_blocks {
-                ops.push(MetadataOp::SetDataBitmap {
-                    block_id: b,
-                    allocated: true,
-                });
-            }
-            for &ind_blk in &ind_overlay.dirty {
-                if let Some(ind_buf) = ind_overlay.blocks.get(&ind_blk) {
-                    ops.push(MetadataOp::WriteBlockSlice {
-                        block_id: ind_blk,
-                        offset: 0,
-                        data: ind_buf.to_vec(),
-                    });
-                }
-            }
-            ops.push(MetadataOp::WriteInode {
-                inode_id,
-                inode_bytes: Box::new(encode_v2(&new_inode)),
-            });
-            for &b in &freed_blocks {
-                ops.push(MetadataOp::SetDataBitmap {
-                    block_id: b,
-                    allocated: false,
-                });
-            }
-
-            let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
-            self.flush_wal_and_checkpoint(
-                &file,
-                &sb,
-                &mut hints,
-                &ops,
-                || {
-                    for &ind_blk in &ind_overlay.dirty {
-                        if let Some(ind_buf) = ind_overlay.blocks.get(&ind_blk) {
-                            file_write_all_at(&file, ind_blk * BLOCK_SIZE as u64, ind_buf)?;
-                        }
-                    }
-                    self.write_inode_direct(&file, &sb, inode_id, &new_inode)?;
-                    file_write_all_at(&file, db_off, &db_buf)?;
-                    Ok(())
-                },
-            )?;
-
-            self.inode_cache.insert(inode_id, new_inode);
-            self.chunk_read_cache.invalidate_inode_shared(inode_id);
-            self.decoded_blob_cache.invalidate_inode_shared(inode_id);
-            self.page_cache.invalidate_inode(inode_id);
-            if use_two_phase {
-                self.two_phase_cow_commits.fetch_add(1, Ordering::Relaxed);
-            } else {
-                self.single_phase_cow_commits.fetch_add(1, Ordering::Relaxed);
-            }
-            new_inode.generation
         };
-
-        Ok(new_gen)
+        guard.disarm();
+        self.commit_seekable_64k_phase3(
+            &file,
+            sb,
+            db_buf,
+            inode_id,
+            base_inode,
+            &prepared,
+            &chunk_starts,
+            &all_reserved,
+            new_size,
+            new_chunk_count,
+            was_seekable,
+            use_two_phase,
+        )
     }
 
     fn alloc_chunk_runs(

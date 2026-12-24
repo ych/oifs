@@ -85,6 +85,102 @@ const MAX_COALESCED_EXTENT_BLOCKS: usize = 256; // 1 MiB per pread syscall
 /// lock-free contiguous data + indirect block streaming, brief Level 2 atomic commit).
 pub(crate) const TWO_PHASE_COW_THRESHOLD_BYTES: usize = 64 * 1024;
 
+/// RAII rollback guard for 2-Phase CoW and batched writes: if the writer drops
+/// early (error or unwind) before disarming, it re-acquires Level 2, syncs WAL
+/// state, and clears every reserved inode/data bitmap bit.
+struct ReservedResourcesGuard<'a> {
+    vol: &'a SharedVolumeInner,
+    reserved_inodes: Vec<u64>,
+    reserved_blocks: Vec<u64>,
+    armed: bool,
+}
+
+impl<'a> ReservedResourcesGuard<'a> {
+    #[inline]
+    fn blocks(
+        vol: &'a SharedVolumeInner,
+        reserved_blocks: Vec<u64>,
+        armed: bool,
+    ) -> Self {
+        Self {
+            vol,
+            reserved_inodes: Vec::new(),
+            reserved_blocks,
+            armed,
+        }
+    }
+
+    #[inline]
+    fn inodes_and_blocks(
+        vol: &'a SharedVolumeInner,
+        reserved_inodes: Vec<u64>,
+        reserved_blocks: Vec<u64>,
+        armed: bool,
+    ) -> Self {
+        Self {
+            vol,
+            reserved_inodes,
+            reserved_blocks,
+            armed,
+        }
+    }
+
+    #[inline]
+    fn arm_inodes_and_blocks(
+        &mut self,
+        reserved_inodes: Vec<u64>,
+        reserved_blocks: Vec<u64>,
+    ) {
+        self.reserved_inodes = reserved_inodes;
+        self.reserved_blocks = reserved_blocks;
+        self.armed = !self.reserved_inodes.is_empty() || !self.reserved_blocks.is_empty();
+    }
+
+    #[inline]
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ReservedResourcesGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed || (self.reserved_inodes.is_empty() && self.reserved_blocks.is_empty()) {
+            return;
+        }
+        let Ok(_wal) = self.vol.acquire_alloc_wal_timed() else {
+            return;
+        };
+        let file = self.vol.coord.file_arc();
+        let mut hints = crate::lock_unpoisoned(&self.vol.alloc_hints);
+        let Ok(sb_snap) = self.vol.sync_alloc_state_and_wal(&file, &mut hints) else {
+            return;
+        };
+        if !self.reserved_inodes.is_empty()
+            && let Ok(mut ib_buf) = load_inode_bitmap(&file, &sb_snap)
+        {
+            for &id in &self.reserved_inodes {
+                set_bitmap_bit(&mut ib_buf, id as usize, false);
+            }
+            let ib_off = sb_snap.inode_bitmap_block * BLOCK_SIZE as u64;
+            let _ = file_write_all_at(&file, ib_off, &ib_buf);
+        }
+        if !self.reserved_blocks.is_empty()
+            && let Ok(mut db_buf) = load_data_bitmap(&file, &sb_snap)
+        {
+            for &b in &self.reserved_blocks {
+                if SharedVolumeInner::is_data_block(&sb_snap, b) {
+                    set_bitmap_bit(&mut db_buf, (b - sb_snap.data_block_start) as usize, false);
+                }
+            }
+            let db_off = sb_snap.data_bitmap_block * BLOCK_SIZE as u64;
+            let _ = file_write_all_at(&file, db_off, &db_buf);
+        }
+        if self.vol.coherence == EffectiveCoherence::NetworkStrict {
+            let _ = file.sync_data();
+        }
+    }
+}
+
 pub(crate) use oifs_verified_extents::{
     estimate_indirect_blocks_needed, plan_dir_entry_insert, try_for_each_chunk_range,
     try_for_each_phys_run,
@@ -889,11 +985,7 @@ impl SharedVolume {
         })?;
 
         for &oid in &orphan_inodes {
-            self.inner.inode_cache.remove(oid);
-            self.inner.dir_cache.remove(oid);
-            self.inner.chunk_read_cache.invalidate_inode_shared(oid);
-            self.inner.decoded_blob_cache.invalidate_inode_shared(oid);
-            self.inner.page_cache.invalidate_inode(oid);
+            self.inner.evict_inode_caches(oid);
         }
 
         let reclaimed = orphans.len() as u64;
@@ -1524,16 +1616,7 @@ impl SharedVolume {
         xb.set(name, value, flags)?;
         let encoded_block = self.inner.encode_xattr_block(&sb_snap, inode_id, &xb)?;
 
-        let wal_range = alloc_wal_lock_range(&sb_snap)
-            .ok_or(DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"))?;
-        let t0 = std::time::Instant::now();
-        let _wal = self
-            .inner
-            .coord
-            .acquire_alloc_wal(wal_range, self.inner.opts.lock_timeout)?;
-        self.inner
-            .lock_wait
-            .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        let _wal = self.inner.acquire_alloc_wal_timed()?;
 
         let mut hints = crate::lock_unpoisoned(&self.inner.alloc_hints);
         let mut sb = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
@@ -1675,17 +1758,7 @@ impl SharedVolume {
 
         if xb.is_empty() {
             inode.xattr_block = 0;
-            let wal_range = alloc_wal_lock_range(&sb_snap).ok_or(
-                DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"),
-            )?;
-            let t0 = std::time::Instant::now();
-            let _wal = self
-                .inner
-                .coord
-                .acquire_alloc_wal(wal_range, self.inner.opts.lock_timeout)?;
-            self.inner
-                .lock_wait
-                .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            let _wal = self.inner.acquire_alloc_wal_timed()?;
 
             let mut hints = crate::lock_unpoisoned(&self.inner.alloc_hints);
             let mut sb = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
@@ -1721,17 +1794,7 @@ impl SharedVolume {
             )?;
         } else {
             let encoded_block = self.inner.encode_xattr_block(&sb_snap, inode_id, &xb)?;
-            let wal_range = alloc_wal_lock_range(&sb_snap).ok_or(
-                DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"),
-            )?;
-            let t0 = std::time::Instant::now();
-            let _wal = self
-                .inner
-                .coord
-                .acquire_alloc_wal(wal_range, self.inner.opts.lock_timeout)?;
-            self.inner
-                .lock_wait
-                .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            let _wal = self.inner.acquire_alloc_wal_timed()?;
 
             let mut hints = crate::lock_unpoisoned(&self.inner.alloc_hints);
             let sb = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
@@ -4082,6 +4145,35 @@ impl SharedVolumeInner {
     /// - Phase 2: release Level 2 and stream contiguous data runs + sealed `OIND` blocks
     ///   without blocking any other writer or allocator (optimal for Lustre OST stripes).
     /// - Phase 3: re-acquire Level 2, reload fresh bitmap, atomically commit WAL v2 + inode.
+    pub(crate) fn acquire_alloc_wal_timed(
+        &self,
+    ) -> Result<crate::shared_lock::AllocWalLease<'_>, DiskManagerError> {
+        let sb_snap = self.superblock_copy();
+        let wal_range = alloc_wal_lock_range(&sb_snap)
+            .ok_or(DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"))?;
+        let t0 = std::time::Instant::now();
+        let wal = self
+            .coord
+            .acquire_alloc_wal(wal_range, self.opts.lock_timeout)?;
+        self.lock_wait
+            .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        Ok(wal)
+    }
+
+    #[inline]
+    pub(crate) fn invalidate_inode_payload_caches(&self, inode_id: u64) {
+        self.chunk_read_cache.invalidate_inode_shared(inode_id);
+        self.decoded_blob_cache.invalidate_inode_shared(inode_id);
+        self.page_cache.invalidate_inode(inode_id);
+    }
+
+    #[inline]
+    pub(crate) fn evict_inode_caches(&self, inode_id: u64) {
+        self.inode_cache.remove(inode_id);
+        self.dir_cache.remove(inode_id);
+        self.invalidate_inode_payload_caches(inode_id);
+    }
+
     fn commit_cow_two_phase(
         &self,
         inode_id: u64,
@@ -4089,48 +4181,6 @@ impl SharedVolumeInner {
         mut new_inode: Inode,
         disk_bytes: &[u8],
     ) -> Result<u64, DiskManagerError> {
-        struct ReservedBlocksGuard<'a> {
-            vol: &'a SharedVolumeInner,
-            reserved: Vec<u64>,
-            armed: bool,
-        }
-        impl Drop for ReservedBlocksGuard<'_> {
-            fn drop(&mut self) {
-                if !self.armed || self.reserved.is_empty() {
-                    return;
-                }
-                let sb_snap = self.vol.superblock_copy();
-                let Some(wal_range) = alloc_wal_lock_range(&sb_snap) else {
-                    return;
-                };
-                let Ok(_wal) = self
-                    .vol
-                    .coord
-                    .acquire_alloc_wal(wal_range, self.vol.opts.lock_timeout)
-                else {
-                    return;
-                };
-                let file = self.vol.coord.file_arc();
-                let mut hints = crate::lock_unpoisoned(&self.vol.alloc_hints);
-                let Ok(sb_snap) = self.vol.sync_alloc_state_and_wal(&file, &mut hints) else {
-                    return;
-                };
-                let Ok(mut db_buf) = load_data_bitmap(&file, &sb_snap) else {
-                    return;
-                };
-                for &b in &self.reserved {
-                    if b >= sb_snap.data_block_start && b < sb_snap.block_count {
-                        set_bitmap_bit(&mut db_buf, (b - sb_snap.data_block_start) as usize, false);
-                    }
-                }
-                let db_off = sb_snap.data_bitmap_block * BLOCK_SIZE as u64;
-                let _ = file_write_all_at(&file, db_off, &db_buf);
-                if self.vol.coherence == EffectiveCoherence::NetworkStrict {
-                    let _ = file.sync_data();
-                }
-            }
-        }
-
         let data_blocks_needed = disk_bytes.len().div_ceil(BLOCK_SIZE);
         let ppb = self.ptrs_per_block();
         let indirect_upper_bound = estimate_indirect_blocks_needed(data_blocks_needed, ppb)
@@ -4143,15 +4193,7 @@ impl SharedVolumeInner {
 
         // --- Phase 1: brief Level 2 reservation ---
         let (file, allocated) = {
-            let sb_snap = self.superblock_copy();
-            let wal_range = alloc_wal_lock_range(&sb_snap)
-                .ok_or(DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"))?;
-            let t0 = std::time::Instant::now();
-            let _wal = self
-                .coord
-                .acquire_alloc_wal(wal_range, self.opts.lock_timeout)?;
-            self.lock_wait
-                .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            let _wal = self.acquire_alloc_wal_timed()?;
 
             let file = self.coord.file_arc();
             let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
@@ -4197,11 +4239,7 @@ impl SharedVolumeInner {
         };
 
         // --- Phase 2: lock-free contiguous data & indirect streaming ---
-        let mut guard = ReservedBlocksGuard {
-            vol: self,
-            reserved: allocated.clone(),
-            armed: true,
-        };
+        let mut guard = ReservedResourcesGuard::blocks(self, allocated.clone(), true);
         let data_phys = &allocated[..data_blocks_needed];
         let mut ind_pool = allocated[data_blocks_needed..].to_vec();
         Self::write_data_blocks_coalesced(&file, data_phys, disk_bytes)?;
@@ -4228,17 +4266,9 @@ impl SharedVolumeInner {
 
         // --- Phase 3: brief Level 2 atomic WAL v2 commit ---
         {
-            let sb_snap = self.superblock_copy();
-            let wal_range = alloc_wal_lock_range(&sb_snap)
-                .ok_or(DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"))?;
-            let t0 = std::time::Instant::now();
-            let _wal = self
-                .coord
-                .acquire_alloc_wal(wal_range, self.opts.lock_timeout)?;
-            self.lock_wait
-                .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            let _wal = self.acquire_alloc_wal_timed()?;
 
-            guard.armed = false;
+            guard.disarm();
             let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
             let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
             let old_blocks = self.collect_inode_all_blocks(&file, &mut sb, old_inode)?;
@@ -4295,9 +4325,7 @@ impl SharedVolumeInner {
         }
 
         self.inode_cache.insert(inode_id, new_inode);
-        self.chunk_read_cache.invalidate_inode_shared(inode_id);
-        self.decoded_blob_cache.invalidate_inode_shared(inode_id);
-        self.page_cache.invalidate_inode(inode_id);
+        self.invalidate_inode_payload_caches(inode_id);
         self.two_phase_cow_commits.fetch_add(1, Ordering::Relaxed);
         Ok(new_inode.generation)
     }
@@ -4309,15 +4337,7 @@ impl SharedVolumeInner {
         mut new_inode: Inode,
         disk_bytes: &[u8],
     ) -> Result<u64, DiskManagerError> {
-        let sb_snap = self.superblock_copy();
-        let wal_range = alloc_wal_lock_range(&sb_snap)
-            .ok_or(DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"))?;
-        let t0 = std::time::Instant::now();
-        let _wal = self
-            .coord
-            .acquire_alloc_wal(wal_range, self.opts.lock_timeout)?;
-        self.lock_wait
-            .record(t0.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        let _wal = self.acquire_alloc_wal_timed()?;
         let file = self.coord.file_arc();
         let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
         let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
@@ -4430,9 +4450,7 @@ impl SharedVolumeInner {
         )?;
 
         self.inode_cache.insert(inode_id, new_inode);
-        self.chunk_read_cache.invalidate_inode_shared(inode_id);
-        self.decoded_blob_cache.invalidate_inode_shared(inode_id);
-        self.page_cache.invalidate_inode(inode_id);
+        self.invalidate_inode_payload_caches(inode_id);
         self.single_phase_cow_commits.fetch_add(1, Ordering::Relaxed);
         Ok(new_inode.generation)
     }
@@ -4447,12 +4465,7 @@ impl SharedVolumeInner {
         plain_name: &str,
         file_type: FileType,
     ) -> Result<(u64, Inode, Option<InodeWriteLease>), DiskManagerError> {
-        let sb_snap = self.superblock_copy();
-        let wal_range = alloc_wal_lock_range(&sb_snap)
-            .ok_or(DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"))?;
-        let _wal = self
-            .coord
-            .acquire_alloc_wal(wal_range, self.opts.lock_timeout)?;
+        let _wal = self.acquire_alloc_wal_timed()?;
         let file = self.coord.file_arc();
         let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
         let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
@@ -4606,12 +4619,7 @@ impl SharedVolumeInner {
         target_id: u64,
         target_inode: &Inode,
     ) -> Result<(), DiskManagerError> {
-        let sb_snap = self.superblock_copy();
-        let wal_range = alloc_wal_lock_range(&sb_snap)
-            .ok_or(DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"))?;
-        let _wal = self
-            .coord
-            .acquire_alloc_wal(wal_range, self.opts.lock_timeout)?;
+        let _wal = self.acquire_alloc_wal_timed()?;
         let file = self.coord.file_arc();
         let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
         let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
@@ -4679,13 +4687,9 @@ impl SharedVolumeInner {
         )?;
 
         self.inode_cache.insert(parent_id, parent_inode);
-        self.inode_cache.remove(target_id);
         self.dir_cache.remove(parent_id);
-        self.dir_cache.remove(target_id);
         self.dir_gen_set(parent_id, parent_inode.generation);
-        self.chunk_read_cache.invalidate_inode_shared(target_id);
-        self.decoded_blob_cache.invalidate_inode_shared(target_id);
-        self.page_cache.invalidate_inode(target_id);
+        self.evict_inode_caches(target_id);
         Ok(())
     }
 
@@ -4702,12 +4706,7 @@ impl SharedVolumeInner {
         _target_inode: Inode,
         victim: Option<u64>,
     ) -> Result<(), DiskManagerError> {
-        let sb_snap = self.superblock_copy();
-        let wal_range = alloc_wal_lock_range(&sb_snap)
-            .ok_or(DiskManagerError::CorruptedSuperblock("Invalid alloc/WAL range"))?;
-        let _wal = self
-            .coord
-            .acquire_alloc_wal(wal_range, self.opts.lock_timeout)?;
+        let _wal = self.acquire_alloc_wal_timed()?;
         let file = self.coord.file_arc();
         let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
         let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
@@ -4914,11 +4913,7 @@ impl SharedVolumeInner {
             self.dir_gen_set(dst_parent, dp_inode.generation);
         }
         if let Some(vid) = victim {
-            self.inode_cache.remove(vid);
-            self.dir_cache.remove(vid);
-            self.chunk_read_cache.invalidate_inode_shared(vid);
-            self.decoded_blob_cache.invalidate_inode_shared(vid);
-            self.page_cache.invalidate_inode(vid);
+            self.evict_inode_caches(vid);
         }
         Ok(())
     }

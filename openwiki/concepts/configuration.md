@@ -1,11 +1,11 @@
 ---
 type: "Reference"
 title: "Configuration & Feature Flags"
-description: "Documents all configuration knobs: Cargo features, CLI flags, environment variables, session modes, compression modes, durability modes, auto-grow, Zstd dictionary registry, and their interactions."
+description: "Central reference for all OIFS configuration knobs: Cargo features, CLI flags, environment variables, storage modes, I/O backends, durability modes, compression modes, encryption ciphers, auto-grow, auto-defrag, Zstd dictionary registry, and session modes."
 tags: ["configuration", "cli", "environment", "runtime", "storage", "compression", "durability", "defragmentation", "session", "ipc"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T15:14:14.331Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
@@ -15,14 +15,20 @@ sources:
     resource: repo://src/disk.rs
   - id: openwiki-source-ea9e30b0c99ad48bf309d4ab
     resource: repo://src/io_engine.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
+
+# Configuration Reference
 
 OIFS provides multiple configuration mechanisms to tailor functionality for different use cases, from embedded systems to high-performance clusters. Configuration occurs at build time via Cargo features, at runtime via CLI flags and environment variables, and through persistent filesystem properties stored in the superblock.
 
-## Build-Time Features
+This page serves as the central reference for all configuration surfaces. For architectural context, see [Architecture Overview](../architecture/overview.md). For CLI usage details, see [CLI Reference](../operations/cli_reference.md).
 
-Optional functionality is controlled through Cargo features in `Cargo.toml`:
+---
+
+## Build-Time Features (Cargo.toml)
+
+Optional functionality is controlled through Cargo features defined in `Cargo.toml`:
 
 | Feature | Description | Default |
 |---------|-------------|---------|
@@ -32,15 +38,19 @@ Optional functionality is controlled through Cargo features in `Cargo.toml`:
 | `io_uring` | Enables Linux io_uring backend for accelerated I/O (Linux-only, requires kernel ≥ 5.15 or RHEL 9.3+ backport) | Yes (via default, Linux-only) |
 | `blosc2` | Enables native C-Blosc2 interop wrappers (`filters::blosc2_compress`/`blosc2_decompress`) | No |
 
-**Encryption dependencies** (`chacha20poly1305`, `argon2`, `zeroize`, `blake2`, `base64ct`, `poly1305`, `aes`, `aes-gcm`, `aes-gcm-siv`, `ghash`, `polyval`) and **compression dependency** (`zstd`) are always linked; they are not behind feature flags. `rayon` is not a direct dependency. `rand` is a dev-dependency only.
+**Always-linked dependencies (not feature-gated):**
+
+- **Encryption**: `chacha20poly1305`, `argon2`, `zeroize`, `blake2`, `base64ct`, `poly1305`, `aes`, `aes-gcm`, `aes-gcm-siv`, `ghash`, `polyval`
+- **Compression**: `zstd`
+- **Core subsystems**: FUSE (`src/fuse.rs`), NFS (`src/nfs.rs`), metadata WAL/journal (`src/journal.rs`), encryption (`src/encryption.rs`), keyslot rotation (`src/keyslot.rs`), synchronization (`src/sync.rs`), compression/filters (`src/filters.rs`, `src/zstd_pool.rs`), storage engines (`src/storage.rs`)
 
 The `io_uring` feature is conditional: it only links the `io-uring` dependency on Linux targets (`cfg(target_os = "linux")`). On other platforms or when disabled, the io_uring backend compiles to nothing and falls back to `pread`.
 
-**Subsystems always available (not feature-gated):** FUSE (`src/fuse.rs`), NFS (`src/nfs.rs`), metadata WAL/journal (`src/journal.rs`), encryption (`src/encryption.rs`), keyslot rotation (`src/keyslot.rs`), synchronization primitives (`src/sync.rs`), compression/filters (`src/filters.rs`, `src/zstd_pool.rs`), and the core storage engines (`src/storage.rs`). The `kani` formal verification harnesses are enabled via `cfg(kani)` and do not require a Cargo feature.
+`rayon` is not a direct dependency. `rand` is a dev-dependency only. `kani` formal verification harnesses are enabled via `cfg(kani)` and do not require a Cargo feature.
 
-## Runtime Configuration
+---
 
-### Environment Variables
+## Runtime Environment Variables
 
 | Variable | Purpose | Values |
 |----------|---------|--------|
@@ -53,7 +63,7 @@ The `io_uring` feature is conditional: it only links the `io-uring` dependency o
 | `OIFS_NEW_PASSWORD` | Provides new password for `oifs passwd` and `keyslot add-password` commands (used when `--new-password` flag is omitted in `--json` mode) | String |
 | `RUST_LOG` | Standard tracing/log filter (honored when `tracing-subscriber` is active) | e.g., `info,oifs=debug` |
 
-#### I/O Backend Resolution
+### I/O Backend Resolution
 
 The I/O backend selection follows this precedence:
 
@@ -61,11 +71,11 @@ The I/O backend selection follows this precedence:
 2. `OIFS_IO_BACKEND` environment variable (parsed case-insensitively)
 3. Default: `IoBackend::Mmap`
 
-Requested backends that are unavailable (e.g., `io_uring` on non-Linux, `io_uring` feature disabled, kernel too old, `io_uring_disabled` sysctl, seccomp-filtered container) silently fall back to `IoBackend::Pread`. The actual backend in use can be queried via `IoBackend::resolve()`.
+Requested backends that are unavailable (e.g., `io_uring` on non-Linux, `io_uring` feature disabled, kernel too old, `io_uring_disabled` sysctl, seccomp-filtered container) **silently fall back** to `IoBackend::Pread`. The actual backend in use can be queried via `IoBackend::resolve()`.
 
 **Kernel version gating:** The io_uring backend requires Linux ≥ 5.15 or a RHEL 9.3+ backport (kernel `5.14.0-362+` with `.el9` in the release string). The check is enforced by `uring_supported()` in `src/io_engine.rs` unless `OIFS_ALLOW_PRE_5_15` is set in the environment.
 
-#### Storage Mode Resolution
+### Storage Mode Resolution
 
 The storage mode selection follows this precedence:
 
@@ -73,7 +83,9 @@ The storage mode selection follows this precedence:
 2. `OIFS_STORAGE_MODE` environment variable (parsed case-insensitively)
 3. Default: `StorageMode::Mmap`
 
-### CLI Flags
+---
+
+## CLI Flags (Global)
 
 Global flags affecting all commands (defined in `src/bin/oifs.rs`):
 
@@ -95,149 +107,231 @@ Global flags affecting all commands (defined in `src/bin/oifs.rs`):
 | `--dict <path>` | Custom Zstd dictionary file(s) to register (first is also set as default compressor) |
 | `--auto-grow[=MAX_MB]` | Automatically expand image capacity on block or inode exhaustion (optional hard cap in MiB, e.g. `--auto-grow` or `--auto-grow=64`) |
 
-Command-specific configuration:
+### Command-Specific Configuration
 
-- `create`: `--size <MB>` (default 10), `--encrypt`, `--cipher <aes256-gcm|xchacha20-poly1305>` (default `aes256-gcm`), `--journal` (enables metadata WAL), `--argon2-mem-kib`, `--argon2-time`, `--argon2-lanes`
-- `put`: `--compress`, `--no-compress`, `--chunked` (seekable 64KB chunked compression), `--filter <type>` (`none`, `delta`, `shuffle`, `bitshuffle`, `both`, `auto`, `numeric`), `--typesize <bytes>` (1, 2, 4, 8)
-- `defrag`: `--mode <safe|inplace>` (default `safe`)
-- `mount`: `--backend <auto|nfs|fuse>`, `--port <N>`, `--foreground`, `--allow-other`, `--read-only`
+**`create`**: `--size <MB>` (default 10), `--encrypt`, `--cipher <aes256-gcm|xchacha20-poly1305>` (default `aes256-gcm`), `--journal` (enables metadata WAL), `--argon2-mem-kib`, `--argon2-time`, `--argon2-lanes`
 
-### Session Modes
+**`put`**: `--compress`, `--no-compress`, `--chunked` (seekable 64KB), `--filter <none|delta|shuffle|both|auto>`, `--typesize <1|2|4|8>`
 
-OIFS supports three session modes via `SessionMode` enum (`src/ipc.rs`):
+**`mount`**: `--backend <auto|nfs|fuse>`, `--port <u16>`, `--foreground`, `--allow-other`
 
-| Mode | CLI Flag | Description |
-|------|----------|-------------|
-| `Standalone` | (default) | Direct `DiskManager` access with IPC disabled; zero sockets, zero background threads |
-| `Local` | `--ipc` | Unix Domain Socket (UDS) in `/tmp` for multi-process concurrency on the same machine |
-| `Network` | `--network` / `-n` | Rendezvous file (`.image.master`) in the image directory + TCP transport + Clock-Free Active Ping Probe for NFS/Lustre/multi-node clusters |
+**`transfer`**: `--to <path>`, `--dest <path>`, `--move`, `--overwrite`, `--to-password`, `--to-password-file`
 
-Session constructors:
-- `OifsSession::get_or_open_*()` — returns existing session for path or creates new one
-- `OifsSession::open_*()` — always creates new session (fails if already open in this process)
+**`defrag`**: `--mode <safe|inplace>`
 
-API variants:
-- `get_or_open` / `open` — standalone mode
-- `get_or_open_local` / `open_local` — local IPC mode
-- `get_or_open_network` / `open_network` — network mode (requires `mcp` feature)
-- `*_with_password` / `*_journaled` / `*_journaled_with_mode` — additional options for encryption and WAL
+---
 
-### Compression Modes
+## Storage Modes
 
-`CompressionMode` (`src/disk.rs`) controls when and how files are compressed using Zstd:
+OIFS supports two image storage backends over the exact same on-disk format:
 
-| Mode | Behavior |
-|------|----------|
-| `Auto` (default) | Compress files ≥ 8 KiB |
-| `Always` | Always compress, stream mode |
-| `Never` | Never compress |
-| `Stream { level }` | Full-file stream compression with explicit Zstd level (1–19, 0 = default level 3) |
-| `Seekable { chunk_size, level }` | Seekable chunked compression with independent chunks (default 64 KiB chunks, recommend level 1) |
+| Mode | Description | Trade-offs |
+|------|-------------|------------|
+| `StorageMode::Mmap` (default) | Maps the entire `.img` container with `memmap2::MmapMut` for zero-copy memory access (40–58 GB/s on resident pages) | Fastest when data is hot; risk of `SIGBUS` on NFS/network filesystems or if the underlying file is truncated externally |
+| `StorageMode::FileIo` | 100% `mmap`-free positional `pread(2)` / `pwrite(2)` I/O backed by in-memory write-through bitmaps, an in-memory WAL mirror (when journaled), and a bounded 16-shard 4 KiB metadata block cache | Eliminates `SIGBUS` crashes and `unsafe` memory-mapping hazards; all I/O strictly in Safe Rust; slight throughput overhead |
 
-The `put` command flags map to these modes:
-- `--compress` → `Always`
-- `--no-compress` → `Never`
-- `--chunked` → `Seekable { chunk_size: 65536, level: 1 }`
+**Environment variable**: `OIFS_STORAGE_MODE` (values: `mmap`, `pread`, `file`, `file_io`, `no-mmap`, case-insensitive)
 
-Pre-compression filters (`--filter`):
-- `none` (default): no filter
-- `delta`: byte-wise delta encoding
-- `shuffle`: byte shuffle (reorders bytes within each element)
-- `bitshuffle`: bit shuffle (reorders bits within each element)
-- `both`: shuffle + delta
-- `auto`: automatic numeric detection (shuffle for float, delta for integer)
-- `numeric`: treats data as numeric array with `--typesize` (1, 2, 4, 8)
+**API**: `DiskManager::open_with_storage_mode()`, `DiskManager::set_default_storage_mode()`, `OpenOptions::storage_mode()`
 
-### Durability Modes
+---
 
-`DurabilityMode` (`src/disk.rs`) controls when and how `msync` is called on the backing memory map. Shared mappings (`MAP_SHARED`) write directly to the OS page cache, ensuring modifications survive process crashes (e.g., SIGKILL). Durability policies balance power-loss resilience against write throughput.
+## I/O Backends
 
-| Mode | Behavior |
-|------|----------|
-| `Lazy` (default) | Mutations update the shared mmap and OS page cache without per-mutation `msync` syscalls. Changes are immediately visible to all processes and survive process crashes/panics. Persistence across sudden machine power loss is guaranteed on explicit `DiskManager::flush()`, upon `Drop`, or via periodic OS kernel writeback. Delivers up to ~45x faster write throughput in bulk operations. |
-| `RangeAsync` | Asynchronously flushes only modified byte ranges via `msync(MS_ASYNC)` on each mutation, avoiding full virtual-memory address space scans while scheduling dirty pages for early writeback. |
-| `Strict` | Synchronously flushes modified byte ranges via `msync(MS_SYNC)` on every mutation. Guarantees that data has reached physical storage before the mutating function returns. |
-| `LegacyWholeMmapAsync` | Asynchronously flushes the entire virtual memory map after every mutation (legacy whole-mapping flush behavior). |
+Backend used to read file payload blocks. Three backends exist:
 
-`DurabilityMode::RangeAsync` and `Strict` are range-based (they flush specific mutated ranges). The mode is stored in `DiskManagerInner.durability_mode` as an `AtomicU8`.
+| Backend | Mechanism | Platform | Best For |
+|---------|-----------|----------|----------|
+| `IoBackend::Mmap` (default) | `memcpy` out of the shared mapping | All | Hot data in page cache; lowest latency |
+| `IoBackend::Pread` | One positional `pread(2)` per physically-contiguous extent | All Unix | Cold data; turns many page faults into few large syscalls with kernel read-ahead |
+| `IoBackend::IoUring` | Batched asynchronous submission through a Linux `io_uring` ring | Linux ≥ 5.6, `io_uring` cargo feature | High queue depth, NVMe, concurrent multi-extent reads |
 
-### Auto-Defragmentation Coordinator
+**Environment variable**: `OIFS_IO_BACKEND` (values: `mmap`, `pread`, `io_uring`/`io-uring`/`iouring`/`uring`, case-insensitive)
 
-The background automatic defragmentation coordinator (`src/auto_defrag.rs`) periodically measures fragmentation and runs in-place defragmentation passes when it exceeds a configured threshold. It is fully journaled and atomic on WAL-enabled images.
+**Resolution**: Explicit API call → `OIFS_IO_BACKEND` env → default `Mmap`. Unavailable backends silently fall back to `Pread`.
 
-Configuration via `AutoDefragConfig`:
-- `enabled: bool` — whether the coordinator runs
-- `fragmentation_threshold: f64` — ratio `(free_runs - 1) / (free_blocks - 1)` triggering a pass (default 0.25, clamped 0.0–1.0; `NaN` falls back to default)
-- `check_interval: Duration` — how often to measure fragmentation (default 300s, minimum 10ms)
-- `min_free_blocks: u64` — minimum free blocks required before a pass (default 0)
-- `allow_journaled: bool` — allow defragmenting WAL-enabled images (default true)
+**API**: `DiskManager::set_io_backend()`, `DiskManager::io_backend()`, `DiskManager::requested_io_backend()`, `IoBackend::resolve()`
 
-CLI: `--auto-defrag[=THRESHOLD]` and `--defrag-interval <seconds>`
+---
 
-### Auto-Grow (Dynamic Capacity)
+## Durability Modes
 
-`AutoGrowConfig` (`src/disk/resize.rs`) controls automatic image expansion on block or inode exhaustion:
+Controls when and how `msync` is called on the backing memory map. Shared memory mappings (`MAP_SHARED`) write directly to the OS page cache, ensuring modifications survive application process crashes (e.g. SIGKILL). Durability policies balance power-loss resilience against write throughput.
 
-| Field | Default | Description |
-|-------|---------|-------------|
-| `enabled` | `false` | Whether automatic expansion is enabled |
-| `growth_factor` | `1.5` | Multiplicative capacity target (clamped 1.1–4.0) |
-| `min_increment_bytes` | `4 MiB` | Minimum byte increment per expansion |
-| `max_size_bytes` | `0` | Optional hard upper cap in bytes (0 = unbounded) |
-| `allow_relayout` | `true` | Allow online atomic re-layout when crossing bitmap or inode-table capacity limits |
+| Mode | Behavior | Guarantees | Typical Throughput |
+|------|----------|------------|-------------------|
+| `Lazy` (default) | Mutations update the shared mmap and OS page cache without issuing per-mutation `msync` syscalls. | Changes are immediately visible to all processes and survive process crashes/panics. Persistence across sudden machine power loss is guaranteed on explicit `DiskManager::flush()`, upon `Drop`, or via periodic OS kernel writeback. | Up to ~45x faster write throughput in bulk operations |
+| `RangeAsync` | Asynchronously flushes only the modified byte ranges via `msync(MS_ASYNC)` on each mutation, avoiding full virtual-memory address space scans while scheduling dirty pages for early writeback. | Same as Lazy but with proactive kernel writeback of dirty ranges. | Moderate overhead |
+| `Strict` | Synchronously flushes modified byte ranges via `msync(MS_SYNC)` on every mutation. | Guarantees that data has reached physical storage before the mutating function returns. | Lowest throughput, highest durability |
+| `LegacyWholeMmapAsync` | Asynchronously flushes the entire virtual memory map after every mutation (legacy whole-mapping flush behavior). | Full mapping flush; retained for compatibility. | High overhead |
 
-CLI: `--auto-grow[=MAX_MB]` (MAX_MB in MiB, 0 = unbounded)
+**Range coalescing**: Both `RangeAsync` and `Strict` coalesce adjacent/overlapping dirty ranges. `RangeAsync` bridges gaps ≤ 1 MiB (`RANGE_ASYNC_GAP_BRIDGE_BYTES`); `Strict` bridges gaps ≤ 256 KiB (`STRICT_GAP_BRIDGE_BYTES`) to collapse separate bitmap/inode `msync` calls.
 
-### Zstd Dictionary Registry
+**API**: `DiskManager::durability_mode()`, `DiskManager::set_durability_mode()`, `OpenOptions::durability()`
 
-Custom Zstd dictionaries can be registered per-mount via:
-- CLI: `--dict <path>` (repeatable; first dictionary also becomes the default compressor)
-- API: `session.register_zstd_dict(bytes)` and `session.register_and_use_zstd_dict(bytes)`
+---
 
-Dictionary size limit: `MAX_ZSTD_DICT_BYTES` (currently ~1 MB). Dictionaries are cached as `CDict`/`DDict` in `ZstdDictRegistry` for zero-copy compression/decompression.
+## Compression Modes
 
-### FFI Configuration (C API)
+Controls when files should be compressed using zstd. Used with `DiskManager::create_file_with_data()`, `write_data()`, and `put` CLI.
 
-The FFI layer (`src/ffi.rs`) exposes configuration structs matching the Rust types:
+| Mode | Description |
+|------|-------------|
+| `CompressionMode::Always` | Always compress, regardless of file size (Stream mode) |
+| `CompressionMode::Never` | Never compress |
+| `CompressionMode::Auto` (default) | Auto: compress files ≥ 8KB |
+| `CompressionMode::Stream { level }` | Full-file stream compression with explicit Zstd compression level (1–19, 0 = default level 3) |
+| `CompressionMode::Seekable { chunk_size, level }` | Seekable chunked compression (64KB independent chunks by default); logical chunk size in bytes, Zstd compression level (recommend level 1) |
 
-- `OIFSStorageMode` — `OIFS_STORAGE_MODE_MMAP (0)`, `OIFS_STORAGE_MODE_FILE_IO (1)`
-- `OIFSDurabilityMode` — `OIFS_DURABILITY_LAZY (0)`, `OIFS_DURABILITY_RANGE_ASYNC (1)`, `OIFS_DURABILITY_STRICT (2)`, `OIFS_DURABILITY_LEGACY_WHOLE_MMAP_ASYNC (3)`
-- `OIFSAutoGrowConfig` — 32-byte struct mirroring `AutoGrowConfig`
-- `OIFSAutoDefragConfig` — mirrors `AutoDefragConfig`
+**Pre-compression filters** (applied before Zstd): `none`, `delta`, `shuffle`, `both` (delta+shuffle), `auto` (heuristic). Element sizes: 1, 2, 4, 8 bytes. See [Defragmentation Workflow](../workflows/defragmentation_workflow.md) for interaction with seekable compression.
 
-Environment variables `OIFS_IO_BACKEND`, `OIFS_STORAGE_MODE`, `OIFS_FILE_IO_CACHE_MB`, `OIFS_FILE_IO_LAZY_BITMAP_KB`, `OIFS_ALLOW_PRE_5_15` are also respected by the FFI layer when opening images.
+---
 
-## Configuration Interactions and Precedence Summary
+## Encryption Ciphers
 
-| Setting | Build-Time | Env Var | CLI Flag | API Method | Persistent |
-|---------|------------|---------|----------|------------|------------|
-| I/O Backend | `io_uring` feature | `OIFS_IO_BACKEND` | — | `DiskManager::set_io_backend()` | No |
-| Storage Mode | — | `OIFS_STORAGE_MODE` | `--no-mmap` | `open_with_storage_mode()` | No |
-| FileIo Cache | — | `OIFS_FILE_IO_CACHE_MB` | — | — | No |
-| FileIo Lazy Bitmap | — | `OIFS_FILE_IO_LAZY_BITMAP_KB` | — | — | No |
-| io_uring Kernel Check | — | `OIFS_ALLOW_PRE_5_15` | — | — | No |
-| Encryption | — | `OIFS_PASSWORD` | `--password` / `--password-file` / `--password-fd` | `open_with_password()` | Yes (superblock) |
-| Journaling | — | — | `--journal` (create) | `open_journaled()` | Yes (superblock) |
-| Compression | — | — | `--compress` / `--chunked` (put) | `CompressionMode` per write | Per-inode |
-| Durability | — | — | — | `DiskManager::set_durability_mode()` | No |
-| Auto-Defrag | — | — | `--auto-defrag` | `set_auto_defrag()` | No |
-| Auto-Grow | — | — | `--auto-grow` | `set_auto_grow()` | No |
-| Session Mode | `mcp` feature for Network | — | `--ipc` / `--network` | `OifsSession::open_local()` / `open_network()` | No |
-| Zstd Dictionaries | — | — | `--dict` | `register_zstd_dict()` | No |
+Selectable authenticated encryption cipher suite for **new** encrypted OIFS images. Existing encrypted images always honor the cipher stored in their SuperBlock.
 
-## Subsystem Ownership Map
+| Cipher | On-Disk Version | Description |
+|--------|-----------------|-------------|
+| `EncryptionCipher::XChaCha20Poly1305` | 2 | Context-bound `XChaCha20-Poly1305` for payloads & filenames |
+| `EncryptionCipher::Aes256Gcm` (default) | 3 | C2SP `XAES-256-GCM` for payloads + RFC 8452 `AES-256-GCM-SIV` for filenames |
 
-| Subsystem | Config Entry Points | Owner Module |
-|-----------|---------------------|--------------|
-| I/O Backend | `IoBackend`, `IO_BACKEND_ENV` | `src/io_engine.rs` |
-| Storage Backend | `StorageMode`, `STORAGE_MODE_ENV`, `FILE_IO_CACHE_MB_ENV`, `FILE_IO_LAZY_BITMAP_KB_ENV` | `src/storage.rs` |
-| Session/IPC | `SessionMode`, `--ipc`, `--network`, `--bind` | `src/session.rs`, `src/ipc.rs` |
-| Encryption | `OIFS_PASSWORD`, `--password*`, `--cipher`, Argon2 params | `src/encryption.rs`, `src/keyslot.rs` |
-| Journaling | `--journal` | `src/journal.rs` |
-| Compression | `CompressionMode`, filters | `src/filters.rs`, `src/zstd_pool.rs` |
-| Durability | `DurabilityMode` | `src/disk.rs` |
-| Auto-Defrag | `AutoDefragConfig`, `--auto-defrag` | `src/auto_defrag.rs` |
-| Auto-Grow | `AutoGrowConfig`, `--auto-grow` | `src/disk/resize.rs` |
-| Zstd Dictionaries | `--dict`, `ZstdDictRegistry` | `src/zstd_pool.rs` |
-| CLI Parser | All flags | `src/bin/oifs.rs` |
-| MCP Server | `OIFS_PASSWORD`, defaults | `src/bin/oifs_mcp.rs` |
+**String parsing** (case-insensitive): `aes256-gcm` / `aes` / `v3` / `xaes-256-gcm` → `Aes256Gcm`; `xchacha20-poly1305` / `chacha` / `v2` → `XChaCha20Poly1305`.
+
+**Argon2id KDF parameters** (persisted per keyslot, defaults from `encryption.rs`):
+- Memory cost: 65,536 KiB (64 MiB) — `ARGON2_M_COST_KIB`
+- Time cost: 3 iterations — `ARGON2_T_COST`
+- Parallelism: 4 lanes — `ARGON2_P_COST`
+
+**API**: `OpenOptions::cipher()`, `OpenOptions::argon2_params()`, `EncryptionCipher::parse()`, `Argon2Params::new()`
+
+See [Encrypted Workflows](../workflows/encrypted_workflows.md) for keyslot management and rotation.
+
+---
+
+## Auto-Grow Configuration
+
+Policy controlling automatic image growth on block or inode exhaustion. Disabled by default so fixed-capacity mounts preserve deterministic `AllocatorError::NoSpace` behavior unless opted in.
+
+```rust
+pub struct AutoGrowConfig {
+    pub enabled: bool,                    // default: false
+    pub growth_factor: f64,               // multiplicative target (1.1..=4.0), default: 1.5
+    pub min_increment_bytes: u64,         // minimum byte increment, default: 4 MiB
+    pub max_size_bytes: u64,              // optional hard upper cap (0 = unbounded), default: 0
+    pub allow_relayout: bool,             // allow online atomic re-layout when crossing bitmap/inode-table limits, default: true
+}
+```
+
+**CLI**: `--auto-grow[=MAX_MB]` (e.g., `--auto-grow` or `--auto-grow=64`)
+
+**API**: `OpenOptions::auto_grow()`, `DiskManager::set_auto_grow()`, `DiskManager::auto_grow_config()`
+
+---
+
+## Auto-Defrag Configuration
+
+Background automatic defragmentation coordinator. Periodically measures fragmentation of the data area and, when it exceeds a configured threshold, runs an in-place defragmentation pass. Purpose: keep large contiguous free runs available so the contiguous block allocator and seekable 64 KiB chunked compressor stop falling back to fragmented allocations.
+
+```rust
+pub struct AutoDefragConfig {
+    pub enabled: bool,                          // default: false
+    pub fragmentation_threshold: f64,           // ratio (free_runs - 1) / (free_blocks - 1); 0.0=contiguous, 1.0=max fragmentation; default: 0.25
+    pub check_interval: Duration,               // how often to measure; minimum 10 ms; default: 300s
+    pub min_free_blocks: u64,                   // minimum free blocks required before pass; default: 0
+    pub allow_journaled: bool,                  // whether to run on WAL-enabled images; default: true (fully journaled & atomic)
+}
+```
+
+**Validation (`sanitized()`)**: NaN threshold → 0.25; clamp threshold to [0.0, 1.0]; interval < 10 ms → 10 ms.
+
+**CLI**: `--auto-defrag[=THRESHOLD]` (default threshold 0.25), `--defrag-interval <seconds>` (default 300)
+
+**API**: `DiskManager::set_auto_defrag_config()`, `DiskManager::auto_defrag_config()`, `DiskManager::auto_defrag_stats()`
+
+**Design notes**: Worker owns only `Arc<InnerLock>` (never `DiskManager`), takes inner write lock for each pass (serializes against metadata mutations), fully journaled and atomic on WAL-enabled images, daemon thread exits when manager is dropped.
+
+---
+
+## Zstd Dictionary Registry
+
+Thread-safe registry of Zstd compression/decompression dictionaries (`CDict` / `DDict`) keyed by 32-bit `dict_id` (plus level for `CDict`). Multiple dictionary revisions can coexist safely for decompression while one optional active `default_dict_id` governs new writes.
+
+**Limits**:
+- Max raw dictionary size: 16 MiB (`MAX_ZSTD_DICT_BYTES`)
+- Max cached dictionaries: 64 (`MAX_CACHED_DICTS`)
+- Max cached `CDict`s: 256 (`MAX_CACHED_CDICTS`)
+
+**CLI**: `--dict <path>` (can be specified multiple times; first is also set as default compressor)
+
+**API**:
+- `ZstdDictRegistry::register(dict_bytes)` → `dict_id`
+- `ZstdDictRegistry::set_default(dict_id)` / `default_dict_id()`
+- `ZstdDictRegistry::default_cdict(level)` → pooled `CDict`
+- `ZstdDictRegistry::get_ddict(dict_id)` / `get_raw(dict_id)`
+- `ZstdDictRegistry::registered_ids()`, `is_subset_of(other)`, `clear()`
+
+---
+
+## Session Modes
+
+Three concurrency models for multi-process access:
+
+| Mode | Flag | Description |
+|------|------|-------------|
+| **Direct** | (default) | Single-process, no IPC; full API access |
+| **IPC** | `--ipc` | Local multi-process via Unix Domain Sockets in `/tmp`; Master-Proxy architecture with fenced writer lease |
+| **Network** | `--network` / `-n` | Cross-machine via TCP (requires `mcp` feature); for NFS, Lustre, multi-node clusters |
+
+**IPC/Network binding**: `--bind <addr>` (e.g., `0.0.0.0:9050`), `--allow-remote-ipc` required for non-loopback bind. IPC transport is plain TCP without TLS — only safe when tunnelled (WireGuard, IPsec, SSH port forwarding).
+
+<!-- openwiki: broken internal link [../architecture/overview.md#concurrency-model] heading anchor "concurrency-model" does not exist in "../architecture/overview.md". Fix the href or restore the target, then delete this comment. -->
+See [Architecture Overview](../architecture/overview.md#concurrency-model) for Master-Proxy details and [CLI Reference](../operations/cli_reference.md) for password resolution hierarchy.
+
+---
+
+## OpenOptions API (Rust)
+
+Fluent builder for configuring and opening/creating `DiskManager` containers. Prefer over positional `DiskManager::open_*` helpers.
+
+```rust
+use oifs::prelude::*;
+
+let dm = OpenOptions::new()
+    .size_mb(32)
+    .journal(true)
+    .storage_mode(StorageMode::Mmap)
+    .open("workspace.img")?;
+```
+
+**Configuration methods**:
+
+| Method | Purpose |
+|--------|---------|
+| `size_bytes(bytes)` / `size_mb(mib)` | Initial container size when creating new image (default: 16 MiB) |
+| `journal(enabled)` | Enable/disable CRC32C Metadata WAL on create (default: true) |
+| `read_only(bool)` | Strictly read-only mode (`O_RDONLY`, shared lock, zero writes) |
+| `password(pwd)` | Passphrase for encrypted images (redacted from Debug, zeroized on drop) |
+| `cipher(EncryptionCipher)` | AEAD cipher suite for new encrypted images (default: `Aes256Gcm`) |
+| `argon2_params(Argon2Params)` | Persisted Argon2id parameters for new encrypted images |
+| `storage_mode(StorageMode)` | Backing storage engine (`Mmap` or `FileIo`) |
+| `durability(DurabilityMode)` | Override durability policy after opening (read-write only) |
+| `auto_grow(AutoGrowConfig)` | Apply auto-grow policy after opening (read-write only) |
+| `open(path)` | Open existing or create new image per configured options |
+
+**Password handling**: Any password supplied via `password()` is redacted from `fmt::Debug` output and zeroed from memory when the options value is dropped.
+
+---
+
+## Summary: Configuration Precedence
+
+| Layer | Mechanism | Scope |
+|-------|-----------|-------|
+| Build | Cargo features | Binary capabilities |
+| Process | Environment variables | Default behaviors |
+| Process | `set_default_storage_mode()` API | Default storage mode |
+| Mount | CLI flags / `OpenOptions` | Per-mount configuration |
+| Persistent | Superblock fields | Cipher, journal, encryption version, feature flags |
+| Runtime | `DiskManager::set_*()` methods | Live policy changes |
+
+Cross-references: [Architecture Overview](../architecture/overview.md) · [CLI Reference](../operations/cli_reference.md) · [Defragmentation Workflow](../workflows/defragmentation_workflow.md) · [Encrypted Workflows](../workflows/encrypted_workflows.md)

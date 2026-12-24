@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:ead40daf44c54d053827549c5fe2d44d97460c6a9a662fd210b6b2abbd9b3b1c",
+  "pageVersion": "sha256:6dc383fe9253d7133f3d5cfe6dcc8e02ee4eaa912958a1a1a628a8b49def2ca7",
   "claims": [
     {
       "id": "claim_24fdc69413274865997f03206d505392",
       "statement": "The io_uring feature is conditional on Linux target and only links the io-uring dependency when enabled; on other platforms or when disabled, the io_uring backend compiles to nothing and falls back to pread.",
       "evidence": [
         {
-          "resource": "repo://Cargo.toml#L47-L50",
+          "resource": "repo://Cargo.toml#L66-L69",
           "version": "repo-lines-v1:sha256:def7557cb11c0c386cb257ce9a442c6b0704e49d7262969567f30ce9c2346580:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmQ0MmU0YmIxZWVlYzU1ZGU5ZDk5MWQyMGRhNTU4NmMwNGJkYjQ0MDg3ZTQxN2IxOTZhMTBmOWFkZmQ5NjdjZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjZlYzBmZDllMTJlYTA1MjE2ZTczZDA3YTgzYjU3ZDNkZWQ5NmE2NjllODBhYTI3NTJjZTQxZDZjYjIxZjEyZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODY0ZjY4YWY1MmRjZTY0ZDE3ZWUwNmYxMzk2YzAyZTUzOTNlNzI2MWIyZTU3MzM0MWM5NTI4MDI0YmJlZTVhYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiY2I1NGIzNWM2MTc3NmNiNWI2OTAyMmU5MWNlZDc5MzNmODhlMzRmYjhhYzU5ZjA2OTgxN2M0ZWJjNGRlYTE0MSJ9"
         },
         {
@@ -51,7 +51,7 @@
           "version": "repo-lines-v1:sha256:78bdc81981ece7a6b8cf780a491899984b31a0ab8247944355504e782ad56efd:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiY2UyNzU1YWEzZTU5NGEyNWQ3MjliZGZkNzA5NWUzYWFiNmVkYWE3ZjQzNWIyZmU1ZWQ2NzI5OWZlYjdhODVlZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjk5MzkzYTBmNjU2ZTNmNGFiODNlNDI3MzMyMGIyODJlZjQ1MmY4MjVjOWM1MWE0ODE2Y2I2NTA0Njk5YTY5ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzk3ZTQ1MDA0NWIzYWM2ZTI2N2E0NTRkMTM1OGM4OTc2ODQ0YWY0NjUzNzgzMzM0YjdhNTEwNWNhNzAxYWU3MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGZkZmRlMzMxMDY3YmYxNzg1YzA2NDJkMDc4ZGE3YmM5OWNjZGE2YjU4NzcyODJmMjNhMDFiNTcwYmJlOGYxMyJ9"
         },
         {
-          "resource": "repo://src/bin/oifs.rs#L746-L784",
+          "resource": "repo://src/bin/oifs.rs#L748-L786",
           "version": "repo-lines-v1:sha256:2ab55ef62a0cdc5abf52433105f5fa2d2aea216e1bb0defd1f415e08bcbebe54:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVhZDA1YWNhMTMyYzM1N2M2YjNhYzY3ZGZhOGU1ZDk0NDkwM2VjNzA4NGVhYzJkMGNlMDU5YTM4ZDFhZjU4YjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE4ZDFmNzhhYTFmM2U0ZDZjY2MyMmY3ZTRiMDNlMzYwNzQyMDFjZTI2NzNiMjI1YjU2OWI1Mjg4YWE5Y2RiMzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjEwZjIzMzM2YzVkNmNlZDdmZTUwOGQwNjg4NzEzYWMyYmNlMWE0MTIxNzUyNjBmN2M4OTNkMWZkOWVhNGVmMGQifQ"
         }
       ]
@@ -61,7 +61,7 @@
       "statement": "Durability modes balance power-loss resilience and write throughput: Lazy (default) updates mmap/page cache without per-mutation msync, survives process crashes, requires explicit flush for power-loss safety; RangeAsync asynchronously flushes modified byte ranges; Strict synchronously flushes modified byte ranges; LegacyWholeMmapAsync asynchronously flushes entire virtual memory map after each mutation.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L289-L315",
+          "resource": "repo://src/disk.rs#L326-L352",
           "version": "repo-lines-v1:sha256:9f83fb8ccb531b137732c80a30b074abfea534ced321fe61f640bb2fb0efecb6:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE4YmEzMGIyNjQ2ZmMzZGVhNzVmMjZkYmQ3Yjk1MmUwMGU2NzAwODZjNjQ5ZjAyNjNlZWFkM2RmY2E3M2ZkNjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJjOWUyYWI5N2NkM2Q0ZWQxZjFiZjNkZWI1MDRjZTE4ZmU0YjliZGJhMjYwNmUzY2U3MGFkNjUzOWE0ODljMTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImEwZTk3OTA4ODM4YmEyODMzMTI4NWU3NWEzMzQ0NmViMmVkOWNkMzM2Mzg3ZmQ4ODk5MGZmOTY5OGUzOWJhYzMifQ"
         }
       ]
@@ -71,7 +71,7 @@
       "statement": "The mcp feature is required for network mode (--network/-n flag), and encryption and compression are independent (encrypted files may still be compressed).",
       "evidence": [
         {
-          "resource": "repo://Cargo.toml#L53-L57",
+          "resource": "repo://Cargo.toml#L72-L76",
           "version": "repo-lines-v1:sha256:2332e4bb0c8132e128cd7ed1962ed5eb35ac26f1295f14e34d5544e67c96036b:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiM2FmOWRmZmUyZWYwZTI1Zjk1MjQ2ZjkyNGUxMTNkN2ViMzY2NTQ3ODU2MDQ3MjBjN2YxZDg0Njc0OTU4ODJkMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjAzZGM1ZTQ3MGYyNzg2NWY5YjE4NTFjZGYyMTgwNmE0Zjc1YWM3OWYxMGVlMzZjZTBjNjY1NjRkNTU1NWEwMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWMxY2YwOGQ3YTUwMTNkNmVhNTVlODc5M2I5NDkxZDM5NTdjOTQxMGFmMzA5MzkzMWRmMTkwZmYxMzkwMjNhYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjZlMDlhZGFiZTRhYmE1NTE0OWZiNTc2MTRmZDNiMTE3MWRhMWQ0MWJkNWM5Yzk2ODVlZDc1ODU1NDk2OWFhMCJ9"
         },
         {
@@ -93,15 +93,15 @@
       "statement": "OIFS filesystem properties include compression mode (Always, Never, Auto, Stream, Seekable), defragmentation mode (Safe, InPlace), and durability mode (Lazy, RangeAsync, Strict, LegacyWholeMmapAsync), each affecting behavior as described.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L177-L207",
+          "resource": "repo://src/disk.rs#L214-L244",
           "version": "repo-lines-v1:sha256:2bbad724057248b3a4e9bb6d4571eb774eb601244230a925a891eb34e7264ba2:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMyOTYxNjVmMTdkODUyNzhkNzI3ODYwMDRiZDQ5MjlhMGI2ZTRlMjQxNGJmZjI3ODBmMWM5ZDQ4OTYwZWUxMzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI5ZjlkZDY1N2I5Yjk0MWRlNmVmOWIxMjcxNDA5ZWM0OTgwMDkxZGU5NGIxOTNlYTgzYTA3ODVmZTdkN2E1MWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ0ZThhYjg1YzJjYmQ5NjRiMmY1Y2ZkMjVjOTY5YTBiZTFlYWY1OTViOTA5ZmM2NmYwNzk2MzBiYTAzNDdkNTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY4MjgzMjgwZjM2NTU5MzFkOTM0ZmRhMGJhZDVmZjg4NTZhZGQzMjI0N2YxZGJiYzVhYzFhMGNkZGUwNGVjN2YifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L261-L277",
+          "resource": "repo://src/disk.rs#L298-L314",
           "version": "repo-lines-v1:sha256:f90d2c32757d63fb984a8bae7dafc72cdae8733db4594de2501ae74aea880897:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4ODk4NDIxNThiYzY3N2MyZDg0OWNkNWUyMTE5NGE1MzI2MmNhNjUzZTYxYjhjMzVmZTg0YjE5YzExNjA0NWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVlZDE2YmRhZTMxNjkxYjgwMDI5YjE1OTNlNzdhNjNlNWM0MzVhZjY3YWQyN2JjZTI0NjM4MWUyMzk2YWRlMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc5OGVkOTFmNTk5YzgwYzVmYmQyMmFhZjkwYzBkZTkzNmJlNzIwNDZmMGJhMGNkMDg0MWNmMDNiMzlmODY4OWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA5OTM2NDhkOTU2MjI1NTkyMjIxNDVlZjVjYjIzY2JjODBkMDY0ZmNlYTc3ZGZiZTdhZDViMGFkZWNiMjA0NzkifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L292-L327",
+          "resource": "repo://src/disk.rs#L329-L364",
           "version": "repo-lines-v1:sha256:557f1a4d56494a3f874283116b640d5c21480a5086ba936679322930453d6b32:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkzMDRlNzFjZmUzYzdkNGQzMjdhNmU2OTRlNjNjZTc4MDRiYTdmZTMxOTU0MmFlMTlkNWJhNjViMDdiZDQ1NzciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxNmQ0Njk0ZTczNDY3NWQ2Y2JkY2MyYjQzMDJmOWJkOGZiZTg0ZWZmZjc2NzhmY2Y1NzBiOTdhNDhkOTg0ZjEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMxZDZlZDQ4NWEwNDkwM2NlOTMzMjZjNjg5N2I3YjcxZDRkOGM0Y2QxYjgwYmYxZTdjMzI5Yjc0ZjRmOWE5MDAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFmMWZmNzIwMWMzMTBlMDVkYmRmMzdkMDI2YTRkODk5MmEzOTVhMmUzNGI3MTBlZDE1YWNhNGRiOTdiYTc2YmUifQ"
         }
       ]
@@ -109,6 +109,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-15T15:14:14.331Z"
+    "at": "2026-12-22T15:22:16.334Z"
   }
 }

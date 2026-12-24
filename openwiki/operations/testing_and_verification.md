@@ -1,121 +1,39 @@
 ---
 type: "Reference"
 title: "Testing & Verification"
-description: "Multi-tier verification strategy: empirical unit/integration tests (70+ test suites), Bolero property/fuzz testing (16 harnesses), Shuttle DPOR concurrency testing (8 scenarios), Kani formal verification (172 proof functions, 186 total proofs including function contracts and stubs), ThreadSanitizer data-race detection, TLA+ model checking, and release_check.sh gate script."
-tags: ["testing", "verification", "kani", "shuttle", "bolero", "tsan", "release-gate", "formal-verification", "tla+"]
+description: "Multi-tier verification strategy: empirical unit/integration tests (70+ test suites), Bolero property/fuzz testing (16 harnesses), Shuttle DPOR concurrency testing (8 scenarios), Kani formal verification (192 proof harnesses including 8 function contracts and 5 stub-verified proofs), Verus deductive verification (218 items across 5 no_std crates), TLA+ model checking (3 specifications), ThreadSanitizer data-race detection, and release_check.sh gate script."
+tags: ["testing", "verification", "kani", "shuttle", "bolero", "tsan", "release-gate", "formal-verification", "tla+", "verus"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-19T13:40:22.687Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
-  - id: openwiki-source-651d1fb6c9e49916a916ab51
-    resource: repo://Cargo.toml
+  - id: openwiki-source-886fbb2336c3635ef8adb3c3
+    resource: repo://.github/workflows/rust.yml
   - id: openwiki-source-478599bafaa2666d34684cda
     resource: repo://docs/formal_verification/README.md
+  - id: openwiki-source-5fbfefedc1fd0b1f24256a68
+    resource: repo://scripts/kani_fast_check.sh
   - id: openwiki-source-111508bcc7826871de86b6c4
     resource: repo://scripts/release_check.sh
-  - id: openwiki-source-57692e9ab78d05d0aeba3e7c
-    resource: repo://src/allocator.rs
-  - id: openwiki-source-466dba2e8868026185b26560
-    resource: repo://src/auto_defrag.rs
+  - id: openwiki-source-749eb095d8ee24b1563f1e8d
+    resource: repo://scripts/sanitizer_check.sh
   - id: openwiki-source-69dc9c7ca45b38a30db2f06f
     resource: repo://src/bitmap.rs
-  - id: openwiki-source-803edaecf1f865b4bfc742ef
-    resource: repo://src/columnar.rs
-  - id: openwiki-source-577ab4c8720ea065ae15ce27
-    resource: repo://src/directory.rs
-  - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
-    resource: repo://src/disk.rs
-  - id: openwiki-source-c91c74d83af85a9fc32352c6
-    resource: repo://src/disk/batch.rs
-  - id: openwiki-source-fd65460dcd62d8e13b82908b
-    resource: repo://src/disk/caches.rs
-  - id: openwiki-source-115024023ade9f243c6b4ec3
-    resource: repo://src/disk/maintenance.rs
-  - id: openwiki-source-7d8517379a7d69084d77cf05
-    resource: repo://src/disk/resize.rs
-  - id: openwiki-source-815458f7d1f1606424d91844
-    resource: repo://src/disk/transfer.rs
-  - id: openwiki-source-88657ea41344918d5e874716
-    resource: repo://src/encryption.rs
-  - id: openwiki-source-c9e5b32aad7cafdb095c81a4
-    resource: repo://src/ffi.rs
   - id: openwiki-source-388414179b3b4a07da1a42a4
     resource: repo://src/filters.rs
-  - id: openwiki-source-062270e1dcd4de6ec5011c98
-    resource: repo://src/fuse.rs
-  - id: openwiki-source-e3c399d7c7c16fff21ed2fd0
-    resource: repo://src/inode_format.rs
-  - id: openwiki-source-bc305a37042018e1ebd6d860
-    resource: repo://src/inode.rs
   - id: openwiki-source-ea9e30b0c99ad48bf309d4ab
     resource: repo://src/io_engine.rs
-  - id: openwiki-source-ef0afc6eaf5c925c9975314d
-    resource: repo://src/ipc.rs
-  - id: openwiki-source-813113339610c0170804687f
-    resource: repo://src/journal.rs
-  - id: openwiki-source-32f1512ef9415ecb8e7277f7
-    resource: repo://src/keyslot.rs
-  - id: openwiki-source-ede3252abcfd488b7c655b72
-    resource: repo://src/kv/bloom.rs
-  - id: openwiki-source-45e43739a0b21f613dc25fbe
-    resource: repo://src/kv/mod.rs
-  - id: openwiki-source-70826c5a0ad7cadb0e98d2b1
-    resource: repo://src/kv/sst.rs
-  - id: openwiki-source-439cd724b8176877ef980376
-    resource: repo://src/kv/wal.rs
-  - id: openwiki-source-9e092a3d74c24954a34de41a
-    resource: repo://src/metrics.rs
-  - id: openwiki-source-3631336be3d6ebf7c8d4dd97
-    resource: repo://src/nfs.rs
-  - id: openwiki-source-62eef0b8799186dd9e2faae9
-    resource: repo://src/storage.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-  - id: openwiki-source-520c905a80f094c7914b4036
-    resource: repo://src/xattr.rs
-  - id: openwiki-source-cf4646d1b98d2e5c392cf784
-    resource: repo://src/zstd_pool.rs
   - id: openwiki-source-4dd40261c9252cfa88de26ff
     resource: repo://tests/bolero_fuzz_test.rs
-  - id: openwiki-source-3a3f748bdf99b9136a141628
-    resource: repo://tests/cli_test.rs
-  - id: openwiki-source-120f0cc600d844dc98f88d46
-    resource: repo://tests/concurrency_stress_test.rs
   - id: openwiki-source-9aac3242153060207ee25af4
     resource: repo://tests/crash_safety_test.rs
-  - id: openwiki-source-bb40fa17bd09d24ebba1a72a
-    resource: repo://tests/defrag_test.rs
-  - id: openwiki-source-909009dd87b5cef658a4786c
-    resource: repo://tests/dst_fault_injection_test.rs
-  - id: openwiki-source-eef8257b6cec597b28315ce1
-    resource: repo://tests/encryption_test.rs
-  - id: openwiki-source-ac22c6c75748af0e3789862c
-    resource: repo://tests/ffi_test.rs
-  - id: openwiki-source-3c96e510942a9d6c6179a866
-    resource: repo://tests/fsck_test.rs
-  - id: openwiki-source-8f155826ca43aa661bad202e
-    resource: repo://tests/fuse_live_mount_test.rs
   - id: openwiki-source-8ab3a63a56b627706c5b2737
     resource: repo://tests/integration_test.rs
-  - id: openwiki-source-b0f9117e3c34930435de9b17
-    resource: repo://tests/mcp_server_test.rs
-  - id: openwiki-source-55b6a85605e444554876b719
-    resource: repo://tests/nfs_live_mount_test.rs
-  - id: openwiki-source-f5fc784bdd165f98d56a2074
-    resource: repo://tests/perf_comparison.rs
-  - id: openwiki-source-56a94f4f108fa17aad65e17d
-    resource: repo://tests/resize_vacuum_autogrow_test.rs
-  - id: openwiki-source-89dfa6f9ae01afe2c6645cb0
-    resource: repo://tests/rwlock_concurrency_test.rs
-  - id: openwiki-source-4dd96a71b25353481dd09366
-    resource: repo://tests/session_ipc_test.rs
   - id: openwiki-source-5b30823597738f668b07d33c
     resource: repo://tests/shuttle_concurrency_test.rs
-  - id: openwiki-source-ef6b66510a305d3804f79ba3
-    resource: repo://tests/stateful_differential_fuzz_test.rs
-  - id: openwiki-source-7e83af15c06c419dab8a9232
-    resource: repo://tests/transfer_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-19T13:40:22.687Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 # Testing & Verification
@@ -131,12 +49,12 @@ OIFS employs a multi-tiered verification strategy designed to ensure absolute da
         ▼                            ▼                            ▼
 ┌──────────────────┐       ┌──────────────────┐       ┌──────────────────┐
 │  Empirical Tests │       │  Shuttle Testing │       │   Formal Proofs  │
-│  (Unit / Integ)  │       │ (Randomized DPOR)│       │   (Kani / TLA+)  │
+│  (Unit / Integ)  │       │ (Randomized DPOR)│       │   (Kani/Verus/TLA)│
 ├──────────────────┤       ├──────────────────┤       ├──────────────────┤
 │ Concrete values  │       │ Permutes thread  │       │ Mathematical     │
 │ End-to-end I/O   │       │ interleavings    │       │ proofs for ALL   │
 │ FFI, CLI, MCP    │       │ Catches races &  │       │ symbolic inputs  │
-│ 70+ test suites  │       │ deadlocks        │       │ 172 Kani proofs  │
+│ 70+ test suites  │       │ deadlocks        │       │ 192 Kani proofs  │
 └──────────────────┘       └──────────────────┘       └──────────────────┘
         ▲                            ▲                            ▲
         │                            │                            │
@@ -155,7 +73,7 @@ OIFS employs a multi-tiered verification strategy designed to ensure absolute da
 1. **Empirical Test Suites (`tests/`)**: 70+ test files validate end-to-end integration, CLI operations, FFI memory safety, pluggable I/O engines, cross-platform endianness, encryption, defragmentation, fsck, MCP server integration, crash safety, network mode, FUSE, format migration, fault injection, stateful differential fuzzing, and more.
 2. **Controlled Concurrency Exploration (Shuttle)**: Uses DPOR (Dynamic Partial Order Reduction) to systematically explore thread interleavings, exposing heisenbugs, race conditions, and deadlocks.
 3. **Property-Based Fuzzing (Bolero)**: Generates arbitrary inputs to verify roundtrip invariants, panic-freedom, and semantic equivalence across parsers, codecs, and state machines.
-4. **Formal Verification (AWS Kani Rust Verifier & TLA+)**: Utilizes SAT/SMT solvers (CBMC/CaDiCaL) and formal specification to mathematically prove safety invariants across all possible symbolic inputs and concurrent protocol transitions.
+4. **Formal Verification (AWS Kani Rust Verifier, Verus, TLA+)**: Utilizes SAT/SMT solvers (CBMC/CaDiCaL, Z3) and formal specification to mathematically prove safety invariants across all possible symbolic inputs and concurrent protocol transitions.
 5. **ThreadSanitizer (TSAN)**: Dynamic data race detection for sharded caches, IPC, session management, and async pipelines (local nightly-only execution).
 6. **Benchmarks**: Ad-hoc performance tests for directory scaling, journal overhead, flush latency, and implementation comparisons.
 7. **Fault Injection**: Systematic N-th I/O, ENOSPC, and torn-write fault injection with crash trace replay and authoritative reference model validation.
@@ -309,111 +227,138 @@ cargo test --test shuttle_concurrency_test test_shuttle_sharded_dir_cache_multi_
 7. **Same filename creation** — 3 threads create identical name; exactly 1 succeeds, fsck clean
 8. **Sharded dir cache + read_at** — Out-of-lock index promotion, indirect reads with holes, concurrent negative lookups
 
-### Kani Formal Verification
+---
+
+## Formal Verification
+
+### Kani SMT Proofs
 
 <!-- openwiki: broken internal link [../formal_verification/README.md] file "../formal_verification/README.md" does not exist. Fix the href or restore the target, then delete this comment. -->
 Kani proofs are embedded directly in production source modules under `#[cfg(kani)]` modules named `kani_proofs` or `verification`. They are **not** in separate test files. See [docs/formal_verification/README.md](../formal_verification/README.md) for the full proof inventory.
 
 ```bash
-# Run all ~172 proof functions in parallel (8 CBMC workers)
+# Run all 192 harnesses in parallel (8 CBMC workers)
 cargo kani --lib -j 8 --output-format=terse
 
-# Run sequential (fallback if plugin too old)
-cargo kani --lib
+# Run the CI fast subset (34 harnesses: 9 contracts/compositional + 25 core invariants)
+./scripts/kani_fast_check.sh fast
+
+# Run only the 9 fast contract & compositional harnesses
+./scripts/kani_fast_check.sh contracts-only
+
+# Run all 13 contract & compositional harnesses (incl. 4 heavy CRC32C / bitmap contracts)
+./scripts/kani_fast_check.sh contracts-all
 
 # Run individual harnesses
 cargo kani --lib --harness proof_inode_v3_crc32c_detects_any_single_bit_flip
 cargo kani --lib --harness proof_in_place_resize_bounds_sound
 cargo kani --lib --harness proof_chunked_64k_offset_and_slicing_soundness
 cargo kani --lib --harness proof_chunk_entry_roundtrip_all
-cargo kani --lib --harness proof_block_path_roundtrip_all_indices
 ```
 
-**Proof distribution by module (172 proof functions):**
+**Proof distribution (192 total harnesses):**
 
-| Module | Proof Count | Focus Areas |
+| Category | Count | Description |
 | :--- | :--- | :--- |
-| `filters.rs` | 16 | Delta/Shuffle involution, pipeline roundtrip, transpose |
-| `inode.rs` | 11 | BlockPath bijection, tier boundaries, ChunkEntry isolation |
-| `inode_format.rs` | 5 | v2 encode/decode bijection, CRC32C bit-flip detection |
-| `superblock.rs` | 12 | Layout ordering, journaled non-overlap, validation |
-| `journal.rs` | 24 | Ring cursor, CRC32C bit-flip, coalescing, state machine |
-| `allocator.rs` | 5 | Allocation bounds, roundtrip, exhaustion |
-| `bitmap.rs` | 10 | Set/clear/get, find_first, population count |
-| `directory.rs` | 11 | Entry encode/decode, hash, iteration |
-| `disk.rs` | 17 | Core disk operations, extent management |
-| `disk/batch.rs` | 2 | WriteBatch chunking, range coalescing |
-| `disk/caches.rs` | 1 | FileIo cache strategies |
-| `disk/maintenance.rs` | 1 | Auto-defrag maintenance |
-| `disk/resize.rs` | 5 | In-place resize bounds soundness |
-| `disk/transfer.rs` | 9 | Transfer/splice gates, zero-copy |
-| `encryption.rs` | 3 | AEAD integrity, key derivation, nonce uniqueness |
-| `zstd_pool.rs` | 0 | Pool sizing, frame roundtrip (stub-verified) |
-| `io_engine.rs` | 3 | Backend selection, batched read bounds |
-| `auto_defrag.rs` | 1 | COW swap atomicity, rollback safety |
-| `ipc.rs` | 3 | Frame encode/decode, auth challenge |
-| `ffi.rs` | 3 | Handle lifecycle, null safety |
-| `fuse.rs` | 3 | Protocol-level proofs |
-| `nfs.rs` | 0 | Protocol-level proofs (stub-verified) |
-| `storage.rs` | 8 | Storage layer invariants |
-| `keyslot.rs` | 3 | Key derivation, slot encoding |
-| `kv/bloom.rs` | 0 | Bloom filter merge/contains (stub-verified) |
-| `kv/mod.rs` | 1 | MVCC snapshot stripe retention |
-| `kv/sst.rs` | 3 | SSTable encoding/bounds |
-| `kv/wal.rs` | 0 | WAL append invariants (stub-verified) |
-| `metrics.rs` | 2 | Latency histogram bounds |
-| `xattr.rs` | 2 | Extended attribute bounds |
-| `columnar.rs` | 3 | ZoneMap pruning & parser safety |
+| **Function contracts** (`proof_for_contract`) | 8 | Pre/post conditions on public APIs with unbounded symbolic inputs |
+| **Compositional stub proofs** (`#[kani::stub_verified]`) | 5 | Verified stubs replacing complex dependencies (zstd_pool, nfs, kv/bloom, kv/wal, columnar metadata window) |
+| **Standard bounded harnesses** | 179 | CBMC-bounded proofs covering core format, security, protocol, and shared-disk invariants |
 
-**Total proof functions: 172**
+**CI Integration**: The `kani-fast` GitHub Actions job (pinned to Kani 0.68.0) runs the 34-harness fast subset via `./scripts/kani_fast_check.sh fast`. Four heavy CRC32C / bounded-loop contracts (100–200s each) are excluded from the PR-blocking `fast` mode and kept in `contracts-all` (bitmap scanning is also unboundedly verified in CI via Verus `crates/oifs-verified-bitmap`).
 
-<!-- openwiki: broken internal link [../formal_verification/README.md] file "../formal_verification/README.md" does not exist. Fix the href or restore the target, then delete this comment. -->
-The [formal verification documentation](../formal_verification/README.md) reports **186 total Kani proofs** which includes:
-- 172 standard proof harnesses (`fn proof_*` functions)
-- 8 function contracts (pre/post conditions on public APIs)
-- 5 compositional `#[kani::stub_verified]` proofs (verified stubs replacing complex dependencies)
+### Verus Deductive Verification
 
-The 5 stub-verified modules are: `zstd_pool`, `nfs`, `kv/bloom`, `kv/wal`, and `columnar` metadata window.
+Five `#![no_std]` production crates linked directly by `oifs` provide unbounded inductive verification with **zero `assume`, `admit`, or `external_body`** escape hatches (218 verified items, 0 errors):
 
-### ThreadSanitizer (TSAN)
-
-**No `tsan` Cargo feature exists**. Run locally with nightly toolchain and clang TSAN support:
+| Crate | Verified Items | Linked Into | Coverage |
+| :--- | :--- | :--- | :--- |
+| `crates/oifs-verified-bitmap` | 91 | `src/bitmap.rs::BitmapRef` | Unbounded slice lengths, entry counts, `u64` cursors; `find_next_free_bounded` (8 B symbolic, `unwind(10)`) |
+| `crates/oifs-verified-sst` | 37 | `src/kv/sst.rs` | Restart intervals, key lengths, prefix restarts, `OIFSSST2` footer decode |
+| `crates/oifs-verified-journal` | 15 | `src/journal.rs` | `JournalRing` wrap-around, overflow-free checkpointing, recovery scan, `tx_seq` window, `master_epoch` fencing state machine |
+| `crates/oifs-verified-extents` | 50 | `src/shared_volume.rs` | Zero-allocation maximal contiguous physical run coalescing, exact 3-tier indirect block planning, ghost `Set`/`Map` 2-Phase CoW & `reclaim_orphan_blocks` invariants |
+| `crates/oifs-verified-lock` | 25 | `src/shared_lock.rs`, `src/shared_pool.rs` | Byte-range lock geometry disjointness/containment, `InodeLeaseState` mutual-exclusion & refcount state machine, Second-Chance Clock eviction safety/liveness/priority |
 
 ```bash
-# Full test suite under TSAN
-RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linux-gnu -Z build-std --features io_uring
+# Run all Verus proofs (also in `.github/workflows/rust.yml` verus job)
+./scripts/verus_check.sh
 
-# Key stress tests for data race detection
-cargo +nightly test -Zsanitizer=thread --test concurrency_stress_test
-cargo +nightly test -Zsanitizer=thread --test rwlock_concurrency_test
-cargo +nightly test -Zsanitizer=thread --test session_ipc_test
-cargo +nightly test -Zsanitizer=thread --test shuttle_concurrency_test
+# Run unit tests for verified crates
+cargo test -p oifs-verified-bitmap -p oifs-verified-sst -p oifs-verified-journal -p oifs-verified-extents -p oifs-verified-lock
 ```
 
-**High-value TSAN targets:**
-- `concurrency_stress_test.rs` — 6 threads × 20 iterations of 2KB writes + live fsck
+### TLA+ Protocol Model Checking
+
+Three TLA+ specifications (with matching `.cfg` files) under `docs/formal_verification/` are model-checked by TLC exhaustively on finite state spaces:
+
+1. **`OifsCowProtection.tla` / `.cfg`** (Copy-on-Write extent replacement & reader isolation):
+   - **`NoTornReadInvariant`**: Readers strictly observe either `OLD_DATA` or `NEW_DATA`, never unwritten garbage or torn blocks.
+   - **`InodePointsToValidData`**: At any instant, the published Inode pointer points exclusively to valid data.
+   - **`NoDanglingBlockPointer`**: Free blocks in the bitmap are never referenced by an active Inode pointer.
+
+2. **`MasterEpochFencing.tla` / `.cfg`** (Block 0 `OFEN` fencing & `WAL2` zombie-replay protection):
+   - **`NoZombieReplayInvariant`**: Crash recovery (`recover_with_min_epoch`) never replays stale `WAL2` frames with `0 < epoch < recoveryMinEpoch`.
+   - **`UniqueActiveEpochOwner`**: At most one non-fenced writer owns any given epoch.
+   - **`FencedWritersStayStale`**: A permanently fenced writer strictly lags `durableEpoch`.
+   - **`AppliedEpochBounded`**: Applied metadata epoch never exceeds `durableEpoch`.
+
+3. **`KvMvccGc.tla` / `.cfg`** (Embedded KV MVCC snapshot visibility & external-blob GC):
+   - **`SnapshotVisibilityPreserved`**: Every active `KvSnapshot` always observes the exact version it pinned at creation time, including across concurrent two-phase `direct_flush` (transient `prev_last_seq` watermark) and compaction.
+   - **`NoPrematureBlobGc`**: External blobs referenced by active snapshots are never deleted before all snapshots referencing them are dropped.
+   - **`NoDanglingStoredBlob`**: Every stored entry in MemTable or SSTs points to a live blob.
+   - **`LatestVersionPreserved`**: The newest committed version is always readable and backed by a live blob.
+
+```bash
+# Run all TLC model checks (also in `.github/workflows/rust.yml` tla job)
+./scripts/tla_check.sh
+# Or with explicit JAR path
+TLA2TOOLS_JAR=/path/to/tla2tools.jar ./scripts/tla_check.sh
+```
+
+---
+
+## ThreadSanitizer (TSAN)
+
+**No `tsan` Cargo feature exists**. Run locally with nightly toolchain and clang TSAN support (requires `rust-src` component):
+
+```bash
+# Full test suite under TSAN (Linux target)
+RUSTFLAGS="-Z sanitizer=thread" cargo +nightly test --target x86_64-unknown-linux-gnu -Z build-std --features io_uring
+
+# Key stress tests for data race detection (mirrors `.github/workflows/rust.yml` sanitizers-tsan job)
+cargo +nightly test -Zsanitizer=thread --test rwlock_concurrency_test
+cargo +nightly test -Zsanitizer=thread --test concurrent_same_file_test
+cargo +nightly test -Zsanitizer=thread --test fuse_test
+cargo +nightly test -Zsanitizer=thread --test zstd_context_pool_test
+cargo +nightly test -Zsanitizer=thread --test session_and_cache_test
+cargo +nightly test -Zsanitizer=thread --test cache_coherence_and_simd_filter_test
+cargo +nightly test -Zsanitizer=thread --test shared_pool_test
+
+# Multi-process tests (optional skip via TSAN_SKIP_MULTIPROCESS=1)
+cargo +nightly test -Zsanitizer=thread --test seekable_chunked_concurrency_test
+cargo +nightly test -Zsanitizer=thread --test shared_volume_test
+```
+
+**High-value TSAN targets (from `scripts/sanitizer_check.sh`):**
 - `rwlock_concurrency_test.rs` — 16 readers, mixed R/W, flush/read concurrency, sharded inode cache (32 shards, 2048 capacity)
+- `concurrency_stress_test.rs` — 6 threads × 20 iterations of 2KB writes + live fsck
 - `session_ipc_test.rs` — Multi-process failover, auth, sharded cache promotion
 - `shuttle_concurrency_test.rs` — DPOR scheduling under TSAN instrumentation
 
-The existing Shuttle model checking and Kani formal verification provide stronger guarantees than dynamic TSAN analysis for the verified code paths, as they systematically explore thread interleavings or prove properties over all inputs.
+The existing Shuttle model checking and Kani/Verus formal verification provide stronger guarantees than dynamic TSAN analysis for the verified code paths, as they systematically explore thread interleavings or prove properties over all inputs.
 
-### TLA+ Model Checking
+---
 
-The `OifsCowProtection.tla` specification verifies COW extent pointer swap linearizability under arbitrary preemptive interleavings:
+## Miri Undefined-Behaviour Detection
 
 ```bash
-# Using tlapm / tla2tools
-java -cp tla2tools.jar tlc2.TLC OifsCowProtection.tla \
-  -config OifsCowProtection.cfg \
-  -deadlock \
-  -workers 4
+# Core subset (default x86_64-apple-darwin target for SSE2 interpretability)
+./scripts/miri_check.sh
+
+# On Linux host
+MIRI_TARGET=x86_64-unknown-linux-gnu ./scripts/miri_check.sh
 ```
 
-**Verified invariants:**
-- `NoTornReadInvariant` — Readers observe only `OLD_DATA` or `NEW_DATA`, never garbage
-- `InodePointsToValidData` — Published inode pointer always references valid data
-- `NoDanglingBlockPointer` — Free bitmap blocks never referenced by active inode
+Miri covers pure in-memory `unsafe` code: SIMD filters (SSE2 kernels + scalar tails), hardware CRC32C dispatch, `SendRwLock`, worker-pool task hand-off (`par_for_index`), bitmap/inode/inode_format/xattr/directory/superblock/KV parsers. It cannot execute FFI/syscalls (Zstd, `mmap`, `fcntl`, FUSE/NFS sockets, `io_uring`). aarch64 NEON kernels are not interpretable.
 
 ---
 
@@ -437,6 +382,23 @@ OIFS includes a sophisticated fault injection framework in `tests/dst_fault_inje
 - Verifies full payload parity, directory hierarchy parity, random `read_at` slices
 - Cross-mode `Mmap` ↔ `FileIo` reopens, `verify_integrity()` consistency checks
 - Tail-latency attribution (`lock_wait`, `storage_sync`, `ipc_rtt`)
+
+---
+
+## Sanitizers (ASan / LSan / UBSan)
+
+```bash
+# Rust FFI suites (ASan + LSan + UBSan)
+./scripts/sanitizer_check.sh asan
+
+# Native C11 / C++17 / C++20 FFI boundary
+./scripts/sanitizer_check.sh cpp-asan
+
+# All sanitizer modes
+./scripts/sanitizer_check.sh all
+```
+
+Covers `src/ffi.rs` (260 `unsafe` occurrences), `include/oifs.h`, `include/oifs.hpp`, and C/C++ test binaries under `-fsanitize=address,undefined`. Linux CI enables LSan (`detect_leaks=1`); macOS arm64 disables LSan (`detect_leaks=0`).
 
 ---
 
@@ -470,7 +432,7 @@ The pre-release verification script runs an 8-step gate. It is the authoritative
 | **3** | `cargo build --release --all-targets --features mcp` | Release compilation | Never |
 | **4** | `cargo test --release` | Full empirical test run | Never |
 | **5** | `cargo test --test shuttle_concurrency_test` | Shuttle DPOR concurrency | `--quick` (implied) |
-| **6** | `cargo kani -j 8 --output-format=terse` | ~172 Kani proofs parallel | `--quick` or `--no-kani` |
+| **6** | `cargo kani -j 8 --output-format=terse` | ~192 Kani proofs parallel | `--quick` or `--no-kani` |
 | **7** | LLVM coverage (`llvm-profdata` + `llvm-cov`) | Code coverage report | `--quick` or `--no-coverage` |
 | **8** | `git status --porcelain` | Clean working tree | Never |
 
@@ -483,6 +445,20 @@ The pre-release verification script runs an 8-step gate. It is the authoritative
 
 ---
 
+## CI Workflows (`.github/workflows/rust.yml`)
+
+| Job | Purpose | Key Configuration |
+| :--- | :--- | :--- |
+| `build` | Compile + all tests | `cargo build --features mcp`, `cargo test --features mcp`, verified sub-crate tests |
+| `verus` | Unbounded deductive proofs | Rust 1.100.1, Verus 0.2026.12.13.c2ee748, `./scripts/verus_check.sh` |
+| `tla` | TLC model checking | `tla2tools.jar` v1.8.0 (SHA256-pinned), `./scripts/tla_check.sh` |
+| `kani-fast` | Fast Kani subset (34 harnesses) | Kani 0.68.0, `./scripts/kani_fast_check.sh fast` |
+| `sanitizers-asan` | Rust FFI + C/C++ FFI ASan/LSan/UBSan | nightly-2026-08-21, `./scripts/sanitizer_check.sh asan`, `cpp-asan` |
+| `sanitizers-tsan` | Concurrency TSan | nightly-2026-08-21 + rust-src, `./scripts/sanitizer_check.sh tsan` |
+| `security-audit` | cargo-audit | `cargo audit` |
+
+---
+
 ## Test Tier Summary
 
 | Tier | Tool | Scope | Guarantees | Location |
@@ -490,18 +466,20 @@ The pre-release verification script runs an 8-step gate. It is the authoritative
 | **Empirical** | `cargo test --release` | 70+ integration suites | Concrete end-to-end correctness | `tests/*.rs` |
 | **Property/Fuzz** | Bolero (`cargo bolero test`) | 16 harnesses | Roundtrip invariants, panic-freedom | `tests/bolero_fuzz_test.rs` |
 | **Concurrency (DPOR)** | Shuttle (`cargo test --test shuttle`) | 8 scenarios | Race/deadlock freedom under exploration | `tests/shuttle_concurrency_test.rs` |
-| **Formal (SMT)** | Kani (`cargo kani --lib`) | 172 proofs + 8 contracts + 5 stubs | ∀-quantified safety, bijectivity, layout | `src/*.rs` under `#[cfg(kani)]` |
-| **Protocol** | TLA+ (TLC) | 1 spec | Linearizability of COW swap | `docs/formal_verification/OifsCowProtection.tla` |
+| **Formal (SMT)** | Kani (`cargo kani --lib`) | 192 harnesses (8 contracts + 5 stubs + 179 bounded) | ∀-quantified safety, bijectivity, layout | `src/*.rs` under `#[cfg(kani)]` |
+| **Formal (Deductive)** | Verus (`./scripts/verus_check.sh`) | 218 verified items across 5 crates | Unbounded induction, zero escape hatches | `crates/oifs-verified-*/src/lib.rs` |
+| **Protocol** | TLA+ TLC (`./scripts/tla_check.sh`) | 3 specs | Linearizability of COW swap, epoch fencing, MVCC GC | `docs/formal_verification/*.tla` |
 | **Dynamic Race** | TSAN (nightly) | Stress suites | Data race detection | `tests/*_stress_test.rs`, `tests/*_ipc_test.rs` |
+| **UB Detection** | Miri (`./scripts/miri_check.sh`) | Pure in-memory unsafe | Aliasing, alignment, OOB, uninit reads | `src/*.rs` (no FFI/syscalls) |
 | **Fault Injection** | DST / VFS Crash Sim | N-th I/O, ENOSPC, torn writes | Crash consistency, replay equivalence | `tests/dst_fault_injection_test.rs`, `tests/crash_vfs_power_loss_test.rs` |
 
 ---
 
 ## Related Documentation
 
-- [Architecture: Disk Manager & Persistence](../architecture/disk_manager_and_persistence.md)
-- [Architecture: Journal](../architecture/journal.md)
-- [Testing: Crash Safety Testing](../testing/crash_safety_testing.md)
-- [Testing: Integration Testing](../testing/integration_testing.md)
-- [Testing: Kani Verification](../testing/kani_verification.md)
-- [Testing: TSan Testing](../testing/tsan_testing.md)
+- [Crash Safety Testing](../testing/crash_safety_testing.md)
+- [Integration Testing](../testing/integration_testing.md)
+- [Kani Verification](../testing/kani_verification.md)
+- [TSAN Testing](../testing/tsan_testing.md)
+<!-- openwiki: broken internal link [../formal_verification/README.md] file "../formal_verification/README.md" does not exist. Fix the href or restore the target, then delete this comment. -->
+- [Formal Verification README](../formal_verification/README.md)

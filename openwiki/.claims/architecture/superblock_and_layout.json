@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:590a2d27133b2e7dada3705a44f29c30f822aec2daae91560fdfe81e94e68497",
+  "pageVersion": "sha256:4c2fdb227cb287566bb2811552c69b4acc533a0a40c7d36d058cd51ab5f17e02",
   "claims": [
     {
       "id": "claim_e845d187861a403f8d664437f6a7bf03",
@@ -117,7 +117,7 @@
       "statement": "Journal detection is purely geometric: legacy/journaled uses inode_table_block >= 36 (JOURNAL_INODE_TABLE_BLOCK); v3 uses has_journal_layout() checking inode_table_block == data_bitmap_block + data_bitmap_blocks() + JOURNAL_RESERVED_BLOCKS (33 blocks). The SuperBlock struct is unchanged between journaled and non-journaled images.",
       "evidence": [
         {
-          "resource": "repo://src/journal.rs#L2075-L2078",
+          "resource": "repo://src/journal.rs#L2050-L2053",
           "version": "repo-lines-v1:sha256:ce1652cb6c85e7183409c86db54ef85eec930bda4211e261dfe80f6b4332cce8:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjBjNDIzOTZmYTM3MGU4YjNhYmJiOTg2NTZhZjgwODAzNDFlZmMxYmVhNjI2Njc5ZGU1ODdjN2Q2NWY5M2EwNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTJhZGU0ZjE2MzMwZjlmZGQ0M2M0OTViODYxZjU1NDYzODVjZThmMGNkMTBiZWE1ZWY5M2YyZmVmYTA1YjY5NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTE1OWMyY2YxYjRkNDIxODU3MDgxYTY4OGM3NDI1ZTQ2ZTk4MzlhNmFmZjQxNDdmZTVhMWFlZGYzNTI4ZmUxMCJ9"
         },
         {
@@ -157,6 +157,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-17T14:42:28.745Z"
+    "at": "2026-12-22T15:22:16.334Z"
   }
 }

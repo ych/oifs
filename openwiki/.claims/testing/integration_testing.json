@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:19efbce4338d532c3d302810224c18d0c3f221758d8a686d86ae485ed41c2530",
+  "pageVersion": "sha256:9fdf866b87a5e5956afbcc9f14864bd8ddbc76d77df84e398981d20687a5b4ee",
   "claims": [
     {
       "id": "claim_f44a3380e74f4b1499fced3f31fed940",
@@ -18,7 +18,7 @@
       "evidence": [
         {
           "resource": "repo://tests/mcp_server_test.rs",
-          "version": "repo-file-v1:sha256:c37c5f6e05ef732756d7331e9f4a429a77b1255aa546413f0e160dda4d7a9d3a"
+          "version": "repo-file-v1:sha256:ca13f8886fded8cb0edd298b51a4b8ccecdd9a1cf59f43bc8443716e7614a90d"
         }
       ]
     },
@@ -64,29 +64,21 @@
     },
     {
       "id": "claim_d2352d1d7a47437f9fd5c486b5f5c1a4",
-      "statement": "Cross-platform test considerations include dynamic library naming per OS (so/dylib/dll), library load path env vars (DYLD_LIBRARY_PATH/LD_LIBRARY_PATH/PATH), compiler detection (clang/gcc fallback), temp directories via tempfile, UTF-8 path assumption, loopback-only TCP bind, Unix-only UDS with 0600/0700 permissions, and little-endian on-disk format.",
+      "statement": "The FFI C/C++ test (tests/ffi_c_cpp_test.rs) demonstrates cross-platform considerations including dynamic library naming per OS (so/dylib/dll), library load path environment variables (DYLD_LIBRARY_PATH/LD_LIBRARY_PATH/PATH), compiler detection (clang/gcc fallback), and temporary directories via tempfile.",
       "evidence": [
         {
-          "resource": "repo://tests/cli_concurrent_process_test.rs",
-          "version": "repo-file-v1:sha256:fcc1bab34aa289a54ea1d97f651ab20e4c87732b0dd46d052df528d009438124"
-        },
-        {
           "resource": "repo://tests/ffi_c_cpp_test.rs",
-          "version": "repo-file-v1:sha256:f720ce7fa94fabaff11b16e60291fd043baf789f44ced814383471ea7a10d3b4"
-        },
-        {
-          "resource": "repo://tests/network_single_file_sync_test.rs",
-          "version": "repo-file-v1:sha256:1cea01a7c2d037cf559581fe579d0f1ba9a8e198f30422c10a05441e8fd73c30"
+          "version": "repo-file-v1:sha256:f1472b76595c847401f2efa5c97fc7792778903a48c75619aee5bed5ba131203"
         }
       ]
     },
     {
       "id": "claim_f99592cacf7346fb9f9fa4857b6eff19",
-      "statement": "The FFI C/C++ test (tests/ffi_c_cpp_test.rs) compiles include/oifs.h with zero warnings under -Wall -Wextra -Wpedantic -Werror in both C11 and C++17, and exercises full lifecycle including version handshake (major=1, minor=10, patch=0, string=\"1.10.0\"), I/O backend switching, encrypted images, RAII handles, lambda callbacks, and 8-thread concurrent access through a shared handle.",
+      "statement": "The FFI C/C++ test (tests/ffi_c_cpp_test.rs) compiles include/oifs.h with zero warnings under -Wall -Wextra -Wpedantic -Werror in both C11 and C++17, and exercises full lifecycle including version handshake (major=1, minor=11, patch=0, string=\"1.11.0\"), I/O backend switching, encrypted images, RAII handles (C++), lambda callbacks (C++), and 8-thread concurrent access through a shared handle (C++).",
       "evidence": [
         {
           "resource": "repo://tests/ffi_c_cpp_test.rs",
-          "version": "repo-file-v1:sha256:f720ce7fa94fabaff11b16e60291fd043baf789f44ced814383471ea7a10d3b4"
+          "version": "repo-file-v1:sha256:f1472b76595c847401f2efa5c97fc7792778903a48c75619aee5bed5ba131203"
         }
       ]
     },
@@ -96,7 +88,7 @@
       "evidence": [
         {
           "resource": "repo://tests/ffi_extended_test.rs",
-          "version": "repo-file-v1:sha256:63e2d78e0746969d51363a0bb37c91227917cc8e12678a998187c169cd2c3f2e"
+          "version": "repo-file-v1:sha256:dff390ed129f69a6f4ff622da57f40639923dd31f664c14f680e99ab00d79d5a"
         }
       ]
     },
@@ -106,7 +98,7 @@
       "evidence": [
         {
           "resource": "repo://tests/cpp_api_test.rs",
-          "version": "repo-file-v1:sha256:382662315ccb8096fc9b639067a73796c890a771b7b17227edd2220f50992cbe"
+          "version": "repo-file-v1:sha256:9ef2fec37f45c84aab4dd8012bb7df10bc0477185d4aaac720e17b110946e41c"
         }
       ]
     },
@@ -136,7 +128,7 @@
       "evidence": [
         {
           "resource": "repo://tests/encryption_test.rs",
-          "version": "repo-file-v1:sha256:64a7cbabad9246994a4d1ae1bb1ade16c4ec5f337214fafdf74da8a4f2164bb5"
+          "version": "repo-file-v1:sha256:9dfaae481b108ff73c9174bd94ad43632087fc5a5d8c0821df54ec2706e36c31"
         }
       ]
     },
@@ -213,6 +205,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-17T14:42:28.745Z"
+    "at": "2026-12-22T15:22:16.334Z"
   }
 }

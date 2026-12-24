@@ -5,7 +5,7 @@ description: "Documents the pluggable I/O engine abstraction (Mmap, Pread, IoUri
 tags: ["architecture", "io", "async", "io-uring", "group-commit", "read-session", "file-read-handle"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-17T14:42:28.745Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
@@ -13,7 +13,7 @@ sources:
     resource: repo://src/ffi.rs
   - id: openwiki-source-ea9e30b0c99ad48bf309d4ab
     resource: repo://src/io_engine.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 # Async I/O & Pluggable Engines
@@ -98,242 +98,134 @@ If the probe fails or the kernel is too old, `IoEngine::new()` silently falls ba
 
 ---
 
-## 2. ExtentList Block Coalescing
+## 2. Extent Coalescing and Batched Read Execution
 
-Non-contiguous files incur high syscall or SQE overhead if dispatched one 4 KiB block at a time. OIFS solves this through `ExtentList`, which merges contiguous physical disk runs **and** destination buffer offsets on `push` ([src/io_engine.rs#L232-L287](repo://src/io_engine.rs#L232-L287)):
+### 2.1 `ExtentList` Contiguous Range Merging
 
-```rust
-pub fn push(&mut self, disk_offset: u64, buf_offset: usize, len: usize) {
-    if len == 0 { return; }
-    if let Some(last) = self.extents.last_mut()
-        && last.disk_offset.checked_add(last.len as u64) == Some(disk_offset)
-        && last.buf_offset.checked_add(last.len) == Some(buf_offset)
-        && let Some(new_len) = last.len.checked_add(len)
-    {
-        last.len = new_len;
-        return;
-    }
-    self.extents.push(ReadExtent {
-        disk_offset,
-        buf_offset,
-        len,
-    });
-}
-```
+Every positional read request is decomposed into a sequence of `ReadExtent` structs (disk offset + buffer offset + length). `ExtentList::push` merges adjacent transfers when both the disk range and the destination buffer range continue exactly where the previous extent ended ([src/io_engine.rs#L237-L292](repo://src/io_engine.rs#L237-L292)). A file whose data blocks were allocated contiguously therefore collapses into a single extent—yielding one `pread` syscall or one `io_uring` SQE regardless of the file's size in blocks.
 
-A file whose blocks were allocated contiguously therefore collapses into a single `ReadExtent`, i.e. a single `pread` / single SQE regardless of its size in blocks. `ExtentList::push` safely handles `usize` overflow by splitting rather than wrapping.
+The coalescing logic is overflow-safe: if `len` would wrap `usize::MAX`, the run splits instead of wrapping ([src/io_engine.rs#L1321-L1347](repo://src/io_engine.rs#L1321-L1347)).
+
+### 2.2 Batch Read Pipeline: `DiskManager::read_at_batch`
+
+`DiskManager::read_at_batch` accepts an array of `ReadRequest` (each with `inode_id`, `offset`, and destination `buf`), acquires the shared read lock **once**, prepares extents for every request via `read_at_prepare`, and feeds the resulting `ReadTarget` slices to `IoEngine::read_backing` ([src/disk.rs#L7685-L7738](repo://src/disk.rs#L7685-L7738)). This amortizes the `RwLock` acquisition and block-walk overhead across the entire batch, while the `IoUring` backend submits all extents concurrently on a single ring.
 
 ---
 
-## 3. Read Path Flow
+## 3. IoUring Backend: Ring Pooling and Completion Guarantees
 
-### 3.1 `read_at_prepare`: Block Traversal & Extent Planning
+When `IoBackend::IoUring` is effective, each `IoEngine` owns a `RingPool` that caches up to 16 idle `io_uring` instances (64 SQE entries each) ([src/io_engine.rs#L789-L829](repo://src/io_engine.rs#L789-L829)). A read invocation checks out a ring, populates SQEs for every extent (splitting any extent > 1 MiB to keep `len` within `u32`), calls `submit_and_wait(1)`, and reaps CQEs until the in-flight count drops to zero.
 
-`read_at_prepare` traverses the inode's block tree (direct, single/double/triple indirect) to resolve logical file offsets to physical block IDs. For **raw uncompressed files** it either:
-
-- **Mmap fast-path**: When the effective backend is `Mmap` and an mmap slice is available, contiguous physical blocks are coalesced into a `pending_mmap_run` and copied via `memcpy` immediately.
-- **Extent emission**: When `extents` is `Some` (batch path or `Pread`/`IoUring` backend), it appends `ReadExtent` entries to the caller's `ExtentList`. Sparse holes are zero-filled inline.
-
-Compressed, encrypted, seekable-chunked, or filtered files are served from the `DecodedBlobCache` (≤16 MiB entries) or fall back to full-file decompression/decryption without extent planning ([src/disk.rs#L7430-L7520](repo://src/disk.rs#L7430-L7520)).
-
-### 3.2 `read_at_batch`: Single Lock, Single Engine Submission
-
-`DiskManager::read_at_batch` acquires **one** shared read lock, calls `read_at_prepare` for every request to build per-request `ExtentList`s, then hands the combined `ReadTarget` array to `IoEngine::read_backing` ([src/disk.rs#L7325-L7390](repo://src/disk.rs#L7325-L7390)):
-
-```rust
-pub fn read_at_batch(
-    &self,
-    requests: &mut [ReadRequest<'_>],
-) -> Vec<Result<usize, DiskManagerError>> {
-    let guard = self.inner.read().unwrap();
-    let direct = guard.io_engine.effective() == IoBackend::Mmap
-        && guard.backing.as_mmap_slice().is_some();
-
-    let mut results = Vec::with_capacity(requests.len());
-    let mut plans: Vec<ExtentList> = Vec::with_capacity(requests.len());
-    for req in requests.iter_mut() {
-        let mut extents = ExtentList::new();
-        let sink = if direct { None } else { Some(&mut extents) };
-        let res = Self::read_at_prepare(&guard, req.inode_id, req.offset, req.buf, sink);
-        if res.is_err() { extents.clear(); }
-        results.push(res);
-        plans.push(extents);
-    }
-
-    let mut targets: Vec<ReadTarget<'_>> = requests
-        .iter_mut()
-        .zip(plans.iter())
-        .filter(|(_, plan)| !plan.is_empty())
-        .map(|(req, plan)| ReadTarget { buf: &mut *req.buf, extents: plan.as_slice() })
-        .collect();
-    if targets.is_empty() { return results; }
-
-    if let Err(e) = guard.io_engine.read_backing(&guard.file, &guard.backing, &mut targets) {
-        for (res, plan) in results.iter_mut().zip(plans.iter()) {
-            if !plan.is_empty() {
-                *res = Err(DiskManagerError::Io(std::io::Error::new(e.kind(), e.to_string())));
-            }
-        }
-    }
-    results
-}
-```
-
-When `IoBackend::IoUring` is active, **every extent of every request** is in flight at once, so cold reads scattered across many files are serviced concurrently by the device instead of one blocking page fault at a time.
-
-### 3.3 IoEngine Backend Implementations
-
-#### Mmap Backend
-Simple `memcpy` from the shared mmap slice per `ReadExtent` ([src/io_engine.rs#L925-L930](repo://src/io_engine.rs#L925-L930)).
-
-#### Pread Backend
-Iterates extents and calls `storage::file_read_exact_at` (positional `pread`) per extent ([src/io_engine.rs#L932-L938](repo://src/io_engine.rs#L932-L938)).
-
-#### IoUring Backend (RingPool + async pipeline)
-Per-`IoEngine` `RingPool` holds up to 16 idle 64-entry rings ([src/io_engine.rs#L1070-L1110](repo://src/io_engine.rs#L1070-L1110)). Each batch:
-
-1. **`checkout()`** a ring (or create new).
-2. **Build `RawReadOp`** array splitting extents >1 MiB to fit `u32` SQE length.
-3. **Submit SQEs** in a loop, `submit_and_wait(1)` per batch of ≤64 in-flight.
-4. **Reap CQEs**: handle short reads by resubmitting the remainder; transient errors (`EINTR`, `EAGAIN`, `EBUSY`) retry the op; hard failures abort the process (buffer safety).
-5. **`checkin()`** the ring.
-
-The `read_backing_cached_async` path integrates the user-space `DataPageCache`: targets ≤64 KiB probe the cache per 4 KiB block first; cold aligned blocks are deduplicated within the batch, submitted together, then copied into targets and inserted into the cache only after successful completion ([src/io_engine.rs#L720-L850](repo://src/io_engine.rs#L720-L850)).
+**Critical invariant**: The read loop **never returns while any SQE is in flight** ([src/io_engine.rs#L880-L929](repo://src/io_engine.rs#L880-L929)). If `io_uring_enter` fails hard with operations outstanding, the process aborts to avoid use-after-free of caller buffers that the kernel might still be writing into. Transient errors (`EINTR`, `EAGAIN`, `EBUSY`) re-queue the affected operation; short reads are resubmitted for the remainder.
 
 ---
 
-## 4. ReadSession: Amortized Read Lock
+## 4. ReadSession and FileReadHandle: Lock-Free Repeated Reads
 
-`DiskManager::begin_read()` returns a `ReadSession` that holds the filesystem's shared read lock (`RwLockReadGuard`) once for its entire lifetime ([src/disk.rs#L12172-L12188](repo://src/disk.rs#L12172-L12188)):
+### 4.1 `ReadSession` — Shared Read Lock Held Once
 
-```rust
-pub struct ReadSession<'a> {
-    guard: crate::sync::SendRwLockReadGuard<'a, CachePadded<DiskManagerInner>>,
-}
-```
+`DiskManager::begin_read()` returns a `ReadSession<'a>` that holds the filesystem's shared `RwLock` read guard for the session's lifetime ([src/disk.rs#L12874-L12890](repo://src/disk.rs#L12874-L12890)). All `ReadSession` methods (`lookup`, `read_inode`, `list_dir`, `read_data`, `read_at`) operate on this pre-acquired guard, eliminating per-call `RwLock` contention across concurrent reader threads ([src/disk.rs#L12891-L12972](repo://src/disk.rs#L12891-L12972)). Writers block until all active sessions are dropped; sessions should therefore be scoped to bounded read batches.
 
-Batching lookups, inode stats, directory listings, and positional reads through a `ReadSession` eliminates per-call `RwLock` atomic reader-count contention across concurrent reader threads. Because a `ReadSession` holds a shared read lock, concurrent writers wait until all active `ReadSession`s are dropped. Keep sessions scoped to bounded read batches.
+### 4.2 `FileReadHandle` — Pinned Inode with Zero-Copy Fast Paths
 
-`ReadSession` methods (`lookup`, `read_inode`, `list_dir`, `read_data`, `read_at`) operate without re-acquiring the outer lock.
+`ReadSession::open_file(inode_id)` validates the inode is a regular file (not a forged unencrypted file on an encrypted filesystem) and returns a `FileReadHandle<'s, 'a>` ([src/disk.rs#L12981-L13007](repo://src/disk.rs#L12981-L13007)). The handle stores the `Inode` by value, so repeated `read_at` calls skip both:
 
----
+1. Outer `RwLock` acquisition (the session already holds it).
+2. `BoundedInodeCache` lookups (the inode is pinned in the handle).
 
-## 5. FileReadHandle: Pinned Inode Fast Path
+The handle also computes `is_raw_fast`: true when the file is uncompressed, unencrypted, non-seekable (no `INODE_FLAG_SEEKABLE_64K`), has no active filters, and the effective I/O backend is **Mmap** **or** the filesystem uses `StorageMode::FileIo` (no mmap slice available) ([src/disk.rs#L13050-L13082](repo://src/disk.rs#L13050-L13082)). When `is_raw_fast` is true, `FileReadHandle::read_at_inner` takes a single-block fast path: it resolves the physical block ID, checks `guard.is_data_block()`, and either copies from the mmap slice or calls `guard.backing.read_data_cached()` (which hits the user-space `DataPageCache` under `FileIo`) without taking any additional locks or traversing indirect blocks ([src/disk.rs#L13400-L13470](repo://src/disk.rs#L13400-L13470)).
 
-`ReadSession::open_file(inode_id)` validates that the inode is a regular file, not a forged unencrypted file on an encrypted filesystem, and computes an `is_raw_fast` flag ([src/disk.rs#L12279-L12305](repo://src/disk.rs#L12279-L12305)):
+#### Zero-Copy Slice Accessors
 
-```rust
-pub fn open_file(&self, inode_id: u64) -> Result<FileReadHandle<'_, 'a>, DiskManagerError> {
-    let inode = DiskManager::read_inode_internal(&self.guard, inode_id)?;
-    if inode.mode != crate::inode::FileType::File { ... }
-    let is_raw_fast = inode.compressed_size == 0
-        && !inode.encrypted
-        && !self.guard.superblock.encrypted
-        && (inode.flags & INODE_FLAG_SEEKABLE_64K) == 0
-        && !inode.filter_delta && !inode.filter_shuffle && !inode.filter_bitshuffle
-        && (self.guard.io_engine.effective() == IoBackend::Mmap
-            || self.guard.backing.as_mmap_slice().is_none());
-    Ok(FileReadHandle { session: self, inode_id, inode, is_raw_fast })
-}
-```
-
-`FileReadHandle` pins a validated regular file inode, so repeated `read_at` calls skip both outer `RwLock` acquisition and `BoundedInodeCache` lookups.
-
-### Single-Block Fast Path (`read_at_inner`)
-
-For `is_raw_fast` files where the read stays within a single 4 KiB block, `read_at_inner` resolves the physical block once and copies directly from either the mmap slice or the `DataPageCache` via `backing.read_data_cached`—no extent planning, no engine dispatch ([src/disk.rs#L12520-L12570](repo://src/disk.rs#L12520-L12570)).
-
-### Zero-Copy `mmap_slice`
-
-`FileReadHandle::mmap_slice` returns a direct `&'s [u8]` into the mmap when ([src/disk.rs#L12440-L12495](repo://src/disk.rs#L12440-L12495)):
-1. Filesystem uses `StorageMode::Mmap` (`backing.as_mmap_slice().is_some()`).
-2. File is raw (uncompressed, unencrypted, non-seekable, no filters).
-3. Requested range is physically contiguous with no sparse holes (validated by walking the block tree and checking `phys_blk + delta` matches).
-
-Returns `Ok(Some(slice))` on success, `Ok(None)` when the caller should fall back to `read_at`.
-
-### Zero-Copy `pinned_slice`
-
-`FileReadHandle::pinned_slice` returns a `PinnedReadSlice` enum ([src/disk.rs#L12400-L12420](repo://src/disk.rs#L12400-L12420)):
-- **`Mmap(&'s [u8])`**: Contiguous raw extents of any size under `StorageMode::Mmap`.
-- **`CachedPage { page: Arc<[u8; 4096]>, offset, len }`**: Single-block (≤4 KiB, non-cross-boundary) raw reads under `StorageMode::FileIo`, backed by an `Arc`-pinned page from `DataPageCache` (isolated by COW if overwritten while pinned).
-
-Returns `Ok(None)` when zero-copy pinning does not apply (multi-block `FileIo`, cross-block boundaries, disabled cache, transformed files, or sparse holes).
+- `mmap_slice(offset, len)`: Returns `Option<&'s [u8]>` directly into the mmap when on `StorageMode::Mmap`, the file is raw, and the range maps to **physically contiguous** data blocks with no holes ([src/disk.rs#L13142-L13197](repo://src/disk.rs#L13142-L13197)).
+- `pinned_slice(offset, len)`: Returns `Option<PinnedReadSlice<'s>>`, which is either an `Mmap` slice (arbitrary contiguous extents on `Mmap`) or a `CachedPage` variant holding an `Arc<[u8; 4096]>` pinned from `DataPageCache` for single-block (`≤ 4 KiB`, non-cross-boundary) raw reads on `FileIo` ([src/disk.rs#L13199-L13272](repo://src/disk.rs#L13199-L13272)). The `CachedPage` is COW-isolated if the underlying block is later overwritten while pinned.
 
 ---
 
-## 6. OifsAsyncTask: Async Task Handle
+## 5. Async Task Infrastructure: `OifsAsyncTask`
 
-`OifsAsyncTask<T>` is the unified handle for all asynchronous OIFS operations. It implements `std::future::Future` for zero-dependency `.await` in any Rust async runtime (`tokio`, `smol`, `futures::executor::block_on`), while also supporting synchronous polling and blocking wait ([src/disk.rs#L13377-L13537](repo://src/disk.rs#L13377-L13537)):
+`OifsAsyncTask<T>` is a heap-free handle to an asynchronous operation ([src/disk.rs#L13379-L13571](repo://src/disk.rs#L13379-L13571)):
 
-```rust
-pub struct OifsAsyncTask<T> {
-    inline_ready: Option<T>,              // Inline fast-path result
-    state: Option<Arc<AsyncTaskState<T>>>, // Background task state
-    wait_on_drop: bool,
-}
-```
+- **Inline Fast-Path**: `OifsAsyncTask::ready(val)` constructs an immediately completed task with zero allocation and no thread hop. Hot cache-hit reads (`Mmap`, `DataPageCache`, `ChunkReadCache`, `DecodedBlobCache`) complete this way in ~50 ns.
+- **Background Pool**: `OifsAsyncTask::spawn(work)` submits `work` to a fixed-size thread pool (2–8 workers, scaled to CPU count) via `submit_async_job` ([src/disk.rs#L13583-L13622](repo://src/disk.rs#L13583-L13622)).
+- **Dual Interface**: Implements `std::future::Future` for `.await` in any runtime; also exposes `is_ready()`, `try_take()`, `wait_for_completion()`, and `wait()` for synchronous polling/blocking.
+- **Drop Policy**: `spawn_with_drop_policy(work, wait_on_drop=true)` makes `drop(task)` block until completion—used by FFI to prevent use-after-free when C callers pass borrowed output buffers.
 
-### Inline Fast-Path
+The async state machine uses an `AsyncTaskState<T>` with an `AtomicBool` done flag, a `Mutex<(Option<T>, Option<Waker>)>` slot, and a `Condvar` for blocking waiters ([src/disk.rs#L13284-L13377](repo://src/disk.rs#L13284-L13377)).
 
-Hot cache-hit and `Mmap` reads complete immediately via `OifsAsyncTask::ready(val)` with **zero heap allocation or thread hop** (~50 ns). `read_at_async`, `read_data_async`, `read_at_batch_async`, `create_file_with_data_async`, `write_data_async`, and `flush_async_task` use this when the operation can be satisfied from in-memory caches.
+### 5.1 Inline Fast-Path for Async Reads
 
-The inline path is attempted under a non-blocking `try_read()` lock:
-- For `read_at_async` / `read_data_async`: checks `DecodedBlobCache`, `ChunkReadCache`, `DataPageCache`, and direct `Mmap` ranges ([src/disk.rs#L13999-L14020](repo://src/disk.rs#L13999-L14020)).
-- For `create_file_with_data_async` / `write_data_async`: only when target filesystem is `DurabilityMode::Lazy` (no flush needed) and data is small enough to be applied inline.
+`DiskManager::try_read_at_inline_into` probes caches under a non-blocking `try_read()` lock ([src/disk.rs#L13773-L13972](repo://src/disk.rs#L13773-L13972)). It checks, in order:
 
-### Background Pool
+1. **Seekable 64K chunk cache** for `INODE_FLAG_SEEKABLE_64K` files.
+2. **DecodedBlobCache** for compressed/encrypted/filtered files (full decoded blob ≤ 16 MiB).
+3. **Raw block cache-only path**: `try_resolve_raw_block_id_cached_only` walks indirect pointers using only in-memory block-pointer cache (no disk I/O), then `try_read_data_cached_only` copies from `DataPageCache` or mmap.
 
-When the inline path cannot satisfy the request (cold read, write requiring flush), `OifsAsyncTask::spawn(work)` submits `work` to a persistent async read/compute thread pool (`oifs-async-0..N`, sized to `clamp(cpus, 2, 8)`). The task state uses a `Mutex` + `Condvar` + `AtomicBool` for completion signaling and waker support ([src/disk.rs#L13466-L13490](repo://src/disk.rs#L13466-L13490)).
-
-### Drop Policy
-
-`wait_on_drop=true` (used by FFI async futures via `spawn_with_drop_policy`) blocks the dropping thread until completion, preventing use-after-free of borrowed buffers. Default is `false` for Rust API callers who are expected to `.await` or `.wait()`.
+If any probe succeeds, the read completes synchronously and `OifsAsyncTask::ready` is returned. Otherwise the path falls back to the background pool.
 
 ---
 
-## 7. Group-Commit Write Pipeline
+## 6. Group-Commit Write Pipeline
 
-Under `DurabilityMode::Strict`, concurrent async writes (`create_file_with_data_async`, `write_data_async`) share a single physical `flush()` barrier per batch via a dedicated **group-commit thread** (`oifs-group-commit`) ([src/disk.rs#L13621-L13720](repo://src/disk.rs#L13621-L13720)):
+### 6.1 `submit_group_write_op` and Dedicated Worker Thread
 
-1. **Submission**: `submit_group_write_op` enqueues `GroupWriteOp { dm, run, complete }` onto a shared `VecDeque` protected by a `Mutex` + `Condvar`.
-2. **Batching**: The worker thread drains up to 128 ops, yielding once (`thread::yield_now()`) if only one op is present to allow more to arrive.
-3. **Deferred Strict Sync**: A thread-local `DeferStrictSyncGuard` disables per-op `flush()` calls while applying operations in memory.
-4. **Execution**: Each op's `run` closure executes under the shared `DeferStrictSyncGuard`, capturing whether its `DiskManager` was in `Strict` mode.
-5. **Deduplicated Flush**: After the batch, the worker deduplicates `Strict` `DiskManager` instances by `Arc` pointer and calls `flush_for_group_commit()` **once per unique filesystem**.
-6. **Completion**: Results are delivered to each op's `complete` callback, injecting any flush error into successful ops.
+All mutating operations that require strict durability (`DurabilityMode::Strict`) are routed through `submit_group_write_op` ([src/disk.rs#L13624-L13772](repo://src/disk.rs#L13624-L13772)). A **single dedicated thread** named `oifs-group-commit` runs an event loop:
 
-```rust
-// Flush is called once per unique DiskManager in Strict mode
-let flush_err = dm.flush_for_group_commit(); // Calls flush_internal(false)
-```
+1. **Batch accumulation**: Waits for operations on a mutex-protected queue (capacity 128). If only one operation is queued, it yields once to allow more arrivals, then drains up to 128 ops into a local `batch` vector.
+2. **Deferred sync**: Enters `DeferStrictSyncGuard` (thread-local flag) so any `flush()` calls inside the batched operations become no-ops.
+3. **Execute operations**: Runs each operation's closure under the deferred-sync guard, recording whether the originating `DiskManager` was in `Strict` mode.
+4. **Deduplicate flush**: After the batch completes, iterates results and flushes **each distinct `DiskManager` (by `Arc` pointer) once**, even if individual operations errored (to durably persist rollbacks/partial metadata).
+5. **Complete**: Drops all `DiskManager` clones, then invokes each operation's completion callback with the (possibly flush-adjusted) result.
 
-`flush_for_group_commit` skips the pre-flush WAL-only `msync` on `Mmap` (unlike regular `flush`), retiring the WAL snapshot after `backing.flush()` makes payload + WAL + metadata durable together ([src/disk.rs#L9972-L10020](repo://src/disk.rs#L9972-L10020)).
+This design merges hundreds of concurrent strict writes into a handful of `fsync`/`fdatasync` syscalls.
 
-The group-commit thread is spawned lazily on first `submit_group_write_op` call and persists for the process lifetime.
+### 6.2 `DeferStrictSyncGuard` — Thread-Local Barrier Deferral
+
+`DeferStrictSyncGuard` sets a thread-local `bool` on construction and restores the previous value on drop ([src/disk.rs#L13222-L13255](repo://src/disk.rs#L13222-L13255)). While the flag is true, `DiskManager::flush_for_group_commit` (called by the group-commit worker) is a no-op; individual operations' internal flush attempts are silently skipped. The guard is held for the entire batch execution window, ensuring exactly one barrier per `DiskManager` after all mutations are applied in memory.
 
 ---
 
-## 8. Configuration Summary
+## 7. FFI Async Surface
 
-| Setting | Mechanism | Default |
+The C API exposes two complementary async patterns ([src/ffi.rs#L1565-L1995](repo://src/ffi.rs#L1565-L1995)):
+
+### 7.1 Future/Polling API (`OIFSAsyncFuture`)
+
+| Function | Purpose |
+| :--- | :--- |
+| `oifs_read_at_async(handle, inode_id, offset, buf, buf_size)` | Async positional read; inline fast-path on cache hits. |
+| `oifs_create_file_with_data_async(handle, path, buf, buf_size, ...)` | Async create+write via group-commit pipeline. |
+| `oifs_write_file_async(handle, path, offset, buf, buf_size, ...)` | Async write-at-offset via group-commit pipeline. |
+| `oifs_flush_async(handle)` | Async flush on background pool. |
+| `oifs_async_poll(fut)` | Non-blocking poll: `1`=ready, `0`=pending, `-1`=invalid. |
+| `oifs_async_wait(fut)` | Block until completion; returns result or `-1`. |
+| `oifs_async_last_error(fut, buf, buf_size)` | Copy error string from failed future. |
+| `oifs_async_free(fut)` | Release future; blocks if background write still in progress (`wait_on_drop`). |
+
+`OIFSAsyncFuture` wraps an `OifsAsyncTask<Result<i64, String>>` with an atomic `ready` flag, a mutex-protected state machine (`Pending` → `Waiting` → `Done`), and a `Condvar` for `oifs_async_wait`. The `wait_on_drop` barrier prevents use-after-free when a C caller passes a stack buffer to `oifs_read_at_async` and immediately calls `oifs_async_free`.
+
+### 7.2 Callback-Based API
+
+| Function | Callback Signature | Note |
 | :--- | :--- | :--- |
-| I/O Backend | `OIFS_IO_BACKEND=mmap\|pread\|io_uring` (env) | `mmap` |
-| I/O Backend (Rust) | `DiskManager::set_io_backend()` / `with_io_backend()` | `mmap` |
-| I/O Backend (FFI) | `oifs_set_io_backend(handle, 0\|1\|2)` | `mmap` |
-| IoUring Kernel Gate | `OIFS_ALLOW_PRE_5_15=1` (env) | Enforced ≥5.15 / RHEL 9.3+ |
-| Max IoUring SQE Size | `MAX_OP_BYTES = 1 MiB` (compile-time) | 1 MiB |
-| DataPageCache Threshold | `MAX_CACHED_EXTENT = 64 KiB` | 64 KiB |
-| Ring Pool Entries | `RING_ENTRIES = 64` | 64 |
-| Idle Ring Cache | `MAX_IDLE_RINGS = 16` | 16 |
-| Group-Commit Batch Size | 128 ops max per batch | 128 |
-| Group-Commit Thread | `oifs-group-commit` (spawned on first submit) | Lazy |
-| Async Pool Workers | `clamp(available_parallelism, 2, 8)` | 2–8 threads |
+| `oifs_read_at_async_cb(handle, inode_id, offset, len, cb, user_data)` | `OifsAsyncReadCallback(i64 status, *const u8 data, usize len, *mut c_void user)` | Probes inline fast-path before queuing to background pool. |
+| `oifs_create_file_with_data_async_cb(handle, path, buf, buf_size, ..., cb, user_data)` | `OifsAsyncStatusCallback(i64 status, *mut c_void user)` | Submits to group-commit worker thread. |
+
+There is **no** `oifs_write_file_async_cb` variant; write-at-offset async is only available via the future/polling API.
 
 ---
 
-## 9. Related Pages
+## 8. Summary of Key Types and Entry Points
 
-- [Concurrency & Session Model](../architecture/concurrency_and_session.md) — `RwLock` hierarchy, `ReadSession`/`WriteTransaction` lifetimes, FFI bridging
-- [Disk Manager & Persistence](../architecture/disk_manager_and_persistence.md) — Durability modes, WAL, group commit, `flush()` internals
-- [Storage Engines](../architecture/storage_engines.md) — `ImageBacking`, `StorageMode::Mmap` vs `FileIo`, `DataPageCache`
+| Type / Function | Location | Role |
+| :--- | :--- | :--- |
+| `IoBackend` | `io_engine.rs:36` | Enum of three payload read strategies. |
+| `IoEngine` | `io_engine.rs:420` | Per-`DiskManager` engine instance (requested + effective backend, ring pool). |
+| `ExtentList` | `io_engine.rs:237` | Coalescing vector of `ReadExtent`. |
+| `ReadSession` | `disk.rs:12874` | Holds shared read lock; batched metadata + payload reads. |
+| `FileReadHandle` | `disk.rs:13084` | Pinned inode; zero-copy `mmap_slice` / `pinned_slice`, single-block fast path. |
+| `OifsAsyncTask` | `disk.rs:13379` | Heap-free async handle; `Future` + sync poll/wait; inline fast-path via `ready()`. |
+| `submit_async_job` | `disk.rs:13583` | Fixed-size thread pool (2–8 workers) for async reads/computations. |
+| `submit_group_write_op` | `disk.rs:13624` | Single group-commit worker; batches ≤128 strict writes, one flush per `DiskManager`. |
+| `DeferStrictSyncGuard` | `disk.rs:13222` | Thread-local flag deferring individual `flush()` barriers during group commit. |
+| `OIFSAsyncFuture` | `ffi.rs:1575` | FFI future wrapper with drop barrier, poll/wait, error retrieval. |

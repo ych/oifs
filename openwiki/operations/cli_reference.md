@@ -5,13 +5,13 @@ description: "Complete reference for the oifs and oifs_mcp CLI commands: global 
 tags: ["cli", "reference", "operations", "oifs", "oifs_mcp"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T15:14:14.331Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-1d8ff572dc201d9ae2619645
     resource: repo://src/bin/oifs_mcp.rs
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 ## Overview
@@ -112,7 +112,7 @@ In `--json` mode, **all** error exits use code `1` with a JSON error object on s
 
 ---
 
-### Subcommands (23 total)
+### Subcommands (25 total)
 
 The following subcommands are organized by functional area. Each has an anchor for cross-referencing (e.g., `#create`, `#put`, `#oifs-mcp-status`).
 
@@ -469,6 +469,21 @@ oifs -i <image.img> fsck
 
 Exits with code `1` if `is_clean` is `false`.
 
+##### `scrub` {#scrub}
+
+Online read-only scrub of headers, metadata block CRCs, and embedded KV containers.
+
+```
+oifs -i <image.img> scrub
+```
+
+**JSON Success**:
+```json
+{"ok": true, "is_clean": true, "metadata_crc_enabled": true, "inodes_checked": 128, "indirect_blocks_checked": 45, "directory_blocks_checked": 12, "xattr_blocks_checked": 3, "kv_manifests_checked": 2, "kv_sst_files_checked": 4, "kv_sst_blocks_checked": 8, "issues": []}
+```
+
+Exits with code `1` if `is_clean` is `false`.
+
 ##### `migrate` {#migrate}
 
 Upgrade a legacy image to the current inode format.
@@ -588,6 +603,73 @@ oifs -i <image.img> dict train [--dir <PATH>] -o <OUTPUT> [--max-size <BYTES>] [
 **JSON Success**:
 ```json
 {"ok": true, "dict_id": 123456789, "bytes": 112640, "output": "dict.zst"}
+```
+
+#### Extended Attributes (xattrs)
+
+##### `xattr get` {#xattr-get}
+
+Get an extended attribute value for a file or directory.
+
+```
+oifs -i <image.img> xattr get <path> <name>
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `<path>` | Path in OIFS |
+| `<name>` | Extended attribute name (e.g. `user.tag`) |
+
+**JSON Success**:
+```json
+{"ok": true, "path": "file.txt", "name": "user.tag", "value": "important", "len": 9}
+```
+
+##### `xattr set` {#xattr-set}
+
+Set an extended attribute value on a file or directory.
+
+```
+oifs -i <image.img> xattr set <path> <name> <value> [--create] [--replace]
+```
+
+| Argument | Description |
+| :--- | :--- |
+| `<path>` | Path in OIFS |
+| `<name>` | Extended attribute name |
+| `<value>` | Attribute value (UTF-8 string) |
+| `--create` | Fail if the attribute already exists (XATTR_CREATE) |
+| `--replace` | Fail if the attribute does not already exist (XATTR_REPLACE) |
+
+**JSON Success**:
+```json
+{"ok": true, "path": "file.txt", "name": "user.tag", "len": 9}
+```
+
+##### `xattr list` {#xattr-list}
+
+List extended attribute names on a file or directory.
+
+```
+oifs -i <image.img> xattr list <path>
+```
+
+**JSON Success**:
+```json
+{"ok": true, "path": "file.txt", "xattrs": ["user.tag", "user.comment"]}
+```
+
+##### `xattr rm` {#xattr-rm}
+
+Remove an extended attribute from a file or directory.
+
+```
+oifs -i <image.img> xattr rm <path> <name>
+```
+
+**JSON Success**:
+```json
+{"ok": true, "path": "file.txt", "name": "user.tag", "removed": true}
 ```
 
 #### Mounting (FUSE / NFS)

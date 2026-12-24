@@ -1,11 +1,11 @@
 ---
 type: architecture
 title: Rename & Atomic Operations
-description: Documents the atomic POSIX rename implementation with WAL transactions, SIV re-encryption for cross-directory moves on encrypted filesystems, FUSE_RENAME/RENAME2 opcode handling, and the MetadataOp journal framing for create/delete/mkdir/rename.
-tags: [rename, wal, encryption, fuse, journaling, atomic-operations]
+description: Documents the atomic POSIX rename implementation with WAL transactions, SIV re-encryption for cross-directory moves on encrypted filesystems, FUSE_RENAME/RENAME2 opcode handling, CAS-based generation conflict detection, write lease protocol, and the MetadataOp journal framing for create/delete/mkdir/rename.
+tags: [rename, wal, encryption, fuse, journaling, atomic-operations, cas, write-lease]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-19T13:40:22.687Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs
@@ -13,14 +13,20 @@ sources:
     resource: repo://src/encryption.rs
   - id: openwiki-source-062270e1dcd4de6ec5011c98
     resource: repo://src/fuse.rs
+  - id: openwiki-source-bc305a37042018e1ebd6d860
+    resource: repo://src/inode.rs
   - id: openwiki-source-813113339610c0170804687f
     resource: repo://src/journal.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-19T13:40:22.687Z" }
+  - id: openwiki-source-c93d4941efcf178c83bc9fe8
+    resource: repo://src/shared_lock.rs
+  - id: openwiki-source-570fbb4f04f46180da6b56fb
+    resource: repo://src/shared_volume.rs
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 # Rename & Atomic Operations
 
-This page documents the atomic POSIX rename implementation in OIFS, covering the FUSE opcode handling, the WAL transaction structure using `MetadataOp` variants, SIV filename re-encryption when moving across directories on encrypted filesystems, and the single-transaction atomicity guarantees for rename, create, delete, and mkdir operations.
+This page documents the atomic POSIX rename implementation in OIFS, covering the FUSE opcode handling, the WAL transaction structure using `MetadataOp` variants, SIV filename re-encryption when moving across directories on encrypted filesystems, CAS-based generation conflict detection, the write lease protocol for concurrent write exclusion, and the single-transaction atomicity guarantees for rename, create, delete, and mkdir operations.
 
 ## FUSE Opcode Handling
 
@@ -172,6 +178,156 @@ During cross-directory rename, `stored_filename` is called for both source and d
 2. Ciphertext filename in destination directory differs from source.
 3. Decryption after remount yields original plaintext.
 
+## CAS-Based Generation Conflict Detection (Lost-Update Prevention)
+
+Every inode carries a persistent **generation counter** (`Inode::generation`, `u64`) that is atomically incremented on every metadata or data mutation. This enables optimistic concurrency control for conditional writes (CAS — Compare-And-Swap) across threads and processes.
+
+### Inode Generation Counter
+
+```rust
+// src/inode.rs:236
+pub fn bump_generation(&mut self) {
+    self.generation = self.generation.wrapping_add(1);
+}
+```
+
+The counter starts at `0` for legacy records and becomes `1` on the first mutation. It wraps at `u64::MAX` (a wrap collision would require 2^64 writes to the same inode). The generation is persisted in the on-disk inode record (format v5, byte offset 183–191) and is covered by the inode's CRC32C checksum.
+
+### Generation Check Primitive
+
+```rust
+// src/disk.rs:8204-8215
+pub(crate) fn check_expected_generation(
+    inode_id: u64,
+    expected: Option<u64>,
+    inode: &Inode,
+) -> Result<(), DiskManagerError> {
+    if let Some(expected) = expected
+        && expected != inode.generation
+    {
+        return Err(DiskManagerError::GenerationConflict {
+            inode_id,
+            expected,
+            found: inode.generation,
+        });
+    }
+    Ok(())
+}
+```
+
+### Two-Phase CAS Validation
+
+Conditional write entry points (e.g., `write_if_unchanged`, `set_xattr_if_unchanged`) perform the generation check **twice**:
+
+1. **Stage 1 (fast fail)**: Under a shared read lock, the current inode is read and its generation compared to `expected`. If mismatched, the operation returns `GenerationConflict` immediately without acquiring exclusive locks.
+2. **Stage 3 (commit-point recheck)**: After acquiring the exclusive write lock (and any parent directory locks), the inode is re-read and the generation is verified again. A concurrent writer cannot slip between the two checks because the exclusive lock serializes all mutations.
+
+This double-check pattern ensures linearizability: the CAS operation appears to take effect at a single instant between the two verifications.
+
+### Public CAS Entry Points
+
+| Operation | Method | Returns |
+|-----------|--------|---------|
+| Conditional data write | `DiskManager::write_if_unchanged` / `write_if_unchanged_with_filters` | New generation (`u64`) on success |
+| Conditional xattr set/remove | `DiskManager::set_xattr_if_unchanged` / `remove_xattr_if_unchanged` | New generation (`u64`) on success |
+| Shared writer CAS commit | `SharedFileWriter::commit_if_generation` | New generation (`u64`) on success |
+
+All return `DiskManagerError::GenerationConflict { inode_id, expected, found }` on mismatch, enabling callers to retry with the fresh generation value.
+
+## Write Lease Protocol (InodeWriteLease)
+
+On shared volumes (NFS, Lustre, multi-process local access), exclusive write access to an inode is mediated by a **per-inode write lease** (`InodeWriteLease`) that combines an in-process sharded mutex with a kernel byte-range lock (`F_WRLCK` / `F_OFD_SETLK`). The lease is acquired before any metadata or data mutation and held until the transaction commits and the WAL is flushed.
+
+### Lease Acquisition
+
+```rust
+// src/shared_lock.rs:624-680
+pub(crate) fn acquire_inode_write(
+    self: &Arc<Self>,
+    inode_id: u64,
+    range: ByteRange,
+    behavior: OpenWriteBehavior,
+    timeout: Duration,
+) -> Result<InodeWriteLease, DiskManagerError>
+```
+
+The lease covers a 256-byte **inode slot** (Level 1 lock). Acquisition steps:
+1. Attempt in-process state machine transition (`WriteBeginStep::AcquireKernel` or `Busy`).
+2. If `Busy` and `OpenWriteBehavior::WaitTimeout`, park on a condition variable until the current writer releases or `lock_timeout` expires.
+3. On `AcquireKernel`, issue a blocking `F_WRLCK` on the inode slot's byte range (offset `inode_id * 256` in the metadata region). The kernel lock ensures cross-process exclusion even on NFSv3/v4.
+4. Return an `InodeWriteLease` RAII guard that holds the kernel lock and the in-process `has_writer` flag.
+
+### Lease Release
+
+```rust
+// src/shared_lock.rs:683-695
+fn release_inode_write(&self, file: &File, inode_id: u64, range: ByteRange) {
+    unlock_range_raw(file, range);  // Kernel unlock FIRST
+    let shard = &self.leases[hash_u64_shard(inode_id)];
+    let mut map = crate::lock_unpoisoned(&shard.map);
+    if let Some(entry) = map.get_mut(&inode_id) {
+        entry.state.finish_write_release();  // Clear has_writer
+        if entry.state.is_idle() { map.remove(&inode_id); }
+    }
+    shard.cv.notify_all();  // Wake same-process waiters
+}
+```
+
+**Ordering invariant**: The kernel byte-range lock is released **before** the in-process `has_writer` flag is cleared. This prevents a race where a new writer in the same process could acquire the in-process mutex, see `has_writer == false`, skip the kernel lock, and proceed while the previous writer's kernel lock is still held.
+
+### Coherence Modes
+
+| Mode | Behavior |
+|------|----------|
+| `LocalFast` | No mandatory `fdatasync` on lease release; relies on local page cache coherence. |
+| `NetworkStrict` | On write lease release, dirty data is flushed to the server via `sync_data()` so remote nodes observe committed bytes. On Linux, also issues `posix_fadvise(POSIX_FADV_DONTNEED)` when an inode's generation advances to mitigate NFSv3 1-second `mtime` aliasing. |
+
+The coherence mode is configured per-volume via `SharedDiskOptions::coherence` (default `Auto` detects NFS/Lustre via `fstatfs`).
+
+## Directory Entry Atomic Swap
+
+The rename operation achieves **atomic directory entry replacement** by staging all directory block post-images in memory, building a single WAL transaction, and committing it under the exclusive write lease. The swap is never visible partially — readers either see the old entry or the new entry, never an intermediate state.
+
+### Staging Mechanism
+
+1. **Load affected directory blocks** into a `BTreeMap<u64, Vec<u8>>` (`modified_blocks`), keyed by physical block ID. If source and destination entries reside in the same block, mutations compose onto the same buffer.
+2. **Remove old entry** from its source block using `remove_entry_in_block_bytes`.
+3. **Remove existing destination entry** (if overwriting) from its block.
+4. **Serialize new entry** (with recomputed SIV ciphertext for cross-directory moves) into `entry_bytes`.
+5. **Find or allocate destination slot**: scan existing blocks of the destination parent for free space (accounting for staged removals); if none, allocate a new directory block and append it to the parent inode.
+6. **Insert new entry** into the chosen block at the computed offset.
+7. **Seal blocks** with CRC32C (if `metadata_crc` enabled) and bump parent inode `generation` and `modified_at`.
+
+### Single-Transaction Commit
+
+All staged mutations are encoded into a canonical-order `MetadataOp` sequence and committed via `commit_and_sync_journal_tx` (see [Single-Transaction WAL Atomicity](#single-transaction-wal-atomicity)). Because the WAL frame is written and flushed **atomically** (with a trailing `TX_COMMIT_MARKER`), the on-disk state transitions from "old entry present" to "new entry present" in a single durable step.
+
+### Cache Invalidation (Post-Commit)
+
+After the WAL transaction commits and is applied in-place, the in-memory `DirCache` is updated **inside the write lock** to maintain coherence:
+
+- **Source parent**: `stored` entry for old name removed; `may_have_holes = true`; `tail_offset` cleared if the modified block was the tail.
+- **Destination parent** (if different): new `stored` entry inserted with new ciphertext name, hash, and target block; `may_have_holes = true` if overwriting; `tail_offset` cleared if new block allocated or victim block was tail.
+- **Encrypted filesystems**: `plain` map (plaintext → `(inode_id, hash)`) updated in parallel for both parents.
+- **Overwritten victim inode**: removed from `inode_cache`, `dir_cache`, payload caches invalidated; `bump_inode_gen(dst_inode_id)` advances the generation slot to prevent stale CAS retries.
+
+```rust
+// src/disk.rs:11163-11240 (abridged)
+if same_parent {
+    // Update single parent's cache in place
+    ...
+} else {
+    // Update both parents' caches
+    ...
+    if let Some((dst_inode_id, _, _, _)) = dst_info {
+        guard.inode_cache.remove(dst_inode_id);
+        guard.dir_cache.remove(dst_inode_id);
+        guard.invalidate_payload_caches(dst_inode_id);
+        guard.bump_inode_gen(dst_inode_id);
+    }
+}
+```
+
 ## Single-Transaction WAL Atomicity
 
 On journaled images (`SuperBlock::has_journal_layout()`), the entire rename executes as **one WAL transaction** appended to the journal ring, flushed to stable storage, then applied in place. The transaction is built in `rename_internal` (lines 11000–11150) and committed via `commit_and_sync_journal_tx`.
@@ -284,34 +440,6 @@ Because every `MetadataOp` is an **absolute post-image** write (never a relative
 - **Partial in-place apply** → replay overwrites with correct post-images; no `fsck` scan required.
 
 Recovery path: `DiskManager::open_with_options` → `recover_journal` → `JournalRing::recover_with_min_epoch` → `apply(op)` for each `MetadataOp` in order.
-
-## Directory Cache Invalidation
-
-The in-memory `DirCache` (sharded by parent inode ID) is updated **inside the write lock** after the transaction commits, ensuring cache coherence with the on-disk state.
-
-### Cache Operations
-
-- **Source parent**: `stored` entry for old name removed; `may_have_holes = true`; `tail_offset` cleared if the modified block was the tail.
-- **Destination parent** (if different): new `stored` entry inserted with new ciphertext name, hash, and target block; `may_have_holes = true` if overwriting; `tail_offset` cleared if new block allocated or victim block was tail.
-- **Encrypted filesystems**: `plain` map (plaintext → `(inode_id, hash)`) updated in parallel for both parents.
-- **Overwritten victim**: `inode_cache.remove(dst_inode_id)`, `dir_cache.remove(dst_inode_id)`, `invalidate_payload_caches(dst_inode_id)`, `bump_inode_gen(dst_inode_id)`.
-
-```rust
-// src/disk.rs:11163-11240 (abridged)
-if same_parent {
-    // Update single parent's cache in place
-    ...
-} else {
-    // Update both parents' caches
-    ...
-    if let Some((dst_inode_id, _, _, _)) = dst_info {
-        guard.inode_cache.remove(dst_inode_id);
-        guard.dir_cache.remove(dst_inode_id);
-        guard.invalidate_payload_caches(dst_inode_id);
-        guard.bump_inode_gen(dst_inode_id);
-    }
-}
-```
 
 ## Rename Outcome
 

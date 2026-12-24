@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:e1067b43e42b9bf0c792f4c6701a2593ab5ddd86b40fafd067632e39ca1100b7",
+  "claims": [
+    {
+      "id": "claim_13343c2f1ec74bfc92d9132df9e38ff2",
+      "statement": "The OIFS columnar numeric container uses an immutable self-describing \"OICOL1\\0\\0\" format with a 32-byte header, row-group-organized chunks, a metadata section, and a 20-byte footer, all protected by CRC32C checksums.",
+      "evidence": [
+        {
+          "resource": "repo://src/columnar.rs#L1153-L1200",
+          "version": "repo-lines-v1:sha256:801dedacaebc614c509911cf29194e03e7a9f084314b827d67233e076297d19d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBkMWRkOGU4ZGY4N2VkYjk5ODZlNjlmOTI5Njk4YTZmOTg0ZTA4ODAzNWRkYTQ1NDBmYzg1YzNmMGRhNzBhZTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3ZWI0NzY4NjE2MWRjZGRhMWQ5MGU2YmFlZjFmYjRjYzM4YThmZTgxNmIwMGE4ZGU1N2IwYzljMTU1MmViY2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI4ZTA3MWM1MTc5MmExNTI1NmNhODU2MzM5OTVjZTYyZGIxNTI5OGNlNTA1ZjhmOWRkMmY3MjA3NTNlYmJjY2IiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBiNWI2NmQxZTQzYjhiZDY5ZjYwNTU4NDE1MzNiNjhmNjlmZDU5ZWE1NWM0N2FlMzY3NzQzZTIxZmI1OTkwZTIifQ"
+        },
+        {
+          "resource": "repo://src/columnar.rs#L35-L55",
+          "version": "repo-lines-v1:sha256:439c79ae7ffe09ef5ae99f0325fdc71f4a11bde5c0a67a0b227c8b0a0b93b681:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmOTM5MjI0MTI0MzM2ZTQxZmRjOTcwODYzZTlkMThjMmRiOTI4YzY3ZmU5ZTZmY2Y2NDdlMDBkMDUyN2M0MWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZkNGE5ZjBiNDcxYmQxNmYzZmFkOWNiNmQ1OWUxZTVmNzIxMjhlMjkxOGY1NzJmM2MxODc1ZTE5OTg4N2YwNmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc2ZmQwMzllMDQ5MTRjODlhYzFmZGY0ZDdmODEzYjMxYWQ2ZTY4MTFjNjg0OTJmYTZmZGI4ZDdiM2YwNTMzOWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQxYjM4MmMwOWQ5YWJkODA3NGZjMWI0ZDU2YWZlNjhlM2FkMzJhODk0N2UxZjFhMTJhYjdlODIwYjQ0YWE3ZjQifQ"
+        },
+        {
+          "resource": "repo://src/columnar.rs#L961-L1078",
+          "version": "repo-lines-v1:sha256:aa679ca7d627b859c8e5e08b48e19179e2358378ae0652cb1aba282ed80693a5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI2ZWM3MGVhMjBmOTVkNGJjOGJjNTdhNDEwYmYwYzFhYzY1ZjNlZWY1NjE0OWJjODM0ODc1YmI5MWFjMTJhYTNlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjZjg5YmM5MTBiODc0MDdjOWQyMmQ2ZGJiMGYyNjYwMTA5ZmJhZjA5NDhlYTJmODUzN2ZkNzE2YzYyMjUzMGZhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlYTA4YzRmZjVkYzdkNTVmMmM3ZjAxYjY5YWZkNGVlNDU4MmM2ZDljOGQ4Mzk1YTRiNmU0ZTc5N2YxODg0MWMyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyMWIwYzk5ZjUxODQwOTIwZWY4ZDI4ZjU1ZjE1MmJhZWM2NDQ4MDc2MDgzNzY1NGFhYmNmZDcyMjBiZTFjMjFkIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_6051966eaac74830b0f274f64247df72",
+      "statement": "ColumnWriter builds tables by appending typed column batches (ColumnSlice), accumulating rows in memory, then encoding each row-group chunk through a SIMD filter pipeline (Delta/ByteShuffle/BitShuffle) followed by optional Zstd compression, computing per-chunk ZoneMaps and CRC32C.",
+      "evidence": [
+        {
+          "resource": "repo://src/columnar.rs#L1400-L1520",
+          "version": "repo-lines-v1:sha256:5c218b52219e9d89641e41b1cb88c1ea2a800f12df51bc633de60035f813a443:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI3ZDk5ZTdjNDk3MTNjMzM3NjY3NzEyOTFkYmNjYzM3NjRjNDk5NTdlOTdlNDY4MjdlNzgyMTM5YjNhYmY5OTQyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4M2Y4MmM4ZTk1M2JjMTBjNTZkZDVhYjc1Nzk0ZjA0MGJjMjc2MDllMThiNmRiM2U1MjM4ZWEyMjZmODMzZjIzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiYzFmMzM4YmFlNjY3NjIzOTJhYTIyZWIwYzEzY2NkZTM5YmUzMzJmNzdhNjE1OTE2ZGM1ZWE3ODFjZjBlOWVlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlYzlkNjUyZGQ5MWUwNDRlMThmNmM5NmIxODQ2MWJhZTVkNDUxZTIzODQ2NTU5MzVjNmY3NDEzN2QwOTAzNmExIn0"
+        },
+        {
+          "resource": "repo://src/columnar.rs#L1548-L1580",
+          "version": "repo-lines-v1:sha256:f3c7e073228e03e3f6242207628ae6c53862915b7aca835b9ae029869d475a3d:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjRiODA5NDJiOGY5MWRhYTJmZThkMzAzZmZhNDQ0NmExMjRiOWQ1MmJmYzAxMjM1MjczODg4Nzc0MjgyMzIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI1YWM0NDdmYzFmMWJkMWYwOTU4NjdjMzFiNmI2MjZhZTVkMDM0MjNkZDY1YjJhYjIzNTk3MTFmM2E3MmFlMDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhZTgxZTZmYmMxYjU1Mzc2YmM5YmUwZTllYzJkNTAxYTA3ZmYxNmJmNjUwYjU3NjRlOGY2MDBmOWFiY2VjYTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRhMTZhZjYwMDdjNmM1ZWU1MjMwMjY4N2FlZDZmZWFjNTRmZjNkNDE2M2Y2ZWQwNDZkZmU2MTk3NjBmMzYzZDcifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_ebc0cf4461eb487c80909fa54075874e",
+      "statement": "ColumnReader opens files by reading only the header, footer, and metadata section (validating all CRC32Cs), then executes queries with zone-map pruning and late materialization: it skips row groups whose ZoneMaps cannot match the predicate, loads only predicate columns to evaluate row masks, then loads projected columns only for matching rows.",
+      "evidence": [
+        {
+          "resource": "repo://src/columnar.rs#L1599-L1700",
+          "version": "repo-lines-v1:sha256:653bdb116068ddb903fd9c1ceffc479a0cc17c1950196ca1580ed45a1f03fcfe:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhMjBiZGM1YmQwNzliZjcwMjllZDhhZDRlOGY1YzljYWIxYTFiZWNkYTE4ZDFjMjg1Yzc3MjExMjY1ODU0NjZlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIzM2YwY2IzMGIyYzE1MTJjYWY3NTE2MzA2MTVjMzFiYzY2ZTI0ODhhOTUwODYxZGY2ZjIzNDcyMjRlNTMwZTljIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIxMGMzYTdiMTg0NjhiNzI2NzUzM2U5ZmViNDgyMDQ3ZjY5YTAzNmRkZGI4NDkwZTVlNTE1NDFhNzVlMGViMDUyIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJjYWYyZTM0ZmVjM2YyM2M0ZGI0ODljYTA4MGYwMThkYzE4YzVkOWJhZTllYTYzYjQ1YTJlNDQyZWFjYjdmYWQyIn0"
+        },
+        {
+          "resource": "repo://src/columnar.rs#L1850-L2000",
+          "version": "repo-lines-v1:sha256:7e85bcf6e4d66905b9c68f23f5600844744a5d34f9a2c3fbf2b17efcbbed852a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJiY2U4OGViM2ZlNjg5ZDEzMWZmNDQ4MGVjZmY2MDczNGU2YTRlNzk4YjAwMDk5Y2VkNWE3ZjRkNDFlYWU1Mzk4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwZDYzZDNkNzI5YTkzZDBmNDFmYTI5NzA0OGNjYWFiNjA4NDgyZDU4YTQ1ODA2NGNhNDBhYzY4M2QzNTJmMDZlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyZTkyNDM4NmZjOWNlMzYyMDRlYmVlOWU1OWUwMzQ4ZWYyYWZjNTFkMTFiODZmMjQ5ZDhkOTQ1ZTcwNDY3YjE3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxOWU3NjM1NWNmMTE5OTQ4MGMzZjk5ODM2YjE0ODZjODQxZDg5MWZhYWQ5MDRjNjA4ZTA5MzAyMmQzNzU3YWVlIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_92d07c0804654632869b31d74c3935e1",
+      "statement": "ZoneMap provides NaN-safe min/max pruning with zero false negatives: it normalizes -0.0 to +0.0, tracks has_nan separately, and its may_match method is Kani-proven sound for all integer and IEEE-754 float values including ±Inf and NaN.",
+      "evidence": [
+        {
+          "resource": "repo://src/columnar.rs#L2073-L2134",
+          "version": "repo-lines-v1:sha256:adb135bfbc348bb96130d65a84cb38ba1a40e0038a5bc822141200d83cff97f8:eyJzZWxlY3RlZExpbmVDb3VudCI6NjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNlZmFiMTg3NTA0M2Y3NmExOTBlMDhiMjE2NDViOTdhN2I2Zjc2NDk4MjA3MmQxMjU3NGY1NzIxNWFkNWQ3ZmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJhMGVhMzVmMWM5ZjRhODBlM2YwM2Y3OWY5ZTYyNzI0N2JkNTNmY2FjOThhNjQ2ZmZjZjdlYmNkOTcyODRlODQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://src/columnar.rs#L600-L900",
+          "version": "repo-lines-v1:sha256:52c9d1e12451cae0578bf66d7a8f2311bd6bdf49953d2f5d4ff2c6bc5da87244:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkNDQwNDZkMzA0OGE5N2NiNjRlN2FhNzRlMTU5MDBlODQwNzBlNzNhMDU5MTUyYTIxNDY0YjZiYjdmMzg3ODAwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiZTZiNTYzZGZhYTg0OTI1OTY1MDJmYTcxMTc0NTU4MDJjNGIyMmMwMjA0ZTZjNDdjZDFhM2I4YzBiODViZjRiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiNjkyMTM1ZmY2MzEwMjhmNmQ2YmQ4ZTQ0NmE5ODRmZmJhZDkxMzYxMTNjOWVhNjAwN2RlNzU0MzVmMzE2NDRkIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzZTRkZjkzZWZmZmI5MTgzYmU1YjdiYTZkOTc5YTE2NmE2NzYyNGNjOWY2YzEzZmVjMDcwZTc1ZTdhNTM5NGUzIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_a660f5488afb4c52926a8f12e3fa8796",
+      "statement": "FilterConfig defines a compact pre-compression pipeline (typesize + delta/shuffle/bitshuffle flags) stored in column metadata; the pipeline applies Delta → ByteShuffle → BitShuffle on encode and reverses in-place on decode, with SIMD-accelerated kernels.",
+      "evidence": [
+        {
+          "resource": "repo://src/columnar.rs#L101-L135",
+          "version": "repo-lines-v1:sha256:de4ae4a49814583ec61d40998179273c22c20f21bba2d0de8d30969aad0db4ad:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlOGU0OTJhYmQ0M2U5M2QwNzQxZjhjMjQxMTczMmJmZTgxZTFhYWY0ZThhNzg2MTA4MzYyMWEwMWFjNDQ1MDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdlNjZlYTc3YjViN2Q3OTI5MTYzMGExMGY0YzYyNzU3MjJhMTc2YTExZTVjZTdkZWE3NWRjZDU5NTM5YzMyMTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE5ZTc2MzU1Y2YxMTk5NDgwYzNmOTk4MzZiMTQ4NmM4NDFkODkxZmFhZDkwNGM2MDhlMDkzMDIyZDM3NTdhZWUifQ"
+        },
+        {
+          "resource": "repo://src/filters.rs#L1116-L1190",
+          "version": "repo-lines-v1:sha256:9ccf6eed92bdd56047dcd6cecda06aaeb649861799d032afbaa31099291271d0:eyJzZWxlY3RlZExpbmVDb3VudCI6NzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAzOGExNWEwNDNmOTBjMjVkY2U1ZTQ2NjRkYmFiMGU5ZmJlOTg0ZmZhNTcyMTM1MDZlNzRhYTMzZGIxZGQzMWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFmODExOTk4YmYzMWI4Mjc4ODM5NjU3YzYxZDgwY2VjNDQyYzgzZGY2YWNmM2E1OGMxMmVlNGU4ZDQyNjVjYjgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJmOGIyYTAyMGQ5OTY3MTJhNDA5MDRiMDM3MTk1ODkxNWE1NTk5NzEyMjRiYzk0M2MwMzdkNTMzYzI4YWU4M2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZmMTg0NjdlY2Y5NTIxNTEyOGRmNThlZDgxZmNhYmFiOTc1ZTJkYmFmYjc2NTA0YTRjMjNiZjMwZDU4OGUzYTIifQ"
+        },
+        {
+          "resource": "repo://src/filters.rs#L121-L180",
+          "version": "repo-lines-v1:sha256:f5a00b6a1c3f6b768687a752e051c30934194ff4a94bbfa9ef9fb0ce5907b851:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ4Y2QxMTZkNzZhZDIyYjg2NmI1MzQ3NmJlYTBlYWUwMDgwZTY0MjFiZmM4ZTBiODU5MjE3NDZiYzRhY2I3OGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkODQ2YWY2OWEwZGFlZTVkZmQ5MWEzZmMxNjc4MDZiZTM3MmEzYzBmNGE2MDM0OWJlNWE3YmE2ZmY5ZDUzZTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlkYmNmM2ZjZTY1NTI5Yjg0YzQxNDYxODNkNDMwNjM5NjI0MjI4ODE5MzBmZjhkMTk3ZmRmMDBjZjViNTkyOWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdmY2FmYzcyYWM5M2ZjYmJiMWVkYTAwNzc3YWUzNzUyNzY5YmVlZWJkZDhhNTgzYTRkYmZhYTAwZTM1MWRmYzkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_eb14a518b3c340b19c6241d9e1e3652b",
+      "statement": "RowPredicate supports conjunctions (And) and disjunctions (Or) of scalar comparisons (Eq, Gt, Ge, Lt, Le, Between) over typed ScalarValue literals, with zone-map pruning via may_match_row_group and row-level evaluation via eval_row after late materialization.",
+      "evidence": [
+        {
+          "resource": "repo://src/columnar.rs#L1850-L1950",
+          "version": "repo-lines-v1:sha256:29161d7cd80c5f2996d0d5d8abaaccd5fb0d63462f8a49afd6d793442b2b031b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJiY2U4OGViM2ZlNjg5ZDEzMWZmNDQ4MGVjZmY2MDczNGU2YTRlNzk4YjAwMDk5Y2VkNWE3ZjRkNDFlYWU1Mzk4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiNjNhODQ1MDc0NzNhOGI3YTQzMmMzYjUwZDYyNDA2YzU0MTY3Y2MwMzc2ZDBmMmVjMDYwYzc4NDZhYmRhM2M3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyZTkyNDM4NmZjOWNlMzYyMDRlYmVlOWU1OWUwMzQ4ZWYyYWZjNTFkMTFiODZmMjQ5ZDhkOTQ1ZTcwNDY3YjE3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4ODk3ZjFlZWI5NjVhYmMzNDZiMDNkNzAzOGU2MjMwNTg2YmFjNzRjY2Y0Y2QwYzA0YzAzZmRkNTg0ZGRmMWFhIn0"
+        },
+        {
+          "resource": "repo://src/columnar.rs#L200-L350",
+          "version": "repo-lines-v1:sha256:5c7e61bfe7f6db013e67d024bda52cd857f91508598155ac4d03ab400068e4ff:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjMDU4NjcxYzYxZmE0MmNmMmEzYjc2MmQ3ZDM0MTgwZjkxMjg3NmY3NjZiODA1NDVlYjkzOGQyMWIyODkxOGYxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkYTI3YmI1OWE3ZjY0ZTE3MDhhN2I5YTA3ODZjMTAyM2E1ZWFmNjI4NzBkZmUwNzUwZTU1OTU4Nzk0OWFmZTg3In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_82076eec164249eaa3cfc4788e3b8a62",
+      "statement": "Each chunk is independently CRC32C-protected; ColumnReader::read_column_chunk verifies payload CRC32C, decompresses Zstd if flagged, unapplies filters in-place, and decodes little-endian bytes to typed ColumnData, while verify_all checks every chunk in the file.",
+      "evidence": [
+        {
+          "resource": "repo://src/columnar.rs#L1800-L1880",
+          "version": "repo-lines-v1:sha256:8a2e58d776b86072e52b501f4cbd0bcdd1df2a5f53847d4b82d9d4fa07dbee64:eyJzZWxlY3RlZExpbmVDb3VudCI6ODEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlZmJmNGY4Yjk3MzdmMTdkNDgyNzgxYWY2NzBkMjE1YTk0OThkZjU2YjRmZDk5OTNhOWQ2MDQzZGI1NTAzMTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNmZGU3MmEyZjBiYTIwNjI1N2IwNDZjZDI1MjgyODJhM2M1YTFhZmNiZmZiNGE5ZGJmMGRhY2Y5ZjQ4ZGMzY2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE2MmMxMzk0NjUwMmRiNjUyNDYwMTVhNzI2Y2Q1YmJkZmI2OTE1ODA1MmUyMjg4ZWE0ZGY1ZjhlMDE1YTE3N2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjczNjNhYTc5NjY1NzFiNGQ0OGRkMTM2NGQzMTUzZmNkNTg5MmM5NTIxY2RhZmI4MGQwZWMxZTBjYzJlYjYyNTcifQ"
+        },
+        {
+          "resource": "repo://src/columnar.rs#L2000-L2060",
+          "version": "repo-lines-v1:sha256:1074a59be3433308fcf0d1f0c396c5179505b7584e3496086c5360bca9cc8b41:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBkNjNkM2Q3MjlhOTNkMGY0MWZhMjk3MDQ4Y2NhYWI2MDg0ODJkNThhNDU4MDY0Y2E0MGFjNjgzZDM1MmYwNmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjllMmNmMmYzNzY3ZWY1ODQ5NzkwZjg3M2FjMmVhOWQ4ODFhODdlOWMyMjI5MTZjMGI2Y2M4N2NmMGNjZGI4NGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU4YjU2MTNjMjE2M2U4MDNmMjIyNDIyZDg1NjQ2Y2ZlZjk5NTY4MWU4NGYwNWUyMGQwZDhhOTk5ZjkwN2NkYTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU1OTgwZDFiZDk5ZGRiODAyY2Y5OGIwOGE0YzQ1ZGViNzIzZjM0MWE3OThmOTFlZTY5YmY4ZTAxMDI4ODUwNWEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_5087c7e79bc742a592d1d81d21a53da7",
+      "statement": "Default encodings: integers use Delta+ByteShuffle+Zstd(3), floats use ByteShuffle+Zstd(3); BitShuffle encoding is available for dense bitfields; ColumnEncoding::none disables all filters and compression.",
+      "evidence": [
+        {
+          "resource": "repo://src/columnar.rs#L101-L135",
+          "version": "repo-lines-v1:sha256:de4ae4a49814583ec61d40998179273c22c20f21bba2d0de8d30969aad0db4ad:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlOGU0OTJhYmQ0M2U5M2QwNzQxZjhjMjQxMTczMmJmZTgxZTFhYWY0ZThhNzg2MTA4MzYyMWEwMWFjNDQ1MDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdlNjZlYTc3YjViN2Q3OTI5MTYzMGExMGY0YzYyNzU3MjJhMTc2YTExZTVjZTdkZWE3NWRjZDU5NTM5YzMyMTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE5ZTc2MzU1Y2YxMTk5NDgwYzNmOTk4MzZiMTQ4NmM4NDFkODkxZmFhZDkwNGM2MDhlMDkzMDIyZDM3NTdhZWUifQ"
+        },
+        {
+          "resource": "repo://src/columnar.rs#L112-L135",
+          "version": "repo-lines-v1:sha256:df748d088b7dbed46c7189c9507caf6bc256486c5f2e7aafd45bb7251321b84d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3OGI4YjljMzNiOGRjMjNjMjY5ZTU4ZTU3ZTVmMGU0OGQxMDllYTc2ODM3OTI2ODNmYzgxMDI5YjhmNmY1ZTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNiYjYzNmEzZDQ1OTY2YTE4ZDBiNGMzMGU5ZjFiYzVmMWEyOTE0NWM1ZTIzYWI2YzU4NGFjN2YzMzJiZjViOTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE5ZTc2MzU1Y2YxMTk5NDgwYzNmOTk4MzZiMTQ4NmM4NDFkODkxZmFhZDkwNGM2MDhlMDkzMDIyZDM3NTdhZWUifQ"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-12-22T15:22:16.334Z"
+  }
+}

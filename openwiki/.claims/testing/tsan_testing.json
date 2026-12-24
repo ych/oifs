@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:c78f44e269d018f4b8ff828c67b1fb2d5a793e22a9dc8f9ee688afbd7fe22caa",
+  "pageVersion": "sha256:24d597802d28e3fbb05ac15ee8811b7ec60e13ed82c5b1ef2a42e4545cb8c1de",
   "claims": [
     {
       "id": "claim_a6750493d45a4249aff843ec899f04e3",
@@ -41,20 +41,6 @@
       ]
     },
     {
-      "id": "claim_98856f459cdb45deab9d8a45eefb8188",
-      "statement": "There is no tsan Cargo feature and no CI integration for ThreadSanitizer; TSAN tests are run locally using the nightly toolchain with -Zsanitizer=thread.",
-      "evidence": [
-        {
-          "resource": "repo://.github/workflows/rust.yml",
-          "version": "repo-file-v1:sha256:cf0b57623340f00c38a2aa27016cacd1b2fb6caac6caa5b74cfeafb4575c2462"
-        },
-        {
-          "resource": "repo://Cargo.toml",
-          "version": "repo-file-v1:sha256:d4240018093257a682d5605ca9be2df261f4675bd3d349896dab23c5672af899"
-        }
-      ]
-    },
-    {
       "id": "claim_4c477d81c65d4a30941bc71f813db0a6",
       "statement": "The rwlock_concurrency_test.rs suite stresses the DiskManager's internal RwLock and sync_mutex with 7 test scenarios including concurrent readers, mixed readers/writers, flush operations, compression/encryption pipeline, reader latency, sharded inode cache, and cache miss eviction contention.",
       "evidence": [
@@ -79,7 +65,7 @@
       "statement": "The DirCache (ShardedDirCache) uses 32 shards with Fibonacci hashing (0x517cc1b727220a95) to stripe directory indexes across independent RwLocks, so cold indexing on one directory never stalls lookups on other directories.",
       "evidence": [
         {
-          "resource": "repo://src/disk/caches.rs#L430-L495",
+          "resource": "repo://src/disk/caches.rs#L476-L541",
           "version": "repo-lines-v1:sha256:7ae556f95527159995c02dd519e3cda1aed1107c6372fcee9c191314a4ad9b5a:eyJzZWxlY3RlZExpbmVDb3VudCI6NjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRiNzExY2IzMThjMmM0YzRhMWVjNjhmZjE5ODUwODNjM2NlNzYyYWQ2ZTFmZDUwYjQyODU1OWJkMTI0N2JmOGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2OGM5ZDk0NTIwN2M5ZmI1YzgxNDcyZTkwZTNmZGFmOWI4ZDEwN2NlMjc4ODVlZDgwM2I2NTU0NGRlMWVlMzYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZjNDBiMGZmMGNhMjE4MmNhOTBmYzRlZTE2NDZiN2E1MGZkMjQ4MjFhN2UyZjIyYjUyZDllYWFmMDE0YjM0MDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhlOWI5ZjIxOWY1MjQ4Yzc2YTQ2ZjM3MTEwM2ZiYmIxNjlkZjZkN2M4NWViMTQ5ZjNmM2U4MmNlMDc4NWQ5NTYifQ"
         }
       ]
@@ -139,15 +125,15 @@
           "version": "repo-lines-v1:sha256:56bca8e1e0c11f7788eb2bf77f23dbcef279c969bb239aeb9058cd94a9c91034:eyJzZWxlY3RlZExpbmVDb3VudCI6NTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlYzczYjNlNTdjOGY5NTk3YmM5YmQ3ZmJkNTBiYmExMWQ0NjVjZWY4OWMwNDIzZWFlY2JkZTQ1OTZkMTgzNWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0ZTVmNDBjMzdmNmU4ODQ4MWU3ZGE0ZTgxODM5Yzk5YmY2Nzc0MTFjMzUyYTk3ZmQ2MzAxZjQyYmNkZDExMDUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRhYjEyNTU2ZTE3Y2I2MTYwMjVlZjI3NmNhMWQyYWYzMWYxNTU3M2FiYmRhMzhiYWU0NGFhOGUxOGI5ZDZjNGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNlNjQzMjg3MTUwZWJhY2RhYWRjNTA5MjM4NTYyMDk2NzAyYWMzMWY1MWRjYzIwYjE0YzYzMzE2ODZkYWI3ZmYifQ"
         },
         {
-          "resource": "repo://src/disk.rs#L3728-L3735",
+          "resource": "repo://src/disk.rs#L3809-L3816",
           "version": "repo-lines-v1:sha256:1032a31e210e171040c99166b6b828275a1ff8b920914963b23c00621a47fb37:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWMxZjhhMTQ0YWQ3NjNhMDYyNWYyMTQwYjY3ZmViZTU3YzFmYWY2OGMyOTJlNDVjZGFlMTI5MzA0Njg3NjU0OCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2U1ZTdjNDBjN2EyYTcyYmUwY2VmYTVlYjE1Y2M0NDI5ZTlmODQzMTdkZjM2MDQ3MGZiZmVmYTc3YWQxZTYyZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGVjZmY4ZDM1NzM3ZmQ4N2U0MTJkYjk1YzUzMDRmNzg3ZDA4ZjNhYWM0Njk1ZGQ3NTFhYTU4MTQwNWZhM2Q3YyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjlkNzNkN2QxYmE5ZGQzYTIxMjVhOTlhMTA0MjdmNzc1NTQ3ZjAwMWQxNzI3NzBmYTNlMjBhYjcyNmNhMDI4YSJ9"
         },
         {
-          "resource": "repo://src/disk/caches.rs#L495-L503",
+          "resource": "repo://src/disk/caches.rs#L541-L549",
           "version": "repo-lines-v1:sha256:87e6007260c15e23dddd1e503890ef5fb16312261a369ecdd486e55ced9c5c16:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjY4YzlkOTQ1MjA3YzlmYjVjODE0NzJlOTBlM2ZkYWY5YjhkMTA3Y2UyNzg4NWVkODAzYjY1NTQ0ZGUxZWUzNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTk1NjM5YWQ1NzRmYmFlMWJiZjdmMGNlMDA0YWMwNmIxOGM3MDU4MGVjMzI4NDI5M2I0NGY4MTQxMzg1Y2M1YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGRiYjU5ZDRkMmIyY2YxMmNiOTUxODFlNjJiMjIwZDBjMmY5YjI2ODlmMGE3MjlmNzMyZDIzNTBlMTQ4NmNjNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiM2E1MDc5MWNkZjQxN2ZmNjNlZGVjNDBjYjVlN2U1N2UxZDZmMDUyMDg0OTYxNGFiMjdhMDAwOTk3MjAxNzY0MCJ9"
         },
         {
-          "resource": "repo://src/disk/caches.rs#L643-L653",
+          "resource": "repo://src/disk/caches.rs#L689-L699",
           "version": "repo-lines-v1:sha256:b2f6df3aee8395edc11497b7e4b56752d7a8cd92bead347ed96cad725f575d5d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjRiODA5NDJiOGY5MWRhYTJmZThkMzAzZmZhNDQ0NmExMjRiOWQ1MmJmYzAxMjM1MjczODg4Nzc0MjgyMzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwYjY5MDJlN2YxODU0MGUyYzExMTdhNDllNjNiNzlkMDQ2NTIwMGUzYzM0NWFlZDI2MmEyODIxNGU3MzRjOTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRlZjFkMTkxMWYxYTM0OWJmNDUwOTczZmI2ZGQ4OTcyNDhkZjJlNzZmMTlkMmU3MmYzOWY4YjJjNDQwMDAxZGUifQ"
         },
         {
@@ -159,7 +145,7 @@
           "version": "repo-lines-v1:sha256:afc55fed35d984963d47f0689680c77631d1d73840c888b11ce869189e6042cb:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmJmMzZhZTQ0ODdkZjAxYWNhNzNlMWRjNmVmMTgwYjI5YjNkMDczMmIwNWMwZWZjYTk2YTgzZjhjNmRkMjQzMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODMxY2EyNzBiMWU2YjJlMWEyMDdmYTAzNWI4Mzk0NWI0OWM0OTA2ODZjZjk0NzBmNjdmNmJhMWZkNzljN2QzMiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGI5Mzk5MDM1MzhkNzcwNDhjNzY4NWFhNzdkMjQ4YzI3MDFjMzc2OTVlNDYzZTJkY2FhZjg1NmExYzljODcwNSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOTc5YTI5MjQ5NmEwMjBhMWQ0OGJjN2IwNWVmMTZkYjhkNjViZjdhNzNmMzZmOGU5ZDdiN2VhNjJmOWM3MzU4OCJ9"
         },
         {
-          "resource": "repo://src/lib.rs#L115-L159",
+          "resource": "repo://src/lib.rs#L211-L255",
           "version": "repo-lines-v1:sha256:7da3acf9c5cade6dd89dfd2cbf85b43739e6b1eeb70571ea915ba5937d6bdc05:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjViMWZlYTQ3MjBkNTUyOTJkY2MzNjJhMGIyMGUwMjIyYWM3YTFjMzg2NDViM2I0ODNmNzA2ZTJmY2U0ZTc1M2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIxZTE5OTQyNjNhNzNiYjgwMTc5YmI5OTQzNDljOWI3YTBhZmMyOGYwNjBkZTk0YzRjZjY2M2M0MTJlNDM0ZjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI0OGY1ZjE4N2VhZjc5MTlhY2YxNTkyNzhhNzE5YjAzMzJjY2RjZWMzNjEyYjM4ZGI3YTFmZTBjNjc1MjNhZTgifQ"
         },
         {
@@ -213,8 +199,8 @@
       "statement": "Two lock-free 16-shard payload caches use atomic entry_count fast bypass: ChunkReadCache for seekable 64K sub-chunk decompression (key: inode_id, chunk_idx, raw_entry, valid_len) and DecodedBlobCache for positional read_at on non-seekable compressed/encrypted files (key: inode_id, size, compressed_size, first_block, nonce; 2 entries/shard, 16 MiB/entry, 32 MiB global cap enforced without holding two shard locks).",
       "evidence": [
         {
-          "resource": "repo://src/disk/caches.rs#L1-L340",
-          "version": "repo-lines-v1:sha256:669d1ee562daa776ef4590d98639be0f55120c1448fa7b5045b77294de2e6ff2:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlYzU2ZDNkNTIyMzNkZTRmYzY2ZGFlNjc3YmVhNjVlNjRmM2U2MzgwMzk2MjRjNTBkOWU0YjJhZWI2MjdjOTZkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwNjZiNmQ3ZDNmNTA1YzEzN2EzM2I5MDg4NTk5MWI0OTAwZDhjYzIxYWUwMjYwMzgyNjYzMDBlMzQ0NDY1MTM3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0ZTM2MWM5YTgxYzUzNDY5OTYyZTYxMWYxYjMwNWU0NzdmOTkzZTUyNzg1NWZlZTA1ZTc2MTI3Y2UyNTFhOGVkIn0"
+          "resource": "repo://src/disk/caches.rs#L1-L359",
+          "version": "repo-lines-v1:sha256:732c703ab8e5fd15a6d8b7ac62bb8cece0a055f1a4df1d07c6c5e5ce1117e91a:eyJzZWxlY3RlZExpbmVDb3VudCI6MzU5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlYzU2ZDNkNTIyMzNkZTRmYzY2ZGFlNjc3YmVhNjVlNjRmM2U2MzgwMzk2MjRjNTBkOWU0YjJhZWI2MjdjOTZkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwNjZiNmQ3ZDNmNTA1YzEzN2EzM2I5MDg4NTk5MWI0OTAwZDhjYzIxYWUwMjYwMzgyNjYzMDBlMzQ0NDY1MTM3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0ZTM2MWM5YTgxYzUzNDY5OTYyZTYxMWYxYjMwNWU0NzdmOTkzZTUyNzg1NWZlZTA1ZTc2MTI3Y2UyNTFhOGVkIn0"
         }
       ]
     },
@@ -223,11 +209,11 @@
       "statement": "ShardedDirCache uses 32 shards with Fibonacci hash (0x517CC1B727220A95) on dir_inode_id; each shard is RwLock<FxHashMap<u64, DirIndex>> with CachePadded; cold indexing (>8 entries) builds index outside the shard lock then installs atomically; invalidate/clear use write_unpoisoned for poison recovery.",
       "evidence": [
         {
-          "resource": "repo://src/disk/caches.rs#L379-L427",
+          "resource": "repo://src/disk/caches.rs#L425-L473",
           "version": "repo-lines-v1:sha256:18413332297c6bf129cf22967bac15182c9228c3dd3298da82d8295ce8687772:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkNDk2OGQyYjYyMTVlM2MyYjAzOWQ1N2E3YjEwYmNjYWFkZTUyYTQwNTE3MTBiYTI5OTk2Nzc0MmRhMjE1ZjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQxMGM2YTZiYzAzOTEwNzRmM2JmYWFhOGYzNGNkNWNiMmRjYjk0NWM2OTlhMTdkMDBkYmRhOWFhYzg0Mzc0NDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg3NTk5M2MwMDNlZGI0OGY5YmUzZWYyYzdlYTU2ZDkyZWFkNWRiYWE5N2Y0MDAwYzAwODYzODQ4M2ZmZTQ5ZDIifQ"
         },
         {
-          "resource": "repo://src/disk/caches.rs#L480-L520",
+          "resource": "repo://src/disk/caches.rs#L526-L566",
           "version": "repo-lines-v1:sha256:f858f91a25883f23235ba987560ad24529cdcc8b4b8ae44e42a7e9ca23d36616:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3YzBjZTIwZmRkMmE3YzYwNDQ2ZjlhZjE1NGViMjJhNDgwMjU2MjZmODBmMDExODE2OWJkNTczNzYxNDg4NzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM1ZmNmNWU5NGY1YzhmMTI4NGZlOTVlYjIyMmUwMzFjN2M5NmYwYTE0YTQxMTZjOWNlNThhODZhMDY3YTkyMWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhmNTkwMTg2MzhlNmQwODE3YzIyZmFlZDRkY2I0ZmM5ZjIxNGIxZGIyZGUzY2M2NjY1Y2NjYmY0ZWMxNmIwNjQifQ"
         }
       ]
@@ -237,7 +223,7 @@
       "statement": "BoundedInodeCache uses a lock-free SeqLock front-end over 32-shard Second-Chance Clock eviction; readers are optimistic via sequence counter, writers exclusive; it does not use poison-recovery helpers (plain .lock().unwrap()).",
       "evidence": [
         {
-          "resource": "repo://src/disk/caches.rs#L643-L653",
+          "resource": "repo://src/disk/caches.rs#L689-L699",
           "version": "repo-lines-v1:sha256:b2f6df3aee8395edc11497b7e4b56752d7a8cd92bead347ed96cad725f575d5d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjRiODA5NDJiOGY5MWRhYTJmZThkMzAzZmZhNDQ0NmExMjRiOWQ1MmJmYzAxMjM1MjczODg4Nzc0MjgyMzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwYjY5MDJlN2YxODU0MGUyYzExMTdhNDllNjNiNzlkMDQ2NTIwMGUzYzM0NWFlZDI2MmEyODIxNGU3MzRjOTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRlZjFkMTkxMWYxYTM0OWJmNDUwOTczZmI2ZGQ4OTcyNDhkZjJlNzZmMTlkMmU3MmYzOWY4YjJjNDQwMDAxZGUifQ"
         }
       ]
@@ -275,22 +261,8 @@
       "statement": "Sync mutex hierarchy: main state protected by RwLock<DiskManagerInner>; dedicated sync_mutex for flush/flush_async coordination; lock ordering always acquires sync_mutex before RwLock write guard (or only sync_mutex for pure metadata sync); readers take only RwLock read guard.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L3178-L3181",
+          "resource": "repo://src/disk.rs#L3251-L3254",
           "version": "repo-lines-v1:sha256:244d8ef3ba311c8546728231a38661b5983e436c8cb9d5f0623ce380d5f773db:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjgwOTUyY2UzOTYyMzM1NDgyZjYxNDQyYWVkODQ5ODA0ODA5MGRiZjBmYjJjOTMxY2UzZWY2Mjk2OGJiM2Y4MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTIyYjZhMzcwYWMwMjViYjMxMzA0YTQwYjZjZWM2MThlNTQzYTRlYjcwNzMwMWU3NTU2MmZkMGIwYTQwYmFiNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjJmMjMxZGUwMmIwYjZiMTQ1NzM0ZDgwM2VmZGE4MTViMGE2OWFlZDRhOGM2MjFiZGUxYTQ3NDNmMzEyNjkzNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjkxZGEwZTA4ZWZiMDdlYmFhOTAxMjYxZWJmYWM1NDA4MTYzOTdjOWMwNTVkYzkwNDI4YjI5OWM5ODdlNzkwMSJ9"
-        }
-      ]
-    },
-    {
-      "id": "claim_3d8b552f75f34416af8ff93034c1b7d8",
-      "statement": "GitHub Actions CI (.github/workflows/rust.yml) runs cargo build/test with mcp feature and cargo-audit security audit; no ThreadSanitizer job exists; Cargo.toml defines features default/cli/mcp/io_uring/blosc2 but no tsan feature.",
-      "evidence": [
-        {
-          "resource": "repo://.github/workflows/rust.yml",
-          "version": "repo-file-v1:sha256:cf0b57623340f00c38a2aa27016cacd1b2fb6caac6caa5b74cfeafb4575c2462"
-        },
-        {
-          "resource": "repo://Cargo.toml#L1-L92",
-          "version": "repo-lines-v1:sha256:d4240018093257a682d5605ca9be2df261f4675bd3d349896dab23c5672af899:eyJzZWxlY3RlZExpbmVDb3VudCI6OTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhhM2NkNWE4MWIzZjlhNjIxYWE0OTNkOTBjNDVmNDJhYjU3MWQ0ZTQyYjhhZTVhZmYzNTFjYjBhMDJkMDZkODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
     },
@@ -300,7 +272,7 @@
       "evidence": [
         {
           "resource": "repo://Cargo.toml",
-          "version": "repo-file-v1:sha256:d4240018093257a682d5605ca9be2df261f4675bd3d349896dab23c5672af899"
+          "version": "repo-file-v1:sha256:b522c672ea61a8ac8e881bdeb8861fc15f84351a438c0cd43ed171c64fa26d5a"
         }
       ]
     },
@@ -317,10 +289,50 @@
           "version": "repo-file-v1:sha256:e784b2765ae32b3fa687c1e11e9678727b5f05ba2c3f27b71561fe4166ad78b7"
         }
       ]
+    },
+    {
+      "id": "claim_bc6e3a3e47f64ef7b2f4ca987ca25350",
+      "statement": "CI includes a dedicated sanitizers-tsan GitHub Actions job that runs on ubuntu-latest with a pinned nightly-2026-08-21 toolchain (with rust-src component) and executes ./scripts/sanitizer_check.sh tsan.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/rust.yml#L115-L126",
+          "version": "repo-lines-v1:sha256:b3fb0a2fee5a43eedf10674d63582ea9df7f7c41a9c96dad841096635a599bc2:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVkNjg4ZjljYmMxNGIwMzY0YTJjMmYyMWJmZWQ5YzI1NGM2YjY4YWE4NzViODEzZjM3OWNiZGVlYTk4YmJiY2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU3YzQ3MTA1YjYzOTVkZjQ3NDA1YjY5ZTI0ODhiMzhmYmM0YmJkZjE3YTg0YjJhNmIyYTU1NDUwMWU3ZDJiYmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVlYTgxNzBjN2Q3ZTBmNjg5MDcwMjM5YmM5OTE1MjkxYWZjM2Q3Y2Y4ZDQwZTYyMjZhMjU5YWZjNDNmMjI5ODciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY0NmMyYWNmYTk3M2QwN2UzM2I2YzBkYzM4MjZmZTA4ZjA5MmUzZWQyZTRhOGRlMTQ2OTk5OTZkM2FkNTZhZmMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_2de3fcd1d15f49fbb7c9cebd3eb6e9b1",
+      "statement": "The sanitizer_check.sh script has a tsan mode that runs 9 specific test binaries: rwlock_concurrency_test, concurrent_same_file_test, fuse_test, zstd_context_pool_test, session_and_cache_test, cache_coherence_and_simd_filter_test, shared_pool_test, seekable_chunked_concurrency_test, and shared_volume_test.",
+      "evidence": [
+        {
+          "resource": "repo://scripts/sanitizer_check.sh#L67-L90",
+          "version": "repo-lines-v1:sha256:92f96f4790f26b8dffaa2abd5427917b21b79c0092cd91db477a3ce1811ea5b1:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUyOTcxZjYzODdmMTE0NjE2Y2VhM2M3NTgwY2ZlZTdkZDY1MWQ0Mjg0NTAxNTg0YjkxNTk3ZmQ3ZTA2OTExMGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE1MmUyNjE5Nzg1MTZiMGRjYjI2ZGVjM2ZkYzJhMjAxM2FlODcyMjQ4ZDk3NDg4YTExNmY5ODFjYzY1NTNlN2YiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZkYjIxNzIxYWQ5YjNlNGNkNjgzMmU3YjliZDk2OTU0YmJjMjgyOWY4N2IwNTlhZDUwMWYwNGE2NDU2YTdhNzciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM5OTUyMTFkMGVkMWI2MzY0M2I2OTIzZGU4ZTE4MTExMjM5YWI3N2M1MzlmYzM0MGI0NmI1MTJiMzllY2EyOWEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_e644ed60424f40a88bda7398977a147b",
+      "statement": "The TSAN test suite can skip multiprocess tests in shared_volume_test by setting TSAN_SKIP_MULTIPROCESS=1 environment variable.",
+      "evidence": [
+        {
+          "resource": "repo://scripts/sanitizer_check.sh#L81-L88",
+          "version": "repo-lines-v1:sha256:4e46925d1e0cdff3dba2d76afad5dfb3df16faaa079827a84c01a6e421e15729:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjhiYTA3NGZkMGJiMWFjZDFkN2IxNzk0ZjVjMDcwZTJjODViMzZjN2NmNjgzNGI4MzRkMDViNTNiNzIyYWM4MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTcwYmIxM2NmODQ3NzllODVlZDUzMjcxZmYwNzU5MjY1NTQ1OWUyZTI4ZmI1MzA4NGRhNDE5ZDRiMjJhOGNkMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzQ1NTc2ZmEwZjlmNzQzYWNjNThkMzk4Y2U1ZWMzMWY3OTBjNmNjZjYwODNlZDg4ZmU3MDg0ZjMxM2VjOGE1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjBiNWVlMmM2ODgzYzViYmQxYjRkNTJhYWQ5ZmFhNDk4Zjc5ODM1YWYxZWI0ZDFmNDRlZTNkMzQ3ZmNiMTZiOCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_8bdb30a5f7da4e80b3e9e96aa83c466b",
+      "statement": "No tsan Cargo feature exists in Cargo.toml; features are default/cli/mcp/io_uring/blosc2 only.",
+      "evidence": [
+        {
+          "resource": "repo://Cargo.toml#L70-L75",
+          "version": "repo-lines-v1:sha256:42ff859ee55ef00375c74e8eef51f9c8150063c86a80799d41a13ea074663779:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjAyMjA5MWMyNTNkYTc4YTIxNDdhYTc0MTk1ZTkzMmY1ZTY5MzljZTBiY2U5ZmM4MDEyNDYxYjM5NjY2OWVlYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGI5MTk0Y2U0YzQ5YzMwOTY4NTE5MjY5YWIzZWI1ZTQxY2ZhOWJjMTA3NTQyZGVkODllNTk1ODc1ZjhmNDg1MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzQ2ZjNkYWU0MzFhNzY5MWFkZTFkMjg3NjRhOWIwMDFjNzg3OWVkOGNjZTQ3NjFhMGUzZDY4NTU1NTI1ZDQ3MCJ9"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-19T13:40:22.687Z"
+    "at": "2026-12-22T15:22:16.334Z"
   }
 }

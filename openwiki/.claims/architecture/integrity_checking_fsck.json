@@ -1,31 +1,7 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:2837a604d9e767fe9f33196b29372783352f6d14b0014464eef758d0a645977f",
+  "pageVersion": "sha256:099be3c2c684e1069a9c9ecc33289ea8650ff78a0ca79d49d8a513fd90540058",
   "claims": [
-    {
-      "id": "claim_d7ca918549b14cc1b21b3120633470f4",
-      "statement": "DiskManager::verify_integrity harvests allocated inodes and data blocks from bitmaps using inode_bitmap_slice() and data_bitmap_slice(), then traverses the directory tree to collect the inodes and blocks that are actually reachable.",
-      "evidence": [
-        {
-          "resource": "repo://src/disk/maintenance.rs#L2203-L2219",
-          "version": "repo-lines-v1:sha256:46777b3f835c42816fa791680f5afd6fb7a5cd566cc3f5a332d7938a07d016d5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzNjE4NTY3ZjMzNmZlZjcxYWUyNWJmZmE2ZWIxODljYjVlM2ZjZWE0MWVmOWJhYjIwNzliMTk2MjMxZmFhODgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjOGEwZTNlZGI4ZGE0ZTA5MGUwY2NhYzc1M2UzMDdjYTBlOWQ3MDcyNjdhMTRlZjcyODhlODdmYTdiODY2NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRiODVhYjZhM2UyODlhZDQ5YWMwODE0MWRlZWQ3NGY1M2I0OWIyYjNiMzM0MmYyNjhkNWU0OTJhYjdhMTUyY2UiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE5M2QwY2FjMzRjZjVkNGUzZjRiNTZkNTI5YWY2ZWIyMjk1YzdmNjcyYWVmMjkyMDUzNDBlZDlkNzU3MmEzZDkifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_caa18cef63d145e481b9530f7839e889",
-      "statement": "The fsck scanner resolves physical block pointers for every reachable inode across direct, single-indirect, double-indirect, and triple-indirect tiers, tracking blocks referenced by more than one inode.",
-      "evidence": [
-        {
-          "resource": "repo://src/disk.rs#L5023-L5193",
-          "version": "repo-lines-v1:sha256:da9b09d95e5abcb0ec2053167cb38ec3ce9db506166533d2a633323f584d0629:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjNzAwZjU1N2EwOGFhNmQ2N2JhNGMwNWJiYzI4YzYwNjFkZDVlMjE0YjgxZjllOGZjNGI0MTUzZjg0ZWE5ZWZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyNTViMmRiODFhYmJhNTZlOTI0N2JiNjA4ZGZiOTk4OTQyOGFkY2Q4MGM3NzA0ZGJlNzY1ZTgzZmUxNTk1NTA0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwNTM0NDM4NWNhMDk4YjI2YWE4Yzk0MTY5ZWI5MTdiYTI1Mjg1YjhlMTlkNDRhY2Q4ZjI0OGQ3NTZjNmY1NDY1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzZWI5NjY1MWU4ZjMyNzZlNmFmYzE4MThmZjE5NGM3OTJjZDM5MmU4NWJkMTc3NmUxOTk1MjZjOTcxMzE5NDk1In0"
-        },
-        {
-          "resource": "repo://src/disk/maintenance.rs#L2079-L2110",
-          "version": "repo-lines-v1:sha256:b6fde841aacca08004c078e2e675db7eee0ea23f7da681919787238c09a3b130:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM3Y2ZjYjE4MmYxZGM4NTQyYWM5ZjUwOWQ5MDkwMmNkZmZjODU1ZDFhZDlkYjZmNDBhZDI1YjE4NWYyMzgwYWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNkMTExNDYyOGNkOWFjOThhZWZhNmM0ZGI2NmFhNzcwNGZlMzlhNTA5NzUzNjE5YmZhZjI4MzgwZWQ2YTJlYzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ2MDllZDdlZDkwOTczYTEyNWQyY2YwYWZiYTY4NmY4YzNlZjA3MTAxZDhiM2U2ZmY5YzM3NTU0OTc5Y2RhOTAifQ"
-        }
-      ]
-    },
     {
       "id": "claim_272ee60da04743bbab167a2e7089df50",
       "statement": "Integrity checking computes set-theoretic differences between bitmap allocations and directory reachability to detect orphan inodes, leaked blocks, missing blocks, cross-linked blocks, and corrupted inodes.",
@@ -41,42 +17,8 @@
       "statement": "FsckReport records structural consistency via an is_clean flag alongside sorted identifier lists of orphan inodes, leaked blocks, missing blocks, cross-linked blocks, and corrupted inodes.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L354-L366",
+          "resource": "repo://src/disk.rs#L373-L385",
           "version": "repo-lines-v1:sha256:3bc416e748d118fc94efbca07ad9ebd4d7efa39cdcf2f7da06767e8497acf16b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczNjc4NjY2ZGY4ZGI4N2MxNDM1OThjZmEwMWI5YmZiM2U3NmE5NmEyMzI3N2ZhNzhkN2UyNGE0OTA1N2QwMjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiMWQ1Zjc1NDgyZDk2NDRlNzM1ODJmYWY4N2FmZjA0Y2Q2NDUwN2UwZDI2MWE3ZTE3MTkwMDExNGNjOWQyZTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdjNmU5YjEyNjNlOWRmZGFiMzFkYTFjODJhOGVmNGM2M2IzN2YyNzIxODA2Nzc2ZGEzMGU5YmQzODA4MjUxOWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgyNzE4YzQ1NGQ4NjQzZmY2ZTUwMzllMjQ3NDNjZGZmMTJkYTg5Zjg3MzAwMTRhYjhmM2M2ZmVlODAwMDVkYTkifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_4fdbaba3e5bb416cbe1e88bf027485c2",
-      "statement": "ImageBacking::is_journal_clean_read_only performs strictly read-only verification of journal cleanliness by copying the journal region to memory and checking pending_transactions() == 0 without any disk writes.",
-      "evidence": [
-        {
-          "resource": "repo://src/storage.rs#L3551-L3611",
-          "version": "repo-lines-v1:sha256:808afaaa50eac040e175dac9f8393ef32dda2af1f099fd9448e75128852dcf62:eyJzZWxlY3RlZExpbmVDb3VudCI6NjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMzJkY2I0YjIxZGQ4YTE3N2I1YTFhYjQ3Njk2MTM2YjI1MTgzZmQ3YTUzNWQ1MGZjMmMyMTRkMjcyYzk1MDciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwYmVmZjU1Yjc0OWQ1ZmYzNDRiYmRkMGQwNGM3NGYzY2JhMjMyMzc4YmNjNjA3Yjc0ZWI4OWUxZTA3ZDE5NWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1NTM1OTMxNWVkODUyM2IyMWMxZWQ5ZmU2Njk3NGU4YWE5ZmNjYWE0YzFmOTFiNmIyZjliODU1MjBiNGEyZTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA3YmI5MzljZjFhMjE2NzNlNTJiM2ZjNjNiN2YxMDY1YmQ1ZmE3OTBjNGUwN2IxMmQ1MTdlNDI3ZWNhNzNkN2QifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_0586d5973e6d40b0986351cb3f250b3c",
-      "statement": "Read-only mounts of journaled images reject images with unrecovered journal transactions via validate_read_only_journal_state, failing with a clear error and zero disk modifications.",
-      "evidence": [
-        {
-          "resource": "repo://src/disk.rs#L2305-L2315",
-          "version": "repo-lines-v1:sha256:7f83a4b4e40af877a8e9b1df05f11f53fc052e7a3496efb331a5983be8740866:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhYTc4YTVkZGIxNTA2ZjEzY2RkOGE4NWVmNGI3YTNhZGQ1NDc0ZTIyMzZkYjg1NzdkMThkNjVhOGIyNzBjMjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRmOTRkOWRjZjUxZTMxMjRjZTdhZDc0YzE1YTExNGY4YmQ0MTlhODE3ZGFiZjUzZDliOTk2Y2IzYjg5ZDM1YjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcyNTc5M2ZmNGY3MmQ5YjU4MmQ4ZWJlZWZmMjA5YTI4ODAzNTExMTc1NzUyZTU3NTQ3ZTdmNTUyZTUyZjVmMDkifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_955ede2e730449d68d9a5d276214cc10",
-      "statement": "Journaling makes fsck a diagnostic tool rather than a recovery tool: mount-time automatic replay via recover_journal redoes committed WAL transactions before publishing the DiskManager.",
-      "evidence": [
-        {
-          "resource": "repo://src/disk.rs#L3644-L3720",
-          "version": "repo-lines-v1:sha256:ca58dbc8ddefd6c8936a7723551bc81d6c8d47d086aa401c0b6e2a014094ac62:eyJzZWxlY3RlZExpbmVDb3VudCI6NzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4MmRkMGYzZTM1OWUyOTFkZDg5NzcxNGM1MjYyNjRjMGQwMzg5NDc5MzMxNTRmZGIzZjU3ZTcwNDNjYzU2ZjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3ZjY4ZDZiNjA4YzBlOWQ1ZmE1N2IyMWFmNDU5ZWI4ZDdkZDIxNmU2Y2FlMzY3OGQxNzUxZDRkMzNiMTVkYTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzODUzNmMxNDYyZTNjMDkwMWViZDhkYjFhMDcyZjJmOTY4ZWU1NDRkMmZkMDU2YzA5MDIwY2RlYzk3ODk3NzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUyMzFlMWVjYjY2NDdhYWExOGZlZjRkZDY5YThiODA1NmUxMGRjNzY1NjM1ZDRmM2YwM2MzYjQ5NTgxZmQwZTkifQ"
-        },
-        {
-          "resource": "repo://src/disk/maintenance.rs#L2008-L2026",
-          "version": "repo-lines-v1:sha256:93bf667a1eea2952b2b9922a87ec1f6dbfe49ee84408d4e3f03795a6c191dae3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5NDFhNTg3ZTAxOWY2ZjM2OTY2ZTE4MWQ0YTUyY2Q5NTdiYTk3ZGEyNWU1ZmNlMzhjYmJkMjlhMzlkM2ZiZDYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3MmZhNjM2MmQ4ZjViOWMxYjZhMGRmOTJhOTIzZWU2ZjlmNzY1ZGFlMzFhNDhmMTA3MDQ4YTZkODEzN2IwNTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkMDJlMjcxNTExNjdjZmI5ZTFjMGY2YTE5MWI4M2EyODk0YjRhMThlMTAzYjY5ZjI5ZTBjZDliMjVjYzNmNzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjliMTE1YmJjYmI2NGNkY2I4ZWFhOGU0OTU1ODY5OTYwMDRkMDU5OTU2YTdjMjgwMjA0NmJlYjEyYTk2NjMzOTQifQ"
         }
       ]
     },
@@ -95,7 +37,7 @@
       "statement": "Chunk reference validation expands ChunkEntry (start_block + block_count) into contiguous physical block runs, and detects deduplication by flagging any block ID visited more than once across all inodes as cross-linked.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L5023-L5193",
+          "resource": "repo://src/disk.rs#L5104-L5274",
           "version": "repo-lines-v1:sha256:da9b09d95e5abcb0ec2053167cb38ec3ce9db506166533d2a633323f584d0629:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjNzAwZjU1N2EwOGFhNmQ2N2JhNGMwNWJiYzI4YzYwNjFkZDVlMjE0YjgxZjllOGZjNGI0MTUzZjg0ZWE5ZWZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyNTViMmRiODFhYmJhNTZlOTI0N2JiNjA4ZGZiOTk4OTQyOGFkY2Q4MGM3NzA0ZGJlNzY1ZTgzZmUxNTk1NTA0IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwNTM0NDM4NWNhMDk4YjI2YWE4Yzk0MTY5ZWI5MTdiYTI1Mjg1YjhlMTlkNDRhY2Q4ZjI0OGQ3NTZjNmY1NDY1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIzZWI5NjY1MWU4ZjMyNzZlNmFmYzE4MThmZjE5NGM3OTJjZDM5MmU4NWJkMTc3NmUxOTk1MjZjOTcxMzE5NDk1In0"
         },
         {
@@ -129,22 +71,12 @@
       "statement": "fsck is diagnostic-only with no automatic repair; manual repair procedures differ by severity: orphan inodes and leaked blocks are safe to clear; missing blocks and cross-linked blocks require manual investigation and data copying; corrupted inodes require clearing the inode bitmap and treating referenced blocks as leaked.",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L354-L366",
+          "resource": "repo://src/disk.rs#L373-L385",
           "version": "repo-lines-v1:sha256:3bc416e748d118fc94efbca07ad9ebd4d7efa39cdcf2f7da06767e8497acf16b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczNjc4NjY2ZGY4ZGI4N2MxNDM1OThjZmEwMWI5YmZiM2U3NmE5NmEyMzI3N2ZhNzhkN2UyNGE0OTA1N2QwMjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiMWQ1Zjc1NDgyZDk2NDRlNzM1ODJmYWY4N2FmZjA0Y2Q2NDUwN2UwZDI2MWE3ZTE3MTkwMDExNGNjOWQyZTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdjNmU5YjEyNjNlOWRmZGFiMzFkYTFjODJhOGVmNGM2M2IzN2YyNzIxODA2Nzc2ZGEzMGU5YmQzODA4MjUxOWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgyNzE4YzQ1NGQ4NjQzZmY2ZTUwMzllMjQ3NDNjZGZmMTJkYTg5Zjg3MzAwMTRhYjhmM2M2ZmVlODAwMDVkYTkifQ"
         },
         {
           "resource": "repo://src/disk/maintenance.rs#L2008-L2026",
           "version": "repo-lines-v1:sha256:93bf667a1eea2952b2b9922a87ec1f6dbfe49ee84408d4e3f03795a6c191dae3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5NDFhNTg3ZTAxOWY2ZjM2OTY2ZTE4MWQ0YTUyY2Q5NTdiYTk3ZGEyNWU1ZmNlMzhjYmJkMjlhMzlkM2ZiZDYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3MmZhNjM2MmQ4ZjViOWMxYjZhMGRmOTJhOTIzZWU2ZjlmNzY1ZGFlMzFhNDhmMTA3MDQ4YTZkODEzN2IwNTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkMDJlMjcxNTExNjdjZmI5ZTFjMGY2YTE5MWI4M2EyODk0YjRhMThlMTAzYjY5ZjI5ZTBjZDliMjVjYzNmNzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjliMTE1YmJjYmI2NGNkY2I4ZWFhOGU0OTU1ODY5OTYwMDRkMDU5OTU2YTdjMjgwMjA0NmJlYjEyYTk2NjMzOTQifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_3c4a4dd4cd8c42f598e85e9cf0fc1596",
-      "statement": "Read-only journal cleanliness verification via ImageBacking::is_journal_clean_read_only copies the journal region to memory and checks pending_transactions() == 0 without any disk writes, used to reject unrecovered images on read-only mount.",
-      "evidence": [
-        {
-          "resource": "repo://src/storage.rs#L3551-L3638",
-          "version": "repo-lines-v1:sha256:681956f577c8aec8b08c0ed6bbef31bed121e998f34707584b424ae75f613544:eyJzZWxlY3RlZExpbmVDb3VudCI6ODgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMzJkY2I0YjIxZGQ4YTE3N2I1YTFhYjQ3Njk2MTM2YjI1MTgzZmQ3YTUzNWQ1MGZjMmMyMTRkMjcyYzk1MDciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhNWQxMDUyODc2NTA3NmNkYzQ2YTYzMDBiM2YzNTU5ZTUwOTQ4NDRjNmJmZmU0NDg5MmM0ODI0MzgyN2YwNzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1NTM1OTMxNWVkODUyM2IyMWMxZWQ5ZmU2Njk3NGU4YWE5ZmNjYWE0YzFmOTFiNmIyZjliODU1MjBiNGEyZTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE5NWVmZDI3ZTgwOThjYzFlNTg5NDA2NGYwNDM1NzIwMDg4YzZhNzA0NzQwOGU3ODVkYjQ2NWEyYjdjMTYxZjcifQ"
         }
       ]
     },
@@ -161,10 +93,172 @@
           "version": "repo-lines-v1:sha256:3de32c6ae47569fc3d55b06a1260303f6c6de5067fc16ad3180b3f2605572ddb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliMTI1ZTRmZWM5ZmE2MTI3MDJiMjZmYTNkYzM1NTJkODY2NWY0MTI3ODY5YjA1ZGJlYTk1MjY4YWUzNjE1MDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcxMTZkM2U5NGMxYmI1OWZiNGE2YzhlZTk5YzhjYTQzMjcwMjc3YTQ4OTQ3NWVhYjVjOWVkMjJkOTVkYzUzZjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZhMzI0ZWRiMmQ5Zjg3Yjc2ZmU1OTY1NWNmN2U1OWZhZjgyNjQxYmExODFhZTg2MjdhNDdhMjQyMzYxOTU3NWEifQ"
         }
       ]
+    },
+    {
+      "id": "claim_e91b040f2828483fa5ad80f2c52e3690",
+      "statement": "DiskManager::verify_integrity performs a single-pass breadth-first traversal of the directory tree from the root inode, using uncached inode reads (read_inode_uncached_parts) and compact Vec<u64> bitsets to build reachability sets without polluting the inode cache.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk/maintenance.rs#L2017-L2155",
+          "version": "repo-lines-v1:sha256:428746c59aca1d267bfad510490d52cb20973d0613b8933d95679380a280b7a9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTM5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhNzhjNzkwZDBlOWUzZDFiNmY4YTQxM2Q0OWJmODA0NzIwNTBlZTVjNjNkMTM3OWUzNmYwZDkyMjllZWU4NDUzIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4ZGZjNzY3NWZiZGQ1MGFkNDcyZjA4ZGM4MGE1ZTQxNzAzNTQwYzc3NTc0Y2VmMjA4MjJlMDFhNDc5ODZjZTc3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwOTQwN2E4Mjg0OTgyYzhiNzcyNTExMTk2NTNjOTM2ZGM1YTk1MWEyMDRjMjNhNmM0MjU4NmRmZDQwNjdkNzVjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3NGYyN2ZlMzg1NGM3NDUzY2EyMTMzOWE0NTcxNmM0MGI5ZjA4YmUyYWRlNTIyMGZmZDZlMjJmNTAzYWExNWQxIn0"
+        },
+        {
+          "resource": "repo://src/disk/maintenance.rs#L2026-L2155",
+          "version": "repo-lines-v1:sha256:2cb244681ce75c5f364d78a413158db7c903f9dd150ddf13fb8d5958393c4bba:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNzJmYTYzNjJkOGY1YjljMWI2YTBkZjkyYTkyM2VlNmY5Zjc2NWRhZTMxYTQ4ZjEwNzA0OGE2ZDgxMzdiMDU5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4ZGZjNzY3NWZiZGQ1MGFkNDcyZjA4ZGM4MGE1ZTQxNzAzNTQwYzc3NTc0Y2VmMjA4MjJlMDFhNDc5ODZjZTc3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzZjBiYjA1OWQ5NjMxZjg2MjExOWUyYTFlMDliNjQ5YjE0OGFiNTJjZDY3NTUzODk1NDUxMzMzNzk2NThiZjUzIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI3NGYyN2ZlMzg1NGM3NDUzY2EyMTMzOWE0NTcxNmM0MGI5ZjA4YmUyYWRlNTIyMGZmZDZlMjJmNTAzYWExNWQxIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_e13c04eee0454f349c8fc449456a5c5c",
+      "statement": "The verification traverses directory entries via for_each_valid_inode_in_block (directory.rs) and block pointers via for_each_inode_block_with_reader (disk.rs), which flattens direct, single-indirect, double-indirect, and triple-indirect pointers and expands ChunkEntry runs for seekable 64K-chunked files.",
+      "evidence": [
+        {
+          "resource": "repo://src/directory.rs#L1-L100",
+          "version": "repo-lines-v1:sha256:10ca77549fa508758c1eb16236bdb9302d1040ffbe10c9ea13a536d073cf3f0a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJhNjNjYWMyMjZmYTdhYzkxNTBlMDE2ZTg2YjgzNmE1YjI4OWNjMTY1OGMzZmEwN2IyNWE3YWNkOTQzMTU2OWE5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI1NjgxYzUxNGQ5ZTE1ODQzMzE0ZWZmOTgwMGZmMDkwOTIyNTY5ZWU2OGM2MGM0OGFjOTkxNGU2M2YxY2ExZTdhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwN2VjZmI3YWQ4MjViOTc4N2ZkMDhiMWUyYmQ5ZmY5MGY0MmJhZDRjODQ2YmQyOTI4MjdhNzIwN2M4Y2Q2ZDMxIn0"
+        },
+        {
+          "resource": "repo://src/disk.rs#L5104-L5280",
+          "version": "repo-lines-v1:sha256:355fea0bd18b7123492366f4535955fa8067fe4b684daa8d8cc2ebe0e81412d6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjNzAwZjU1N2EwOGFhNmQ2N2JhNGMwNWJiYzI4YzYwNjFkZDVlMjE0YjgxZjllOGZjNGI0MTUzZjg0ZWE5ZWZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2MzliMzViMzRhNWU1YmI3NDI3NGQzODE0ZTVhNWVmZTY0MzdhYWI2MTA3ODRhNWFkNTZkODJjYjM4ODNkMzUwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwNTM0NDM4NWNhMDk4YjI2YWE4Yzk0MTY5ZWI5MTdiYTI1Mjg1YjhlMTlkNDRhY2Q4ZjI0OGQ3NTZjNmY1NDY1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI4N2I5NjJjNDcwNzIzNWM3ZDE2NTUxZTYxNjUzYmRhZmU2OGE4ZDFkNjAxMTQ0MzlkMzM2ODJlOGFkMGNlM2JlIn0"
+        },
+        {
+          "resource": "repo://src/disk/maintenance.rs#L2014-L2016",
+          "version": "repo-lines-v1:sha256:09407a8284982c8b77251119653c936dc5a951a204c23a6c42586dfd4067d75c:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTU5MGU5M2I4Yjg5NTdjNjEzM2YxMTc2Y2M2YjMzZGI2MGMzMjIyNjE5NDFjYTk0MzZmYjYwOTFmMmQwYTdhYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzdjZTJmM2MyMzJlZDNiNWViMzc5ZGY4MDZmNWI0OGY5NGQzZGU3YTE0ZjIyYmZlYWFhYmIwN2YxODQyNDRhMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGZjMGMzZTk3NzNhNWYxYTZkYTA1NjliZjU3ZmQ4NjNlMDQ0NGM5Zjk2NmRmZTgwYTRjMTZmNzE3ZjZkODMwOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzIxNGFmZTMxMDQwYWJlMjgyMThmNmExNzU1ZTUxMGNlY2FmMTIyZmY4ZTc4YWQ1ZjEzNDExNTg0ZTA2MTI2OCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_5f88a9f7a76141398644285d272d1426",
+      "statement": "Cross-linked block detection uses two bitsets during traversal: seen_data marks blocks referenced by at least one reachable inode; cross_linked_data marks blocks referenced by two or more reachable inodes, populated when a block pointer is encountered that is already set in seen_data.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk/maintenance.rs#L2079-L2110",
+          "version": "repo-lines-v1:sha256:b6fde841aacca08004c078e2e675db7eee0ea23f7da681919787238c09a3b130:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM3Y2ZjYjE4MmYxZGM4NTQyYWM5ZjUwOWQ5MDkwMmNkZmZjODU1ZDFhZDlkYjZmNDBhZDI1YjE4NWYyMzgwYWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNkMTExNDYyOGNkOWFjOThhZWZhNmM0ZGI2NmFhNzcwNGZlMzlhNTA5NzUzNjE5YmZhZjI4MzgwZWQ2YTJlYzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ2MDllZDdlZDkwOTczYTEyNWQyY2YwYWZiYTY4NmY4YzNlZjA3MTAxZDhiM2U2ZmY5YzM3NTU0OTc5Y2RhOTAifQ"
+        },
+        {
+          "resource": "repo://src/disk/maintenance.rs#L2185-L2200",
+          "version": "repo-lines-v1:sha256:3de32c6ae47569fc3d55b06a1260303f6c6de5067fc16ad3180b3f2605572ddb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliMTI1ZTRmZWM5ZmE2MTI3MDJiMjZmYTNkYzM1NTJkODY2NWY0MTI3ODY5YjA1ZGJlYTk1MjY4YWUzNjE1MDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcxMTZkM2U5NGMxYmI1OWZiNGE2YzhlZTk5YzhjYTQzMjcwMjc3YTQ4OTQ3NWVhYjVjOWVkMjJkOTVkYzUzZjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZhMzI0ZWRiMmQ5Zjg3Yjc2ZmU1OTY1NWNmN2U1OWZhZjgyNjQxYmExODFhZTg2MjdhNDdhMjQyMzYxOTU3NWEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_210190dd9d02468a9b33bdfbab391c58",
+      "statement": "Out-of-range block and inode references (those outside superblock-declared valid ranges) are tracked in separate FxHashSets during traversal and reported in missing_blocks and cross_linked_blocks after sorting.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk/maintenance.rs#L2038-L2060",
+          "version": "repo-lines-v1:sha256:9ddd6cefb927e7ce6c56513479c2f2f456093eba887f59320c4edda51a12985d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA4MWQxY2RjYmRiMWM2OTNlODlmZTk0M2EzZGJiYzM1MGRmNzlhMjQ1ZDVlZTE5MDdmMmE4NTdmMjZjM2E4N2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiMzIzN2YyNzJiOWVhNTZhZjM3Y2QyOGNiYzdjMjkxNWE2NDA3ZWM1MTk0NmFjOTgxZDFkMzY5NDVjMmU4OTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVhZThjOTk2Y2ZiZDMwM2Q5N2IwODU1MjUwYzdiMWNhNDE2OGQ4MWQzYjQzYWYxMWI3NjY4YjZiZTdmNzQ0ZGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjljYjkyZWE0MGE0Mjg4OTQ1YWZmOTYzMzE4NTU5NzExYmZkYzg5NWE3MTYyZDBlOGY0ZDdhOTM0MjZmYzYyZjcifQ"
+        },
+        {
+          "resource": "repo://src/disk/maintenance.rs#L2185-L2200",
+          "version": "repo-lines-v1:sha256:3de32c6ae47569fc3d55b06a1260303f6c6de5067fc16ad3180b3f2605572ddb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjliMTI1ZTRmZWM5ZmE2MTI3MDJiMjZmYTNkYzM1NTJkODY2NWY0MTI3ODY5YjA1ZGJlYTk1MjY4YWUzNjE1MDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcxMTZkM2U5NGMxYmI1OWZiNGE2YzhlZTk5YzhjYTQzMjcwMjc3YTQ4OTQ3NWVhYjVjOWVkMjJkOTVkYzUzZjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZhMzI0ZWRiMmQ5Zjg3Yjc2ZmU1OTY1NWNmN2U1OWZhZjgyNjQxYmExODFhZTg2MjdhNDdhMjQyMzYxOTU3NWEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_cbef6f1cbcb34f70a4c5d09341709983",
+      "statement": "FsckReport contains an is_clean flag and five sorted Vec<u64> vectors: orphan_inodes (allocated but unreferenced), leaked_blocks (allocated but unmapped), missing_blocks (referenced but free), cross_linked_blocks (referenced by multiple inodes), and corrupted_inodes (decode/CRC failures).",
+      "evidence": [
+        {
+          "resource": "repo://src/disk.rs#L373-L385",
+          "version": "repo-lines-v1:sha256:3bc416e748d118fc94efbca07ad9ebd4d7efa39cdcf2f7da06767e8497acf16b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczNjc4NjY2ZGY4ZGI4N2MxNDM1OThjZmEwMWI5YmZiM2U3NmE5NmEyMzI3N2ZhNzhkN2UyNGE0OTA1N2QwMjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiMWQ1Zjc1NDgyZDk2NDRlNzM1ODJmYWY4N2FmZjA0Y2Q2NDUwN2UwZDI2MWE3ZTE3MTkwMDExNGNjOWQyZTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdjNmU5YjEyNjNlOWRmZGFiMzFkYTFjODJhOGVmNGM2M2IzN2YyNzIxODA2Nzc2ZGEzMGU5YmQzODA4MjUxOWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgyNzE4YzQ1NGQ4NjQzZmY2ZTUwMzllMjQ3NDNjZGZmMTJkYTg5Zjg3MzAwMTRhYjhmM2M2ZmVlODAwMDVkYTkifQ"
+        },
+        {
+          "resource": "repo://src/disk/maintenance.rs#L2272-L2290",
+          "version": "repo-lines-v1:sha256:c66dce08bd4aace8b0dec681382febd7b413c523f80e96dff4f48f6e26fe975e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3OTc2ZjdkYTYxZjZjYTNlYjE0ZWM2NmNlNGNlZGUyMjA3MzczZDg3ODk5Mzc4NDgzYjRlMjIyOTgwMTgwN2YiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZlNWNlMjNlZjk5NTc0ZmFhZjA0YzA1OGIyMDk1MjdhOTQyODQxZDEzYTRjYTFlN2E3MTM5NDc1MzljMWQwYTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEyZTkwZjkwYWRjMjRkN2I3ZGQwNzUxNzZkMjdjMzQzM2FmN2YwM2U0OWIyMWU1NDNkMjA3MmMzNmJhMzI3MGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk4N2I0ODBjNTQyMTkyN2E5ZGI5YTNkNDhlMDVjZjQxM2E0NGYxYTcwNjcxODY3MWJlNTA4MmI5OTZiODMyNmUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_a12df96829134d9bb06c34ff91429d47",
+      "statement": "ImageBacking::is_journal_clean_read_only performs strictly read-only verification of journal cleanliness by copying the journal region to memory and checking pending_transactions() == 0 without any disk writes, used to reject unrecovered images on read-only mount.",
+      "evidence": [
+        {
+          "resource": "repo://src/storage.rs#L3581-L3640",
+          "version": "repo-lines-v1:sha256:dc8b4504d03da64ce86fb0ce9a3eb7786049fd99b974bc04ce2451814091a2c6:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMzJkY2I0YjIxZGQ4YTE3N2I1YTFhYjQ3Njk2MTM2YjI1MTgzZmQ3YTUzNWQ1MGZjMmMyMTRkMjcyYzk1MDciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2OTA1NjYwNzRkODU3YjVhZDkyNzc1Yzc0ZWI2YmI4NzM2MWQ0ZmQyZGZmNTliMDY0ZmVkMmFlOTc3MjQ5OTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1NTM1OTMxNWVkODUyM2IyMWMxZWQ5ZmU2Njk3NGU4YWE5ZmNjYWE0YzFmOTFiNmIyZjliODU1MjBiNGEyZTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk3ZDNiOGE2OWNlNmY2NzY4YTJiOWYyYTdkOTkyNTM4MWUxN2YxZmRhZGY2MTBjYjA4NTgxZGY0MTI2Y2MzYjYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_5286ca5bac554b6a93ef7db5b2a4c91b",
+      "statement": "DiskManager::validate_read_only_journal_state const fn returns false when a journaled image has pending transactions, causing read-only mounts to fail with DiskManagerError::ReadOnly before any disk modification occurs.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk.rs#L2382-L2386",
+          "version": "repo-lines-v1:sha256:5e31572e821b5a2f3ac422d94e691a9b1a90a0283e44d6d0ebbe2bef1bf091f2:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGFmNzNiN2NlNWM3Nzc0ZDI4ZTg5ZGIyMzRiOGY0MTMwNzJjOTRhNDA3Mjg1YjExOGM4MWNjNTU4OWNiYTIzYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDVjMmZkNDA1Y2ExM2ZjYmIzYWExZWYxMWY4Y2ZjYTViOTEzMWQ4YWE1NDRjMDM1ZDEyY2ZjMDJhNmM0MmYzYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNmVjMjFhZmE3OTI2MTRmNjY4MzI5NzU0ZTY4ZjEzZTk4ZWQzZDRkZTAxNjA0MzBhYTM1NzFkY2Y5NTU4YTAxZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjI5ZWY3ZjI5MzExMjRhMTBhMjBkN2VhMDllZWI3ZGI1MTU3ODRmNzFmMjRmMzE1NmM1MGI4MjEzMTc0Mzk2YyJ9"
+        },
+        {
+          "resource": "repo://src/disk.rs#L2497-L2510",
+          "version": "repo-lines-v1:sha256:9bebb04e0f01d10a96efa04eb3c920496c94605ff79670ec7401d880bf7d3b69:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2MTcxYWQyNzkwNDIxN2I4N2RhNDc1NzNiMzdkMmZkYjMwYzI1NTlkYmIxNGE1NTJmNTI5MjEyODM3YmVmOTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMzYjJmN2NiZjZkNjcxODliMjMxOGJiNzc4M2RkODVjNWZiOTQwYzAwNjU0NzIwNzdmYzFmNjc2Yzc0Y2NmYjgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYwYWUzMmIzMDZkMGU4MTI0NzYyMTkyODljY2Y5MmI1NThmOTkzZGI4YTY0ZDNmOTcyNWIwNzlhNGY1ZDc5YzIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_05c353bdd0a749cea61384ac9529f47f",
+      "statement": "DiskManager::scrub layers metadata CRC32C verification and embedded KV store validation on top of the core fsck traversal, returning a ScrubReport containing FsckReport plus per-object-type counters and ScrubIssue records with ScrubIssueKind classification (Block0Header, FsckViolation, InodeChecksum, IndirectBlockChecksum, DirectoryBlockChecksum, XattrBlockChecksum, KvManifestCorrupt, KvSstCorrupt).",
+      "evidence": [
+        {
+          "resource": "repo://src/disk/maintenance.rs#L2282-L2747",
+          "version": "repo-lines-v1:sha256:bb114f4d5ca0af3d468de91a84c81d7363d0b9afcbf9fe00a68daeb3f85dbb62:eyJzZWxlY3RlZExpbmVDb3VudCI6NDY2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJkY2UyZjMzMTEyMzY0MGUzNjAxYWZhZGVjNDNhMzMwNGRlODcyOWJhNDdkMzI2YWM3MDNhM2ExOTAzNjk1ZWQ2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0ODkzZjQwZTM3ODFlYjg5NmM4MmQwNDZhMDgwNjdhMTFlMzVjZGYyZjFkZmFmMjZmZWE5MGI4ZGI2Njc2NDEzIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlYjlhMDhiYzI5ZjZlYmViZTlhNWYwMTkwM2Q5ODQ1ZGJjYjU4NDJhNDU1ZjA3ZDVmNDAwMmRhYzMyYTVjNjA1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJhNTIxNjA0YjM1ZmM0MGFmMDBjYmE0ZWVhMmZkNWUyYzNhZjE4NjNiMzkxMTg1ZDdiZjRiYjA5ZTcyZDBjOGIzIn0"
+        },
+        {
+          "resource": "repo://src/disk/maintenance.rs#L9-L52",
+          "version": "repo-lines-v1:sha256:68c30865341c28c4585d4bc0b29b9a38b9dc1025ec4dd44e188162a64f47bbb1:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU0OWQ0NWQ4OGQ0MTIwMzMyYzc4N2M1ZTEzZjcxYThmYzFlNmZkMmQ3MjE0NmIxZTA2NTIwMDY4NzhmZjUzMzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFiYmZmMjQ0N2FiMzYwNzdlNWE2NDU4MWFkYzcxOWIyMjAzNTY5OWMzMjMwOTVhNGM0OGJhNzQ1MTZhNmE3YTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRiMzNjNmFhNjMzNmZkNGU2NjQ1NjQwYTViNGY3NjEwN2I4MThhYmI0ZTYzMmViNDVjMzhjYmVmZDUzNzljOGQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIxMGZjZWZjZjFkYzNiYzFmOThiNDQ4ZDFmYmIzY2UxNGU4NjgxNmE5YzMwZjI2OTgxNDI5ODliMjgwYjhmNWUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_067d71aac83f451d8eed93e823e8296a",
+      "statement": "The MCP server exposes oifs://integrity as a static resource that returns a JSON fsck summary by calling dm.verify_integrity(), providing a lightweight read-only health endpoint without full scrub overhead.",
+      "evidence": [
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L1233-L1236",
+          "version": "repo-lines-v1:sha256:b0bb9e1b182e9388d286200a2ffba0a782dd1b284454eeaa1abe1c43cd7cd488:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjYyNTdkNTc1YjBiNzZlZmExMTJlYzFjMWM4MDQzYzFlMDhmNGUxZmQ3ZGRhY2JiMzY0ZWI3NWI1OTliYWI3ZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDg5M2Y0MGUzNzgxZWI4OTZjODJkMDQ2YTA4MDY3YTExZTM1Y2RmMmYxZGZhZjI2ZmVhOTBiOGRiNjY3NjQxMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjU5NGM4YzhhZTM4OWIxZjIwNTFlYmIyMmZmZGZmY2Y5ZGU4NWMwYTliY2NhMjM0NjIxZWU4OTIxNzJjYjQ1OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjVkNTQ5ZGI4NzZlYTM1M2Y3ODg2NzU2ODE4NDQyMDQyMDdkNzE5ZjdhNjIyODdhNDMxNGQ4NGZiMWNhM2E2YiJ9"
+        },
+        {
+          "resource": "repo://src/bin/oifs_mcp.rs#L268-L290",
+          "version": "repo-lines-v1:sha256:6991b30a2a6770f2018a785aee8cb7171e312b34c096d826ae4fc1d83af3149e:eyJzZWxlY3RlZExpbmVDb3VudCI6MjMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzZDIyYjFhNzRmYmE3MjdjZjY5ZDY3YzBmOWUyNDQwZmMxMGE2YjE1NzQzNzRlNzU3Y2NhNjE2ZDkyMGY0MjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmNGY1YTAwMDRlZTYyYmQxZGQ1OWYzZjdkZWM2MjM0YzA2ODUzNzEyOTFkNzhhYzJjMjZlMjdjM2YzZjkwMzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFiMDc2NDEyMThkMjdmZDMwOTkxZWQwNWJlMTA4MDBkOGYzZDc3ODAyZmQwNjliMGQ0N2UyN2JmZjdjZTc1ODciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ1YTI0MzY5NmU4NGIzYzEwM2Q3MjIwNTVlOWQ2ZWE4Nzg1NTBmNDYxMTQ5MGQxM2MwYWRlYWI0ZjZiMTQyNGUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_b3def9cc82b04ec387ba25290a54b025",
+      "statement": "Journal recovery on mount (recover_journal) replaces traditional fsck-on-boot: it replays idempotent post-image MetadataOps from the WAL before publishing the DiskManager, so correctly functioning journaled images consistently report is_clean=true after unclean shutdowns.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk.rs#L3644-L3720",
+          "version": "repo-lines-v1:sha256:1e41c4c6e44e49bddb93e4d0a1a949168977fcbda6b0a71fa5eb4c6b283a91f3:eyJzZWxlY3RlZExpbmVDb3VudCI6NzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdiNTg4ZTM3MWU3MWFmZTZhNDY5NWEzNjIxNGJiOGY0MmNjNjY2NTk2ODE1OGQyOTA5ZDUyOGExNmFkNjExMWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk4ZDcwMTljYmJkZGY3MGZkYzgyMzE1YzU0NDBlMWFmNzYwMmM5YWM1OTg5YTU5OTIxY2E0MjBlN2IyNjM5YmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJmOGE5ZTBmYjljODBhMjVhNDU3YmYyMGYwMzJhZTNlZDUwMTgyYjFhMjc4OWNjNjZjYjY5ZmMzMmM1NjQ4OWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNjMGJhY2QyYzcxMzk1MjBhMWVjNDA4ZGYxZjhlMjM1ODFmMDhhNmVhNTBkNmJhYTJkMDI3NzczOGM2OGFiN2YifQ"
+        },
+        {
+          "resource": "repo://src/disk/maintenance.rs#L2008-L2026",
+          "version": "repo-lines-v1:sha256:93bf667a1eea2952b2b9922a87ec1f6dbfe49ee84408d4e3f03795a6c191dae3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU5NDFhNTg3ZTAxOWY2ZjM2OTY2ZTE4MWQ0YTUyY2Q5NTdiYTk3ZGEyNWU1ZmNlMzhjYmJkMjlhMzlkM2ZiZDYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3MmZhNjM2MmQ4ZjViOWMxYjZhMGRmOTJhOTIzZWU2ZjlmNzY1ZGFlMzFhNDhmMTA3MDQ4YTZkODEzN2IwNTkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFkMDJlMjcxNTExNjdjZmI5ZTFjMGY2YTE5MWI4M2EyODk0YjRhMThlMTAzYjY5ZjI5ZTBjZDliMjVjYzNmNzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjliMTE1YmJjYmI2NGNkY2I4ZWFhOGU0OTU1ODY5OTYwMDRkMDU5OTU2YTdjMjgwMjA0NmJlYjEyYTk2NjMzOTQifQ"
+        },
+        {
+          "resource": "repo://src/journal.rs",
+          "version": "repo-file-v1:sha256:f777c7f173b941d7e002b999196da1b6f91dad7e4242be04fc441091a663fc27"
+        }
+      ]
+    },
+    {
+      "id": "claim_c9cd3188b7724a10a0283d234074ed77",
+      "statement": "Orphan inodes (allocated in inode bitmap but not reachable from root) are safe to clear via Bitmap::clear(idx); leaked blocks (allocated in data bitmap but unmapped by any inode) are safe to clear via Bitmap::clear(idx); missing blocks, cross-linked blocks, and corrupted inodes require manual investigation as they involve live file data or metadata damage.",
+      "evidence": [
+        {
+          "resource": "repo://src/disk.rs#L373-L385",
+          "version": "repo-lines-v1:sha256:3bc416e748d118fc94efbca07ad9ebd4d7efa39cdcf2f7da06767e8497acf16b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjczNjc4NjY2ZGY4ZGI4N2MxNDM1OThjZmEwMWI5YmZiM2U3NmE5NmEyMzI3N2ZhNzhkN2UyNGE0OTA1N2QwMjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBiMWQ1Zjc1NDgyZDk2NDRlNzM1ODJmYWY4N2FmZjA0Y2Q2NDUwN2UwZDI2MWE3ZTE3MTkwMDExNGNjOWQyZTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjdjNmU5YjEyNjNlOWRmZGFiMzFkYTFjODJhOGVmNGM2M2IzN2YyNzIxODA2Nzc2ZGEzMGU5YmQzODA4MjUxOWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgyNzE4YzQ1NGQ4NjQzZmY2ZTUwMzllMjQ3NDNjZGZmMTJkYTg5Zjg3MzAwMTRhYjhmM2M2ZmVlODAwMDVkYTkifQ"
+        },
+        {
+          "resource": "repo://src/disk/maintenance.rs#L2203-L2219",
+          "version": "repo-lines-v1:sha256:46777b3f835c42816fa791680f5afd6fb7a5cd566cc3f5a332d7938a07d016d5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzNjE4NTY3ZjMzNmZlZjcxYWUyNWJmZmE2ZWIxODljYjVlM2ZjZWE0MWVmOWJhYjIwNzliMTk2MjMxZmFhODgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjOGEwZTNlZGI4ZGE0ZTA5MGUwY2NhYzc1M2UzMDdjYTBlOWQ3MDcyNjdhMTRlZjcyODhlODdmYTdiODY2NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRiODVhYjZhM2UyODlhZDQ5YWMwODE0MWRlZWQ3NGY1M2I0OWIyYjNiMzM0MmYyNjhkNWU0OTJhYjdhMTUyY2UiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE5M2QwY2FjMzRjZjVkNGUzZjRiNTZkNTI5YWY2ZWIyMjk1YzdmNjcyYWVmMjkyMDUzNDBlZDlkNzU3MmEzZDkifQ"
+        },
+        {
+          "resource": "repo://src/disk/maintenance.rs#L2235-L2260",
+          "version": "repo-lines-v1:sha256:5ae3fd193e062bb523b42f9dd38f768c8c69dbefa3a6621c89c78295cea0a0dc:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRkNjVlYzM4NWRlNTc1MWQ0OTQ3Zjg1ZmU2ZWIzOGYzNmRjYTVjZmMzNDZiYzgxYjliMjY1Mjc3NWU1NmM0YTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJkYzc2YTg3ZGQ2NGQwMzFhYTFjM2ViZTcyYWVhYzFhNWEzMzYzZjgwMGU1ZGFlZTViYjIzMjNkYjQ0ZmVlMjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE2MmNkZGJmNWU3NWNlZDhhYjQzYmE5M2JiN2UwYTNhYTk1NDRmZjg5MTA1ZTAwY2Y0Mjc1ZjI1MjQ0MDZhODMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI3MGM3YWI4YTEzMWI4YmQ3ZDAzYWVlYTA5NzhlNGQ2ODJjMzliYWY0NTkzNGI4ZDI0ZTM1MjBmYTIwYWU0MzQifQ"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-17T14:42:28.745Z"
+    "at": "2026-12-22T15:22:16.334Z"
   }
 }

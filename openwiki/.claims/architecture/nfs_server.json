@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:a1d9b6786c9e1f56aca6047d0207c33e4a4b0d5bb24da49fdadf14199f2ccd57",
+  "pageVersion": "sha256:a8e2d4129218828773c8821ef222ea13d3a0141b39b87de56ecc30c9292a4404",
   "claims": [
     {
       "id": "claim_e637e8cde74a494ea640b6c146661482",
@@ -155,7 +155,7 @@
       "statement": "CLI integration in src/bin/oifs.rs defaults to NFS backend on macOS (auto) and FUSE on Linux, with mount_os_nfs invoking mount_nfs (macOS) or mount -t nfs (Linux) using the same loopback port for both MOUNT and NFS programs.",
       "evidence": [
         {
-          "resource": "repo://src/bin/oifs.rs#L2305-L2345",
+          "resource": "repo://src/bin/oifs.rs#L2354-L2394",
           "version": "repo-lines-v1:sha256:8d4362dc75f53e8f8c934ba7be4903c7965ea708220666085f43a8f0261e412e:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlkNDdlMWRkNTMwZmFiZTJkOWRlN2UyZWUxMzNkNzU4NTM3MmYxMWIyMWY3MWIwN2I4NDY3MDJmMTc1Yjc5YmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI3OTkzNjNhYWYwYzQxMmY4OWYyODY2OTE3YTBiN2VmMzE3ODc4Yzk2MGM3ZDVmODNhYzU4YmI3ZDRiZGU0MjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM5MGI2ZGQwYjcyNTgzZWQxNzZlNDQ0M2ExNDRhYzA3N2EzNTI2OTdjYmU0OGJkOWZhZWY4ZTYwMzZiZmU0MDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRhOGQ5ODhkYmRmOGMxZjU2MzQ0MTNjYzZiMjVkMjNhMjAwYjNmMjc4YjdmYzIwYjJiNzZkN2Q3YTNlNzk3ZjYifQ"
         },
         {
@@ -177,6 +177,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-15T15:14:14.331Z"
+    "at": "2026-12-22T15:22:16.334Z"
   }
 }

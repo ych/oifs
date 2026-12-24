@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:9d637e1d2af27ad3213cb80ad262c7e5af6a272bd6f8e88d7b060c93577c9f4d",
+  "pageVersion": "sha256:c12319195d8b93ee2d4e573e2cc838343a4aeade6ecc9bdb32da2083730926ce",
   "claims": [
     {
       "id": "claim_952d676d7292426fa11b8fb6abb0068f",
@@ -21,7 +21,7 @@
       "statement": "The OIFS shared library is built using Cargo with crate-type = [\"cdylib\", \"rlib\"] producing platform-specific shared libraries (liboifs.so on Linux, liboifs.dylib on macOS, oifs.dll on Windows).",
       "evidence": [
         {
-          "resource": "repo://Cargo.toml#L12-L14",
+          "resource": "repo://Cargo.toml#L26-L28",
           "version": "repo-lines-v1:sha256:159af002c7ce0873a2e01c7f9cf087ba2953252ff114b3e6f0bf1f11af676e28:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYzg0MzVlZjU5NGYzMzcwNzMwN2MxZmU1OWIwMTdmMjExZTllZThhMTVjODJkZDVlYWIxOWI3NjdhNmY3NGJlOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjg1MTI2Nzc4YTgwODM0OTRmMWRmZDJjYjI5ZDc4NDM5MTQwOTViNjUyZjcwZGIxNDBjNDUxM2I0ZmQzNzFiMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYmY3ZDE5OGJkMzljN2UwNDA0NTBjODk0N2RjY2U4MmQxMGE2ZDk4Y2M1YjZhZjgyNDFiOTQ5Y2UxNTgzNDBjNSJ9"
         }
       ]
@@ -169,7 +169,7 @@
           "version": "repo-lines-v1:sha256:fdc5b1fb9dfc2c39222d3e3c64de6900e5fafc6631176457cdc46529d5dc78d5:eyJzZWxlY3RlZExpbmVDb3VudCI6NTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVhYzE3NTNmNjExOGI5YmMwMmJkMGNhOWNiNDgzYWMwYzhjZjVlMDdjMzJiYjU1OTBmNGNhMWU5ZDNkMjk4YzQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEwYjQ0YzFlYzFjMmRiNTcyZGNkZGRhZWU3NGUwODkwOGY5YTk1YTMzOThlZjVmMzhmODBiOTQ3NmJlNThhZWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImEyMzNjNzZlZmZkMDQxYjlhYTg5MzEzMTEyMzk0ZmQxMDU4Mjc3OThhMjYyN2QyZWI4Y2IwYWVjYTg1OWRlNzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJmZjQ0YzljMzhhZmZkNWE3NzQ5YTM4NGUwMzUwZDNiZWVhYjY1MzFiZjQ2ZDBkYWFlY2VkN2ZlMTRhYTZiMDEifQ"
         },
         {
-          "resource": "repo://src/ffi.rs#L2030-L2430",
+          "resource": "repo://src/ffi.rs#L2033-L2433",
           "version": "repo-lines-v1:sha256:8a9ebe9d892ad46540d242ab8619ea43465fc6fde46b20366ecba82a52fe15bd:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxNmE3MWMxYjY1ZDJiNDgxODJlMjdhNzljNzdhZWYxMDY1MDQ5YmU3ZDdjYWE2MjYwM2ViZmQ1Y2UxNDdkY2U4IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJiMThmOTk1NDM2ODAyODY3NDcwYjczNGM5M2I1MWVmMTA4ZmVhMjJhMmIyMTQyNWEwZTk1NjhhNTZkNDI5MzdhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJiYjcyNGFjMjhlNzRkNjhhOGZhOWExZGFiZjJmZGIzMGUzNTlmOWMxYWI4NzU1ZWQzMDc3ZDY1YzY0ZGU2MGViIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyNDE5ZDExMjRkYTRlNGMwNTM3MzQ4ZGE3NjAyNTc3OGI3NWViNTljZTA0M2U5YWYzYTE1MmZiMjJkMzgxZDU2In0"
         }
       ]
@@ -193,7 +193,7 @@
       "statement": "OIFS includes Kani formal verification proofs for oifs_check_version version policy soundness (never blocks newer, always blocks older) and policy_to_compression_mode totality/precedence for all symbolic inputs.",
       "evidence": [
         {
-          "resource": "repo://src/ffi.rs#L4028-L4122",
+          "resource": "repo://src/ffi.rs#L4031-L4125",
           "version": "repo-lines-v1:sha256:1db133f9c11514d595a1aeffaa4ae8d1ebad1047979dff5c379081ddea6f145a:eyJzZWxlY3RlZExpbmVDb3VudCI6OTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI4NmI0MjYxOTUxZTZhYTFmZDc2ZTg2ZTc0Y2UzNjkwOTJhNjQ5MTQ2OWNkYjk3MTkwZTBhYzFkYzFkYTI3NTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI1YzhjZjM3OGZmZDgyNDQ3Zjg3NTc1ZWVjYWNkZDBkOTY2MjZhODk1OTRiMzUwMDIxZjQwODMxZTIxYmE2OTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMyNzVhYTg4NTNkNjA5Nzg0MTM1ZTRhM2MwZTEzNjkzNDhmNjMwNWZiNjg3MDc0YzE4YTAyZWFjYmQ4YzgzN2EifQ"
         }
       ]
@@ -201,6 +201,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-15T15:14:14.331Z"
+    "at": "2026-12-22T15:22:16.334Z"
   }
 }

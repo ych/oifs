@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:f232a73ff984f3af9e51535ebd303acb9892d4642868181721cc0034d10071c3",
+  "pageVersion": "sha256:2edaeaa2b102e856398d65c9e51c816c7e03af0b80c81d82eb3d7aeeb490ad78",
   "claims": [
     {
       "id": "claim_b64f414a380943d6b588686bea26f24e",
@@ -77,7 +77,7 @@
       "statement": "DefragStats returned by both safe and in-place defragmentation includes files_processed (regular files relocated), bytes_moved (payload bytes copied), blocks_freed (reduction in free_runs count), frag_before, and frag_after (typically 0.0 when fully compacted).",
       "evidence": [
         {
-          "resource": "repo://src/disk.rs#L289-L304",
+          "resource": "repo://src/disk.rs#L308-L323",
           "version": "repo-lines-v1:sha256:d1b669968cea2981ae4b0bf81abc82d4c13f02720b03e4c3102973d0b235584d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzNmEwMWYwZmQ1ZTZhNThmODNmYTA3NTZiMzBmYjg2MjBmM2U3MDgwZjlmMTRkYjRlYTY2MDVlMjYyYjBjMjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY0NDc0YmI0YTRhNDZhMTAzMTA5MDEyNDFkMWI3ZmY1MjUyYjViYzc4Yjk3NGMzNWE4ZTJlMmIyYjc0NjdmYjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJkMGRhYWI4N2IxNzE3NmVmMjFmODI4MDkyODQ0Yzg1MTFiNjk5YTA4NGIxMDJkMzM2NWE1NDMzZmFhNmE1MDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZhMTM3MzY5ZjNjMTlhMTdmZDgwM2E5MWQzNDQ1NjkyN2RiMDA0MTMxZDE5N2Q0ZWI1MWViMDcyNjg1YTM3MTUifQ"
         },
         {
@@ -93,6 +93,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-17T14:42:28.745Z"
+    "at": "2026-12-22T15:22:16.334Z"
   }
 }

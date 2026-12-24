@@ -5,13 +5,13 @@ description: How the oifs_mcp binary exposes the OIFS storage engine as Model Co
 tags: [mcp, rmcp, ai-agents, cursor, claude-desktop, sandbox, stdio, json-schema]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-15T15:14:14.331Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-1d8ff572dc201d9ae2619645
     resource: repo://src/bin/oifs_mcp.rs
   - id: openwiki-source-c1e8d5f8bb6497980a6b4166
     resource: repo://src/session.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-15T15:14:14.331Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 ## Responsibility and ownership
@@ -98,216 +98,152 @@ impl ServerHandler for OifsMcpServer {
 
 By enabling `.enable_tools()` and `.enable_resources()`, the server advertises both its available tool registry and JSON schemas **and** its read-only resource URIs to connected LLMs.
 
-### Exposed MCP resources
+## Tool registry (18 tools)
 
-The server exposes three read-only MCP resources:
+Each tool is registered via the `#[tool]` attribute macro, which auto-generates JSON Schema from the Rust parameter structs (using `schemars`). All tool responses are built with `serde_json` to ensure correct escaping of quotes, backslashes, and control characters.
 
-| URI | Type | Description |
+| Tool | Purpose | Annotations |
 |---|---|---|
-| `oifs://status` | `application/json` | Live container capacity, encryption/Keyslot summary, Zstd dictionaries, and fragmentation metrics |
-| `oifs://integrity` | `application/json` | Online structural fsck report across inodes, directories, bitmaps, and indirect trees |
-| `oifs://file/{path}` | `text/plain` | Read a UTF-8 file inside the OIFS sandbox (256 KiB anti-token-drain cap) |
+| `write_file` | Create or overwrite a UTF-8 file (parent dirs must exist) | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: false` |
+| `read_file` | Bounded UTF-8 read with pagination (default 256 KiB, max 4 MiB) | `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false` |
+| `list_dir` | Paginated directory listing as JSONL (default 500, max 5000) | `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false` |
+| `mkdir` | Create a directory (parent must exist) | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: false` |
+| `delete_file` | Delete a file | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: false` |
+| `truncate_file` | Truncate or extend a file to an exact byte size | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: false` |
+| `append_file` | Append a line (auto-newline) to a file; creates if missing; serialized via `append_lock` | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: false` |
+| `status` | Full container status: image path, size, quota ceiling, read-only/auto-grow state, encryption/Keyslot summary, Zstd dicts, block utilization, fragmentation | `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false` |
+| `rename_path` | Atomic rename/move (POSIX overwrite semantics) | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: false` |
+| `stat_path` | Inspect file/directory metadata (size, timestamps, encryption flag, xattrs) | `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false` |
+| `write_batch` | Atomically execute multiple `create_file`/`mkdir`/`delete`/`rename` ops via `WriteBatch` | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: false` |
+| `resize_image` | Grow or resize container (in-place or cross-boundary atomic relayout); enforces operator quota | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: false` |
+| `vacuum_image` | Reclaim trailing free blocks and compact sparse space; configurable headroom | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: false` |
+| `configure_auto_grow` | Enable/disable transparent auto-grow; validates against operator ceiling | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false` |
+| `train_zstd_dict` | Train a Zstd dictionary from sample files in a directory; optionally save & activate | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: false` |
+| `load_zstd_dict` | Load/register a trained dictionary stored inside the image; optional activation | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false` |
+| `set_default_zstd_dict` | Set or clear the active default compression dictionary ID | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false` |
+| `verify_integrity` | Online structural fsck (orphans, leaked/cross-linked blocks, corrupted inodes) | `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false` |
 
-Resources are served via [`list_resources`](repo://src/bin/oifs_mcp.rs#L1257-L1265), [`list_resource_templates`](repo://src/bin/oifs_mcp.rs#L1267-L1277), and [`read_resource`](repo://src/bin/oifs_mcp.rs#L1279-L1335) handlers. The `oifs://file/{path}` resource template uses the same bounded UTF-8 read logic as the `read_file` tool.
+### Read/Write helpers
 
-## MCP Tool Registry
+- **`run_tool`**: Wraps every tool body in `tokio::task::spawn_blocking`, converting `JoinError` and inner errors to a JSON `{"ok": false, "error": "..."}` response via `json_error()`.
+- **`read_bounded_utf8_file`**: Central read path for both `read_file` tool and `oifs://file/{path}` resource. Reads up to `cap + 1` bytes to detect true EOF, trims at valid UTF-8 codepoint boundaries, and appends a synthetic continuation hint (`[oifs_mcp: truncated at ...; call read_file with offset=...]`) when the response was truncated and the caller did **not** explicitly request a slice (i.e., no `offset`/`max_bytes` provided).
+- **`list_entries_paginated`**: Shared pagination logic for `list_dir` tool; returns `(Vec<EntryInfo>, total_count)` with JSONL footer containing `has_more`, `offset`, `returned`, `total_entries`, `next_offset`.
 
-The server exposes a comprehensive set of tools via the [`#[tool_router]`](repo://src/bin/oifs_mcp.rs#L507) macro. Each tool handler uses the async–sync bridge pattern (`spawn_blocking`) to run synchronous `DiskManager` operations off the Tokio runtime.
+## Resource URIs (read-only)
 
-### File I/O tools
+The server exposes three read-only resource URIs via `resources/list`, `resources/templates/list`, and `resources/read`:
 
-#### `write_file`
-```rust
-#[tool(description = "Write (create or overwrite) a file inside the OIFS sandbox image. Parent directories must already exist.")]
-async fn write_file(&self, Parameters(params): Parameters<WriteFileParams>) -> String
+| URI | Template | Description |
+|---|---|---|
+| `oifs://status` | static | Live container capacity, encryption/Keyslot summary, Zstd dicts, and fragmentation metrics (JSON) |
+| `oifs://integrity` | static | Online structural fsck report across inodes, directories, bitmaps, and indirect trees (JSON) |
+| `oifs://file/{path}` | `oifs://file/{path}` | Read a UTF-8 file inside the sandbox (256 KiB anti-token-drain cap applied; `text/plain`) |
+
+Resource reads are also offloaded via `spawn_blocking`. Unknown URIs yield `McpError::resource_not_found`; missing files yield `McpError::resource_not_found` with the underlying I/O error.
+
+## Safety policies (advertised in schema)
+
+The `--print-schema` output and `ServerInfo.instructions` encode the following safety guarantees:
+
+```json
+"safetyPolicies": {
+  "localOnly": true,
+  "zeroTelemetry": true,
+  "outboundNetworkAccess": false,
+  "readOnlyLocking": "fcntl F_RDLCK + PROT_READ",
+  "antiTokenDrain": {
+    "readFileDefaultMaxBytes": 262144,
+    "readFileHardMaxBytes": 4194304,
+    "listDirDefaultLimit": 500,
+    "listDirHardLimit": 5000
+  },
+  "defaultMaxImageBytes": 17179869184
+}
 ```
-- **Parameters**: `path` (String), `content` (String)
-- **Behavior**: Creates or overwrites a file. Uses `CompressionMode::Auto` so the storage engine selects the best compression automatically (zstd for typical text/json, raw for incompressible data). Returns JSON with `ok`, `inode`, and `bytes` written.
-- **Source**: [`oifs_mcp.rs#L515-L540`](repo://src/bin/oifs_mcp.rs#L515-L540)
 
-#### `read_file`
-```rust
-#[tool(description = "Read UTF-8 file contents inside the OIFS sandbox image with anti-token-drain pagination (default 256 KiB cap; pass offset and max_bytes up to 4 MiB for large files).")]
-async fn read_file(&self, Parameters(params): Parameters<ReadFileParams>) -> String
-```
-- **Parameters**: `path` (String), `offset` (Option<u64>, default 0), `max_bytes` (Option<usize>, default 256 KiB, max 4 MiB)
-- **Behavior**: Returns UTF-8 text with automatic UTF-8 boundary trimming. If the read is truncated (implicit slice), appends a hint line with the next offset to continue reading. The logic lives in [`read_bounded_utf8_file`](repo://src/bin/oifs_mcp.rs#L197-L255).
-- **Source**: [`oifs_mcp.rs#L542-L557`](repo://src/bin/oifs_mcp.rs#L542-L557)
+- **Local-only**: No network sockets opened by the MCP server; all I/O is to the single `.img` file.
+- **Zero telemetry**: No metrics, logs, or traces leave the process except structured JSON-RPC on stdio.
+- **Read-only locking**: `--read-only` mounts acquire an `F_RDLCK` advisory lock and map pages `PROT_READ` only.
+- **Anti-token-drain**: Bounded defaults + hard caps as described above.
+- **Operator quota ceiling**: `HARD_MCP_MAX_IMAGE_BYTES` (16 GiB) bounds any `--auto-grow` or `resize_image` request.
 
-#### `append_file`
-```rust
-#[tool(description = "Append a line to a file inside the OIFS sandbox image. Creates the file if it does not exist. Ideal for JSONL memory logs.")]
-async fn append_file(&self, Parameters(params): Parameters<AppendFileParams>) -> String
-```
-- **Parameters**: `path` (String), `content` (String)
-- **Behavior**: Appends a newline-terminated line. Creates the file if missing. Uses `CompressionMode::Never` for append efficiency (writes go directly to the end without recompressing existing data). Serialized via `append_lock` so concurrent appends from multiple agents interleave cleanly line-by-line. Returns `ok`, `inode`, and `total_bytes`.
-- **Source**: [`oifs_mcp.rs#L765-L805`](repo://src/bin/oifs_mcp.rs#L765-L805)
+## JSON schema generation
 
-#### `truncate_file`
-```rust
-#[tool(description = "Truncate or extend a file in the OIFS sandbox image to the specified size in bytes.")]
-async fn truncate_file(&self, Parameters(params): Parameters<TruncateFileParams>) -> String
-```
-- **Parameters**: `path` (String), `size` (u64)
-- **Source**: [`oifs_mcp.rs#L747-L763`](repo://src/bin/oifs_mcp.rs#L747-L763)
+The server provides a deterministic machine-readable schema via `--print-schema` and `OifsMcpServer::build_machine_schema()`. The schema includes:
 
-### Directory management tools
+- Server metadata (name, title, version, license, protocol versions, transport)
+- Complete safety policies block
+- Full tool list with parameter schemas (sorted by name for determinism)
+- Static resources and resource templates
 
-#### `list_dir`
-```rust
-#[tool(description = "List files and directories inside the OIFS sandbox image as JSONL with anti-token-drain pagination (default 500 entries, max 5000 via offset and limit).")]
-async fn list_dir(&self, Parameters(params): Parameters<ListDirParams>) -> String
-```
-- **Parameters**: `path` (String), `offset` (Option<usize>, default 0), `limit` (Option<usize>, default 500, max 5000)
-- **Behavior**: Returns newline-delimited JSON (JSONL) entry stream: each line is an `EntryInfo` object with `name`, `kind` ("file"/"dir"), and `size`. If paginated, appends a summary line with `has_more`, `offset`, `returned`, `total_entries`, and `next_offset`.
-- **Source**: [`oifs_mcp.rs#L559-L595`](repo://src/bin/oifs_mcp.rs#L559-L595)
+This output is validated in CI against the checked-in `docs/mcp-tools.schema.json` to prevent drift ([test at `mcp_server_test.rs#L850-L870`](repo://tests/mcp_server_test.rs#L850-L870)).
 
-#### `mkdir`
-```rust
-#[tool(description = "Create a directory inside the OIFS sandbox image. Parent directories must exist.")]
-async fn mkdir(&self, Parameters(params): Parameters<MkdirParams>) -> String
-```
-- **Parameters**: `path` (String)
-- **Source**: [`oifs_mcp.rs#L602-L617`](repo://src/bin/oifs_mcp.rs#L602-L617)
+## Parameter schemas
 
-#### `delete_file`
-```rust
-#[tool(description = "Delete a file from the OIFS sandbox image.")]
-async fn delete_file(&self, Parameters(params): Parameters<DeleteFileParams>) -> String
-```
-- **Parameters**: `path` (String)
-- **Source**: [`oifs_mcp.rs#L619-L634`](repo://src/bin/oifs_mcp.rs#L619-L634)
+All tool parameter structs derive `Deserialize` + `JsonSchema`, ensuring the auto-generated schema matches the Rust types exactly. Key parameter types:
 
-### Metadata and inspection tools
-
-#### `stat_path`
-```rust
-#[tool(description = "Inspect metadata of a file or directory inside the OIFS sandbox image.")]
-async fn stat_path(&self, Parameters(params): Parameters<StatPathParams>) -> String
-```
-- **Parameters**: `path` (String)
-- **Returns**: `inode`, `kind`, `size`, `compressed_size`, timestamps, `encrypted` flag, `seekable_64k` flag, and `xattrs`.
-- **Source**: [`oifs_mcp.rs#L844-L875`](repo://src/bin/oifs_mcp.rs#L844-L875)
-
-#### `status`
-```rust
-#[tool(description = "Show filesystem status: image path, byte size, quota ceiling, read-only/auto-grow state, encryption/Keyslot summary, Zstd dictionaries, total/used/free blocks, and fragmentation ratio.")]
-async fn status(&self) -> String
-```
-- **Returns**: Comprehensive JSON with `image`, `image_size_bytes`, `max_image_bytes`, `read_only`, `encrypted`, `encryption_version`, `cipher`, `has_keyslots`, `keyslot_count`, `auto_grow_enabled`, `default_zstd_dict_id`, `registered_zstd_dicts`, block counts, `free_bytes`, `fragmentation`, and `metrics`.
-- **Source**: [`oifs_mcp.rs#L807-L842`](repo://src/bin/oifs_mcp.rs#L807-L842)
-
-#### `verify_integrity`
-```rust
-#[tool(description = "Run online structural consistency check (fsck) on the OIFS image.")]
-async fn verify_integrity(&self) -> String
-```
-- **Returns**: JSON with `ok`, `is_clean`, and counts of `orphan_inodes`, `leaked_blocks`, `missing_blocks`, `cross_linked_blocks`, `corrupted_inodes`.
-- **Source**: [`oifs_mcp.rs#L1205-L1212`](repo://src/bin/oifs_mcp.rs#L1205-L1212)
-
-### Atomic batch operations
-
-#### `write_batch`
-```rust
-#[tool(description = "Execute multiple create_file, mkdir, delete, and rename operations atomically via WriteBatch.")]
-async fn write_batch(&self, Parameters(params): Parameters<WriteBatchParams>) -> String
-```
-- **Parameters**: `ops` (Vec<McpBatchOp>) where each op is one of `CreateFile`, `Mkdir`, `Delete`, `Rename`
-- **Behavior**: Uses `DiskManager::begin_write_batch()` to build a transaction, then commits atomically via WAL. `CreateFile` supports optional `compression` parameter ("auto", "never", "always", "seekable").
-- **Source**: [`oifs_mcp.rs#L877-L918`](repo://src/bin/oifs_mcp.rs#L877-L918)
-
-### Filesystem management tools
-
-#### `rename_path`
-```rust
-#[tool(description = "Atomically rename or move a file or directory inside the OIFS sandbox image (POSIX overwrite semantics).")]
-async fn rename_path(&self, Parameters(params): Parameters<RenamePathParams>) -> String
-```
-- **Parameters**: `old_path` (String), `new_path` (String)
-- **Source**: [`oifs_mcp.rs#L826-L842`](repo://src/bin/oifs_mcp.rs#L826-L842)
-
-#### `resize_image`
-```rust
-#[tool(description = "Online grow or resize the OIFS container image to size_bytes (supports in-place and inode-preserving cross-boundary relayout).")]
-async fn resize_image(&self, Parameters(params): Parameters<ResizeImageParams>) -> String
-```
-- **Parameters**: `size_bytes` (u64), `grow_only` (Option<bool>)
-- **Behavior**: Enforces operator quota ceiling (`max_image_bytes`). Uses `grow()` if `grow_only=true`, otherwise `resize()` (which can shrink). Returns before/after byte/block/inode counts and `method` ("no_op", "in_place", "atomic_relayout").
-- **Source**: [`oifs_mcp.rs#L920-L955`](repo://src/bin/oifs_mcp.rs#L920-L955)
-
-#### `vacuum_image`
-```rust
-#[tool(description = "Reclaim trailing free blocks and compact sparse space in the OIFS container image.")]
-async fn vacuum_image(&self, Parameters(params): Parameters<VacuumImageParams>) -> String
-```
-- **Parameters**: `min_headroom_bytes`, `headroom_percent`, `min_image_bytes`, `allow_relayout`
-- **Behavior**: Compacts the image by relocating used blocks to the front. Preserves configurable headroom.
-- **Source**: [`oifs_mcp.rs#L957-L992`](repo://src/bin/oifs_mcp.rs#L957-L992)
-
-#### `configure_auto_grow`
-```rust
-#[tool(description = "Configure dynamic Auto-Grow policy on the OIFS container (rejected on read-only mounts).")]
-async fn configure_auto_grow(&self, Parameters(params): Parameters<ConfigureAutoGrowParams>) -> String
-```
-- **Parameters**: `enabled` (bool), `growth_factor` (1.1..=4.0), `min_increment_bytes`, `max_size_bytes` (0 = unlimited), `allow_relayout`
-- **Behavior**: Rejected on read-only mounts. Enforces operator quota ceiling. Returns effective config.
-- **Source**: [`oifs_mcp.rs#L994-L1048`](repo://src/bin/oifs_mcp.rs#L994-L1048)
-
-### Zstd dictionary tools
-
-#### `train_zstd_dict`
-```rust
-#[tool(description = "Train a custom Zstd dictionary from sample files inside a directory in the OIFS image, optionally save it inside the image, and register/activate it.")]
-async fn train_zstd_dict(&self, Parameters(params): Parameters<TrainZstdDictParams>) -> String
-```
-- **Parameters**: `dir_path`, `save_path` (optional), `max_dict_bytes` (default 64 KiB), `max_samples` (default 1024), `activate` (default true on RW)
-- **Source**: [`oifs_mcp.rs#L1050-L1095`](repo://src/bin/oifs_mcp.rs#L1050-L1095)
-
-#### `load_zstd_dict`
-```rust
-#[tool(description = "Load and register a trained Zstd dictionary stored inside the OIFS image.")]
-async fn load_zstd_dict(&self, Parameters(params): Parameters<LoadZstdDictParams>) -> String
-```
-- **Parameters**: `path`, `activate` (default false)
-- **Source**: [`oifs_mcp.rs#L1097-L1145`](repo://src/bin/oifs_mcp.rs#L1097-L1145)
-
-#### `set_default_zstd_dict`
-```rust
-#[tool(description = "Set or clear (omit/null) the active default Zstd compression dictionary ID on this mount.")]
-async fn set_default_zstd_dict(&self, Parameters(params): Parameters<SetDefaultZstdDictParams>) -> String
-```
-- **Parameters**: `dict_id` (Option<u32>)
-- **Source**: [`oifs_mcp.rs#L1147-L1168`](repo://src/bin/oifs_mcp.rs#L1147-L1168)
+- `WriteFileParams { path: String, content: String }`
+- `ReadFileParams { path: String, offset: Option<u64>, max_bytes: Option<usize> }`
+- `ListDirParams { path: String, offset: Option<usize>, limit: Option<usize> }`
+- `MkdirParams { path: String }`
+- `DeleteFileParams { path: String }`
+- `TruncateFileParams { path: String, size: u64 }`
+- `AppendFileParams { path: String, content: String }`
+- `RenamePathParams { old_path: String, new_path: String }`
+- `StatPathParams { path: String }`
+- `WriteBatchParams { ops: Vec<McpBatchOp> }` where `McpBatchOp` is a tagged enum (`create_file`, `mkdir`, `delete`, `rename`)
+- `ResizeImageParams { size_bytes: u64, grow_only: Option<bool> }`
+- `VacuumImageParams { min_headroom_bytes: Option<u64>, headroom_percent: Option<u8>, min_image_bytes: Option<u64>, allow_relayout: Option<bool> }`
+- `ConfigureAutoGrowParams { enabled: bool, growth_factor: Option<f64>, min_increment_bytes: Option<u64>, max_size_bytes: Option<u64>, allow_relayout: Option<bool> }`
+- `TrainZstdDictParams { dir_path: String, save_path: Option<String>, max_dict_bytes: Option<usize>, max_samples: Option<usize>, activate: Option<bool> }`
+- `LoadZstdDictParams { path: String, activate: Option<bool> }`
+- `SetDefaultZstdDictParams { dict_id: Option<u32> }`
 
 ## CLI entry point and configuration
 
-The `main()` function at [`oifs_mcp.rs#L1402-L1506`](repo://src/bin/oifs_mcp.rs#L1402-L1506) parses CLI arguments and environment variables:
+The `main()` function ([`oifs_mcp.rs#L1365-L1506`](repo://src/bin/oifs_mcp.rs#L1365-L1506)) parses flags and constructs `OifsMcpConfig`, then spawns the `rmcp` stdio service.
 
-| Option | Description |
+| Flag | Description |
 |---|---|
-| `--size <MB>` | Initial size when creating a new image (default: 10 MB) |
-| `--journal` | Enable metadata WAL journaling when creating a new image |
-| `--no-mmap` | Use pure positional pread/pwrite I/O (zero mmap) |
-| `--read-only` | Open existing image in strict read-only mode (F_RDLCK) |
-| `--auto-grow[=MAX_MB]` | Enable transparent auto-grow on capacity exhaustion (optional cap in MB) |
-| `--dict <PATH>` | Load a trained Zstd dictionary file from host at startup |
-| `--cipher <NAME>` | Encryption cipher: `aes256-gcm` (default) or `xchacha20-poly1305` |
-| `--print-schema` | Print deterministic MCP tools & resources JSON schema to stdout and exit |
+| `--size <MB>` | Initial size when creating a new image (default: 10 MB). Checked arithmetic prevents overflow. |
+| `--journal` | Enable metadata WAL journaling when creating a new image. |
+| `--no-mmap` | Use pure positional `pread`/`pwrite` I/O (`StorageMode::FileIo`) instead of memory-mapped I/O. |
+| `--read-only` | Open existing image in strict read-only mode (`F_RDLCK` advisory lock; mutating tools return `{"ok":false}`). |
+| `--auto-grow[=MAX_MB]` | Enable transparent auto-grow on capacity exhaustion. Optional cap in MB; defaults to operator ceiling (16 GiB). |
+| `--dict <PATH>` | Load a trained Zstd dictionary from host filesystem at startup; registers and activates it. Enforces `MAX_ZSTD_DICT_BYTES` (64 MiB) limit. |
+| `--cipher <NAME>` | Encryption cipher for new encrypted images: `aes256-gcm` (default) or `xchacha20-poly1305`. |
+| `--print-schema` | Print deterministic MCP tools & resources JSON schema to stdout and exit. |
+| `-h, --help` | Show usage. |
 
-**Environment**: `OIFS_PASSWORD` — if set, opens (or creates) the image as encrypted. Required to open an existing encrypted image.
+**Environment**:
+- `OIFS_PASSWORD`: If set, opens (or creates) the image as encrypted using this password. Required to open an existing encrypted image.
 
-The `--print-schema` flag outputs a deterministic machine-readable JSON schema describing all tools, resources, resource templates, and safety policies — useful for integration testing and client auto-configuration.
+On startup the server logs to **stderr**:
+```
+[oifs-mcp] image=agent_memory.img size=10MB encrypted=false cipher=aes256-gcm journal=false read_only=false auto_grow=false
+```
 
-## Session isolation and security model
+## Relationship to other components
 
-- **Single-file sandbox**: Each `oifs_mcp` instance operates on exactly one `.img` file. No host filesystem access is exposed.
-- **Read-only mounts**: `--read-only` acquires `fcntl(F_RDLCK)` on the image file and maps pages `PROT_READ`, preventing any writes at the OS level.
-- **Encryption**: Optional XAES-256-GCM or XChaCha20-Poly1305 encryption with Block 0 Keyslot key hierarchy. Password derived via Argon2id.
-- **No cross-process sharing**: `oifs_mcp` constructs `DiskManager` directly in Standalone mode (not via `OifsSession` from `session.rs`). Each MCP server process gets its own isolated DiskManager instance.
-- **Zero telemetry**: No outbound network, no logging to external systems, no metrics export.
+- **DiskManager**: The MCP server is a thin JSON-RPC façade over `DiskManager`. All filesystem operations delegate to `DiskManager` methods (e.g., `resolve_path`, `read_inode`, `write_data_truncated`, `create_file`, `begin_write_batch`, `resize`, `vacuum`, `verify_integrity`, `train_zstd_dict_from_dir`, `register_zstd_dict`, `set_auto_grow`).
+- **Journal**: When `--journal` is passed at image creation, the underlying `DiskManager` enables the metadata WAL journal; `write_batch` commits its operations as a single journaled transaction.
+- **Encryption/Keyslots**: Encrypted images (via `OIFS_PASSWORD`) use the Keyslot subsystem; `status` tool and `oifs://status` resource report `has_keyslots`, `keyslot_count`, and cipher without leaking secret material.
+- **FUSE/NFS export**: The same `.img` file can be mounted via `oifs_fuse` or exported via `oifs_nfsd` for external access; the MCP server itself only speaks stdio/JSON-RPC.
 
-## Related documentation
+## Extension points
 
-- [Architecture Overview](../architecture/overview.md)
-- [MCP Integration](../integrations/mcp_integration.md)
-- [MCP Workflow](../workflows/mcp_workflow.md)
+- **New tools**: Add a `#[tool]` method on the `#[tool_router] impl OifsMcpServer` block with a parameter struct deriving `Deserialize` + `JsonSchema`.
+- **New resources**: Extend `static_resources()` and/or `static_resource_templates()`, then add a match arm in `read_resource()`.
+- **Custom compression modes**: The `parse_compression_str()` helper maps string aliases to `CompressionMode` enum variants; new modes can be added there and exposed via tool parameters.
+- **Schema export**: `--print-schema` output is the single source of truth for external MCP clients; regenerate `docs/mcp-tools.schema.json` when tools change.
+
+## Key invariants and failure semantics
+
+- **Sandbox isolation**: One image per server process; no cross-image access possible.
+- **Atomic mutations**: `write_batch` either commits all operations or rolls back entirely (verified by `test_mcp_v161_tools_batch_resize_vacuum_dict_and_read_only`).
+- **Read-only guard**: `--read-only` rejects all mutating tools and resource writes with `{"ok":false}` or `McpError`; CLI also rejects `--read-only --auto-grow` combination at startup.
+- **Operator quota enforcement**: `resize_image` and `configure_auto_grow` validate against `max_image_bytes` (derived from `--auto-grow=MAX_MB` or `HARD_MCP_MAX_IMAGE_BYTES`).
+- **Dictionary size bounds**: `--dict` host file and `load_zstd_dict` image file both enforce `MAX_ZSTD_DICT_BYTES` (64 MiB) to prevent OOM.
+- **UTF-8 safety**: `read_bounded_utf8_file` never returns invalid UTF-8; it trims at codepoint boundaries and signals truncation.
+- **JSON safety**: All tool and resource responses use `serde_json` for correct escaping; hostile filenames cannot inject JSON (`test_mcp_tool_response_escapes_hostile_names`).
+- **Token drain prevention**: Default caps are enforced by `clamp` in tool handlers; explicit `offset`/`max_bytes` or `offset`/`limit` can reach hard caps but never exceed them.

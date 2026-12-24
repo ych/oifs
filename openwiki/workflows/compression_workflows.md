@@ -5,7 +5,7 @@ description: "Guide for stream vs seekable 64 KiB chunked compression: when to u
 tags: ["compression", "zstd", "filters", "blosc2", "entropy", "seekable-64k", "cli", "performance", "numerical-data", "workflow"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-17T14:42:28.745Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-c4c0d1a8305275c15968c047
     resource: repo://src/bin/oifs.rs
@@ -21,7 +21,7 @@ sources:
     resource: repo://tests/compression_modes_test.rs
   - id: openwiki-source-403ff6f20e4743988c888cbe
     resource: repo://tests/seekable_chunked_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 # Compression Workflows
@@ -305,8 +305,9 @@ oifs -i img.img dict train --dir /logs --output logs.zst --max-size 112640 --max
 - **DDicts** (decompression): max 64, one per `dict_id`.
 - **CDicts** (compression): max 256, keyed by `(dict_id, level)`.
 - Eviction is LRU-like within each bucket when limits are exceeded.
-- Thread-local single-frame compressors/decompressors are pooled per compression level (max 32 global compressors per level, 32 global decompressors).
-- Dictionary-aware contexts (`DICT_COMPRESSOR`, `DICT_DECOMPRESSOR`, `FAST_VEC_DECOMPRESSOR`, `STREAM_DECOMPRESSOR`) are kept separate to avoid dictionary leakage.
+- Thread-local single-frame contexts: one compressor (`CCtx`) per compression level; one shared decompressor (`DCtx`) for all levels; plus dedicated contexts for dictionary compression (`DICT_COMPRESSOR`), dictionary decompression (`DICT_DECOMPRESSOR`), zero-memset vector decompression (`FAST_VEC_DECOMPRESSOR`), and streaming decompression (`STREAM_DECOMPRESSOR` with 64 KiB scratch buffer and dictionary fingerprint caching).
+- Global pools: up to 32 pooled compressors per level, 32 pooled decompressors total.
+- Dictionary-aware contexts are kept separate to avoid dictionary leakage.
 
 ### Auto Mode Threshold
 

@@ -1,11 +1,11 @@
 ---
 type: "Reference"
 title: "Integration Testing"
-description: "Documents end-to-end integration tests for OIFS: format migration (v1→v2), encryption round-trips, columnar storage, FUSE mount operations, NFS v3 server interoperability, and cross-image transfer/clone verification."
-tags: ["integration-testing", "format-migration", "encryption", "columnar", "fuse", "nfs", "transfer", "testing"]
+description: "Documents end-to-end integration tests for OIFS: format migration (v1→v2), encryption round-trips, columnar storage, FUSE mount operations, NFS v3 server interoperability, FFI C/C++ API, MCP server JSON-RPC, shared volume, KV store, and cross-image transfer/clone verification."
+tags: ["integration-testing", "format-migration", "encryption", "columnar", "fuse", "nfs", "ffi", "mcp", "shared-volume", "kv-store", "transfer", "testing"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-17T14:42:28.745Z
+    at: 2026-12-22T15:22:16.334Z
 sources:
   - id: openwiki-source-e0c73e47d42a2fa215e6ce2a
     resource: repo://tests/backward_compatibility_test.rs
@@ -45,24 +45,31 @@ sources:
     resource: repo://tests/signal_storm_test.rs
   - id: openwiki-source-7e83af15c06c419dab8a9232
     resource: repo://tests/transfer_test.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-17T14:42:28.745Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
 ---
 
 # Integration Testing
 
-This guide describes the end-to-end integration tests that validate OIFS behavior across on-disk format transitions, encryption boundaries, columnar storage, FUSE kernel mounts, NFS v3 network protocol, and cross-image transfer operations. These tests exercise the system as a whole, ensuring components work together correctly under realistic multi-process, multi-language, and multi-version conditions.
+This guide describes the end-to-end integration tests that validate OIFS behavior across on-disk format transitions, encryption boundaries, columnar storage, FUSE kernel mounts, NFS v3 network protocol, FFI C/C++ API, MCP server JSON-RPC, shared volume multi-process access, KV store, and cross-image transfer operations. These tests exercise the system as a whole, ensuring components work together correctly under realistic multi-process, multi-language, and multi-version conditions.
 
 ## Test Suite Overview
 
 | Test File | Category | Focus Area |
 |-----------|----------|------------|
 | `tests/format_migration_test.rs` | Format Migration | Synthesized v1 → v2 inode format migration, detection, in-place upgrade, fsck |
-| `tests/encryption_test.rs` | Encryption | AES-256-GCM v3 / XChaCha20-Poly1305, password-based key derivation, wrong-password rejection, context binding |
+| `tests/encryption_test.rs` | Encryption | AES-256-GCM v3 / XChaCha20-Poly1305, password-based key derivation, wrong-password rejection, context binding, header MAC downgrade protection |
 | `tests/encrypted_context_binding_test.rs` | Encryption Context | AEAD context binding: inode, offset, generation bind ciphertext to its file |
 | `tests/columnar_test.rs` | Columnar Storage | Multi-row-group EDA waveform datasets, Delta/Shuffle/BitShuffle filters, zone-map pruning, late materialization |
 | `tests/fuse_test.rs` | FUSE Mount | Real kernel FUSE ABI v7.28 (Linux/macOS dual layouts), POSIX lifecycle, read-only, encryption, 1000-file FD reuse, READDIR pagination |
 | `tests/nfs_test.rs` | NFS v3 Server | Pure-Rust ONC RPC v2, XDR, MOUNT v3, all 18 NFSv3 procedures, pagination >220 entries, read-only immutability, stale handles |
 | `tests/transfer_test.rs` | Transfer/Splice | Whole-image CoW clone, 3-tier cross-image transfer (reflink → copy_file_range → raw block copy), sub-range splice/move with punch-hole/collapse |
+| `tests/ffi_c_cpp_test.rs` | FFI C/C++ API | Zero-warning compilation of `include/oifs.h` in C11/C++17, full lifecycle, encrypted images, RAII handles, lambda callbacks, 8-thread concurrency |
+| `tests/ffi_extended_test.rs` | FFI Extended | Batch ops, cipher selection, auto-grow, resize/vacuum with headroom, zstd dictionary registration/training, write policy selection |
+| `tests/mcp_server_test.rs` | MCP Server | JSON-RPC 2.0 over stdio, tool schema advertisement, robust JSON escaping with hostile file names |
+| `tests/shared_volume_test.rs` | Shared Volume | Daemonless multi-process/multi-thread coherence, `FailFastBusy`/`WaitTimeout` write behaviors, SIGKILL crash recovery |
+| `tests/kv_store_test.rs` | KV Store | LSM tree with MemTable/SST, inline vs blob values, get_range, prefix iteration, snapshots, compression/filters, WAL recovery |
+| `tests/cpp_api_test.rs` | C++ API | `include/oifs.hpp` C++17/20, PinnableSlice zero-copy, out-of-order destruction UAF safety, scatter-gather, async futures, read-only mode, 16-thread stress |
+| `tests/backward_compatibility_test.rs` | Backward Compat | Read-only mount of v1 images, format detection, migration from legacy |
 
 ---
 
@@ -111,22 +118,23 @@ Validates the v1 → v2 inode on-disk format migration path. The v1 format (pre-
 
 ### Purpose
 
-Covers the encryption subsystem end-to-end: cipher selection, password-based key derivation, wrong-password rejection at mount, AEAD context binding (inode + offset + generation), and on-disk encryption verification.
+Covers the encryption subsystem end-to-end: cipher selection, password-based key derivation, wrong-password rejection at mount, AEAD context binding (inode + offset + generation), header MAC downgrade protection, and on-disk encryption verification.
 
 ### Cipher Suite
 
 | Cipher Constant | Algorithm | Use Case |
 |-----------------|-----------|----------|
-| `ENCRYPTION_SCHEME_AES256_GCM_V3` (2) | XAES-256-GCM + AES-256-GCM-SIV | Default for new images |
+| `ENCRYPTION_SCHEME_AES256_GCM_V3` (2) | XAES-256-GCM + AES-256-GCM-SIV | Default for new images (v3) |
+| `ENCRYPTION_SCHEME_CONTEXT_BOUND` (1) | XChaCha20-Poly1305 (context-bound) | Explicit `XChaCha20Poly1305` selection (v2) |
 | `EncryptionCipher::Aes256Gcm` | AES-256-GCM (via FFI `oifs_create_encrypted_with_cipher`) | Explicit cipher selection |
-| `EncryptionCipher::XChaCha20Poly1305` | XChaCha20-Poly1305 | Alternative cipher |
+| `EncryptionCipher::XChaCha20Poly1305` | XChaCha20-Poly1305 | Alternative cipher (v2 scheme) |
 
 ### Key Derivation & Per-Image Salt
 
 - **Argon2id** with configurable params (default: `m=64 KiB, t=1, p=1`)
 - **Per-image salt** (16 bytes) stored in superblock `encryption_salt`
 - **Per-inode nonce** (24 bytes) stored in inode `encryption_nonce` — unique per file
-- **Header MAC**: Superblock stores authenticated header for immediate wrong-password rejection
+- **Header MAC**: Superblock stores authenticated header (32 bytes at offset 94) for immediate wrong-password rejection
 
 ### Key Test Cases
 
@@ -144,6 +152,11 @@ Covers the encryption subsystem end-to-end: cipher selection, password-based key
 | `test_encrypted_image_rejects_unencrypted_inode_injection` | Attacker clears inode `encrypted` byte + writes plaintext + recomputes CRC → `read_data`/`read_at` reject with `DecryptionFailed` |
 | `test_encrypted_image_rejects_plaintext_directory_entry_injection` | Plaintext dir entry appended to root block → `lookup`/`delete_file`/`list_dir` all reject |
 | `test_password_rejected_when_superblock_encrypted_flag_downgraded` | Flipping `encrypted` byte alone → `CorruptedSuperblock`; flipping `encrypted` + `encryption_version=0` → `DecryptionFailed` |
+| `test_open_with_password_on_new_path_creates_encrypted_image` | `open_with_password` on new path creates encrypted image with v3 by default |
+| `test_new_image_has_owner_only_permissions_and_create_encrypted_refuses_symlink` | Images created 0600; `create_encrypted` uses `O_NOFOLLOW` |
+| `test_selectable_cipher_suites_v2_and_v3_full_lifecycle` | Full lifecycle with both ciphers: create, write, batch, read_at, defrag, reopen RO, cross-cipher transfer |
+| `test_cli_create_cipher_selection_and_info_output` | CLI `--cipher` selection (aes256-gcm / xchacha20-poly1305), `--json info` reports version |
+| `test_superblock_header_mac_blocks_version_downgrade_and_tampering` | Version flips with intact header_mac → `DecryptionFailed`; downgrade + zero header_mac caught by root dir check; zero header_mac on v3 → `CorruptedSuperblock` |
 
 ### Context Binding (from `encrypted_context_binding_test.rs`)
 
@@ -152,7 +165,9 @@ AEAD additional authenticated data (AAD) binds ciphertext to:
 - **Block offset** — prevents block reorder within file
 - **Generation** — prevents replay of old block versions after truncate/rewrite
 
-Tests verify that tampering with any binding element causes `DecryptionFailed` on read.
+Tests verify that tampering with any binding element causes `DecryptionFailed` on read:
+- `test_swapping_two_encrypted_files_is_detected` — swap ciphertexts between two files on disk; both reads fail
+- `test_encrypted_content_is_not_plaintext_on_disk` — plaintext never appears in raw image
 
 ---
 
@@ -339,6 +354,175 @@ Returns `Some(chunk_size)` when:
 
 ---
 
+## FFI C/C++ API Tests
+
+**File**: `tests/ffi_c_cpp_test.rs`
+**File**: `tests/ffi_extended_test.rs`
+
+### Purpose
+
+Validates the native C and C++ FFI layer (`include/oifs.h`) end-to-end: zero-warning compilation, full lifecycle operations, encrypted images, I/O backend switching, session handle reuse, RAII smart pointers, lambda callbacks, and multi-threaded concurrent access.
+
+### Compilation Standards
+
+| Language | Standard | Flags |
+|----------|----------|-------|
+| C | C11 | `-std=c11 -Wall -Wextra -Wpedantic -Werror` |
+| C++ | C++17 / C++20 | `-std=c++17 -Wall -Wextra -Wpedantic -Werror -pthread` |
+
+### Version Handshake
+
+- `OIFS_CHECK_VERSION()` macro verifies ABI compatibility at compile time
+- Runtime getters: `oifs_version_major()` = 1, `oifs_version_minor()` = 11, `oifs_version_patch()` = 0, `oifs_version_string()` = "1.11.0"
+- `oifs_loaded_path()` returns dynamic library path
+
+### C Lifecycle Test (`test_native_c_e2e`)
+
+1. **Version handshake**: `OIFS_CHECK_VERSION()` and loaded library path
+2. **I/O backend switching**: `oifs_get_io_backend` / `oifs_set_io_backend` (MMAP ↔ PREAD)
+3. **Filesystem workflow**: `oifs_mkdir`, `oifs_create_file`, `oifs_write_file`, `oifs_read_file`, `oifs_read_at` (offset reads), `oifs_ls` with user context callback, `oifs_delete_file`, error diagnostics via `oifs_last_error`
+4. **Encrypted workflow**: `oifs_open_with_password` with good/bad passwords; bad password rejected at mount via header MAC
+5. **Session handle reuse**: `oifs_get_or_open` returns same handle for same path
+
+### C++ Lifecycle & Concurrency Test (`test_native_cpp_e2e`)
+
+1. **RAII**: `std::unique_ptr<OIFSHandle, OIFSDeleter>` automatic cleanup
+2. **Lambda callbacks**: C++ lambda as C callback in `oifs_ls` with captured `std::vector<DirEntry>`
+3. **Vector I/O**: `std::vector<uint8_t>` buffers for write/read
+4. **8-thread concurrency**: 8 `std::thread` workers concurrently writing/reading 80 files (10 each) through shared handle; all operations succeed
+
+### C++20 Test (`test_native_cpp20_e2e`)
+
+- Same as C++17 but with C++20 features (concepts, `std::span`, `std::atomic`) when compiler supports `-std=c++20`
+
+### Extended FFI Tests (`tests/ffi_extended_test.rs`)
+
+Exercises FFI functions not covered by basic lifecycle:
+
+| Feature | Functions Tested |
+|---------|------------------|
+| **Batch operations** | `oifs_batch_begin`, `oifs_batch_create_file_with_data`, `oifs_batch_mkdir`, `oifs_batch_rename`, `oifs_batch_delete`, `oifs_batch_commit`, `oifs_batch_free`, `oifs_batch_len` |
+| **Cipher selection** | `oifs_open_with_cipher` with `OIFS_CIPHER_AES256_GCM`, `OIFS_CIPHER_XCHACHA20_POLY1305`, `OIFS_CIPHER_DEFAULT`; `oifs_encryption_cipher` getter |
+| **Auto-grow** | `oifs_get_auto_grow`, `oifs_set_auto_grow` with `OIFSAutoGrowConfig` |
+| **Resize / Vacuum** | `oifs_resize` with `OIFS_RESIZE_METHOD_IN_PLACE`, `OIFSVacuumOptions` with headroom policies; stats via `OIFSResizeStats`, `OIFSVacuumStats` |
+| **zstd dictionaries** | `oifs_register_zstd_dict`, `oifs_train_zstd_dict`, `oifs_train_zstd_dict_from_dir`, `oifs_default_zstd_dict_id`, `oifs_set_default_zstd_dict`, `oifs_clear_zstd_dicts`, `oifs_registered_zstd_dict_ids`, `oifs_unregister_zstd_dict` |
+| **Write policies** | `oifs_write_file` with `OIFS_WRITE_POLICY_RAW`, `OIFS_WRITE_POLICY_SEEKABLE_64K`, `OIFS_WRITE_POLICY_DEFAULT` |
+
+---
+
+## MCP Server Tests
+
+**File**: `tests/mcp_server_test.rs`
+
+### Purpose
+
+Validates the MCP (Model Context Protocol) server (`oifs_mcp` binary) implementing JSON-RPC 2.0 over stdio. Tests cover initialize handshake, tool schema advertisement, tool execution with robust JSON escaping, and v1.6.1 feature surface (batch, resize, vacuum, zstd dict, auto-grow, read-only).
+
+### Protocol Compliance
+
+- **Transport**: stdio (line-delimited JSON-RPC 2.0)
+- **Initialize**: Responds with `jsonrpc: "2.0"`, server info "OIFS Memory Sandbox", capabilities
+- **Tools/list**: Advertises 30+ tools (filesystem, batch, admin, compression, integrity)
+
+### Key Test Cases
+
+| Test | Description |
+|------|-------------|
+| `test_mcp_cli_help_and_arguments` | `--help` output; invalid `--size` rejected |
+| `test_mcp_stdio_initialize_and_tools_list` | Initialize handshake → tools/list response contains all tools |
+| `test_mcp_tool_response_escapes_hostile_names` | File name `inject\"},\"evil\":1,\"x.json` with quotes/backslashes/control chars; **every** server output line and nested tool payload parses as valid JSON |
+| `test_mcp_v161_tools_batch_resize_vacuum_dict_and_read_only` | Exercises `write_batch` (atomic rollback on failure), `rename_path`, `stat_path`, `configure_auto_grow`, `resize_image`, `train_zstd_dict`, `load_zstd_dict`, `set_default_zstd_dict`, `vacuum_image`, `verify_integrity`, `status` |
+
+### JSON Escaping Guarantee
+
+The MCP server uses `serde_json` for all serialization. The test `test_mcp_tool_response_escapes_hostile_names` asserts that:
+- A file name containing `inject\"},\"evil\":1,\"x.json` (designed to break hand-built JSON)
+- Every tool response line is valid JSON-RPC 2.0
+- Every `result.content[0].text` field is itself valid JSON
+- Both write and subsequent list_dir operations produce well-formed output
+
+---
+
+## Shared Volume Tests
+
+**File**: `tests/shared_volume_test.rs`
+
+### Purpose
+
+Integration, multi-threaded, multi-process, and SIGKILL crash-recovery tests for the daemonless, zero-sidecar `SharedVolume` engine. Tests cover write exclusion modes, multi-threaded distinct/same-file access, multi-process fork safety, and durability modes.
+
+### Write Behaviors
+
+| Mode | Behavior |
+|------|----------|
+| `OpenWriteBehavior::FailFastBusy` | Second concurrent writer on same file gets `AlreadyOpenForWrite` immediately |
+| `OpenWriteBehavior::WaitTimeout` | Second writer blocks with configurable timeout until first commits |
+
+### Coherence Modes
+
+| Mode | Description |
+|------|-------------|
+| `SharedCoherenceMode::Eventual` | Default; reads may see slightly stale data |
+| `SharedCoherenceMode::Strong` | Read-your-writes; `msync`/`fsync` on commit |
+
+### Key Test Cases
+
+| Test | Description |
+|------|-------------|
+| `test_shared_volume_multithread_distinct_files_and_same_file_exclusive` | 16 threads creating distinct files; `FailFastBusy` rejects second writer on same file; dropped writer leaves data untouched; `WaitTimeout` blocks until commit |
+| `test_shared_volume_multiprocess_fork_safety` | Fork child processes holding `SharedVolume`; parent/child both operate correctly |
+| `test_shared_volume_sigkill_crash_recovery` | SIGKILL writer mid-transaction; reopen recovers consistent state; uncommitted writes lost, committed writes durable |
+| `test_shared_volume_durability_modes` | `DurabilityMode::Strict` (fsync on commit) vs `Relaxed` (metadata-only); power-loss simulation |
+| `test_shared_volume_effective_coherence` | Reports `EffectiveCoherence` based on storage mode and mount options |
+
+---
+
+## KV Store Tests
+
+**File**: `tests/kv_store_test.rs`
+
+### Purpose
+
+Validates the embedded LSM-tree KV store with MemTable + SSTables, supporting inline values, blob storage, range scans, prefix iteration, snapshots, compression, filters, and WAL recovery.
+
+### Key Test Cases
+
+| Test | Description |
+|------|-------------|
+| `test_kv_basic_crud_and_overwrite` | Missing keys, key length bound (2048 max), empty value, binary keys, overwrite, delete, flush to L0 SST, verify |
+| `test_kv_inline_vs_blob_and_get_range` | Small values inline (≤256B), blobs compressed (Seekable 64K + Delta filter); `get_range` on unflushed MemTable and flushed SST |
+| `test_kv_prefix_iteration_and_snapshots` | `prefix_iter` with start/end bounds; `snapshot()` provides point-in-time view; mutations after snapshot invisible to it |
+| `test_kv_wal_recovery` | Crash mid-write: WAL replays on reopen; `verify()` checks all SST checksums |
+| `test_kv_compression_and_filters` | `CompressionMode::Seekable` chunked, Delta filter, BitShuffle; `KvOptions` configures per-table |
+| `test_kv_concurrent_readers_writers` | Multi-threaded readers/writers with `Arc<KvTable>`; no data races |
+| `test_kv_batch_write` | `KvWriteBatch` atomic multi-key writes; rollback on error |
+| `test_kv_large_values_streaming` | 10MB+ values streamed without full materialization |
+
+---
+
+## C++ Native API Tests
+
+**File**: `tests/cpp_api_test.rs`
+
+### Purpose
+
+Validates the modern C++17/20 header-only API (`include/oifs.hpp`) including zero-copy reads, out-of-order destruction safety, scatter-gather, async futures, read-only mode, and multi-process × multi-thread stress.
+
+### Key Features Tested
+
+| Feature | Description |
+|---------|-------------|
+| **PinnableSlice zero-copy** | On `StorageMode::Mmap`: `slice.is_pinned() == true`, pointer stability across repeated reads, 0 memcpy; on `FileIo`/compressed/encrypted: `is_pinned() == false`, 1-copy fallback |
+| **Out-of-order destruction UAF safety** | Destroy `ReadSession` before `FileReadHandle` before pinned `PinnableSlice` — no use-after-free |
+| **Scatter-gather** | `read_at_batch` with multiple `(offset, len)` ranges in single call |
+| **Async futures** | `read_at_async` (inline fast-path & cold path), `create_file_with_data_async` (Group Commit), `write_file_async`, `flush_async`; C++ template lambda callbacks `read_at_async_cb`, `create_file_with_data_async_cb`; early destruction drop-barrier UAF safety |
+| **Read-only mode** | `F_RDLCK` (Linux) / `PROT_READ` / 0444 permissions enforcement; encrypted read-only; exhaustive mutation gate (all mutating ops fail) |
+| **RAII & boundary cases** | Move construction/assignment, `PinnableSlice` reuse across pinned/fallback reads, 0-byte, exact-EOF, past-EOF, misaligned `as_span`, wrong password, `truncate_file`/`mkdir`/`delete_file`/`ls` |
+| **Multi-process × multi-thread stress** | 4 OS child processes × 4 `std::thread`s (16 threads total) concurrent `open_read_only` (`F_RDLCK`) on `Mmap`/`FileIo` plain + encrypted journaled images; RW `F_WRLCK` contention fails with `oifs::Error` while `F_RDLCK` held |
+| **Micro-benchmark** | Legacy C `oifs_read_at` vs C++ `FileReadHandle::read_at` vs C++ 0-copy `PinnableSlice` |
+
+---
+
 ## Test Matrix Summary
 
 The integration test suite exercises the following cross-product:
@@ -350,7 +534,7 @@ The integration test suite exercises the following cross-product:
 | **Encryption** | None, AES-256-GCM v3, XChaCha20-Poly1305 |
 | **Compression** | Never, Always, Seekable 64K |
 | **Filters** | None, Delta+Shuffle, BitShuffle |
-| **Filesystem Access** | FUSE mount, NFS v3 mount, Direct API, CLI |
+| **Filesystem Access** | FUSE mount, NFS v3 mount, Direct API, CLI, MCP JSON-RPC, SharedVolume, KV Store, C/C++ FFI, C++ Native API |
 
 Key invariants verified across all combinations:
 - **Round-trip integrity**: Write → read → compare equal
@@ -359,3 +543,4 @@ Key invariants verified across all combinations:
 - **Encryption boundaries**: Cross-image transfers re-encrypt (`LogicalReencode`)
 - **Sparse preservation**: Holes not materialized
 - **Filter/metadata preservation**: Compression flags, filter configs, Seekable chunk layout maintained
+- **JSON-RPC validity**: All MCP server output lines and nested tool payloads parse as valid JSON even with hostile file names

@@ -674,7 +674,7 @@ impl SharedVolumeInner {
             items.push((chunk_idx, buf));
         }
 
-        let prepared: Vec<PreparedChunk> = if items.len() >= 4 {
+        let mut prepared: Vec<PreparedChunk> = if items.len() >= 4 {
             let slots: Vec<Mutex<Option<Result<PreparedChunk, DiskManagerError>>>> =
                 (0..items.len()).map(|_| Mutex::new(None)).collect();
             let items_ref = &items;
@@ -763,14 +763,13 @@ impl SharedVolumeInner {
             armed: use_two_phase && !all_reserved.is_empty(),
         };
 
-        // Phase 2: write each chunk's zero-padded contiguous payload.
-        for (chunk, &start_blk) in prepared.iter().zip(&chunk_starts) {
+        // Phase 2: write each chunk's zero-padded contiguous payload (in-place, zero clone).
+        for (chunk, &start_blk) in prepared.iter_mut().zip(&chunk_starts) {
             let total_bytes = chunk.blocks_needed * BLOCK_SIZE;
-            let mut buf = chunk.payload.clone();
-            if buf.len() < total_bytes {
-                buf.resize(total_bytes, 0);
+            if chunk.payload.len() < total_bytes {
+                chunk.payload.resize(total_bytes, 0);
             }
-            file_write_all_at(&file, start_blk * BLOCK_SIZE as u64, &buf)?;
+            file_write_all_at(&file, start_blk * BLOCK_SIZE as u64, &chunk.payload)?;
         }
         if use_two_phase && !prepared.is_empty() && need_sync {
             file.sync_data()?;
@@ -841,8 +840,11 @@ impl SharedVolumeInner {
                         push_chunk_run_blocks(self, &file, &mut sb, old_entry, &mut freed_blocks)?;
                     }
                 }
+                let start_u32 = u32::try_from(start_blk).map_err(|_| {
+                    io_invalid_input("Seekable chunk physical block exceeds u32 capacity")
+                })?;
                 let entry = ChunkEntry::new(
-                    start_blk as u32,
+                    start_u32,
                     chunk.blocks_needed as u8,
                     chunk.flags,
                     chunk.compressed_len,

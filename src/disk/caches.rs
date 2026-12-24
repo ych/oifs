@@ -243,6 +243,7 @@ impl Default for DecodedBlobCache {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct DecodedBlobKey {
     inode_id: u64,
+    generation: u64,
     size: u64,
     compressed_size: u64,
     first_block: u64,
@@ -275,6 +276,7 @@ impl DecodedBlobCache {
     fn key_for(inode_id: u64, inode: &Inode) -> DecodedBlobKey {
         DecodedBlobKey {
             inode_id,
+            generation: inode.generation,
             size: inode.size,
             compressed_size: inode.compressed_size,
             first_block: inode.blocks[0],

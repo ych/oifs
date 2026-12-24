@@ -14,8 +14,9 @@ use std::sync::atomic::Ordering;
 
 use crate::allocator::AllocatorError;
 use crate::directory::{
-    DIR_BLOCK_DATA_LIMIT_CRC, DirectoryIterator, dir_block_payload_slice_raw, hash_filename,
-    remove_entry_in_block_bytes, seal_dir_block, validate_filename,
+    DIR_BLOCK_DATA_LIMIT_CRC, DirectoryIterator, dir_block_payload_slice_raw,
+    find_insert_offset_in_block, hash_filename, remove_entry_in_block_bytes, seal_dir_block,
+    validate_filename,
 };
 use crate::disk::{BatchCommitResult, BatchOp, CompressionMode, DiskManagerError, DurabilityMode};
 use crate::encryption::{encrypt_data_for_scheme, file_aad_for_scheme_stack, generate_nonce};
@@ -447,6 +448,10 @@ impl Drop for BatchReservedGuard<'_> {
             return;
         };
         let file = self.vol.coord.file_arc();
+        let mut hints = crate::lock_unpoisoned(&self.vol.alloc_hints);
+        let Ok(sb_snap) = self.vol.sync_alloc_state_and_wal(&file, &mut hints) else {
+            return;
+        };
         if !self.reserved_inodes.is_empty()
             && let Ok(mut ib_buf) = load_inode_bitmap(&file, &sb_snap)
         {
@@ -707,6 +712,7 @@ struct BatchOverlay<'a> {
     dir_blocks: BTreeMap<u64, [u8; BLOCK_SIZE]>,
     ind_overlay: super::chunked::IndirectOverlay<'a>,
     dir_names: FxHashMap<u64, FxHashMap<String, (u64, u64)>>,
+    dir_blk_rem: FxHashMap<u64, usize>,
     staged_payloads: FxHashMap<u64, StagedPayload>,
     op_deltas: Vec<OpDelta>,
     free_inode_hint: u64,
@@ -749,6 +755,7 @@ impl<'a> BatchOverlay<'a> {
                 ppb,
             ),
             dir_names: FxHashMap::default(),
+            dir_blk_rem: FxHashMap::default(),
             staged_payloads: FxHashMap::default(),
             op_deltas: Vec::new(),
             free_inode_hint,
@@ -958,17 +965,27 @@ impl<'a> BatchOverlay<'a> {
         stored_name: &str,
     ) -> Result<super::DirInsertPlan, DiskManagerError> {
         let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
+        let limit = if self.inner.metadata_crc {
+            DIR_BLOCK_DATA_LIMIT_CRC
+        } else {
+            BLOCK_SIZE
+        };
+        let needed = 18usize.saturating_add(stored_name.len());
 
-        // Probe tail block first (O(1) append fast path), then older blocks to reclaim slack.
+        // Probe tail block first (O(1) append fast path), then older blocks with tracked slack.
         if n_blocks > 0 {
             let tail_idx = n_blocks - 1;
-            if let Some(phys) = self.resolve_dir_block(dir_inode, tail_idx)? {
+            if let Some(phys) = self.resolve_dir_block(dir_inode, tail_idx)?
+                && self.dir_blk_rem.get(&phys).is_none_or(|&rem| rem >= needed)
+            {
                 let mut blk = self.load_dir_block(phys)?;
                 if self
                     .inner
                     .try_insert_into_block(&mut blk, child_id, stored_name)
                     .is_some()
                 {
+                    let rem = limit.saturating_sub(find_insert_offset_in_block(&blk[..limit]));
+                    self.dir_blk_rem.insert(phys, rem);
                     self.dir_blocks.insert(phys, blk);
                     if let Some(idx) = self.dir_names.get_mut(&dir_id) {
                         idx.insert(stored_name.to_string(), (child_id, phys));
@@ -980,15 +997,21 @@ impl<'a> BatchOverlay<'a> {
                         newly_allocated: Vec::new(),
                     });
                 }
+                let rem = limit.saturating_sub(find_insert_offset_in_block(&blk[..limit]));
+                self.dir_blk_rem.insert(phys, rem);
             }
             for i in 0..tail_idx {
-                if let Some(phys) = self.resolve_dir_block(dir_inode, i)? {
+                if let Some(phys) = self.resolve_dir_block(dir_inode, i)?
+                    && self.dir_blk_rem.get(&phys).is_none_or(|&rem| rem >= needed)
+                {
                     let mut blk = self.load_dir_block(phys)?;
                     if self
                         .inner
                         .try_insert_into_block(&mut blk, child_id, stored_name)
                         .is_some()
                     {
+                        let rem = limit.saturating_sub(find_insert_offset_in_block(&blk[..limit]));
+                        self.dir_blk_rem.insert(phys, rem);
                         self.dir_blocks.insert(phys, blk);
                         if let Some(idx) = self.dir_names.get_mut(&dir_id) {
                             idx.insert(stored_name.to_string(), (child_id, phys));
@@ -1000,6 +1023,8 @@ impl<'a> BatchOverlay<'a> {
                             newly_allocated: Vec::new(),
                         });
                     }
+                    let rem = limit.saturating_sub(find_insert_offset_in_block(&blk[..limit]));
+                    self.dir_blk_rem.insert(phys, rem);
                 }
             }
         }
@@ -1015,6 +1040,8 @@ impl<'a> BatchOverlay<'a> {
         self.inner
             .try_insert_into_block(&mut blk, child_id, stored_name)
             .ok_or_else(|| io_invalid_input("Directory entry too large for block"))?;
+        let rem = limit.saturating_sub(find_insert_offset_in_block(&blk[..limit]));
+        self.dir_blk_rem.insert(phys, rem);
         self.dir_blocks.insert(phys, blk);
         self.ind_overlay.set_slot(
             &mut self.sb,
@@ -1064,6 +1091,7 @@ impl<'a> BatchOverlay<'a> {
                 if self.inner.metadata_crc {
                     seal_dir_block(&mut blk);
                 }
+                self.dir_blk_rem.remove(&phys);
                 self.dir_blocks.insert(phys, blk);
                 if let Some(idx) = self.dir_names.get_mut(&dir_id) {
                     idx.remove(stored_name);
@@ -1079,6 +1107,7 @@ impl<'a> BatchOverlay<'a> {
                     if self.inner.metadata_crc {
                         seal_dir_block(&mut blk);
                     }
+                    self.dir_blk_rem.remove(&phys);
                     self.dir_blocks.insert(phys, blk);
                     if let Some(idx) = self.dir_names.get_mut(&dir_id) {
                         idx.remove(stored_name);

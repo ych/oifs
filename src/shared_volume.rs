@@ -2206,10 +2206,16 @@ impl SharedFileWriter {
         let sb = self.vol.superblock_copy();
 
         // Out-of-lock CPU pipeline: filter -> Zstd compress -> AEAD encrypt.
-        let filtered = if has_filters && !plaintext.is_empty() {
-            apply_filters_cow(&plaintext, &self.filters).into_owned()
+        let orig_len = plaintext.len();
+        let is_enc_vol = self.vol.encryption_key.is_some();
+        let mut filtered = if has_filters && !plaintext.is_empty() {
+            let out = apply_filters_cow(&plaintext, &self.filters).into_owned();
+            if is_enc_vol {
+                zeroize::Zeroize::zeroize(&mut plaintext);
+            }
+            out
         } else {
-            plaintext.clone()
+            plaintext
         };
 
         let zstd_level: Option<i32> = match self.compression {
@@ -2225,6 +2231,9 @@ impl SharedFileWriter {
             Some(level) => {
                 let comp = compress_frame(&filtered, level).map_err(DiskManagerError::Io)?;
                 if comp.len() < filtered.len() {
+                    if is_enc_vol {
+                        zeroize::Zeroize::zeroize(&mut filtered);
+                    }
                     (comp, true)
                 } else {
                     (filtered, false)
@@ -2232,7 +2241,6 @@ impl SharedFileWriter {
             }
         };
 
-        let orig_len = plaintext.len();
         let (disk_bytes, enc_nonce, is_encrypted) = if let Some(ref key) = self.vol.encryption_key {
             let nonce = generate_nonce();
             let (aad_buf, aad_len) =
@@ -2245,7 +2253,6 @@ impl SharedFileWriter {
                 sb.encryption_version,
             );
             zeroize::Zeroize::zeroize(&mut payload_plain);
-            zeroize::Zeroize::zeroize(&mut plaintext);
             (ct?, nonce, true)
         } else {
             (payload_plain, [0u8; 24], false)
@@ -2844,6 +2851,11 @@ impl SharedVolumeInner {
             if phys == 0 {
                 continue;
             }
+            if !self.ensure_data_block(&file, &mut sb, phys)? {
+                return Err(DiskManagerError::CorruptedSuperblock(
+                    "Directory block pointer out of bounds",
+                ));
+            }
             file_read_exact_at(&file, phys * BLOCK_SIZE as u64, &mut blk)?;
             let slice = dir_block_payload_slice_raw(&blk, self.metadata_crc).ok_or_else(|| {
                 DiskManagerError::Io(io::Error::new(
@@ -2876,6 +2888,11 @@ impl SharedVolumeInner {
             };
             if phys == 0 {
                 continue;
+            }
+            if !self.ensure_data_block(&file, &mut sb, phys)? {
+                return Err(DiskManagerError::CorruptedSuperblock(
+                    "Directory block pointer out of bounds",
+                ));
             }
             file_read_exact_at(&file, phys * BLOCK_SIZE as u64, &mut blk)?;
             let slice = dir_block_payload_slice_raw(&blk, self.metadata_crc).ok_or_else(|| {
@@ -3617,10 +3634,15 @@ impl SharedVolumeInner {
             let chunk_logical_len = (logical_size - chunk_logical_start).min(chunk_size) as usize;
             let take = (chunk_logical_len - in_chunk).min((end_off - cur_off) as usize);
 
+            let cache_ver = if inode.generation > 0 {
+                inode.generation
+            } else {
+                inode.modified_at
+            };
             if let Some(n) = self.chunk_read_cache.copy_slice_if_hit(
                 inode_id,
                 chunk_idx,
-                inode.modified_at,
+                cache_ver,
                 inode.compressed_size as usize,
                 in_chunk,
                 &mut dst[pos..pos + take],
@@ -3637,7 +3659,7 @@ impl SharedVolumeInner {
             self.chunk_read_cache.insert(
                 inode_id,
                 chunk_idx,
-                inode.modified_at,
+                cache_ver,
                 inode.compressed_size as usize,
                 Arc::new(chunk_plain),
             );
@@ -4109,7 +4131,8 @@ impl SharedVolumeInner {
             }
 
             let new_slot = Box::new(encode_v2(&new_inode));
-            let mut ops = Vec::with_capacity(1 + actually_allocated.len() + old_blocks.len());
+            let mut ops =
+                Vec::with_capacity(1 + actually_allocated.len() + ind_pool.len() + old_blocks.len());
             for &b in &actually_allocated {
                 ops.push(MetadataOp::SetDataBitmap {
                     block_id: b,
@@ -4120,6 +4143,12 @@ impl SharedVolumeInner {
                 inode_id,
                 inode_bytes: new_slot,
             });
+            for &unused in &ind_pool {
+                ops.push(MetadataOp::SetDataBitmap {
+                    block_id: unused,
+                    allocated: false,
+                });
+            }
             for &b in &old_blocks {
                 ops.push(MetadataOp::SetDataBitmap {
                     block_id: b,
@@ -4309,10 +4338,29 @@ impl SharedVolumeInner {
             return Err(io_invalid_input("Parent is not a directory"));
         }
         let stored_name = self.encode_entry_name(parent_id, plain_name)?;
-        if self
-            .find_stored_name_in_dir(&parent_inode, &stored_name)?
-            .is_some()
+        let cached_exists = if parent_inode.generation > 0
+            && self.dir_gen_get(parent_id) == Some(parent_inode.generation)
         {
+            let shard = self.dir_cache.read_shard(parent_id);
+            shard.get(&parent_id).and_then(|idx| {
+                if idx.stored.contains_key(&stored_name) {
+                    Some(true)
+                } else if idx.complete {
+                    Some(false)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        let exists = match cached_exists {
+            Some(b) => b,
+            None => self
+                .find_stored_name_in_dir(&parent_inode, &stored_name)?
+                .is_some(),
+        };
+        if exists {
             return Err(DiskManagerError::Io(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "Entry already exists",
@@ -4353,6 +4401,7 @@ impl SharedVolumeInner {
             child_id,
             &stored_name,
             &mut hints.free_block_hint,
+            &[],
         )?;
         parent_inode.modified_at = now_unix_secs();
         parent_inode.generation = parent_inode.generation.wrapping_add(1).max(1);
@@ -4551,14 +4600,15 @@ impl SharedVolumeInner {
             data: src_bytes.to_vec(),
         });
         block_writes.push((src_blk, src_bytes));
-        sp_inode.modified_at = now_unix_secs();
-        sp_inode.generation = sp_inode.generation.wrapping_add(1).max(1);
-        ops.push(MetadataOp::WriteInode {
-            inode_id: src_parent,
-            inode_bytes: Box::new(encode_v2(&sp_inode)),
-        });
-
         let same_parent = src_parent == dst_parent;
+        if !same_parent {
+            sp_inode.modified_at = now_unix_secs();
+            sp_inode.generation = sp_inode.generation.wrapping_add(1).max(1);
+            ops.push(MetadataOp::WriteInode {
+                inode_id: src_parent,
+                inode_bytes: Box::new(encode_v2(&sp_inode)),
+            });
+        }
         let mut dst_parent_ref = if same_parent { sp_inode } else { dp_inode };
 
         // Remove victim entry if overwriting.
@@ -4628,12 +4678,12 @@ impl SharedVolumeInner {
             None
         };
         let plan = if let Some((blk_id, existing_blk)) = reuse_dst_blk
-            && self
-                .try_insert_into_block(&mut existing_blk.clone(), target_id, stored_dst)
-                .is_some()
+            && let Some(updated) = {
+                let mut tmp = existing_blk;
+                self.try_insert_into_block(&mut tmp, target_id, stored_dst)
+                    .map(|()| tmp)
+            }
         {
-            let mut updated = existing_blk;
-            let _ = self.try_insert_into_block(&mut updated, target_id, stored_dst);
             DirInsertPlan {
                 dir_blk_phys: blk_id,
                 dir_blk_bytes: updated,
@@ -4649,6 +4699,7 @@ impl SharedVolumeInner {
                 target_id,
                 stored_dst,
                 &mut hints.free_block_hint,
+                &block_writes,
             )?
         };
         for &b in &plan.newly_allocated {
@@ -4759,18 +4810,19 @@ impl SharedVolumeInner {
         } else {
             BLOCK_SIZE
         };
-        let entry = DirectoryEntry {
-            inode: inode_id,
-            hash: hash_filename(stored_name),
-            name: stored_name.to_string(),
-        };
-        let mut encoded = Vec::with_capacity(18 + stored_name.len());
-        entry.serialize_into(&mut encoded).ok()?;
+        let needed = 18usize.checked_add(stored_name.len())?;
         let ins_off = find_insert_offset_in_block(&blk[..limit]);
-        if ins_off + encoded.len() > limit {
+        let end_off = ins_off.checked_add(needed)?;
+        if end_off > limit {
             return None;
         }
-        blk[ins_off..ins_off + encoded.len()].copy_from_slice(&encoded);
+        validate_filename(stored_name).ok()?;
+        let hash = hash_filename(stored_name);
+        let name_bytes = stored_name.as_bytes();
+        blk[ins_off..ins_off + 8].copy_from_slice(&inode_id.to_le_bytes());
+        blk[ins_off + 8..ins_off + 16].copy_from_slice(&hash.to_le_bytes());
+        blk[ins_off + 16..ins_off + 18].copy_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        blk[ins_off + 18..end_off].copy_from_slice(name_bytes);
         if self.metadata_crc {
             seal_dir_block(blk);
         }
@@ -4787,10 +4839,34 @@ impl SharedVolumeInner {
         child_id: u64,
         stored_name: &str,
         block_hint: &mut u64,
+        overlay_blocks: &[(u64, [u8; BLOCK_SIZE])],
     ) -> Result<DirInsertPlan, DiskManagerError> {
         let n_blocks = dir_inode.size.div_ceil(BLOCK_SIZE as u64) as usize;
         let ind_cache = IndirectReadCache::default();
         let mut blk = [0u8; BLOCK_SIZE];
+        let load_checked = |this: &Self,
+                            sb: &mut SuperBlock,
+                            phys: u64,
+                            dst: &mut [u8; BLOCK_SIZE]|
+         -> Result<(), DiskManagerError> {
+            if let Some((_, staged)) = overlay_blocks.iter().find(|(b, _)| *b == phys) {
+                *dst = *staged;
+                return Ok(());
+            }
+            if !this.ensure_data_block(file, sb, phys)? {
+                return Err(DiskManagerError::CorruptedSuperblock(
+                    "Directory block pointer out of bounds",
+                ));
+            }
+            file_read_exact_at(file, phys * BLOCK_SIZE as u64, dst)?;
+            if dir_block_payload_slice_raw(dst, this.metadata_crc).is_none() {
+                return Err(DiskManagerError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Directory block CRC32C mismatch",
+                )));
+            }
+            Ok(())
+        };
 
         // Probe tail block first (O(1) append fast path), then older blocks to reclaim slack.
         if n_blocks > 0 {
@@ -4799,7 +4875,7 @@ impl SharedVolumeInner {
                 self.resolve_block_cached(file, sb, dir_inode, &ind_cache, tail_idx)?
                 && phys != 0
             {
-                file_read_exact_at(file, phys * BLOCK_SIZE as u64, &mut blk)?;
+                load_checked(self, sb, phys, &mut blk)?;
                 if self
                     .try_insert_into_block(&mut blk, child_id, stored_name)
                     .is_some()
@@ -4817,7 +4893,7 @@ impl SharedVolumeInner {
                     self.resolve_block_cached(file, sb, dir_inode, &ind_cache, i)?
                     && phys != 0
                 {
-                    file_read_exact_at(file, phys * BLOCK_SIZE as u64, &mut blk)?;
+                    load_checked(self, sb, phys, &mut blk)?;
                     if self
                         .try_insert_into_block(&mut blk, child_id, stored_name)
                         .is_some()
@@ -4902,7 +4978,18 @@ impl SharedVolumeInner {
                 self.resolve_block_cached(file, sb, dir_inode, &ind_cache, i)?
                 && phys != 0
             {
+                if !self.ensure_data_block(file, sb, phys)? {
+                    return Err(DiskManagerError::CorruptedSuperblock(
+                        "Directory block pointer out of bounds",
+                    ));
+                }
                 file_read_exact_at(file, phys * BLOCK_SIZE as u64, &mut blk)?;
+                if dir_block_payload_slice_raw(&blk, self.metadata_crc).is_none() {
+                    return Err(DiskManagerError::Io(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Directory block CRC32C mismatch",
+                    )));
+                }
                 if remove_entry_in_block_bytes(&mut blk[..limit], stored_name, h).is_some() {
                     if self.metadata_crc {
                         seal_dir_block(&mut blk);

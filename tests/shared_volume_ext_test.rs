@@ -1756,3 +1756,199 @@ fn test_shared_volume_and_batch_indirect_directory_blocks_plain_and_encrypted() 
         assert!(scrub.is_clean, "scrub failed on double-indirect dir: {scrub:?}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// 9. Regressions: rename overlay (no zombie), ODIR CRC guard on write, and
+//    cross-handle generation-keyed ChunkReadCache / DecodedBlobCache
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_shared_rename_overlay_no_zombie_crc_guard_and_cross_handle_cache_gen() {
+    use oifs::inode::CHUNK_SIZE_64K;
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    let dir = tempdir().unwrap();
+
+    // 1. Multi-block same-parent rename (overlay + single generation bump)
+    {
+        let img = dir.path().join("rename_overlay.img");
+        let vol = create_shared(&img, 16 * MB, false, SharedCoherenceMode::LocalFast);
+        vol.mkdir("/rdir").unwrap();
+
+        let pad = "p".repeat(118); // ~125B names -> 28 entries/block (4088B ODIR)
+        let mut names = Vec::new();
+        for i in 0..35usize {
+            let name = format!("f_{i:02}_{pad}");
+            let mut w = vol.create_write(&format!("/rdir/{name}")).unwrap();
+            w.write_all(format!("val-{i}").as_bytes()).unwrap();
+            w.commit().unwrap();
+            names.push(name);
+        }
+
+        // Free one slot in block 0 so disk block 0 has room if overlay were bypassed.
+        vol.remove(&format!("/rdir/{}", names[1])).unwrap();
+        let gen_before = vol.stat("/rdir").unwrap().1.generation;
+
+        // Same-parent rename overwriting a victim in block 1 must bump parent gen by 1 only.
+        vol.rename(
+            &format!("/rdir/{}", names[0]),
+            &format!("/rdir/{}", names[34]),
+        )
+        .unwrap();
+        assert_eq!(
+            vol.stat("/rdir").unwrap().1.generation,
+            gen_before + 1,
+            "same-parent rename must bump parent generation exactly once"
+        );
+        assert!(vol.stat(&format!("/rdir/{}", names[0])).is_err());
+        assert_eq!(
+            vol.open_read(&format!("/rdir/{}", names[34]))
+                .unwrap()
+                .read_all()
+                .unwrap(),
+            b"val-0"
+        );
+
+        // Rename an entry from block 0 to a much longer name (forces `prepare_dir_insert`
+        // fallback reading `overlay_blocks` instead of stale disk block 0).
+        let long_dst = format!("longer_{}_{}", "z".repeat(200), 99);
+        vol.rename(
+            &format!("/rdir/{}", names[2]),
+            &format!("/rdir/{long_dst}"),
+        )
+        .unwrap();
+        assert!(vol.stat(&format!("/rdir/{}", names[2])).is_err());
+        assert_eq!(
+            vol.open_read(&format!("/rdir/{long_dst}"))
+                .unwrap()
+                .read_all()
+                .unwrap(),
+            b"val-2"
+        );
+        assert_eq!(vol.list_dir("/rdir").unwrap().len(), 33);
+        assert_eq!(vol.reclaim_orphan_blocks().unwrap(), 0);
+        drop(vol);
+
+        let dm = open_dm(&img, false);
+        let fsck = dm.verify_integrity().unwrap();
+        assert!(fsck.is_clean, "verify_integrity failed: {fsck:?}");
+    }
+
+    // 2. Corrupted ODIR CRC32C must fail on write paths (never silently re-seal)
+    {
+        let img = dir.path().join("odir_crc_write_guard.img");
+        let vol = create_shared(&img, 8 * MB, false, SharedCoherenceMode::LocalFast);
+        vol.mkdir("/crcdir").unwrap();
+        let mut w = vol.create_write("/crcdir/a.txt").unwrap();
+        w.write_all(b"hello").unwrap();
+        w.commit().unwrap();
+        let dir_blk = vol.stat("/crcdir").unwrap().1.blocks[0];
+        assert_ne!(dir_blk, 0);
+        drop(vol);
+
+        // Flip a byte inside `/crcdir`'s directory block payload.
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&img)
+            .unwrap();
+        let off = dir_blk * BLOCK_SIZE as u64 + 20;
+        let mut b = [0u8; 1];
+        f.seek(SeekFrom::Start(off)).unwrap();
+        f.read_exact(&mut b).unwrap();
+        b[0] ^= 0x5A;
+        f.seek(SeekFrom::Start(off)).unwrap();
+        f.write_all(&b).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+
+        let vol = open_shared(&img, false, SharedCoherenceMode::LocalFast);
+        assert!(
+            vol.create_write("/crcdir/b.txt").is_err(),
+            "prepare_dir_insert must reject corrupted ODIR block"
+        );
+        assert!(
+            vol.remove("/crcdir/a.txt").is_err(),
+            "prepare_dir_remove must reject corrupted ODIR block"
+        );
+        drop(vol);
+
+        let dm = open_dm(&img, false);
+        let scrub = dm.scrub().unwrap();
+        assert!(!scrub.is_clean, "scrub must still detect corrupted ODIR block");
+    }
+
+    // 3. Cross-handle same-second Seekable 64K ChunkReadCache & DecodedBlobCache coherence
+    {
+        let img = dir.path().join("cross_handle_cache_gen.img");
+        let vol_a = create_shared(&img, 16 * MB, false, SharedCoherenceMode::LocalFast);
+        let vol_b = open_shared(&img, false, SharedCoherenceMode::LocalFast);
+
+        // A. Seekable 64K incompressible chunk overwrite (same compressed_size & modified_at sec)
+        let mut chunk0_v1 = vec![0u8; CHUNK_SIZE_64K];
+        let mut chunk0_v2 = vec![0u8; CHUNK_SIZE_64K];
+        fill_incompressible_chunk(&mut chunk0_v1, 0x1111_2222_3333_4444);
+        fill_incompressible_chunk(&mut chunk0_v2, 0x5555_6666_7777_8888);
+        let mut full_v1 = chunk0_v1.clone();
+        full_v1.extend_from_slice(&vec![0xAB; CHUNK_SIZE_64K]);
+
+        let mut ws = vol_a.create_write("/seek_gen.bin").unwrap();
+        ws.set_compression(CompressionMode::Seekable {
+            chunk_size: CHUNK_SIZE_64K as u32,
+            level: 1,
+        });
+        ws.write_all(&full_v1).unwrap();
+        ws.commit().unwrap();
+
+        let mut buf = vec![0u8; CHUNK_SIZE_64K];
+        assert_eq!(
+            vol_b.open_read("/seek_gen.bin").unwrap().read_at(0, &mut buf).unwrap(),
+            CHUNK_SIZE_64K
+        );
+        assert_eq!(buf, chunk0_v1);
+
+        let mut ws2 = vol_a.open_write("/seek_gen.bin").unwrap();
+        ws2.write_at(0, &chunk0_v2).unwrap();
+        ws2.commit().unwrap();
+
+        assert_eq!(
+            vol_b.open_read("/seek_gen.bin").unwrap().read_at(0, &mut buf).unwrap(),
+            CHUNK_SIZE_64K
+        );
+        assert_eq!(
+            buf, chunk0_v2,
+            "cross-handle ChunkReadCache served stale chunk on same-second overwrite"
+        );
+
+        // B. Non-seekable compressed file (DecodedBlobCache keyed by generation)
+        let blob_v1 = vec![b'A'; 32 * 1024];
+        let blob_v2 = vec![b'B'; 32 * 1024];
+        let blob_v3 = vec![b'C'; 32 * 1024];
+        let mut wb = vol_a.create_write("/blob_gen.bin").unwrap();
+        wb.set_compression(CompressionMode::Always);
+        wb.write_all(&blob_v1).unwrap();
+        wb.commit().unwrap();
+
+        let mut out = vec![0u8; 64];
+        assert_eq!(
+            vol_b.open_read("/blob_gen.bin").unwrap().read_at(0, &mut out).unwrap(),
+            64
+        );
+        assert!(out.iter().all(|&x| x == b'A'));
+
+        for data in [&blob_v2, &blob_v3] {
+            let mut w = vol_a.open_write("/blob_gen.bin").unwrap();
+            w.truncate(0).unwrap();
+            w.write_all(data).unwrap();
+            w.commit().unwrap();
+        }
+        assert_eq!(
+            vol_b.open_read("/blob_gen.bin").unwrap().read_at(0, &mut out).unwrap(),
+            64
+        );
+        assert!(
+            out.iter().all(|&x| x == b'C'),
+            "cross-handle DecodedBlobCache served stale payload after CoW reuse"
+        );
+    }
+}

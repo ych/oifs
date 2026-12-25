@@ -14,6 +14,11 @@ const MIN_INTERVAL_MS = (() => {
 // RPD quota exhaustion rather than a per-minute RPM limit and would hit the 6h CI timeout.
 const MAX_RETRY_WAIT_MS = 120000;
 const SHORT_OUTPUT_THRESHOLD = 100;
+const FALLBACK_MODELS = (process.env.OIFS_OPENROUTER_FALLBACK_MODELS || "")
+  .split(",")
+  .map((m) => m.trim())
+  .filter(Boolean);
+const RETRYABLE_5XX = new Set([502, 503, 504]);
 
 let lastRequestTime = 0;
 let queue = Promise.resolve();
@@ -159,16 +164,41 @@ function shapeChatCompletionInit(url, init) {
     return { init, isPlanner: false };
   }
 
-  if (
-    !parsed ||
-    typeof parsed !== "object" ||
-    !Array.isArray(parsed.tools) ||
-    parsed.tools.length === 0
-  ) {
+  if (!parsed || typeof parsed !== "object") {
     return { init, isPlanner: false };
   }
 
   let mutated = false;
+
+  // Inject OpenRouter fallback routing (`models`, max 3 entries) for both tool-calling
+  // and non-tool-calling chat completions so a single down endpoint does not abort CI.
+  if (
+    typeof parsed.model === "string" &&
+    parsed.model.length > 0 &&
+    !Array.isArray(parsed.models) &&
+    FALLBACK_MODELS.length > 0
+  ) {
+    const fallbacks = FALLBACK_MODELS.filter((m) => m !== parsed.model);
+    if (fallbacks.length > 0) {
+      parsed.models = [parsed.model, ...fallbacks].slice(0, 3);
+      mutated = true;
+    }
+  }
+
+  const hasTools = Array.isArray(parsed.tools) && parsed.tools.length > 0;
+  if (!hasTools) {
+    if (!mutated) {
+      return { init, isPlanner: false };
+    }
+    return {
+      init: {
+        ...init,
+        headers: stripContentLengthHeader(init.headers),
+        body: JSON.stringify(parsed),
+      },
+      isPlanner: false,
+    };
+  }
 
   const isPlanner = hasToolNamed(parsed.tools, "submit_plan");
   if (isPlanner) {
@@ -432,6 +462,16 @@ globalThis.fetch = async function (input, init) {
               continue;
             }
 
+            if (RETRYABLE_5XX.has(res.status) && attempts < maxAttempts) {
+              stats.httpOther++;
+              const waitMs = Math.min(15000, 3000 * attempts);
+              console.log(
+                `[RateLimiter] OpenRouter HTTP ${res.status} received. Retrying in ${(waitMs / 1000).toFixed(1)}s (attempt ${attempts}/${maxAttempts})...`
+              );
+              await delay(waitMs);
+              continue;
+            }
+
             if (res.ok) {
               stats.http2xx++;
               if (isChatCompletion) {
@@ -464,5 +504,7 @@ globalThis.fetch = async function (input, init) {
 };
 
 console.log(
-  "[RateLimiter] OpenRouter rate-limiter & telemetry initialized (<= 18.2 RPM safe pacing)."
+  FALLBACK_MODELS.length > 0
+    ? `[RateLimiter] OpenRouter rate-limiter & telemetry initialized (<= 18.2 RPM safe pacing, fallbacks=[${FALLBACK_MODELS.join(", ")}]).`
+    : "[RateLimiter] OpenRouter rate-limiter & telemetry initialized (<= 18.2 RPM safe pacing)."
 );

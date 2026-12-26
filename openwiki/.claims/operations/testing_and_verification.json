@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:41b5c9370e8ceaed0ec660bb41d7875b82e04c3cec3e6fa2d0c39d6032000fdb",
+  "pageVersion": "sha256:fa4f96b0a376654c3dc58ad2fc650ca06f3f08d327e1e6519108e9b8cda56097",
   "claims": [
     {
       "id": "claim_24ccddb574a5445b9214d61443534bd2",
@@ -109,8 +109,8 @@
           "version": "repo-lines-v1:sha256:9098eb474bb41c142f94dd1b0d43926261a0dc27ee34a50eb09e2dfdd3eece6a:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmZDZkNjJhZjFkYmQ1M2U2YzI1YWY5YjI5NThlNGFhMTllYWFhNmI5NWQyOTk4ZGE2OTMyZDJmYzAzODgwOTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImViMmM3OTM3NDJkMzVlMGZhMTE4MDJiOGY4ZTI1MTNjOGFjOTUyM2I4NzFhZTFiZDU1NTQ2NGU4YjAyN2YyM2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJlYjZmYzgyMzEyY2U2N2Q4OTEyZWNlMmY5ZjBlZGUyOWRiZjBkMDViZjZiNjA0YmU0ZmExNGI5ZDljMGFmMzQifQ"
         },
         {
-          "resource": "repo://scripts/kani_fast_check.sh#L1-L119",
-          "version": "repo-lines-v1:sha256:0bafa0bea147ded25bcfa2369a3b41cc22e12395c9c318e315837641d2743812:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZDk1ZmMwNGE4MGM5NTJmNDljZTQxODg2MjdjNTNiMGZiZThjNDQwNDFiOTUyZDU5MmFjZDFkZTk5ODYxNDY2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5MjEwZWEzZTQxNGJhYWI4NTZjYzAyYTcxNDllZjI0YThkYzhkOTNjNGRiYWM2ZWU2MWU3M2EzNTZiMzgxNzZjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+          "resource": "repo://scripts/kani_fast_check.sh#L1-L124",
+          "version": "repo-lines-v1:sha256:62ec41ccf8e2939958b5f1c28f2821defefdc52be022503561a4faf0b07a5b2a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTI0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZDk1ZmMwNGE4MGM5NTJmNDljZTQxODg2MjdjNTNiMGZiZThjNDQwNDFiOTUyZDU5MmFjZDFkZTk5ODYxNDY2IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5MjEwZWEzZTQxNGJhYWI4NTZjYzAyYTcxNDllZjI0YThkYzhkOTNjNGRiYWM2ZWU2MWU3M2EzNTZiMzgxNzZjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
         }
       ]
     },
@@ -119,7 +119,7 @@
       "statement": "ThreadSanitizer testing requires nightly toolchain with -Zsanitizer=thread flag; no tsan Cargo feature exists. Key targets from scripts/sanitizer_check.sh: rwlock_concurrency_test.rs (16 readers, mixed R/W, 32-shard inode cache), concurrent_same_file_test.rs, fuse_test.rs, zstd_context_pool_test.rs, session_and_cache_test.rs, cache_coherence_and_simd_filter_test.rs, shared_pool_test.rs, seekable_chunked_concurrency_test.rs, shared_volume_test.rs, and shuttle_concurrency_test.rs under TSAN instrumentation.",
       "evidence": [
         {
-          "resource": "repo://.github/workflows/rust.yml#L101-L139",
+          "resource": "repo://.github/workflows/rust.yml#L114-L152",
           "version": "repo-lines-v1:sha256:b05efcf4d5e0a40c30968b0d1f585f37aa568d0a7357ff910d4598d7b5569b15:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgyYmQ3ZjM0NmY0NTEzNGZhNGY4OTAwZWYzZWM3YmE3OGJjMzcxNjNlYzRhYzhkYTk1NTRiOTBkNTI0MTA5NmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYwMmU3NGQyMjMxOGQ5NDdiMjZhYTJlZGVjNGJkNDZjNDljYjI2ZTU2YmI0ZDQ1ZjY5OTE2NjZkMzE2NWFlMTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjODhhNGNjODZkYWIzZmNjNGM4ZWQ2ZDAyZWZiNGNlZmUxZDk4Y2M3MGIxNmJkOGFjNzExMmVkMTMzYWQyY2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         },
         {
@@ -153,6 +153,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-22T15:22:16.334Z"
+    "at": "2026-12-26T14:30:39.595Z"
   }
 }

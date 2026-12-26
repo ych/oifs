@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:f171a3c80ae2c50425cef2495d5ba4cd41edde94d2660d907f6ef88a164bd3b7",
+  "pageVersion": "sha256:7f7b1a24f95152157f4a37ade2b7579933ceb6dc2358fa7c83d8415be1e09771",
   "claims": [
     {
       "id": "claim_ccf982a2acb94220b5a4016b54d25dda",
@@ -143,8 +143,8 @@
           "version": "repo-lines-v1:sha256:9708c298f132c14c662cd8e74b35a08857fd35f82fe5e607a1458e6c7486be34:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlkNGE5ODA2NmIzNTRhOWMxNmU1Y2I1ZGZmYWZhNDIyNzI0N2YwYzljMmQ1NzQ0NTEzZmJiODUzYzU0N2RkZjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjMTBkODc1YTIxNTU4NmI1OThjMzU0NjY2NzUzNzQ2Y2U5YzM3NmM2ZjFhYzY0NzVkYTY0N2Q2MTYwNjI5ZjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImEwYTQxMDk5MzlmM2VjNjBjYjE2ODViYTRjNGYyZDExMzE5YzI4MGY0ZjU3ZWUwYTdiNzhiZDZlNDI4YjQ3N2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIwYjgxMTIwNjg0ZDJhN2IxM2I2OThmZDJhYTk1ZDc3YjVhMGUwZGY0YmI5NTgzYTFjOWZjYjNlOWVlNDIzMGQifQ"
         },
         {
-          "resource": "repo://src/disk/caches.rs#L100-L319",
-          "version": "repo-lines-v1:sha256:3fc3c7be7a63a410aa9c1516fc3e8b8332f7f670a4aa040c11494b93ab159cf2:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJiNDI0YjgwOTQyYjhmOTFkYWEyZmU4ZDMwM2ZmYTQ0NDZhMTI0YjlkNTJiZmMwMTIzNTI3Mzg4ODc3NDI4MjMyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5YzZjMDk3MjFlMzM5YWM3NzU1YTAwMTg1YTE2ODNlOWVlZDVkOGNiNTg5NGI0ZTY0ZGU1ZWI2ZDQwMDgyNzViIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmOTFmZmNiNjgzNzBiYTQ5ZjU5MjFlMzUwOWYzOGY3ZDZhNGE4ZTQ4YmRhZGYzMzUzYTg3OWQwODdmNmFiOGY0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJhMzAxM2FkNGY2YWQ1OGM1MjQ2YWM2MWViZWZiNTA3M2FkZWRkMjk0NWI5ZWU3ZjMwNmY0ZjNhMjUwNTkyNTRhIn0"
+          "resource": "repo://src/disk/caches.rs#L100-L321",
+          "version": "repo-lines-v1:sha256:3eee5e5a2768c5972161be3df456c50e0da953b6e2dc7f727c6d94f78ed091d8:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJiNDI0YjgwOTQyYjhmOTFkYWEyZmU4ZDMwM2ZmYTQ0NDZhMTI0YjlkNTJiZmMwMTIzNTI3Mzg4ODc3NDI4MjMyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI5YzZjMDk3MjFlMzM5YWM3NzU1YTAwMTg1YTE2ODNlOWVlZDVkOGNiNTg5NGI0ZTY0ZGU1ZWI2ZDQwMDgyNzViIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJmOTFmZmNiNjgzNzBiYTQ5ZjU5MjFlMzUwOWYzOGY3ZDZhNGE4ZTQ4YmRhZGYzMzUzYTg3OWQwODdmNmFiOGY0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJhMzAxM2FkNGY2YWQ1OGM1MjQ2YWM2MWViZWZiNTA3M2FkZWRkMjk0NWI5ZWU3ZjMwNmY0ZjNhMjUwNTkyNTRhIn0"
         },
         {
           "resource": "repo://src/fuse.rs#L2100-L2170",
@@ -161,29 +161,11 @@
       ]
     },
     {
-      "id": "claim_238582ca4f3e470087df67b65c239353",
-      "statement": "BoundedInodeCache and ShardedDirCache use 32 shards with Fibonacci hashing (constant 0x517cc1b727220a95) to uniformly distribute inode IDs and directory inode IDs across independent RwLock shards, eliminating lock contention between concurrent operations on different inodes/directories. Consecutive inode IDs never map to the same shard.",
-      "evidence": [
-        {
-          "resource": "repo://src/disk/caches.rs#L220-L279",
-          "version": "repo-lines-v1:sha256:8e1e7ef51d5ebbd20529f7b8a8e0307a528e1e7696f65d3f94f59af5fdbb2c96:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYyZmQ5YjFmZjgzMDRhOTMyNGM3N2FjM2ZkYjhkMWQzMDc3NzI3YmRjNWNlOThmYzRiOTIyNmFmOTk2MDVhMzQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJiMjI5MzI2MGYyN2IzNDY4NjU2MDE3MTY2ZDZlZTZkYTI2MTg4ZGJiM2FjZWJjNzBkNjU0OTU5MzVhMGM5N2MiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE1NjA1NDA3MGU3NDY5ZmQzMzhhMzk3MjM5ZDdlZTYzMWNlYjk4OGIxNDAwZjNjYTY3NDllNzhlNzNmZGFjOTAifQ"
-        },
-        {
-          "resource": "repo://src/disk/caches.rs#L447-L646",
-          "version": "repo-lines-v1:sha256:67a1681ccba573b5488b9b3c903390c88697661c34327c37cb3789c7cb86fb43:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzNDRjYmM2NjE5ZTVmNzk1YjQzZDk1ODE2ZjI0ZWQ1YWIwMTRkOGVhM2YxMzE2NGMzNzA5OTJiZmUxMzYzOTk3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmZWViYmQ0MGU2ZWQ2NTY5MGE4ZDA2NzE1ZWVhYzljMjQyMzExNjg5MDM2OTQ4YzY2ODFlYzhjOWExMDMzNWRhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwYmIyMTkxZjVjNmE2MWI4OGYwY2YyYTI4N2E4OWMwZjdiMjgyYmFlZTIwNDA1OTI5NGZiM2M1YzQ3M2MzMGNiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkMzc5ZWQ3OTcyMjhmNzUwNzBlYmRlNjZkMzNhMDg5N2VlMzVjOTEwZTM3MTdjMzJiZWVlOGFlYjM5YTAxMjRhIn0"
-        },
-        {
-          "resource": "repo://src/lib.rs#L234-L297",
-          "version": "repo-lines-v1:sha256:da892f1904c35e97d1cff93014221f601b5b78f64437336a356b1349e288f86e:eyJzZWxlY3RlZExpbmVDb3VudCI6NjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3YTVjMDhkNDM1Mjg2NzUzZDA5NjBhMTBiYzQ4MmQ3MjFmZTcwYzEzNzhlYzdlNDk0NjM3NTI2MTRkYWNhMzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU1MjJjNDJjZDE5YzZkMDNkODA4YzQ1MjcyMDU1MjgyNWI3ZWExYzViNDkxYjIxODUxMWNhYzc0MTVjZjlkOWIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIxNjI2ZGMxNjEzMGY2NjUyNzdiNzcyOTI3NGM5ZjkwMmVjNTUyOGYxNjc4YTRhMjVjYzhmYzRkZjAxM2RkNzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVkMGJhYjdlZTRmMTRlYmU2ZmM5MmM1M2YwMmFiZTIzZTIwNjE5OWZmZmQ2Nzg2NzVjMzg2MjgwZDY3OGJjZDAifQ"
-        }
-      ]
-    },
-    {
       "id": "claim_a6f0b0a21e78458cb9ee405a4c59f25b",
       "statement": "BoundedInodeCache uses Second-Chance (Clock) eviction: each cached inode has an atomic referenced bit set on cache hit (Relaxed ordering). When capacity is reached, eviction walks a queue, giving referenced entries a second chance (clears bit, re-queues) and evicts only unreferenced entries. Only a single entry is evicted per overflow (not the entire cache).",
       "evidence": [
         {
-          "resource": "repo://src/disk/caches.rs#L447-L646",
+          "resource": "repo://src/disk/caches.rs#L449-L648",
           "version": "repo-lines-v1:sha256:67a1681ccba573b5488b9b3c903390c88697661c34327c37cb3789c7cb86fb43:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAwLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzNDRjYmM2NjE5ZTVmNzk1YjQzZDk1ODE2ZjI0ZWQ1YWIwMTRkOGVhM2YxMzE2NGMzNzA5OTJiZmUxMzYzOTk3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJmZWViYmQ0MGU2ZWQ2NTY5MGE4ZDA2NzE1ZWVhYzljMjQyMzExNjg5MDM2OTQ4YzY2ODFlYzhjOWExMDMzNWRhIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIwYmIyMTkxZjVjNmE2MWI4OGYwY2YyYTI4N2E4OWMwZjdiMjgyYmFlZTIwNDA1OTI5NGZiM2M1YzQ3M2MzMGNiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkMzc5ZWQ3OTcyMjhmNzUwNzBlYmRlNjZkMzNhMDg5N2VlMzVjOTEwZTM3MTdjMzJiZWVlOGFlYjM5YTAxMjRhIn0"
         }
       ]
@@ -235,7 +217,7 @@
           "version": "repo-lines-v1:sha256:9708c298f132c14c662cd8e74b35a08857fd35f82fe5e607a1458e6c7486be34:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlkNGE5ODA2NmIzNTRhOWMxNmU1Y2I1ZGZmYWZhNDIyNzI0N2YwYzljMmQ1NzQ0NTEzZmJiODUzYzU0N2RkZjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjMTBkODc1YTIxNTU4NmI1OThjMzU0NjY2NzUzNzQ2Y2U5YzM3NmM2ZjFhYzY0NzVkYTY0N2Q2MTYwNjI5ZjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImEwYTQxMDk5MzlmM2VjNjBjYjE2ODViYTRjNGYyZDExMzE5YzI4MGY0ZjU3ZWUwYTdiNzhiZDZlNDI4YjQ3N2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIwYjgxMTIwNjg0ZDJhN2IxM2I2OThmZDJhYTk1ZDc3YjVhMGUwZGY0YmI5NTgzYTFjOWZjYjNlOWVlNDIzMGQifQ"
         },
         {
-          "resource": "repo://src/disk/caches.rs#L482-L486",
+          "resource": "repo://src/disk/caches.rs#L484-L488",
           "version": "repo-lines-v1:sha256:4dc52f431dfb6dc2ab000be3126d358578f652a8c40f3767f8952c7c5f511d22:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzZmZTE3NWNmZmRiNDE2YzEwNTZlMjZjODk3NzAzNzlhNjFhODNjNDgyNGJkOTM4NmIyYTkwNmVlMDVhOGJkMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTYxYjBlYjA4NjIwOWNiYjdmNDYwYTkyZTRiMzc3YTczMDVkNmMyNWU3ZGI5NjgxMGU0ZGQwYjgzYWU4NTA3NyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYTAxNmU2MzljODNkOTE4Yzg5MWFkNzQwZGQwMzZhOGU0ODYxM2U4ZWE2ZjFjNmNmZTIwNWE3MzZhODM2OTBhNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzhkMWZhMzllMDMxYmJkNzIzYWI2Mjg0MGE2Njg0MjJjMGQwOTg2ZDEwZDliZjM4NzgzOWI4NGVhNjU0MGUyNyJ9"
         },
         {
@@ -329,6 +311,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-22T15:22:16.334Z"
+    "at": "2026-12-26T14:30:39.595Z"
   }
 }

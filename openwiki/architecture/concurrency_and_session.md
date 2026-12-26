@@ -5,7 +5,7 @@ description: "Explains the sharded cache architecture (ChunkReadCache, DecodedBl
 tags: ["concurrency", "session", "ipc", "master-election", "failover", "caches", "locking", "ffi"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-22T15:22:16.334Z
+    at: 2026-12-26T14:30:39.595Z
 sources:
   - id: openwiki-source-466dba2e8868026185b26560
     resource: repo://src/auto_defrag.rs

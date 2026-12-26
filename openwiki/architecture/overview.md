@@ -5,7 +5,7 @@ description: High-level system map showing owned subsystems, runtime domains, an
 tags: [architecture, overview, storage-engine, wal, encryption, compression, reflink, fuse, nfs, ffi, mcp, cli, columnar, kv, shared-disk]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-22T15:22:16.334Z
+    at: 2026-12-26T14:30:39.595Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml

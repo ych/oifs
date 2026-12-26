@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:24d597802d28e3fbb05ac15ee8811b7ec60e13ed82c5b1ef2a42e4545cb8c1de",
+  "pageVersion": "sha256:0ba319756869dbcd7d37afc09743166789ceecb0a483a3b72e346d556b829bc6",
   "claims": [
     {
       "id": "claim_a6750493d45a4249aff843ec899f04e3",
@@ -65,7 +65,7 @@
       "statement": "The DirCache (ShardedDirCache) uses 32 shards with Fibonacci hashing (0x517cc1b727220a95) to stripe directory indexes across independent RwLocks, so cold indexing on one directory never stalls lookups on other directories.",
       "evidence": [
         {
-          "resource": "repo://src/disk/caches.rs#L476-L541",
+          "resource": "repo://src/disk/caches.rs#L478-L543",
           "version": "repo-lines-v1:sha256:7ae556f95527159995c02dd519e3cda1aed1107c6372fcee9c191314a4ad9b5a:eyJzZWxlY3RlZExpbmVDb3VudCI6NjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRiNzExY2IzMThjMmM0YzRhMWVjNjhmZjE5ODUwODNjM2NlNzYyYWQ2ZTFmZDUwYjQyODU1OWJkMTI0N2JmOGEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2OGM5ZDk0NTIwN2M5ZmI1YzgxNDcyZTkwZTNmZGFmOWI4ZDEwN2NlMjc4ODVlZDgwM2I2NTU0NGRlMWVlMzYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZjNDBiMGZmMGNhMjE4MmNhOTBmYzRlZTE2NDZiN2E1MGZkMjQ4MjFhN2UyZjIyYjUyZDllYWFmMDE0YjM0MDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhlOWI5ZjIxOWY1MjQ4Yzc2YTQ2ZjM3MTEwM2ZiYmIxNjlkZjZkN2M4NWViMTQ5ZjNmM2U4MmNlMDc4NWQ5NTYifQ"
         }
       ]
@@ -129,11 +129,11 @@
           "version": "repo-lines-v1:sha256:1032a31e210e171040c99166b6b828275a1ff8b920914963b23c00621a47fb37:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWMxZjhhMTQ0YWQ3NjNhMDYyNWYyMTQwYjY3ZmViZTU3YzFmYWY2OGMyOTJlNDVjZGFlMTI5MzA0Njg3NjU0OCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2U1ZTdjNDBjN2EyYTcyYmUwY2VmYTVlYjE1Y2M0NDI5ZTlmODQzMTdkZjM2MDQ3MGZiZmVmYTc3YWQxZTYyZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGVjZmY4ZDM1NzM3ZmQ4N2U0MTJkYjk1YzUzMDRmNzg3ZDA4ZjNhYWM0Njk1ZGQ3NTFhYTU4MTQwNWZhM2Q3YyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjlkNzNkN2QxYmE5ZGQzYTIxMjVhOTlhMTA0MjdmNzc1NTQ3ZjAwMWQxNzI3NzBmYTNlMjBhYjcyNmNhMDI4YSJ9"
         },
         {
-          "resource": "repo://src/disk/caches.rs#L541-L549",
+          "resource": "repo://src/disk/caches.rs#L543-L551",
           "version": "repo-lines-v1:sha256:87e6007260c15e23dddd1e503890ef5fb16312261a369ecdd486e55ced9c5c16:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjY4YzlkOTQ1MjA3YzlmYjVjODE0NzJlOTBlM2ZkYWY5YjhkMTA3Y2UyNzg4NWVkODAzYjY1NTQ0ZGUxZWUzNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTk1NjM5YWQ1NzRmYmFlMWJiZjdmMGNlMDA0YWMwNmIxOGM3MDU4MGVjMzI4NDI5M2I0NGY4MTQxMzg1Y2M1YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGRiYjU5ZDRkMmIyY2YxMmNiOTUxODFlNjJiMjIwZDBjMmY5YjI2ODlmMGE3MjlmNzMyZDIzNTBlMTQ4NmNjNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiM2E1MDc5MWNkZjQxN2ZmNjNlZGVjNDBjYjVlN2U1N2UxZDZmMDUyMDg0OTYxNGFiMjdhMDAwOTk3MjAxNzY0MCJ9"
         },
         {
-          "resource": "repo://src/disk/caches.rs#L689-L699",
+          "resource": "repo://src/disk/caches.rs#L691-L701",
           "version": "repo-lines-v1:sha256:b2f6df3aee8395edc11497b7e4b56752d7a8cd92bead347ed96cad725f575d5d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjRiODA5NDJiOGY5MWRhYTJmZThkMzAzZmZhNDQ0NmExMjRiOWQ1MmJmYzAxMjM1MjczODg4Nzc0MjgyMzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwYjY5MDJlN2YxODU0MGUyYzExMTdhNDllNjNiNzlkMDQ2NTIwMGUzYzM0NWFlZDI2MmEyODIxNGU3MzRjOTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRlZjFkMTkxMWYxYTM0OWJmNDUwOTczZmI2ZGQ4OTcyNDhkZjJlNzZmMTlkMmU3MmYzOWY4YjJjNDQwMDAxZGUifQ"
         },
         {
@@ -199,8 +199,8 @@
       "statement": "Two lock-free 16-shard payload caches use atomic entry_count fast bypass: ChunkReadCache for seekable 64K sub-chunk decompression (key: inode_id, chunk_idx, raw_entry, valid_len) and DecodedBlobCache for positional read_at on non-seekable compressed/encrypted files (key: inode_id, size, compressed_size, first_block, nonce; 2 entries/shard, 16 MiB/entry, 32 MiB global cap enforced without holding two shard locks).",
       "evidence": [
         {
-          "resource": "repo://src/disk/caches.rs#L1-L359",
-          "version": "repo-lines-v1:sha256:732c703ab8e5fd15a6d8b7ac62bb8cece0a055f1a4df1d07c6c5e5ce1117e91a:eyJzZWxlY3RlZExpbmVDb3VudCI6MzU5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlYzU2ZDNkNTIyMzNkZTRmYzY2ZGFlNjc3YmVhNjVlNjRmM2U2MzgwMzk2MjRjNTBkOWU0YjJhZWI2MjdjOTZkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwNjZiNmQ3ZDNmNTA1YzEzN2EzM2I5MDg4NTk5MWI0OTAwZDhjYzIxYWUwMjYwMzgyNjYzMDBlMzQ0NDY1MTM3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0ZTM2MWM5YTgxYzUzNDY5OTYyZTYxMWYxYjMwNWU0NzdmOTkzZTUyNzg1NWZlZTA1ZTc2MTI3Y2UyNTFhOGVkIn0"
+          "resource": "repo://src/disk/caches.rs#L1-L361",
+          "version": "repo-lines-v1:sha256:5069f961fb7e9c9bf984736251aa88a0bf558eb50aff75cbde53d55baff0c717:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlYzU2ZDNkNTIyMzNkZTRmYzY2ZGFlNjc3YmVhNjVlNjRmM2U2MzgwMzk2MjRjNTBkOWU0YjJhZWI2MjdjOTZkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwNjZiNmQ3ZDNmNTA1YzEzN2EzM2I5MDg4NTk5MWI0OTAwZDhjYzIxYWUwMjYwMzgyNjYzMDBlMzQ0NDY1MTM3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0ZTM2MWM5YTgxYzUzNDY5OTYyZTYxMWYxYjMwNWU0NzdmOTkzZTUyNzg1NWZlZTA1ZTc2MTI3Y2UyNTFhOGVkIn0"
         }
       ]
     },
@@ -209,11 +209,11 @@
       "statement": "ShardedDirCache uses 32 shards with Fibonacci hash (0x517CC1B727220A95) on dir_inode_id; each shard is RwLock<FxHashMap<u64, DirIndex>> with CachePadded; cold indexing (>8 entries) builds index outside the shard lock then installs atomically; invalidate/clear use write_unpoisoned for poison recovery.",
       "evidence": [
         {
-          "resource": "repo://src/disk/caches.rs#L425-L473",
+          "resource": "repo://src/disk/caches.rs#L427-L475",
           "version": "repo-lines-v1:sha256:18413332297c6bf129cf22967bac15182c9228c3dd3298da82d8295ce8687772:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkNDk2OGQyYjYyMTVlM2MyYjAzOWQ1N2E3YjEwYmNjYWFkZTUyYTQwNTE3MTBiYTI5OTk2Nzc0MmRhMjE1ZjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQxMGM2YTZiYzAzOTEwNzRmM2JmYWFhOGYzNGNkNWNiMmRjYjk0NWM2OTlhMTdkMDBkYmRhOWFhYzg0Mzc0NDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg3NTk5M2MwMDNlZGI0OGY5YmUzZWYyYzdlYTU2ZDkyZWFkNWRiYWE5N2Y0MDAwYzAwODYzODQ4M2ZmZTQ5ZDIifQ"
         },
         {
-          "resource": "repo://src/disk/caches.rs#L526-L566",
+          "resource": "repo://src/disk/caches.rs#L528-L568",
           "version": "repo-lines-v1:sha256:f858f91a25883f23235ba987560ad24529cdcc8b4b8ae44e42a7e9ca23d36616:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3YzBjZTIwZmRkMmE3YzYwNDQ2ZjlhZjE1NGViMjJhNDgwMjU2MjZmODBmMDExODE2OWJkNTczNzYxNDg4NzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM1ZmNmNWU5NGY1YzhmMTI4NGZlOTVlYjIyMmUwMzFjN2M5NmYwYTE0YTQxMTZjOWNlNThhODZhMDY3YTkyMWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhmNTkwMTg2MzhlNmQwODE3YzIyZmFlZDRkY2I0ZmM5ZjIxNGIxZGIyZGUzY2M2NjY1Y2NjYmY0ZWMxNmIwNjQifQ"
         }
       ]
@@ -223,7 +223,7 @@
       "statement": "BoundedInodeCache uses a lock-free SeqLock front-end over 32-shard Second-Chance Clock eviction; readers are optimistic via sequence counter, writers exclusive; it does not use poison-recovery helpers (plain .lock().unwrap()).",
       "evidence": [
         {
-          "resource": "repo://src/disk/caches.rs#L689-L699",
+          "resource": "repo://src/disk/caches.rs#L691-L701",
           "version": "repo-lines-v1:sha256:b2f6df3aee8395edc11497b7e4b56752d7a8cd92bead347ed96cad725f575d5d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI0MjRiODA5NDJiOGY5MWRhYTJmZThkMzAzZmZhNDQ0NmExMjRiOWQ1MmJmYzAxMjM1MjczODg4Nzc0MjgyMzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwYjY5MDJlN2YxODU0MGUyYzExMTdhNDllNjNiNzlkMDQ2NTIwMGUzYzM0NWFlZDI2MmEyODIxNGU3MzRjOTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRlZjFkMTkxMWYxYTM0OWJmNDUwOTczZmI2ZGQ4OTcyNDhkZjJlNzZmMTlkMmU3MmYzOWY4YjJjNDQwMDAxZGUifQ"
         }
       ]
@@ -295,7 +295,7 @@
       "statement": "CI includes a dedicated sanitizers-tsan GitHub Actions job that runs on ubuntu-latest with a pinned nightly-2026-08-21 toolchain (with rust-src component) and executes ./scripts/sanitizer_check.sh tsan.",
       "evidence": [
         {
-          "resource": "repo://.github/workflows/rust.yml#L115-L126",
+          "resource": "repo://.github/workflows/rust.yml#L128-L139",
           "version": "repo-lines-v1:sha256:b3fb0a2fee5a43eedf10674d63582ea9df7f7c41a9c96dad841096635a599bc2:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVkNjg4ZjljYmMxNGIwMzY0YTJjMmYyMWJmZWQ5YzI1NGM2YjY4YWE4NzViODEzZjM3OWNiZGVlYTk4YmJiY2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU3YzQ3MTA1YjYzOTVkZjQ3NDA1YjY5ZTI0ODhiMzhmYmM0YmJkZjE3YTg0YjJhNmIyYTU1NDUwMWU3ZDJiYmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVlYTgxNzBjN2Q3ZTBmNjg5MDcwMjM5YmM5OTE1MjkxYWZjM2Q3Y2Y4ZDQwZTYyMjZhMjU5YWZjNDNmMjI5ODciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY0NmMyYWNmYTk3M2QwN2UzM2I2YzBkYzM4MjZmZTA4ZjA5MmUzZWQyZTRhOGRlMTQ2OTk5OTZkM2FkNTZhZmMifQ"
         }
       ]
@@ -333,6 +333,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-22T15:22:16.334Z"
+    "at": "2026-12-26T14:30:39.595Z"
   }
 }

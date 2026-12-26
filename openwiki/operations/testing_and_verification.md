@@ -5,7 +5,7 @@ description: "Multi-tier verification strategy: empirical unit/integration tests
 tags: ["testing", "verification", "kani", "shuttle", "bolero", "tsan", "release-gate", "formal-verification", "tla+", "verus"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-22T15:22:16.334Z
+    at: 2026-12-26T14:30:39.595Z
 sources:
   - id: openwiki-source-886fbb2336c3635ef8adb3c3
     resource: repo://.github/workflows/rust.yml

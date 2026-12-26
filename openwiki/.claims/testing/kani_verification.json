@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:42ef1031800577486b1508f6209311fca08ab34fda0b898859fd2aaa0e01b49d",
+  "pageVersion": "sha256:a6276e33158cfdf35937a8eb7845ef43a1816172e7e65b7cab8b8bd226e01827",
   "claims": [
     {
       "id": "claim_9808e460c6314de5ada2d5186d40afe4",
@@ -48,7 +48,7 @@
     },
     {
       "id": "claim_9115e715f48546468fb6278a9d128626",
-      "statement": "OIFS maintains 192 Kani proof harnesses (8 function contracts + 184 standard harnesses, including 5 compositional #[kani::stub_verified] proofs) across 37 core modules. A 34-harness fast subset runs in CI via ./scripts/kani_fast_check.sh fast (9 fast contracts + 25 core invariants). Full local execution uses 'cargo kani --lib -j 8 --output-format=terse' and individual harnesses are targeted with 'cargo kani --lib --harness <name> --enable-unstable'.",
+      "statement": "OIFS maintains 192 Kani proof harnesses (9 function contracts + 183 standard harnesses, including 5 compositional #[kani::stub_verified] proofs) across 37 core modules. A 39-harness fast subset runs in CI via ./scripts/kani_fast_check.sh fast (9 fast contracts + 30 core invariants). Full local execution uses 'cargo kani --lib -j 8 --output-format=terse' and individual harnesses are targeted with 'cargo kani --lib --harness <name> --enable-unstable'.",
       "evidence": [
         {
           "resource": "repo://docs/formal_verification/README.md#L42-L51",
@@ -56,11 +56,11 @@
         },
         {
           "resource": "repo://scripts/kani_fast_check.sh#L1-L60",
-          "version": "repo-lines-v1:sha256:e9854dae2fc534cf526adfc6e7c3bff92918c23d251bc4f56f4a928840f4132e:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFkOTVmYzA0YTgwYzk1MmY0OWNlNDE4ODYyN2M1M2IwZmJlOGM0NDA0MWI5NTJkNTkyYWNkMWRlOTk4NjE0NjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxNWZjZDcwN2ZjZTkzNThiYTdhNWM4MjgyNGEyOTRhYjcxZjY3NTc4ZGYyNjZhNmM3NDY3OTk0ZTg5MmIwNDAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ3MmY3YzI4NTk4ZTlmMTFhYjBlNWYwNjM1NDYwYWFiN2Y3MDdhYzcxOGUyNTE3N2I4OGI4ODliYzlmM2JmZDIifQ"
+          "version": "repo-lines-v1:sha256:fa8f42268a6380a330c84742fb40b2cd015a78c32b6fcac0b384ea3ac07ddfc4:eyJzZWxlY3RlZExpbmVDb3VudCI6NjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFkOTVmYzA0YTgwYzk1MmY0OWNlNDE4ODYyN2M1M2IwZmJlOGM0NDA0MWI5NTJkNTkyYWNkMWRlOTk4NjE0NjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxNWZjZDcwN2ZjZTkzNThiYTdhNWM4MjgyNGEyOTRhYjcxZjY3NTc4ZGYyNjZhNmM3NDY3OTk0ZTg5MmIwNDAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ3MmY3YzI4NTk4ZTlmMTFhYjBlNWYwNjM1NDYwYWFiN2Y3MDdhYzcxOGUyNTE3N2I4OGI4ODliYzlmM2JmZDIifQ"
         },
         {
-          "resource": "repo://scripts/kani_fast_check.sh#L61-L119",
-          "version": "repo-lines-v1:sha256:978605deccefb0e4fbb2971c56bcda89b1c385b72887b50ea5eefdba54658588:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFhMjIwM2IyNDRlMTNmZDA3YjllN2ZjZTY0YmJiZTZmNWQ0NmZiNzZlNjg1M2UxNjJjZDA2OGQ3ZTk0ZjJhMWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkyMTBlYTNlNDE0YmFhYjg1NmNjMDJhNzE0OWVmMjRhOGRjOGQ5M2M0ZGJhYzZlZTYxZTczYTM1NmIzODE3NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFlYzNmMTIwNmFiM2Q5YzdiNTExM2QyOTNiMGNjZmYzNTRjNmVkMWJjMDQ5YTZlNWQ4OTZjZGY5YzhjY2Q2NzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+          "resource": "repo://scripts/kani_fast_check.sh#L61-L124",
+          "version": "repo-lines-v1:sha256:688f7b52fef61b7ef928ba3802af68c44e74b2e5b39288d3aa0d77b38415ce62:eyJzZWxlY3RlZExpbmVDb3VudCI6NjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFhMjIwM2IyNDRlMTNmZDA3YjllN2ZjZTY0YmJiZTZmNWQ0NmZiNzZlNjg1M2UxNjJjZDA2OGQ3ZTk0ZjJhMWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkyMTBlYTNlNDE0YmFhYjg1NmNjMDJhNzE0OWVmMjRhOGRjOGQ5M2M0ZGJhYzZlZTYxZTczYTM1NmIzODE3NmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFlYzNmMTIwNmFiM2Q5YzdiNTExM2QyOTNiMGNjZmYzNTRjNmVkMWJjMDQ5YTZlNWQ4OTZjZGY5YzhjY2Q2NzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
     },
@@ -181,6 +181,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-22T15:22:16.334Z"
+    "at": "2026-12-26T14:30:39.595Z"
   }
 }

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:4128ae2f29cfa160db5bad128fdcfe6d8db058ad157805d00b83d1a9284f6c27",
+  "pageVersion": "sha256:5a8ad7cd326b3da18a0e52a934583e90670aaf21f64e9623d7fb4bda40fdb374",
   "claims": [
     {
       "id": "claim_31b0af0cf2cc4a1680772dfb6be911b1",
@@ -125,8 +125,8 @@
       "statement": "DecodedBlobCache (src/disk/caches.rs) is a bounded LRU cache for whole-file decoded payloads of non-seekable compressed/encrypted files: 32 entries max (2 per shard × 16 shards), 16 MiB per entry, 32 MiB total cap; keyed by (inode_id, size, compressed_size, first_block, nonce); used by read_at_with_inode to avoid O(calls × file_size) full-file decode cliffs.",
       "evidence": [
         {
-          "resource": "repo://src/disk/caches.rs#L207-L359",
-          "version": "repo-lines-v1:sha256:12cd1aa59c859e788f95a38cae8217992bfd7a618408a7137578e29aabcfd027:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNDBjMmJiNDQzZWZlNDhhZmJkZTcxZTcyMDhmMjJhNGJkNjk3MmNiNTA5ZWQxOTdlNmQ5Y2M3MjYxOTg2ZTQ0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwNjZiNmQ3ZDNmNTA1YzEzN2EzM2I5MDg4NTk5MWI0OTAwZDhjYzIxYWUwMjYwMzgyNjYzMDBlMzQ0NDY1MTM3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlYzk1YTM3NWQ3ZDc5NGNkYWEwMGEwNzBlNmZlMjNkZDY3ODc2YzM1Yzg4NDJkMjM5OWZjZmRiOTJmZjg4MGJmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0ZTM2MWM5YTgxYzUzNDY5OTYyZTYxMWYxYjMwNWU0NzdmOTkzZTUyNzg1NWZlZTA1ZTc2MTI3Y2UyNTFhOGVkIn0"
+          "resource": "repo://src/disk/caches.rs#L207-L361",
+          "version": "repo-lines-v1:sha256:3d19ae743b2b7093b2badf430fda1b43f2aa26e069f8a4483946ff2dea4995d7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTU1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIyNDBjMmJiNDQzZWZlNDhhZmJkZTcxZTcyMDhmMjJhNGJkNjk3MmNiNTA5ZWQxOTdlNmQ5Y2M3MjYxOTg2ZTQ0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwNjZiNmQ3ZDNmNTA1YzEzN2EzM2I5MDg4NTk5MWI0OTAwZDhjYzIxYWUwMjYwMzgyNjYzMDBlMzQ0NDY1MTM3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlYzk1YTM3NWQ3ZDc5NGNkYWEwMGEwNzBlNmZlMjNkZDY3ODc2YzM1Yzg4NDJkMjM5OWZjZmRiOTJmZjg4MGJmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0ZTM2MWM5YTgxYzUzNDY5OTYyZTYxMWYxYjMwNWU0NzdmOTkzZTUyNzg1NWZlZTA1ZTc2MTI3Y2UyNTFhOGVkIn0"
         }
       ]
     },
@@ -281,6 +281,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-22T15:22:16.334Z"
+    "at": "2026-12-26T14:30:39.595Z"
   }
 }

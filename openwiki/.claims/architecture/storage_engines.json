@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:dbfc856c94fa354ff07db0e9071c71b77aac4fd77abcf31613f44ce4d0c449b5",
+  "pageVersion": "sha256:4ae77497ffa74ce21fad18397a2b6544322f119b32ab0269dc3510c0a81b6797",
   "claims": [
     {
       "id": "claim_0b47ca4a51fd49ab922bbee795d8592a",
@@ -289,11 +289,11 @@
       "statement": "Shared backend-agnostic caches include 16-shard ChunkReadCache (seekable 64K chunks), 16-shard DecodedBlobCache (non-seekable full payloads, 2/shard, 16 MiB/entry, 32 MiB total), 32-shard ShardedDirCache (lazy build after 8 cold scans), and 32-shard BoundedInodeCache (Second-Chance Clock, 2048 capacity, single-entry eviction).",
       "evidence": [
         {
-          "resource": "repo://src/disk/caches.rs#L1-L359",
-          "version": "repo-lines-v1:sha256:732c703ab8e5fd15a6d8b7ac62bb8cece0a055f1a4df1d07c6c5e5ce1117e91a:eyJzZWxlY3RlZExpbmVDb3VudCI6MzU5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlYzU2ZDNkNTIyMzNkZTRmYzY2ZGFlNjc3YmVhNjVlNjRmM2U2MzgwMzk2MjRjNTBkOWU0YjJhZWI2MjdjOTZkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwNjZiNmQ3ZDNmNTA1YzEzN2EzM2I5MDg4NTk5MWI0OTAwZDhjYzIxYWUwMjYwMzgyNjYzMDBlMzQ0NDY1MTM3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0ZTM2MWM5YTgxYzUzNDY5OTYyZTYxMWYxYjMwNWU0NzdmOTkzZTUyNzg1NWZlZTA1ZTc2MTI3Y2UyNTFhOGVkIn0"
+          "resource": "repo://src/disk/caches.rs#L1-L361",
+          "version": "repo-lines-v1:sha256:5069f961fb7e9c9bf984736251aa88a0bf558eb50aff75cbde53d55baff0c717:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlYzU2ZDNkNTIyMzNkZTRmYzY2ZGFlNjc3YmVhNjVlNjRmM2U2MzgwMzk2MjRjNTBkOWU0YjJhZWI2MjdjOTZkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwNjZiNmQ3ZDNmNTA1YzEzN2EzM2I5MDg4NTk5MWI0OTAwZDhjYzIxYWUwMjYwMzgyNjYzMDBlMzQ0NDY1MTM3IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MCwicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0ZTM2MWM5YTgxYzUzNDY5OTYyZTYxMWYxYjMwNWU0NzdmOTkzZTUyNzg1NWZlZTA1ZTc2MTI3Y2UyNTFhOGVkIn0"
         },
         {
-          "resource": "repo://src/disk/caches.rs#L359-L846",
+          "resource": "repo://src/disk/caches.rs#L361-L848",
           "version": "repo-lines-v1:sha256:bd6ad215a4ed023724edd3678aa0abf0ebb5742a44320f8aac893ebfed773e00:eyJzZWxlY3RlZExpbmVDb3VudCI6NDg4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwNjZiNmQ3ZDNmNTA1YzEzN2EzM2I5MDg4NTk5MWI0OTAwZDhjYzIxYWUwMjYwMzgyNjYzMDBlMzQ0NDY1MTM3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4NWZhNTk5NWIxMDZjNzRkMjVkOWM2N2EwNDQ3OGJkZTJmODE5OTU0ZjAzOGVhZDI2OTk0MTk5OWFlZWYyODkxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4MDIzYmNiMzc3ZTkwYjEzNzMzZDNhNjI1Zjk4OTZmNTg3YTNmNDZjNDYzMTYzODQxOTEwZTE5YWUzOWNiYzhmIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkYzQzZDJmM2U3YWIzODE3MDk5ZTFmM2JmZDZkOGZmZDY3ZGIwOWNiMWRmNzU3N2U1NjAwYTdlYzMyZGNhMWJkIn0"
         }
       ]
@@ -333,6 +333,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-12-22T15:22:16.334Z"
+    "at": "2026-12-26T14:30:39.595Z"
   }
 }

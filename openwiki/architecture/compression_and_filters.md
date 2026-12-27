@@ -5,7 +5,7 @@ description: Seekable 64 KiB chunked compression (Zstd), ZstdContextPool with pe
 tags: [compression, zstd, filters, blosc2, entropy, cow, zero-copy, seekable-64k, caching, thread-pool, simd]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-22T15:22:16.334Z
+    at: 2026-12-26T14:30:39.595Z
 sources:
   - id: openwiki-source-f9183fa58bb2f10bacc5bd4c
     resource: repo://src/disk.rs

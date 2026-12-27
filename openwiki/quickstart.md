@@ -1,15 +1,15 @@
 ---
 type: "Reference"
 title: "Quickstart"
-description: "Entry point for new users: build, basic CLI workflows, session mode selection, common task-to-command map, test suite tiers, and navigation to architecture/workflow references."
+description: "Entry point for new users: build, basic CLI workflows, session mode selection, common task-to-command map, test suite tiers, and navigation to architecture/workflow references. Includes quick-install CLI commands, image creation workflows (plain/encrypted/journaled/encrypted+journaled), common task-to-command mapping, and routes readers through the wiki hierarchy."
 tags: ["quickstart", "cli", "build", "session-modes", "testing"]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-19T13:40:22.687Z
+    at: 2026-12-26T14:30:39.595Z
 sources:
   - id: openwiki-source-651d1fb6c9e49916a916ab51
     resource: repo://Cargo.toml
-generated: { by: "openwiki/0.9.0", at: "2026-12-19T13:40:22.687Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-26T14:30:39.595Z" }
 ---
 
 # Quickstart

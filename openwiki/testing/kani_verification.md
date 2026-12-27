@@ -5,7 +5,7 @@ description: Documents the OIFS formal verification strategy using AWS Kani (sym
 tags: [formal-verification, kani, verus, smt-solving, model-checking, symbolic-execution, safety-properties, bijectivity]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-12-22T15:22:16.334Z
+    at: 2026-12-26T14:30:39.595Z
 sources:
   - id: openwiki-source-478599bafaa2666d34684cda
     resource: repo://docs/formal_verification/README.md
@@ -25,7 +25,7 @@ sources:
     resource: repo://src/journal.rs
   - id: openwiki-source-ff3c4fb65b984fb93a3255ec
     resource: repo://src/superblock.rs
-generated: { by: "openwiki/0.9.0", at: "2026-12-22T15:22:16.334Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-12-26T14:30:39.595Z" }
 ---
 
 # Kani Formal Verification
@@ -255,12 +255,12 @@ cargo install --locked kani-verifier --version 0.68.0
 cargo kani setup
 ```
 
-### CI Fast Subset (PR-Blocking, ~34 harnesses)
+### CI Fast Subset (PR-Blocking, ~39 harnesses)
 
 Runs in `.github/workflows/rust.yml` (`kani-fast` job):
 
 ```bash
-# Default fast mode: 9 fast contracts + 25 core smoke harnesses
+# Default fast mode: 9 fast contracts + 30 core smoke harnesses
 ./scripts/kani_fast_check.sh fast
 
 # Only the 9 fast contract & compositional harnesses
@@ -315,7 +315,7 @@ Requires Verus toolchain (installed via `rustup component add rust-src` + Verus 
 
 | Pipeline | Script | Harnesses | Time Budget |
 | :--- | :--- | :--- | :--- |
-| **Kani Fast** | `./scripts/kani_fast_check.sh fast` | 34 (9 contracts + 25 core) | ~5–10 min |
+| **Kani Fast** | `./scripts/kani_fast_check.sh fast` | 39 (9 contracts + 30 core) | ~5–10 min |
 | **Kani Contracts-All** | `./scripts/kani_fast_check.sh contracts-all` | 13 (all contracts) | ~15–20 min |
 | **Verus** | `./scripts/verus_check.sh` | 218 items (5 crates) | ~3–5 min |
 | **TLA+** | `./scripts/tla_check.sh` | 3 specs (TLC) | ~1–2 min |

@@ -2099,3 +2099,86 @@ fn test_reclaim_orphan_blocks_also_reclaims_orphan_inodes_and_blocks() {
     let fsck = dm.verify_integrity().unwrap();
     assert!(fsck.is_clean, "Sub-case B fsck failed: {fsck:?}");
 }
+
+#[test]
+fn test_shared_seekable_64k_parallel_multi_chunk_read_plain_encrypted_and_sparse() {
+    use oifs::inode::CHUNK_SIZE_64K;
+    let dir = tempdir().unwrap();
+    let total_chunks = 10usize;
+    let tail_len = 13 * 1024usize;
+    let total_len = (total_chunks - 1) * CHUNK_SIZE_64K + tail_len;
+
+    // Mix compressible, incompressible, and sparse-zero hole chunks across 10 chunks.
+    let mut expected = vec![0u8; total_len];
+    for cidx in 0..total_chunks {
+        let start = cidx * CHUNK_SIZE_64K;
+        let len = (total_len - start).min(CHUNK_SIZE_64K);
+        match cidx {
+            // Chunk 2 & 5 stay all-zero (sparse hole).
+            2 | 5 => {}
+            // Incompressible chunks.
+            1 | 4 | 7 => fill_incompressible_chunk(&mut expected[start..start + len], 0x9E37_79B9_7F4A_7C15 ^ cidx as u64),
+            // Compressible chunks.
+            _ => {
+                let pat = b'A' + (cidx as u8);
+                expected[start..start + len].fill(pat);
+            }
+        }
+    }
+
+    for encrypted in [false, true] {
+        let label = if encrypted { "enc" } else { "plain" };
+        let img = dir.path().join(format!("p06_par_seek_{label}.img"));
+        let vol = create_shared(&img, 16 * MB, encrypted, SharedCoherenceMode::LocalFast);
+
+        {
+            let mut w = vol.create_write("/par_seek.bin").unwrap();
+            w.set_compression(CompressionMode::Seekable {
+                chunk_size: CHUNK_SIZE_64K as u32,
+                level: 1,
+            });
+            w.write_all(&expected).unwrap();
+            w.commit().unwrap();
+        }
+
+        // Cold handle: full read triggers parallel wave decoding of all 10 chunks.
+        let vol_cold = open_shared(&img, encrypted, SharedCoherenceMode::LocalFast);
+        let full = vol_cold.open_read("/par_seek.bin").unwrap().read_all().unwrap();
+        assert_eq!(full.len(), expected.len(), "{label}: length mismatch");
+        assert_eq!(full, expected, "{label}: cold full parallel read mismatch");
+
+        // Fresh cold handle: unaligned cross-chunk sub-range covering chunks 0..=4.
+        let vol_sub = open_shared(&img, encrypted, SharedCoherenceMode::LocalFast);
+        let sub_off = 32 * 1024 + 777;
+        let sub_len = 3 * CHUNK_SIZE_64K + 5555;
+        let mut sub_buf = vec![0u8; sub_len];
+        let r = vol_sub.open_read("/par_seek.bin").unwrap();
+        assert_eq!(r.read_at(sub_off as u64, &mut sub_buf).unwrap(), sub_len);
+        assert_eq!(
+            sub_buf,
+            expected[sub_off..sub_off + sub_len],
+            "{label}: cold cross-chunk sub-range mismatch"
+        );
+
+        // Warm-hit + cold-miss mix on the same reader (chunks 0..=4 warm, 5..=9 cold).
+        let mut tail_mix = vec![0u8; total_len - CHUNK_SIZE_64K];
+        assert_eq!(
+            r.read_at(CHUNK_SIZE_64K as u64, &mut tail_mix).unwrap(),
+            tail_mix.len()
+        );
+        assert_eq!(
+            tail_mix,
+            expected[CHUNK_SIZE_64K..],
+            "{label}: mixed cache-hit + parallel-miss read mismatch"
+        );
+
+        drop(r);
+        drop(vol_sub);
+        drop(vol_cold);
+        drop(vol);
+
+        let dm = open_dm(&img, encrypted);
+        let fsck = dm.verify_integrity().unwrap();
+        assert!(fsck.is_clean, "{label}: verify_integrity failed: {fsck:?}");
+    }
+}

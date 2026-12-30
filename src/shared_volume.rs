@@ -72,7 +72,7 @@ use crate::superblock::{
 };
 use crate::metrics::{LatencyHistogram, LatencyStats};
 use crate::xattr::{XattrBlock, validate_xattr_flags, validate_xattr_name};
-use crate::zstd_pool::{compress_frame, decompress_frame_to_vec};
+use crate::zstd_pool::{compress_frame, decompress_frame_to_vec, par_for_index};
 use crate::{BLOCK_SIZE, CachePadded, FxHashMap};
 
 const NUM_DIR_GEN_SHARDS: usize = 64;
@@ -3686,27 +3686,17 @@ impl SharedVolumeInner {
         self.read_single_seekable_chunk_cached(inode_id, inode, None, chunk_idx)
     }
 
-    fn read_single_seekable_chunk_cached(
+    #[allow(clippy::too_many_arguments)]
+    fn decode_seekable_chunk_entry(
         &self,
+        file: &File,
+        encryption_version: u8,
         inode_id: u64,
         inode: &Inode,
-        ind_cache: Option<&IndirectReadCache>,
         chunk_idx: usize,
+        chunk_logical_len: usize,
+        entry_raw: u64,
     ) -> Result<Vec<u8>, DiskManagerError> {
-        let logical_size = inode.logical_size();
-        let chunk_size = CHUNK_SIZE_64K as u64;
-        let chunk_logical_start = (chunk_idx as u64).saturating_mul(chunk_size);
-        if chunk_logical_start >= logical_size || (inode.flags & INODE_FLAG_SEEKABLE_64K) == 0 {
-            return Ok(vec![0u8; CHUNK_SIZE_64K]);
-        }
-        let chunk_logical_len = (logical_size - chunk_logical_start).min(chunk_size) as usize;
-        let file = self.coord.file_arc();
-        let mut sb = self.superblock_copy();
-        let entry_raw = match ind_cache {
-            Some(c) => self.resolve_block_cached(&file, &mut sb, inode, c, chunk_idx)?,
-            None => self.resolve_block_read(&file, &mut sb, inode, chunk_idx)?,
-        }
-        .unwrap_or(0);
         if entry_raw == 0 {
             return Ok(vec![0u8; chunk_logical_len]);
         }
@@ -3719,13 +3709,8 @@ impl SharedVolumeInner {
         }
         let phys_bytes = blk_cnt * BLOCK_SIZE;
         let start_blk = entry.start_block() as u64;
-        if !self.ensure_data_block_range(&file, &mut sb, start_blk, blk_cnt as u64)? {
-            return Err(DiskManagerError::CorruptedSuperblock(
-                "Seekable chunk run out of bounds",
-            ));
-        }
         let mut raw = DiskManager::try_alloc_zeroed_vec(phys_bytes)?;
-        file_read_exact_at(&file, start_blk * BLOCK_SIZE as u64, &mut raw)?;
+        file_read_exact_at(file, start_blk * BLOCK_SIZE as u64, &mut raw)?;
         let valid_len = if entry.is_raw() {
             if inode.encrypted {
                 let cl = entry.compressed_len() as usize;
@@ -3755,14 +3740,14 @@ impl SharedVolumeInner {
                 inode_id,
                 chunk_idx as u64,
                 entry.flags(),
-                sb.encryption_version,
+                encryption_version,
             );
             decrypt_data_for_scheme(
                 &slice[24..],
                 key,
                 &nonce,
                 &aad_buf[..aad_len],
-                sb.encryption_version,
+                encryption_version,
             )?
         } else {
             slice.to_vec()
@@ -3780,6 +3765,53 @@ impl SharedVolumeInner {
             chunk_plain.resize(chunk_logical_len, 0);
         }
         Ok(chunk_plain)
+    }
+
+    fn read_single_seekable_chunk_cached(
+        &self,
+        inode_id: u64,
+        inode: &Inode,
+        ind_cache: Option<&IndirectReadCache>,
+        chunk_idx: usize,
+    ) -> Result<Vec<u8>, DiskManagerError> {
+        let logical_size = inode.logical_size();
+        let chunk_size = CHUNK_SIZE_64K as u64;
+        let chunk_logical_start = (chunk_idx as u64).saturating_mul(chunk_size);
+        if chunk_logical_start >= logical_size || (inode.flags & INODE_FLAG_SEEKABLE_64K) == 0 {
+            return Ok(vec![0u8; CHUNK_SIZE_64K]);
+        }
+        let chunk_logical_len = (logical_size - chunk_logical_start).min(chunk_size) as usize;
+        let file = self.coord.file_arc();
+        let mut sb = self.superblock_copy();
+        let entry_raw = match ind_cache {
+            Some(c) => self.resolve_block_cached(&file, &mut sb, inode, c, chunk_idx)?,
+            None => self.resolve_block_read(&file, &mut sb, inode, chunk_idx)?,
+        }
+        .unwrap_or(0);
+        if entry_raw != 0 {
+            let entry = ChunkEntry(entry_raw);
+            let blk_cnt = entry.block_count() as usize;
+            if blk_cnt == 0 || blk_cnt > 17 {
+                return Err(DiskManagerError::CorruptedSuperblock(
+                    "Seekable chunk block count out of bounds",
+                ));
+            }
+            let start_blk = entry.start_block() as u64;
+            if !self.ensure_data_block_range(&file, &mut sb, start_blk, blk_cnt as u64)? {
+                return Err(DiskManagerError::CorruptedSuperblock(
+                    "Seekable chunk run out of bounds",
+                ));
+            }
+        }
+        self.decode_seekable_chunk_entry(
+            &file,
+            sb.encryption_version,
+            inode_id,
+            inode,
+            chunk_idx,
+            chunk_logical_len,
+            entry_raw,
+        )
     }
 
     fn read_seekable_64k_range(
@@ -3800,16 +3832,60 @@ impl SharedVolumeInner {
         file_offset: u64,
         dst: &mut [u8],
     ) -> Result<usize, DiskManagerError> {
+        const MAX_PAR_DECODE_BATCH: usize = 32;
+
         let logical_size = inode.logical_size();
         if file_offset >= logical_size || dst.is_empty() {
             return Ok(0);
         }
         let chunk_size = CHUNK_SIZE_64K as u64;
-        let mut pos = 0usize;
-        let mut cur_off = file_offset;
         let end_off = file_offset
             .saturating_add(dst.len() as u64)
             .min(logical_size);
+        let total_len = (end_off - file_offset) as usize;
+        let first_chunk = (file_offset / chunk_size) as usize;
+        let last_chunk = ((end_off - 1) / chunk_size) as usize;
+        let cache_ver = if inode.generation > 0 {
+            inode.generation
+        } else {
+            inode.modified_at
+        };
+        let comp_sz = inode.compressed_size as usize;
+
+        // Single-chunk fast path: zero extra Vec allocation for misses vec.
+        if first_chunk == last_chunk {
+            let in_chunk = (file_offset % chunk_size) as usize;
+            let chunk_logical_start = first_chunk as u64 * chunk_size;
+            let chunk_logical_len = (logical_size - chunk_logical_start).min(chunk_size) as usize;
+            let take = (chunk_logical_len - in_chunk).min(total_len);
+            if let Some(n) = self.chunk_read_cache.copy_slice_if_hit(
+                inode_id,
+                first_chunk,
+                cache_ver,
+                comp_sz,
+                in_chunk,
+                &mut dst[..take],
+            ) {
+                return Ok(n);
+            }
+            let chunk_plain =
+                self.read_single_seekable_chunk_cached(inode_id, inode, ind_cache, first_chunk)?;
+            let copy_n = take.min(chunk_plain.len().saturating_sub(in_chunk));
+            dst[..copy_n].copy_from_slice(&chunk_plain[in_chunk..in_chunk + copy_n]);
+            self.chunk_read_cache.insert(
+                inode_id,
+                first_chunk,
+                cache_ver,
+                comp_sz,
+                Arc::new(chunk_plain),
+            );
+            return Ok(copy_n);
+        }
+
+        // Multi-chunk path: serve cached chunks immediately and batch-decode misses.
+        let mut misses: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
+        let mut pos = 0usize;
+        let mut cur_off = file_offset;
         while cur_off < end_off {
             let chunk_idx = (cur_off / chunk_size) as usize;
             let in_chunk = (cur_off % chunk_size) as usize;
@@ -3817,39 +3893,111 @@ impl SharedVolumeInner {
             let chunk_logical_len = (logical_size - chunk_logical_start).min(chunk_size) as usize;
             let take = (chunk_logical_len - in_chunk).min((end_off - cur_off) as usize);
 
-            let cache_ver = if inode.generation > 0 {
-                inode.generation
-            } else {
-                inode.modified_at
-            };
-            if let Some(n) = self.chunk_read_cache.copy_slice_if_hit(
-                inode_id,
-                chunk_idx,
-                cache_ver,
-                inode.compressed_size as usize,
-                in_chunk,
-                &mut dst[pos..pos + take],
-            ) {
-                pos += n;
-                cur_off += n as u64;
-                continue;
+            if self
+                .chunk_read_cache
+                .copy_slice_if_hit(
+                    inode_id,
+                    chunk_idx,
+                    cache_ver,
+                    comp_sz,
+                    in_chunk,
+                    &mut dst[pos..pos + take],
+                )
+                .is_none()
+            {
+                misses.push((chunk_idx, pos, in_chunk, take, chunk_logical_len));
             }
+            pos += take;
+            cur_off += take as u64;
+        }
 
+        if misses.is_empty() {
+            return Ok(total_len);
+        }
+
+        if misses.len() == 1 {
+            let (chunk_idx, dst_pos, in_chunk, take, _) = misses[0];
             let chunk_plain =
                 self.read_single_seekable_chunk_cached(inode_id, inode, ind_cache, chunk_idx)?;
             let copy_n = take.min(chunk_plain.len().saturating_sub(in_chunk));
-            dst[pos..pos + copy_n].copy_from_slice(&chunk_plain[in_chunk..in_chunk + copy_n]);
+            dst[dst_pos..dst_pos + copy_n]
+                .copy_from_slice(&chunk_plain[in_chunk..in_chunk + copy_n]);
             self.chunk_read_cache.insert(
                 inode_id,
                 chunk_idx,
                 cache_ver,
-                inode.compressed_size as usize,
+                comp_sz,
                 Arc::new(chunk_plain),
             );
-            pos += copy_n;
-            cur_off += copy_n as u64;
+            return Ok(total_len);
         }
-        Ok(pos)
+
+        // Parallel decode >= 2 missed chunks in bounded waves (<= 2 MiB scratch per wave).
+        let file = self.coord.file_arc();
+        let mut sb = self.superblock_copy();
+        for wave in misses.chunks(MAX_PAR_DECODE_BATCH) {
+            let mut resolved: Vec<(usize, usize, usize, usize, usize, u64)> =
+                Vec::with_capacity(wave.len());
+            for &(chunk_idx, dst_pos, in_chunk, take, chunk_logical_len) in wave {
+                let entry_raw = match ind_cache {
+                    Some(c) => self.resolve_block_cached(&file, &mut sb, inode, c, chunk_idx)?,
+                    None => self.resolve_block_read(&file, &mut sb, inode, chunk_idx)?,
+                }
+                .unwrap_or(0);
+                if entry_raw != 0 {
+                    let entry = ChunkEntry(entry_raw);
+                    let blk_cnt = entry.block_count() as usize;
+                    if blk_cnt == 0 || blk_cnt > 17 {
+                        return Err(DiskManagerError::CorruptedSuperblock(
+                            "Seekable chunk block count out of bounds",
+                        ));
+                    }
+                    let start_blk = entry.start_block() as u64;
+                    if !self.ensure_data_block_range(&file, &mut sb, start_blk, blk_cnt as u64)? {
+                        return Err(DiskManagerError::CorruptedSuperblock(
+                            "Seekable chunk run out of bounds",
+                        ));
+                    }
+                }
+                resolved.push((chunk_idx, dst_pos, in_chunk, take, chunk_logical_len, entry_raw));
+            }
+            let enc_ver = sb.encryption_version;
+            type DecodeSlot = Mutex<Option<Result<Vec<u8>, DiskManagerError>>>;
+            let slots: Vec<DecodeSlot> =
+                (0..resolved.len()).map(|_| Mutex::new(None)).collect();
+            let resolved_ref = &resolved;
+            let slots_ref = &slots;
+            let file_ref = &file;
+            par_for_index(resolved.len(), |i| {
+                let (chunk_idx, _, _, _, chunk_logical_len, entry_raw) = resolved_ref[i];
+                let res = self.decode_seekable_chunk_entry(
+                    file_ref,
+                    enc_ver,
+                    inode_id,
+                    inode,
+                    chunk_idx,
+                    chunk_logical_len,
+                    entry_raw,
+                );
+                *crate::lock_unpoisoned(&slots_ref[i]) = Some(res);
+            });
+            for ((chunk_idx, dst_pos, in_chunk, take, _, _), slot) in
+                resolved.into_iter().zip(slots)
+            {
+                let chunk_plain = crate::lock_unpoisoned(&slot).take().unwrap()?;
+                let copy_n = take.min(chunk_plain.len().saturating_sub(in_chunk));
+                dst[dst_pos..dst_pos + copy_n]
+                    .copy_from_slice(&chunk_plain[in_chunk..in_chunk + copy_n]);
+                self.chunk_read_cache.insert(
+                    inode_id,
+                    chunk_idx,
+                    cache_ver,
+                    comp_sz,
+                    Arc::new(chunk_plain),
+                );
+            }
+        }
+        Ok(total_len)
     }
 
     // -------------------------------------------------------------------------

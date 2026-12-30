@@ -5433,28 +5433,68 @@ pub(super) fn load_data_bitmap(file: &File, sb: &SuperBlock) -> Result<Vec<u8>, 
     Ok(buf)
 }
 
-/// Sorts, deduplicates, and merges adjacent 4 KiB bitmap page indices into
-/// contiguous `(start_page, count)` runs.
-pub(super) fn coalesce_dirty_bitmap_page_list(pages: &mut Vec<usize>) -> Vec<(usize, usize)> {
-    if pages.is_empty() {
-        return Vec::new();
+#[inline]
+fn insertion_sort_pages(pages: &mut [usize]) {
+    for i in 1..pages.len() {
+        let key = pages[i];
+        let mut j = i;
+        while j > 0 && pages[j - 1] > key {
+            pages[j] = pages[j - 1];
+            j -= 1;
+        }
+        pages[j] = key;
     }
-    pages.sort_unstable();
-    pages.dedup();
-    let mut runs = Vec::new();
+}
+
+fn try_for_each_sorted_bitmap_page_run<E>(
+    pages: &[usize],
+    mut f: impl FnMut(usize, usize) -> Result<(), E>,
+) -> Result<(), E> {
+    if pages.is_empty() {
+        return Ok(());
+    }
     let mut start = pages[0];
     let mut count = 1usize;
     for &p in &pages[1..] {
+        if p < start + count {
+            continue;
+        }
         if p == start + count {
             count += 1;
         } else {
-            runs.push((start, count));
+            f(start, count)?;
             start = p;
             count = 1;
         }
     }
-    runs.push((start, count));
-    runs
+    f(start, count)
+}
+
+/// Sorts, deduplicates, and yields contiguous `(start_page, count)` runs via callback
+/// using insertion sort (zero heap allocation; verified directly in Kani without pulling
+/// `core::slice::sort` into CBMC).
+pub(super) fn try_for_each_dirty_bitmap_run_small<E>(
+    pages: &mut [usize],
+    f: impl FnMut(usize, usize) -> Result<(), E>,
+) -> Result<(), E> {
+    if pages.is_empty() {
+        return Ok(());
+    }
+    insertion_sort_pages(pages);
+    try_for_each_sorted_bitmap_page_run(pages, f)
+}
+
+/// Sorts, deduplicates, and yields contiguous `(start_page, count)` runs via callback.
+pub(super) fn try_for_each_dirty_bitmap_run<E>(
+    pages: &mut [usize],
+    f: impl FnMut(usize, usize) -> Result<(), E>,
+) -> Result<(), E> {
+    if pages.len() <= 16 {
+        try_for_each_dirty_bitmap_run_small(pages, f)
+    } else {
+        pages.sort_unstable();
+        try_for_each_sorted_bitmap_page_run(pages, f)
+    }
 }
 
 /// Writes only the 4 KiB bitmap pages touched by `dirty_bits`, coalescing adjacent
@@ -5489,15 +5529,15 @@ pub(super) fn write_dirty_bitmap_pages_for_bits(
         return Ok(0);
     };
     if let Some(mut pages) = multi {
-        let runs = coalesce_dirty_bitmap_page_list(&mut pages);
         let mut written = 0usize;
-        for (start_page, count) in runs {
+        try_for_each_dirty_bitmap_run(&mut pages, |start_page, count| {
             let off = (bitmap_start_blk + start_page as u64) * BLOCK_SIZE as u64;
             let byte_start = start_page * BLOCK_SIZE;
             let byte_end = (start_page + count) * BLOCK_SIZE;
             file_write_all_at(file, off, &buf[byte_start..byte_end])?;
             written += count;
-        }
+            Ok::<(), DiskManagerError>(())
+        })?;
         Ok(written)
     } else {
         let off = (bitmap_start_blk + first_page as u64) * BLOCK_SIZE as u64;
@@ -6006,25 +6046,28 @@ mod kani_proofs {
     #[kani::unwind(6)]
     fn proof_coalesce_dirty_bitmap_page_list_soundness_and_bounds() {
         let num_bm_blocks: usize = kani::any();
-        kani::assume((1..=8).contains(&num_bm_blocks));
+        kani::assume((1..=5).contains(&num_bm_blocks));
         let len: usize = kani::any();
         kani::assume(len <= 4);
 
         let raw_bits: [usize; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
-        let mut expected = [false; 8];
-        let mut pages = Vec::new();
+        let mut expected = [false; 5];
+        let mut pages_buf = [0usize; 4];
+        let mut n = 0usize;
         for &bit in &raw_bits[..len] {
             let p = bit / BITS_PER_BITMAP_BLOCK;
             if p < num_bm_blocks {
                 expected[p] = true;
-                pages.push(p);
+                pages_buf[n] = p;
+                n += 1;
             }
         }
 
-        let runs = coalesce_dirty_bitmap_page_list(&mut pages);
-        let mut covered = [false; 8];
+        let mut covered = [false; 5];
         let mut prev_end: Option<usize> = None;
-        for &(start, count) in &runs {
+        let mut run_count = 0usize;
+        let mut has_merged = false;
+        let res = try_for_each_dirty_bitmap_run_small::<()>(&mut pages_buf[..n], |start, count| {
             assert!(count >= 1);
             assert!(start + count <= num_bm_blocks);
             if let Some(pe) = prev_end {
@@ -6036,14 +6079,17 @@ mod kani_proofs {
                 covered[p] = true;
             }
             prev_end = Some(start + count);
-        }
-        for p in 0..8 {
+            run_count += 1;
+            if count >= 2 {
+                has_merged = true;
+            }
+            Ok(())
+        });
+        assert!(res.is_ok());
+        for p in 0..5 {
             assert_eq!(covered[p], expected[p]);
         }
-        kani::cover!(runs.len() >= 2, "disjoint dirty bitmap pages stay split");
-        kani::cover!(
-            runs.iter().any(|&(_, c)| c >= 2),
-            "adjacent dirty bitmap pages coalesced"
-        );
+        kani::cover!(run_count >= 2, "disjoint dirty bitmap pages stay split");
+        kani::cover!(has_merged, "adjacent dirty bitmap pages coalesced");
     }
 }

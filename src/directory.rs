@@ -297,6 +297,35 @@ pub fn find_insert_offset_in_block(slice: &[u8]) -> usize {
     offset
 }
 
+/// Zero-allocation iterator over inode IDs stored in a raw directory block slice.
+///
+/// Walks the 18-byte entry headers without allocating filename `String`s and stops
+/// early when `f` returns [`std::ops::ControlFlow::Break`], or upon encountering a
+/// zero-length terminator, oversized filename length, or truncated record.
+#[inline]
+pub fn for_each_inode_in_block<T>(
+    slice: &[u8],
+    mut f: impl FnMut(u64) -> std::ops::ControlFlow<T>,
+) -> Option<T> {
+    let mut offset = 0;
+    while offset + 18 <= slice.len() {
+        let len = u16::from_le_bytes([slice[offset + 16], slice[offset + 17]]) as usize;
+        if len == 0 || len > DirectoryEntry::MAX_FILENAME_LEN {
+            break;
+        }
+        let name_end = offset + 18 + len;
+        if name_end > slice.len() {
+            break;
+        }
+        let inode = u64::from_le_bytes(slice[offset..offset + 8].try_into().unwrap());
+        if let std::ops::ControlFlow::Break(val) = f(inode) {
+            return Some(val);
+        }
+        offset = name_end;
+    }
+    None
+}
+
 /// Removes all entries matching `(target_name, target_hash)` from a directory block in place
 /// with **zero heap allocations**, compacting remaining entries forward and zeroing
 /// the trailing tail identically to a full block rewrite.
@@ -966,6 +995,60 @@ mod tests {
             let _ = find_entry_in_block_with_hash(&block, "ab", xorshift(&mut s));
             assert!(find_insert_offset_in_block(&block) <= block.len());
         }
+    }
+
+    #[test]
+    fn test_for_each_inode_in_block_matches_iterator_and_early_breaks() {
+        let mut block = Vec::new();
+        let expected_inodes = [7u64, 42, 999, 12345];
+        for (i, &inode) in expected_inodes.iter().enumerate() {
+            let entry = DirectoryEntry {
+                inode,
+                hash: hash_filename(&format!("entry_{i}")),
+                name: format!("entry_{i}"),
+            };
+            entry.serialize_into(&mut block).unwrap();
+        }
+        block.resize(4096, 0);
+
+        let via_iter: Vec<u64> = DirectoryIterator::new(&block)
+            .map(|r| r.unwrap().inode)
+            .collect();
+        let mut via_zero_alloc = Vec::new();
+        let brk = for_each_inode_in_block(&block, |ino| {
+            via_zero_alloc.push(ino);
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+        assert_eq!(brk, None);
+        assert_eq!(via_zero_alloc, expected_inodes);
+        assert_eq!(via_zero_alloc, via_iter);
+
+        // Early break stops immediately after matching inode.
+        let mut seen = Vec::new();
+        let found = for_each_inode_in_block(&block, |ino| {
+            seen.push(ino);
+            if ino == 42 {
+                std::ops::ControlFlow::Break(ino)
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        });
+        assert_eq!(found, Some(42));
+        assert_eq!(seen, [7, 42]);
+
+        // Oversized length terminates cleanly without panicking.
+        let mut bad = [0u8; 64];
+        bad[0..8].copy_from_slice(&5u64.to_le_bytes());
+        bad[16..18].copy_from_slice(&((DirectoryEntry::MAX_FILENAME_LEN as u16) + 1).to_le_bytes());
+        let mut bad_seen = 0usize;
+        assert_eq!(
+            for_each_inode_in_block(&bad, |_| {
+                bad_seen += 1;
+                std::ops::ControlFlow::<()>::Continue(())
+            }),
+            None
+        );
+        assert_eq!(bad_seen, 0);
     }
 }
 

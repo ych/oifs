@@ -10658,6 +10658,38 @@ impl DiskManager {
         )
     }
 
+    /// Resolves `(inode_id, phys_blk)` for `stored_name` under `parent_id`, consulting
+    /// `dir_cache` first (both positive hits and authoritative complete-index misses)
+    /// before falling back to scanning on-disk directory blocks.
+    fn locate_entry_in_dir_cached(
+        guard: &DiskManagerInner,
+        parent_id: u64,
+        parent_inode: &Inode,
+        stored_name: &str,
+        stored_hash: u64,
+    ) -> Result<Option<(u64, u64)>, DiskManagerError> {
+        let cached = {
+            let cache = guard.dir_cache.read_shard(parent_id);
+            cache.get(&parent_id).and_then(|ix| {
+                if let Some(&(id, phys_blk, _)) = ix.stored.get(stored_name)
+                    && guard.is_data_block(phys_blk)
+                {
+                    Some(Some((id, phys_blk)))
+                } else if ix.complete {
+                    Some(None)
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(hit) = cached {
+            guard.dir_cache.record_hit(parent_id);
+            return Ok(hit);
+        }
+        guard.dir_cache.record_miss(parent_id);
+        Self::locate_entry_in_dir(&guard.backing, parent_inode, stored_name, stored_hash)
+    }
+
     /// Returns `true` if `target_id` is `ancestor_id` or lies inside any subdirectory
     /// reachable from `ancestor_id` (used to prevent directory cycles during `rename`).
     fn is_ancestor_dir(
@@ -10674,6 +10706,31 @@ impl DiskManager {
         queue.push_back(ancestor_id);
 
         while let Some(dir_id) = queue.pop_front() {
+            // Fast path: reuse a complete `ShardedDirCache` index without reading dir blocks.
+            let used_cache = {
+                let cache = guard.dir_cache.read_shard(dir_id);
+                if let Some(ix) = cache.get(&dir_id)
+                    && ix.complete
+                {
+                    for &(child_id, _, _) in ix.stored.values() {
+                        if child_id == target_id {
+                            return Ok(true);
+                        }
+                        if visited.insert(child_id)
+                            && let Ok(child_inode) = Self::read_inode_internal(guard, child_id)
+                            && child_inode.mode == crate::inode::FileType::Directory
+                        {
+                            queue.push_back(child_id);
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            };
+            if used_cache {
+                continue;
+            }
             let dir_inode = Self::read_inode_internal(guard, dir_id)?;
             if dir_inode.mode != crate::inode::FileType::Directory {
                 continue;
@@ -10685,26 +10742,22 @@ impl DiskManager {
                 if !guard.is_data_block(phys_blk) {
                     continue;
                 }
-                let child_ids: Vec<u64> = guard.backing.with_dir_block(phys_blk, |slice| {
-                    let mut ids = Vec::new();
-                    let mut cursor = std::io::Cursor::new(slice);
-                    while let Ok(Some(entry)) =
-                        crate::directory::DirectoryEntry::deserialize_from(&mut cursor)
-                    {
-                        ids.push(entry.inode);
-                    }
-                    ids
+                let found_target = guard.backing.with_dir_block(phys_blk, |slice| {
+                    crate::directory::for_each_inode_in_block(slice, |child_id| {
+                        if child_id == target_id {
+                            return std::ops::ControlFlow::Break(true);
+                        }
+                        if visited.insert(child_id)
+                            && let Ok(child_inode) = Self::read_inode_internal(guard, child_id)
+                            && child_inode.mode == crate::inode::FileType::Directory
+                        {
+                            queue.push_back(child_id);
+                        }
+                        std::ops::ControlFlow::Continue(())
+                    })
                 })?;
-                for child_id in child_ids {
-                    if child_id == target_id {
-                        return Ok(true);
-                    }
-                    if visited.insert(child_id)
-                        && let Ok(child_inode) = Self::read_inode_internal(guard, child_id)
-                        && child_inode.mode == crate::inode::FileType::Directory
-                    {
-                        queue.push_back(child_id);
-                    }
+                if found_target == Some(true) {
+                    return Ok(true);
                 }
             }
         }
@@ -10872,14 +10925,19 @@ impl DiskManager {
         let old_hash = crate::directory::hash_filename(&old_stored);
         let new_hash = crate::directory::hash_filename(&new_stored);
 
-        let (src_inode_id, src_phys_blk) =
-            Self::locate_entry_in_dir(&guard.backing, &old_parent, &old_stored, old_hash)?
-                .ok_or_else(|| {
-                    DiskManagerError::Io(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "File not found",
-                    ))
-                })?;
+        let (src_inode_id, src_phys_blk) = Self::locate_entry_in_dir_cached(
+            guard,
+            old_parent_inode_id,
+            &old_parent,
+            &old_stored,
+            old_hash,
+        )?
+        .ok_or_else(|| {
+            DiskManagerError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "File not found",
+            ))
+        })?;
 
         let src_inode = Self::read_allocated_inode_internal(guard, src_inode_id)?;
 
@@ -10914,7 +10972,13 @@ impl DiskManager {
         // Check whether destination already exists.
         let dst_loc = {
             let np_ref = new_parent_opt.as_ref().unwrap_or(&old_parent);
-            Self::locate_entry_in_dir(&guard.backing, np_ref, &new_stored, new_hash)?
+            Self::locate_entry_in_dir_cached(
+                guard,
+                new_parent_inode_id,
+                np_ref,
+                &new_stored,
+                new_hash,
+            )?
         };
         let dst_info = if let Some((dst_inode_id, dst_phys_blk)) = dst_loc {
             if no_replace {
@@ -11000,11 +11064,18 @@ impl DiskManager {
         {
             let blk_buf =
                 load_block_mut(&guard.backing, &mut modified_blocks, src_phys_blk, metadata_crc)?;
-            crate::directory::remove_entry_in_block_bytes(
+            if crate::directory::remove_entry_in_block_bytes(
                 &mut blk_buf[..data_limit],
                 &old_stored,
                 old_hash,
-            );
+            )
+            .is_none()
+            {
+                return Err(DiskManagerError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "File not found",
+                )));
+            }
         }
 
         // 2. If overwriting an existing destination, remove its entry from `dst_phys_blk`.
@@ -11047,23 +11118,70 @@ impl DiskManager {
 
         let target_slot = {
             let np_ref = new_parent_opt.as_ref().unwrap_or(&old_parent);
-            let num_blocks = Self::dir_num_blocks(np_ref);
             let mut found: Option<(u64, usize)> = None;
-            for blk_idx in 0..num_blocks {
-                let phys_blk = Self::try_resolve_logical_block_id(&guard.backing, np_ref, blk_idx)?;
-                if !guard.is_data_block(phys_blk) {
-                    continue;
-                }
-                let insert_offset = if let Some(staged) = modified_blocks.get(&phys_blk) {
-                    crate::directory::find_insert_offset_in_block(&staged[..data_limit])
-                } else {
-                    guard
-                        .backing
-                        .with_dir_block(phys_blk, crate::directory::find_insert_offset_in_block)?
-                };
+
+            // 1. Probe already-staged `new_parent` blocks first (reclaim space freed in-place).
+            if let Some((_, dst_phys_blk, _, _)) = &dst_info
+                && let Some(staged) = modified_blocks.get(dst_phys_blk)
+            {
+                let insert_offset =
+                    crate::directory::find_insert_offset_in_block(&staged[..data_limit]);
                 if insert_offset + needed_space <= data_limit {
-                    found = Some((phys_blk, insert_offset));
-                    break;
+                    found = Some((*dst_phys_blk, insert_offset));
+                }
+            }
+            if found.is_none()
+                && same_parent
+                && let Some(staged) = modified_blocks.get(&src_phys_blk)
+            {
+                let insert_offset =
+                    crate::directory::find_insert_offset_in_block(&staged[..data_limit]);
+                if insert_offset + needed_space <= data_limit {
+                    found = Some((src_phys_blk, insert_offset));
+                }
+            }
+
+            // 2. Fast path: probe `dir_cache` tail block hint when not already staged.
+            if found.is_none() {
+                let cached_tail = guard
+                    .dir_cache
+                    .read_shard(new_parent_inode_id)
+                    .get(&new_parent_inode_id)
+                    .and_then(|ix| ix.tail_offset);
+                if let Some((tail_blk, cached_off)) = cached_tail
+                    && guard.is_data_block(tail_blk)
+                    && !modified_blocks.contains_key(&tail_blk)
+                    && (cached_off as usize) + needed_space <= data_limit
+                {
+                    let actual_off = guard
+                        .backing
+                        .with_dir_block(tail_blk, crate::directory::find_insert_offset_in_block)?;
+                    if actual_off + needed_space <= data_limit {
+                        found = Some((tail_blk, actual_off));
+                    }
+                }
+            }
+
+            // 3. Fallback: scan all blocks of `new_parent` (accounting for staged removals).
+            if found.is_none() {
+                let num_blocks = Self::dir_num_blocks(np_ref);
+                for blk_idx in 0..num_blocks {
+                    let phys_blk =
+                        Self::try_resolve_logical_block_id(&guard.backing, np_ref, blk_idx)?;
+                    if !guard.is_data_block(phys_blk) {
+                        continue;
+                    }
+                    let insert_offset = if let Some(staged) = modified_blocks.get(&phys_blk) {
+                        crate::directory::find_insert_offset_in_block(&staged[..data_limit])
+                    } else {
+                        guard
+                            .backing
+                            .with_dir_block(phys_blk, crate::directory::find_insert_offset_in_block)?
+                    };
+                    if insert_offset + needed_space <= data_limit {
+                        found = Some((phys_blk, insert_offset));
+                        break;
+                    }
                 }
             }
             found

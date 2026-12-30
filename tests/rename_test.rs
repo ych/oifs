@@ -282,3 +282,96 @@ fn test_rename_read_only_and_fuse_wire_protocol() {
     drop(fs_ro);
     assert_eq!(bytes_before, std::fs::read(&img).expect("snapshot after"));
 }
+
+#[test]
+fn test_rename_with_primed_dir_cache_multiblock_plain_and_encrypted() {
+    for password in [None, Some("rename-cache-secret")] {
+        let dir = tempdir().expect("tempdir");
+        let label = if password.is_some() { "enc" } else { "plain" };
+        let img = dir.path().join(format!("rename_cache_{label}.img"));
+        let dm = DiskManager::open_with_options(
+            &img,
+            16 * 1024 * 1024,
+            password,
+            true,
+            StorageMode::Mmap,
+        )
+        .expect("open image");
+
+        let dir_a = dm.create_directory(0, "dir_a").unwrap();
+        let dir_b = dm.create_directory(0, "dir_b").unwrap();
+
+        // Populate enough entries in `dir_a` and `dir_b` to span multiple 4 KiB dir blocks.
+        let count = 180usize;
+        for i in 0..count {
+            dm.create_file_with_data(
+                dir_a,
+                &format!("src_item_{i:04}.dat"),
+                format!("payload-{i}").as_bytes(),
+                CompressionMode::Never,
+            )
+            .unwrap();
+            dm.create_file_with_data(
+                dir_b,
+                &format!("dst_item_{i:04}.dat"),
+                format!("other-{i}").as_bytes(),
+                CompressionMode::Never,
+            )
+            .unwrap();
+        }
+
+        // Build a deep subdirectory chain inside `dir_a` for cycle detection under both cold & warm cache.
+        let d1 = dm.create_directory(dir_a, "d1").unwrap();
+        let d2 = dm.create_directory(d1, "d2").unwrap();
+        let d3 = dm.create_directory(d2, "d3").unwrap();
+
+        // Cold cycle rejection (zero-alloc directory block walk).
+        assert!(dm.rename(0, "dir_a", d3, "cycle_cold").is_err());
+
+        // Prime `ShardedDirCache` completely via `list_dir` and positive `lookup`.
+        let _ = dm.list_dir(0).unwrap();
+        let _ = dm.list_dir(dir_a).unwrap();
+        let _ = dm.list_dir(dir_b).unwrap();
+        let _ = dm.list_dir(d1).unwrap();
+        let _ = dm.list_dir(d2).unwrap();
+        let _ = dm.lookup(dir_a, "src_item_0005.dat").unwrap();
+        let _ = dm.lookup(dir_b, "dst_item_0005.dat").unwrap();
+
+        dm.reset_metrics();
+
+        // Same-parent rename (hits `dir_cache` for source & authoritative negative destination).
+        let id5 = dm.lookup(dir_a, "src_item_0005.dat").unwrap();
+        let hits_before_rename = dm.metrics_snapshot().dir_cache.hits;
+        dm.rename(dir_a, "src_item_0005.dat", dir_a, "src_item_0005_renamed.dat")
+            .unwrap();
+        let hits_after_rename = dm.metrics_snapshot().dir_cache.hits;
+        assert!(
+            hits_after_rename > hits_before_rename,
+            "{label}: expected rename to record dir_cache hits ({hits_before_rename} -> {hits_after_rename})"
+        );
+        assert_eq!(dm.lookup(dir_a, "src_item_0005_renamed.dat").unwrap(), id5);
+        assert!(dm.lookup(dir_a, "src_item_0005.dat").is_err());
+
+        // Cross-parent move (negative destination hit + tail block hint fast path).
+        let hits_before_move = dm.metrics_snapshot().dir_cache.hits;
+        dm.rename(dir_a, "src_item_0005_renamed.dat", dir_b, "moved_new.dat")
+            .unwrap();
+        assert!(dm.metrics_snapshot().dir_cache.hits > hits_before_move);
+        assert_eq!(dm.lookup(dir_b, "moved_new.dat").unwrap(), id5);
+        assert_eq!(dm.read_data(id5).unwrap(), b"payload-5");
+
+        // Cross-parent overwrite (both positive hits in `dir_cache`).
+        let hits_before_ow = dm.metrics_snapshot().dir_cache.hits;
+        dm.rename(dir_b, "moved_new.dat", dir_b, "dst_item_0010.dat")
+            .unwrap();
+        assert!(dm.metrics_snapshot().dir_cache.hits > hits_before_ow);
+        assert_eq!(dm.lookup(dir_b, "dst_item_0010.dat").unwrap(), id5);
+        assert_eq!(dm.read_data(id5).unwrap(), b"payload-5");
+
+        // Warm cycle rejection (`is_ancestor_dir` uses complete `ShardedDirCache` indices).
+        assert!(dm.rename(0, "dir_a", d3, "cycle_warm").is_err());
+
+        let fsck = dm.verify_integrity().unwrap();
+        assert!(fsck.is_clean, "{label}: verify_integrity failed: {fsck:?}");
+    }
+}

@@ -1784,7 +1784,7 @@ impl BatchBackend for InPlaceBatchState {
                 flag,
                 comp_len,
             );
-            DiskManager::set_logical_chunk_entry(guard, inode, chunk_idx, entry, None)?;
+            DiskManager::set_logical_chunk_entry(guard, inode, chunk_idx, entry)?;
             Ok(())
         })();
         if let Err(e) = res {

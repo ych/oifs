@@ -157,10 +157,9 @@ impl DiskManager {
         inode: &mut Inode,
         chunk_idx: usize,
         entry: crate::inode::ChunkEntry,
-        ops: Option<&mut Vec<crate::journal::MetadataOp>>,
     ) -> Result<(), DiskManagerError> {
         let raw_val = if entry.is_empty() { 0 } else { entry.0 };
-        Self::set_logical_raw_slot(guard, inode, chunk_idx, raw_val, ops)
+        Self::set_logical_raw_slot(guard, inode, chunk_idx, raw_val)
     }
 
     pub(super) fn set_logical_raw_slot(
@@ -168,7 +167,6 @@ impl DiskManager {
         inode: &mut Inode,
         chunk_idx: usize,
         raw_val: u64,
-        mut ops: Option<&mut Vec<crate::journal::MetadataOp>>,
     ) -> Result<(), DiskManagerError> {
         use crate::inode::BlockPath;
         let ptrs = guard.backing.ptrs_per_block();
@@ -182,13 +180,6 @@ impl DiskManager {
                     let sib = inode.blocks[10];
                     if guard.is_data_block(sib) {
                         guard.backing.write_block_ptr(sib, i, 0)?;
-                        if let Some(ref mut o) = ops {
-                            o.push(crate::journal::MetadataOp::WriteBlockSlice {
-                                block_id: sib,
-                                offset: (i * 8) as u32,
-                                data: 0u64.to_le_bytes().to_vec(),
-                            });
-                        }
                     }
                 }
                 Some(BlockPath::Double(a, b)) => {
@@ -197,13 +188,6 @@ impl DiskManager {
                         let sib = guard.backing.try_read_block_ptr(dib, a)?;
                         if guard.is_data_block(sib) {
                             guard.backing.write_block_ptr(sib, b, 0)?;
-                            if let Some(ref mut o) = ops {
-                                o.push(crate::journal::MetadataOp::WriteBlockSlice {
-                                    block_id: sib,
-                                    offset: (b * 8) as u32,
-                                    data: 0u64.to_le_bytes().to_vec(),
-                                });
-                            }
                         }
                     }
                 }
@@ -215,13 +199,6 @@ impl DiskManager {
                             let sib = guard.backing.try_read_block_ptr(dib, b)?;
                             if guard.is_data_block(sib) {
                                 guard.backing.write_block_ptr(sib, c, 0)?;
-                                if let Some(ref mut o) = ops {
-                                    o.push(crate::journal::MetadataOp::WriteBlockSlice {
-                                        block_id: sib,
-                                        offset: (c * 8) as u32,
-                                        data: 0u64.to_le_bytes().to_vec(),
-                                    });
-                                }
                             }
                         }
                     }
@@ -234,17 +211,10 @@ impl DiskManager {
         fn ensure_root(
             guard: &mut DiskManagerInner,
             slot: &mut u64,
-            ops: &mut Option<&mut Vec<crate::journal::MetadataOp>>,
         ) -> Result<u64, DiskManagerError> {
             if *slot == 0 {
                 let blk = DiskManager::alloc_indirect_block(guard)?;
                 *slot = blk;
-                if let Some(o) = ops {
-                    o.push(crate::journal::MetadataOp::SetDataBitmap {
-                        block_id: blk,
-                        allocated: true,
-                    });
-                }
             }
             // Reject forged indirect root pointers outside the data area.
             if !guard.is_data_block(*slot) {
@@ -260,7 +230,6 @@ impl DiskManager {
             guard: &mut DiskManagerInner,
             parent_id: u64,
             entry_idx: usize,
-            ops: &mut Option<&mut Vec<crate::journal::MetadataOp>>,
         ) -> Result<u64, DiskManagerError> {
             if !guard.is_data_block(parent_id) {
                 return Err(DiskManagerError::Io(std::io::Error::other(format!(
@@ -281,17 +250,6 @@ impl DiskManager {
                     let _ = DiskManager::free_contiguous_blocks_internal(guard, child, 1);
                     return Err(err.into());
                 }
-                if let Some(o) = ops {
-                    o.push(crate::journal::MetadataOp::SetDataBitmap {
-                        block_id: child,
-                        allocated: true,
-                    });
-                    o.push(crate::journal::MetadataOp::WriteBlockSlice {
-                        block_id: parent_id,
-                        offset: (entry_idx * 8) as u32,
-                        data: child.to_le_bytes().to_vec(),
-                    });
-                }
             }
             Ok(child)
         }
@@ -302,42 +260,21 @@ impl DiskManager {
                 Ok(())
             }
             Some(BlockPath::Single(i)) => {
-                let sib = ensure_root(guard, &mut inode.blocks[10], &mut ops)?;
+                let sib = ensure_root(guard, &mut inode.blocks[10])?;
                 guard.backing.write_block_ptr(sib, i, raw_val)?;
-                if let Some(o) = ops {
-                    o.push(crate::journal::MetadataOp::WriteBlockSlice {
-                        block_id: sib,
-                        offset: (i * 8) as u32,
-                        data: raw_val.to_le_bytes().to_vec(),
-                    });
-                }
                 Ok(())
             }
             Some(BlockPath::Double(a, b)) => {
-                let dib = ensure_root(guard, &mut inode.blocks[11], &mut ops)?;
-                let sib = get_child(guard, dib, a, &mut ops)?;
+                let dib = ensure_root(guard, &mut inode.blocks[11])?;
+                let sib = get_child(guard, dib, a)?;
                 guard.backing.write_block_ptr(sib, b, raw_val)?;
-                if let Some(o) = ops {
-                    o.push(crate::journal::MetadataOp::WriteBlockSlice {
-                        block_id: sib,
-                        offset: (b * 8) as u32,
-                        data: raw_val.to_le_bytes().to_vec(),
-                    });
-                }
                 Ok(())
             }
             Some(BlockPath::Triple(a, b, c)) => {
-                let tib = ensure_root(guard, &mut inode.triple_indirect, &mut ops)?;
-                let dib = get_child(guard, tib, a, &mut ops)?;
-                let sib = get_child(guard, dib, b, &mut ops)?;
+                let tib = ensure_root(guard, &mut inode.triple_indirect)?;
+                let dib = get_child(guard, tib, a)?;
+                let sib = get_child(guard, dib, b)?;
                 guard.backing.write_block_ptr(sib, c, raw_val)?;
-                if let Some(o) = ops {
-                    o.push(crate::journal::MetadataOp::WriteBlockSlice {
-                        block_id: sib,
-                        offset: (c * 8) as u32,
-                        data: raw_val.to_le_bytes().to_vec(),
-                    });
-                }
                 Ok(())
             }
             None => Err(DiskManagerError::Io(std::io::Error::new(
@@ -2214,7 +2151,6 @@ impl DiskManager {
                                 &mut inode,
                                 old_last_chunk,
                                 new_entry,
-                                None,
                             )?;
                             let old_start = old_entry.start_block() as u64;
                             let old_cnt = old_entry.block_count() as usize;
@@ -2638,7 +2574,6 @@ impl DiskManager {
                     &mut inode,
                     c_idx,
                     crate::inode::ChunkEntry::EMPTY,
-                    None,
                 )?;
             }
             c_idx += 1;
@@ -2746,7 +2681,7 @@ impl DiskManager {
                         flag,
                         comp_len,
                     );
-                    Self::set_logical_chunk_entry(guard, &mut inode, last_c_idx, new_entry, None)?;
+                    Self::set_logical_chunk_entry(guard, &mut inode, last_c_idx, new_entry)?;
                     if track_ranges {
                         Self::push_chunk_indirect_ranges(
                             guard,

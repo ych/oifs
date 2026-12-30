@@ -62,13 +62,14 @@ jobs:
 
     steps:
     - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-    - name: Download TLA+ tools v1.8.0
+    - name: Download TLA+ tools v1.7.4
       run: |
         set -euo pipefail
-        TLA_SHA256="146093074e502bcb04763af8c32bb70d29f7ce7bc1a0f1107b139725385dcf89"
+        # Pin immutable v1.7.4 (v1.8.0 shares rolling rebuilds whose jar digest rotates).
+        TLA_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
         mkdir -p "${HOME}/.local/opt/tla"
         curl -fsSL -o "${HOME}/.local/opt/tla/tla2tools.jar" \
-          "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
+          "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
         echo "${TLA_SHA256}  ${HOME}/.local/opt/tla/tla2tools.jar" | sha256sum -c -
     - name: Run TLC model checks
       run: ./scripts/tla_check.sh

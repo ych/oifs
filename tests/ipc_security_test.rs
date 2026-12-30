@@ -717,3 +717,69 @@ fn test_w3_ipc_pre_auth_retries_bounded_and_disconnects() {
         "expected server to disconnect after at most 3 failed pre-auth attempts, got {responses}"
     );
 }
+
+#[test]
+fn test_ipc_defragment_rejects_remote_output_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_path = dir
+        .path()
+        .join("defrag_output_path.img")
+        .to_string_lossy()
+        .into_owned();
+    let master = OifsSession::open_network(&img_path, 4 * 1024 * 1024, None).unwrap();
+    let root = master.resolve_path(".").unwrap();
+    let fid = master.create_file(root, "data.bin").unwrap();
+    master
+        .write_data(fid, 0, b"defrag-payload", oifs::disk::CompressionMode::Never)
+        .unwrap();
+
+    let master_path = oifs::ipc::get_master_info_path(&img_path);
+    let info: oifs::ipc::MasterInfo =
+        serde_json::from_str(&fs::read_to_string(&master_path).unwrap()).unwrap();
+    let secret = oifs::ipc::decode_auth_token(&info.auth_token).expect("valid auth_token hex");
+
+    let tcp = std::net::TcpStream::connect(&info.addr).unwrap();
+    let client = IpcClient::new(
+        oifs::ipc::IpcStream::Tcp(tcp),
+        std::path::PathBuf::from(&info.addr),
+    );
+    client
+        .authenticate(&AuthCredential::Secret(secret))
+        .expect("client auth succeeds");
+
+    let forged_out = dir
+        .path()
+        .join("forged_defrag_out.img")
+        .to_string_lossy()
+        .into_owned();
+
+    let err = client
+        .send(&IpcRequest::Defragment {
+            source_path: img_path.clone(),
+            mode: oifs::disk::DefragMode::Safe,
+            output_path: Some(forged_out.clone()),
+        })
+        .expect_err("remote IPC defragment must reject caller-supplied output_path");
+    assert!(
+        err.to_string().contains("output_path"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        !Path::new(&forged_out).exists(),
+        "forged output_path must never be created"
+    );
+
+    // `output_path: None` must still succeed via master-chosen private temp file.
+    match client
+        .send(&IpcRequest::Defragment {
+            source_path: img_path,
+            mode: oifs::disk::DefragMode::Safe,
+            output_path: None,
+        })
+        .expect("safe defragment with output_path=None should succeed")
+    {
+        IpcResponseData::Defrag(_) => {}
+        other => panic!("unexpected response: {other:?}"),
+    }
+    assert_eq!(master.read_data(fid).unwrap(), b"defrag-payload");
+}

@@ -16,7 +16,7 @@ use oifs::nfs::{
     MNTPROC3_DUMP, MNTPROC3_EXPORT, MNTPROC3_MNT, MNTPROC3_NULL, MNTPROC3_UMNT, MNTPROC3_UMNTALL,
     MOUNT_PROGRAM, MOUNT_VERSION_3, NFS_FILE_HANDLE_LEN, NFS_MAX_FRAME_LEN, NFS_PROGRAM,
     NFS_VERSION_3, NFS3_OK, NFS3ERR_EXIST, NFS3ERR_ISDIR, NFS3ERR_NOENT, NFS3ERR_NOTDIR,
-    NFS3ERR_NOTEMPTY, NFS3ERR_NOTSUPP, NFS3ERR_ROFS, NFS3ERR_STALE, NFSPROC3_ACCESS,
+    NFS3ERR_NOTEMPTY, NFS3ERR_NOTSUPP, NFS3ERR_NOT_SYNC, NFS3ERR_ROFS, NFS3ERR_STALE, NFSPROC3_ACCESS,
     NFSPROC3_COMMIT, NFSPROC3_CREATE, NFSPROC3_FSINFO, NFSPROC3_FSSTAT, NFSPROC3_GETATTR,
     NFSPROC3_LINK, NFSPROC3_LOOKUP, NFSPROC3_MKDIR, NFSPROC3_MKNOD, NFSPROC3_NULL,
     NFSPROC3_PATHCONF, NFSPROC3_READ, NFSPROC3_READDIR, NFSPROC3_READDIRPLUS, NFSPROC3_READLINK,
@@ -1760,4 +1760,57 @@ fn test_p01_nfs_read_raw_sparse_compressed_encrypted_seekable_and_errors() {
         assert_eq!(skr.read_bool(), Some(false));
         assert_eq!(skr.read_opaque(4096).unwrap(), &seek_plain[65000..65000 + 4096]);
     }
+}
+
+#[test]
+fn test_nfs_setattr_sattrguard3_enforces_not_sync() {
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("nfs_guard.img");
+    let dm = Arc::new(DiskManager::open(&img, 4 * 1024 * 1024).unwrap());
+    let root = dm.superblock().root_inode;
+    let ino_id = dm.create_file(root, "guarded.txt").unwrap();
+    dm.write_data(ino_id, 0, b"0123456789abcdef", CompressionMode::Never)
+        .unwrap();
+    let ino = dm.read_inode(ino_id).unwrap();
+    let cur_ctime_sec = u32::try_from(ino.created_at.max(ino.modified_at)).unwrap_or(u32::MAX);
+
+    let fs = OifsNfsFs::from_arc(Arc::clone(&dm), NfsMountOptions::default());
+    let fh = NfsFileHandle::new(fs.fs_generation(), ino_id).to_bytes();
+
+    let send_setattr = |xid: u32, new_size: u64, g_sec: u32, g_nsec: u32| -> u32 {
+        let mut args = XdrWriter::new();
+        args.write_opaque(&fh);
+        write_empty_sattr3(&mut args, Some(new_size));
+        args.write_bool(true); // sattrguard3 check = true
+        args.write_u32(g_sec);
+        args.write_u32(g_nsec);
+        let reply = fs.dispatch_rpc(&build_rpc_call(
+            xid,
+            NFS_PROGRAM,
+            NFS_VERSION_3,
+            NFSPROC3_SETATTR,
+            &args.into_bytes(),
+        ));
+        let mut r = XdrReader::new(&reply);
+        // Skip RPC reply header (xid, msg_type, reply_stat, verf_flavor, verf_len, accept_stat)
+        let _ = r.read_u32();
+        let _ = r.read_u32();
+        let _ = r.read_u32();
+        let _ = r.read_u32();
+        let _ = r.read_u32();
+        let _ = r.read_u32();
+        r.read_u32().expect("nfsstat3")
+    };
+
+    // 1. Mismatched ctime seconds -> NFS3ERR_NOT_SYNC, size stays 16
+    assert_eq!(send_setattr(1, 0, cur_ctime_sec ^ 1, 0), NFS3ERR_NOT_SYNC);
+    assert_eq!(dm.read_inode(ino_id).unwrap().size, 16);
+
+    // 2. Mismatched ctime nanoseconds -> NFS3ERR_NOT_SYNC, size stays 16
+    assert_eq!(send_setattr(2, 4, cur_ctime_sec, 1), NFS3ERR_NOT_SYNC);
+    assert_eq!(dm.read_inode(ino_id).unwrap().size, 16);
+
+    // 3. Exact matching ctime -> NFS3_OK, size truncated to 4
+    assert_eq!(send_setattr(3, 4, cur_ctime_sec, 0), NFS3_OK);
+    assert_eq!(dm.read_inode(ino_id).unwrap().size, 4);
 }

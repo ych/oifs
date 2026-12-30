@@ -2245,9 +2245,16 @@ impl IpcServer {
                 source_path,
                 mode,
                 output_path,
-            } => dm
-                .defragment(&source_path, mode, output_path.as_deref())
-                .map(IpcResponseData::Defrag),
+            } => {
+                if output_path.is_some() {
+                    return Err(DiskManagerError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Remote IPC defragment does not accept caller-supplied output_path",
+                    )));
+                }
+                dm.defragment(&source_path, mode, None)
+                    .map(IpcResponseData::Defrag)
+            }
             IpcRequest::VerifyIntegrity => dm.verify_integrity().map(IpcResponseData::Fsck),
             IpcRequest::Migrate => dm.migrate().map(IpcResponseData::Migration),
             IpcRequest::GetBlockCopy { block_id } => {

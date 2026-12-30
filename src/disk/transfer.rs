@@ -2080,7 +2080,6 @@ impl DiskManager {
                                     &mut new_inode,
                                     ce.chunk_idx,
                                     new_entry,
-                                    None,
                                 ) {
                                     let _ = Self::free_contiguous_blocks_internal(
                                         &mut dst_guard,
@@ -3012,7 +3011,6 @@ impl DiskManager {
                                         &mut cur_dst,
                                         idx,
                                         entry,
-                                        None,
                                     )?;
                                 }
                                 for (idx, blk) in pending_blocks {
@@ -3580,7 +3578,6 @@ impl DiskManager {
                                 &mut inode,
                                 idx,
                                 crate::inode::ChunkEntry(raw),
-                                None,
                             )?;
                         } else {
                             Self::set_logical_block_ptr_in_place(&mut guard, &mut inode, idx, raw)?;
@@ -3996,7 +3993,7 @@ impl DiskManager {
         inode: &mut Inode,
         logical_idx: usize,
     ) -> Result<(), DiskManagerError> {
-        Self::set_logical_raw_slot(guard, inode, logical_idx, 0, None)
+        Self::set_logical_raw_slot(guard, inode, logical_idx, 0)
     }
 
     /// Writes a single physical block pointer into `inode`'s block tree in place,
@@ -4011,7 +4008,7 @@ impl DiskManager {
         if phys_blk == 0 {
             return Ok(());
         }
-        Self::set_logical_raw_slot(guard, inode, logical_idx, phys_blk, None)
+        Self::set_logical_raw_slot(guard, inode, logical_idx, phys_blk)
     }
 
     fn copy_xattrs_to(

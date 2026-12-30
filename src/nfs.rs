@@ -123,6 +123,7 @@ pub const NFS3ERR_EXIST: u32 = 17;
 pub const NFS3ERR_NOTDIR: u32 = 20;
 pub const NFS3ERR_ISDIR: u32 = 21;
 pub const NFS3ERR_INVAL: u32 = 22;
+pub const NFS3ERR_NOT_SYNC: u32 = 25;
 pub const NFS3ERR_FBIG: u32 = 27;
 pub const NFS3ERR_NOSPC: u32 = 28;
 pub const NFS3ERR_ROFS: u32 = 30;
@@ -1316,9 +1317,14 @@ impl OifsNfsFs {
         let Some(guard_check) = r.read_bool() else {
             return begin_accepted_reply(xid, RPC_ACCEPT_GARBAGE_ARGS).into_bytes();
         };
-        if guard_check && (r.read_u32().is_none() || r.read_u32().is_none()) {
-            return begin_accepted_reply(xid, RPC_ACCEPT_GARBAGE_ARGS).into_bytes();
-        }
+        let guard_ctime = if guard_check {
+            let (Some(sec), Some(nsec)) = (r.read_u32(), r.read_u32()) else {
+                return begin_accepted_reply(xid, RPC_ACCEPT_GARBAGE_ARGS).into_bytes();
+            };
+            Some((sec, nsec))
+        } else {
+            None
+        };
 
         let pre = self.read_inode_opt(inode_id);
         if self.is_read_only() {
@@ -1330,6 +1336,16 @@ impl OifsNfsFs {
             w.write_u32(NFS3ERR_STALE);
             self.write_wcc_data(&mut w, inode_id, None, None);
             return w.into_bytes();
+        }
+        if let Some((guard_sec, guard_nsec)) = guard_ctime {
+            let pre_ino = pre.as_ref().unwrap();
+            let cur_ctime_sec =
+                u32::try_from(pre_ino.created_at.max(pre_ino.modified_at)).unwrap_or(u32::MAX);
+            if guard_sec != cur_ctime_sec || guard_nsec != 0 {
+                w.write_u32(NFS3ERR_NOT_SYNC);
+                self.write_wcc_data(&mut w, inode_id, pre.as_ref(), pre.as_ref());
+                return w.into_bytes();
+            }
         }
 
         if let Some(new_size) = sattr.set_size

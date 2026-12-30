@@ -37,7 +37,7 @@ OIFS maintains **three** TLA+ protocol specifications (with matching `.cfg` file
 
 ### Running the TLC Model Checker
 
-TLC runs automatically in GitHub Actions (`.github/workflows/rust.yml`, `tla` job using SHA256-pinned `tla2tools.jar` v1.8.0). To run locally (requires Java and `tla2tools.jar`):
+TLC runs automatically in GitHub Actions (`.github/workflows/rust.yml`, `tla` job using SHA256-pinned `tla2tools.jar` v1.7.4). To run locally (requires Java and `tla2tools.jar`):
 
 ```bash
 ./scripts/tla_check.sh

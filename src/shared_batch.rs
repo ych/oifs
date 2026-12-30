@@ -30,8 +30,9 @@ use crate::shared_lock::{EffectiveCoherence, OpenWriteBehavior, inode_slot_lock_
 use crate::shared_volume::{
     MAX_DIR_DEPTH, ReservedResourcesGuard, SharedVolume, SharedVolumeInner,
     allocate_data_blocks_from_buf, allocate_inode_from_buf, estimate_indirect_blocks_needed,
-    io_invalid_input, io_not_found, load_data_bitmap, load_inode_bitmap, now_unix_secs,
-    set_bitmap_bit,
+    io_invalid_input, io_not_found, load_data_bitmap, load_data_bitmap_into,
+    load_inode_bitmap_into, now_unix_secs, set_bitmap_bit, write_dirty_data_bitmap_pages,
+    write_dirty_inode_bitmap_pages,
 };
 use crate::storage::{file_read_exact_at, file_write_all_at};
 use crate::superblock::SuperBlock;
@@ -233,8 +234,10 @@ impl<'a> SharedWriteBatch<'a> {
 
         let mut hints = crate::lock_unpoisoned(&inner.alloc_hints);
         let sb = inner.sync_alloc_state_and_wal(&file, &mut hints)?;
-        let disk_ib_buf = load_inode_bitmap(&file, &sb)?;
-        let disk_db_buf = load_data_bitmap(&file, &sb)?;
+        let mut disk_ib_buf = std::mem::take(&mut hints.ib_scratch);
+        let mut disk_db_buf = std::mem::take(&mut hints.db_scratch);
+        load_inode_bitmap_into(&file, &sb, &mut disk_ib_buf)?;
+        load_data_bitmap_into(&file, &sb, &mut disk_db_buf)?;
 
         let mut overlay = BatchOverlay::new(
             inner,
@@ -283,13 +286,23 @@ impl<'a> SharedWriteBatch<'a> {
             reserved_blocks.dedup();
 
             if !reserved_inodes.is_empty() {
-                let ib_off = overlay.sb.inode_bitmap_block * BLOCK_SIZE as u64;
-                file_write_all_at(&file, ib_off, &overlay.alloc_ib_buf)?;
+                write_dirty_inode_bitmap_pages(
+                    &file,
+                    &overlay.sb,
+                    &overlay.alloc_ib_buf,
+                    reserved_inodes.iter().copied(),
+                )?;
             }
             if !reserved_blocks.is_empty() {
-                let db_off = overlay.sb.data_bitmap_block * BLOCK_SIZE as u64;
-                file_write_all_at(&file, db_off, &overlay.alloc_db_buf)?;
+                write_dirty_data_bitmap_pages(
+                    &file,
+                    &overlay.sb,
+                    &overlay.alloc_db_buf,
+                    reserved_blocks.iter().copied(),
+                )?;
             }
+            hints.ib_scratch = std::mem::take(&mut overlay.disk_ib_buf);
+            hints.db_scratch = std::mem::take(&mut overlay.disk_db_buf);
             if (!reserved_inodes.is_empty() || !reserved_blocks.is_empty()) && need_sync {
                 file.sync_data()?;
             }
@@ -329,8 +342,10 @@ impl<'a> SharedWriteBatch<'a> {
                 guard.disarm();
                 let mut h = crate::lock_unpoisoned(&inner.alloc_hints);
                 let sb_fresh = inner.sync_alloc_state_and_wal(&file, &mut h)?;
-                let ib_fresh = load_inode_bitmap(&file, &sb_fresh)?;
-                let db_fresh = load_data_bitmap(&file, &sb_fresh)?;
+                let mut ib_fresh = std::mem::take(&mut h.ib_scratch);
+                let mut db_fresh = std::mem::take(&mut h.db_scratch);
+                load_inode_bitmap_into(&file, &sb_fresh, &mut ib_fresh)?;
+                load_data_bitmap_into(&file, &sb_fresh, &mut db_fresh)?;
                 (w, h, sb_fresh, ib_fresh, db_fresh)
             }
         };
@@ -363,6 +378,8 @@ impl<'a> SharedWriteBatch<'a> {
             )?;
             wal_transactions += 1;
         }
+        hints.ib_scratch = disk_ib;
+        hints.db_scratch = disk_db;
         drop(hints);
         drop(_wal_owned);
 
@@ -1670,8 +1687,6 @@ fn flush_wal_chunk(
 
     let ib_dirty = !chunk.ib_ops.is_empty();
     let db_dirty = !chunk.db_ops.is_empty();
-    let ib_off = sb.inode_bitmap_block * BLOCK_SIZE as u64;
-    let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
 
     inner.flush_wal_and_checkpoint(
         file,
@@ -1686,10 +1701,20 @@ fn flush_wal_chunk(
                 inner.write_inode_direct(file, sb, id, inode)?;
             }
             if ib_dirty {
-                file_write_all_at(file, ib_off, disk_ib)?;
+                write_dirty_inode_bitmap_pages(
+                    file,
+                    sb,
+                    disk_ib,
+                    chunk.ib_ops.keys().copied(),
+                )?;
             }
             if db_dirty {
-                file_write_all_at(file, db_off, disk_db)?;
+                write_dirty_data_bitmap_pages(
+                    file,
+                    sb,
+                    disk_db,
+                    chunk.db_ops.keys().copied(),
+                )?;
             }
             Ok(())
         },

@@ -2182,3 +2182,97 @@ fn test_shared_seekable_64k_parallel_multi_chunk_read_plain_encrypted_and_sparse
         assert!(fsck.is_clean, "{label}: verify_integrity failed: {fsck:?}");
     }
 }
+
+#[test]
+fn test_shared_large_image_multi_block_bitmap_dirty_writeback_and_reclaim() {
+    use oifs::inode::CHUNK_SIZE_64K;
+    use std::io::{Read, Seek, SeekFrom, Write};
+
+    let dir = tempdir().unwrap();
+    let img = dir.path().join("multi_bm_dirty.img");
+    let vol = create_shared(&img, 260 * MB, false, SharedCoherenceMode::LocalFast);
+    let sb = vol.superblock();
+    assert!(
+        sb.data_bitmap_blocks() >= 2,
+        "expected multi-block data bitmap on 260 MiB image, got {}",
+        sb.data_bitmap_blocks()
+    );
+
+    // 1. Single-phase small file write + xattr + rename + delete.
+    let small_payload = vec![0x42u8; 4 * 1024];
+    let mut w = vol.create_write("/small.bin").unwrap();
+    w.write_all(&small_payload).unwrap();
+    w.commit().unwrap();
+    vol.set_xattr("/small.bin", "user.tag", b"v1", 0).unwrap();
+    vol.rename("/small.bin", "/small_renamed.bin").unwrap();
+    assert_eq!(
+        vol.get_xattr("/small_renamed.bin", "user.tag").unwrap().as_deref(),
+        Some(b"v1".as_slice())
+    );
+    vol.remove_xattr("/small_renamed.bin", "user.tag").unwrap();
+
+    // 2. Two-phase large file write (> 64 KiB) + Seekable 64K partial write.
+    let big_payload = vec![0x7Au8; 160 * 1024];
+    let mut bw = vol.create_write("/big.bin").unwrap();
+    bw.write_all(&big_payload).unwrap();
+    bw.commit().unwrap();
+
+    let mut sw = vol.create_write("/seek.bin").unwrap();
+    sw.set_compression(CompressionMode::Seekable {
+        chunk_size: CHUNK_SIZE_64K as u32,
+        level: 1,
+    });
+    sw.write_all(&vec![0x11u8; 4 * CHUNK_SIZE_64K]).unwrap();
+    sw.commit().unwrap();
+    let patch = vec![0x99u8; 8 * 1024];
+    vol.write_chunked_64k("/seek.bin", (CHUNK_SIZE_64K + 512) as u64, &patch, 1)
+        .unwrap();
+
+    // 3. Explicit SharedWriteBatch creating, renaming, and deleting files.
+    let mut batch = vol.begin_write_batch();
+    batch.mkdir(0, "sub");
+    batch.create_file_with_data(0, "b1.bin", vec![0x55u8; 2048], CompressionMode::Never);
+    batch.create_file_with_data(0, "b2.bin", vec![0x66u8; 80 * 1024], CompressionMode::Never);
+    batch.commit().unwrap();
+
+    // Verify all payloads before orphan injection.
+    assert_eq!(vol.open_read("/small_renamed.bin").unwrap().read_all().unwrap(), small_payload);
+    assert_eq!(vol.open_read("/big.bin").unwrap().read_all().unwrap(), big_payload);
+    let mut got_patch = vec![0u8; patch.len()];
+    assert_eq!(
+        vol.open_read("/seek.bin")
+            .unwrap()
+            .read_at((CHUNK_SIZE_64K + 512) as u64, &mut got_patch)
+            .unwrap(),
+        patch.len()
+    );
+    assert_eq!(got_patch, patch);
+    drop(vol);
+
+    // 4. Inject an orphan allocated bit in data bitmap page #1 (rel = 32_768 + 5) and reclaim it.
+    let orphan_rel = (BLOCK_SIZE * 8) + 5;
+    let byte_off = sb.data_bitmap_block * BLOCK_SIZE as u64 + (orphan_rel / 8) as u64;
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&img)
+            .unwrap();
+        let mut b = [0u8; 1];
+        f.seek(SeekFrom::Start(byte_off)).unwrap();
+        f.read_exact(&mut b).unwrap();
+        assert_eq!(b[0] & (1 << (orphan_rel % 8)), 0, "expected target bit free");
+        b[0] |= 1 << (orphan_rel % 8);
+        f.seek(SeekFrom::Start(byte_off)).unwrap();
+        f.write_all(&b).unwrap();
+    }
+
+    let vol2 = open_shared(&img, false, SharedCoherenceMode::LocalFast);
+    assert_eq!(vol2.reclaim_orphan_blocks().unwrap(), 1);
+    assert_eq!(vol2.reclaim_orphan_blocks().unwrap(), 0);
+    drop(vol2);
+
+    let dm = DiskManager::open_read_only(&img).unwrap();
+    let fsck = dm.verify_integrity().unwrap();
+    assert!(fsck.is_clean, "verify_integrity failed: {fsck:?}");
+}

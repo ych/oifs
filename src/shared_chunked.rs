@@ -24,8 +24,8 @@ use crate::inode_format::encode_v2;
 use crate::journal::MetadataOp;
 use crate::shared_lock::EffectiveCoherence;
 use crate::shared_volume::{
-    ReservedResourcesGuard, SharedVolumeInner, io_invalid_input, load_data_bitmap, now_unix_secs,
-    set_bitmap_bit,
+    ReservedResourcesGuard, SharedVolumeInner, io_invalid_input, load_data_bitmap,
+    load_data_bitmap_into, now_unix_secs, set_bitmap_bit, write_dirty_data_bitmap_pages,
 };
 use crate::storage::{file_read_exact_at, file_write_all_at};
 use crate::superblock::SuperBlock;
@@ -808,7 +808,6 @@ impl SharedVolumeInner {
             });
         }
 
-        let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
         self.flush_wal_and_checkpoint(
             file,
             &sb,
@@ -821,10 +820,20 @@ impl SharedVolumeInner {
                     }
                 }
                 self.write_inode_direct(file, &sb, inode_id, &new_inode)?;
-                file_write_all_at(file, db_off, &db_buf)?;
+                write_dirty_data_bitmap_pages(
+                    file,
+                    &sb,
+                    &db_buf,
+                    all_reserved
+                        .iter()
+                        .copied()
+                        .chain(ind_overlay.new_blocks.iter().copied())
+                        .chain(freed_blocks.iter().copied()),
+                )?;
                 Ok(())
             },
         )?;
+        hints.db_scratch = db_buf;
 
         self.inode_cache.insert(inode_id, new_inode);
         self.invalidate_inode_payload_caches(inode_id);
@@ -880,7 +889,8 @@ impl SharedVolumeInner {
             let wal = self.acquire_alloc_wal_timed()?;
             let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
             let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
-            let mut db_buf = load_data_bitmap(&file, &sb)?;
+            let mut db_buf = std::mem::take(&mut hints.db_scratch);
+            load_data_bitmap_into(&file, &sb, &mut db_buf)?;
             let (starts, reserved) = self.alloc_chunk_runs(
                 &file,
                 &mut sb,
@@ -890,12 +900,12 @@ impl SharedVolumeInner {
             )?;
             if use_two_phase {
                 if !reserved.is_empty() {
-                    let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
-                    file_write_all_at(&file, db_off, &db_buf)?;
+                    write_dirty_data_bitmap_pages(&file, &sb, &db_buf, reserved.iter().copied())?;
                     if need_sync {
                         file.sync_data()?;
                     }
                 }
+                hints.db_scratch = db_buf;
                 (starts, reserved, None)
             } else {
                 drop(hints);
@@ -930,7 +940,8 @@ impl SharedVolumeInner {
                 guard.disarm();
                 let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
                 let sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
-                let db_buf = load_data_bitmap(&file, &sb)?;
+                let mut db_buf = std::mem::take(&mut hints.db_scratch);
+                load_data_bitmap_into(&file, &sb, &mut db_buf)?;
                 (w, sb, db_buf)
             }
         };

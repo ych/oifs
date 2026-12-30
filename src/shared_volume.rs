@@ -155,25 +155,37 @@ impl Drop for ReservedResourcesGuard<'_> {
         let Ok(sb_snap) = self.vol.sync_alloc_state_and_wal(&file, &mut hints) else {
             return;
         };
-        if !self.reserved_inodes.is_empty()
-            && let Ok(mut ib_buf) = load_inode_bitmap(&file, &sb_snap)
-        {
-            for &id in &self.reserved_inodes {
-                set_bitmap_bit(&mut ib_buf, id as usize, false);
-            }
-            let ib_off = sb_snap.inode_bitmap_block * BLOCK_SIZE as u64;
-            let _ = file_write_all_at(&file, ib_off, &ib_buf);
-        }
-        if !self.reserved_blocks.is_empty()
-            && let Ok(mut db_buf) = load_data_bitmap(&file, &sb_snap)
-        {
-            for &b in &self.reserved_blocks {
-                if SharedVolumeInner::is_data_block(&sb_snap, b) {
-                    set_bitmap_bit(&mut db_buf, (b - sb_snap.data_block_start) as usize, false);
+        if !self.reserved_inodes.is_empty() {
+            let mut ib_buf = std::mem::take(&mut hints.ib_scratch);
+            if load_inode_bitmap_into(&file, &sb_snap, &mut ib_buf).is_ok() {
+                for &id in &self.reserved_inodes {
+                    set_bitmap_bit(&mut ib_buf, id as usize, false);
                 }
+                let _ = write_dirty_inode_bitmap_pages(
+                    &file,
+                    &sb_snap,
+                    &ib_buf,
+                    self.reserved_inodes.iter().copied(),
+                );
             }
-            let db_off = sb_snap.data_bitmap_block * BLOCK_SIZE as u64;
-            let _ = file_write_all_at(&file, db_off, &db_buf);
+            hints.ib_scratch = ib_buf;
+        }
+        if !self.reserved_blocks.is_empty() {
+            let mut db_buf = std::mem::take(&mut hints.db_scratch);
+            if load_data_bitmap_into(&file, &sb_snap, &mut db_buf).is_ok() {
+                for &b in &self.reserved_blocks {
+                    if SharedVolumeInner::is_data_block(&sb_snap, b) {
+                        set_bitmap_bit(&mut db_buf, (b - sb_snap.data_block_start) as usize, false);
+                    }
+                }
+                let _ = write_dirty_data_bitmap_pages(
+                    &file,
+                    &sb_snap,
+                    &db_buf,
+                    self.reserved_blocks.iter().copied(),
+                );
+            }
+            hints.db_scratch = db_buf;
         }
         if self.vol.coherence == EffectiveCoherence::NetworkStrict {
             let _ = file.sync_data();
@@ -260,6 +272,8 @@ struct AllocHints {
     free_block_hint: u64,
     last_tx_seq: u64,
     wal_scratch: Vec<u8>,
+    ib_scratch: Vec<u8>,
+    db_scratch: Vec<u8>,
 }
 
 type PageKey = (u64, u64, u64); // (inode_id, generation, logical_blk_idx)
@@ -874,8 +888,10 @@ impl SharedVolume {
         let mut hints = crate::lock_unpoisoned(&self.inner.alloc_hints);
         let _ = self.inner.refresh_superblock_if_grown(&file)?;
         let mut sb = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
-        let mut ib_buf = load_inode_bitmap(&file, &sb)?;
-        let mut db_buf = load_data_bitmap(&file, &sb)?;
+        let mut ib_buf = std::mem::take(&mut hints.ib_scratch);
+        let mut db_buf = std::mem::take(&mut hints.db_scratch);
+        load_inode_bitmap_into(&file, &sb, &mut ib_buf)?;
+        load_data_bitmap_into(&file, &sb, &mut db_buf)?;
 
         let data_cap = sb.block_count.saturating_sub(sb.data_block_start) as usize;
         let mut live = vec![false; data_cap];
@@ -923,6 +939,8 @@ impl SharedVolume {
             }
         }
         if orphans.is_empty() && orphan_inodes.is_empty() {
+            hints.ib_scratch = ib_buf;
+            hints.db_scratch = db_buf;
             return Ok(0);
         }
 
@@ -934,15 +952,12 @@ impl SharedVolume {
             items.push(ReclaimItem::DataBlock(b));
         }
 
-        let ib_off = sb.inode_bitmap_block * BLOCK_SIZE as u64;
-        let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
         let zero_inode = Inode::new(FileType::File);
         try_for_each_chunk_range(items.len(), RECLAIM_WAL_CHUNK_OPS, |range| {
             let chunk = &items[range.start..range.end];
             let mut ops = Vec::with_capacity(chunk.len());
             let mut chunk_inodes = Vec::new();
-            let mut touched_ib = false;
-            let mut touched_db = false;
+            let mut chunk_blocks = Vec::new();
             for item in chunk {
                 match *item {
                     ReclaimItem::Inode(oid) => {
@@ -952,7 +967,6 @@ impl SharedVolume {
                             allocated: false,
                         });
                         chunk_inodes.push(oid);
-                        touched_ib = true;
                     }
                     ReclaimItem::DataBlock(b) => {
                         set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, false);
@@ -960,7 +974,7 @@ impl SharedVolume {
                             block_id: b,
                             allocated: false,
                         });
-                        touched_db = true;
+                        chunk_blocks.push(b);
                     }
                 }
             }
@@ -973,16 +987,28 @@ impl SharedVolume {
                     for &oid in &chunk_inodes {
                         self.inner.write_inode_direct(&file, &sb, oid, &zero_inode)?;
                     }
-                    if touched_ib {
-                        file_write_all_at(&file, ib_off, &ib_buf)?;
+                    if !chunk_inodes.is_empty() {
+                        write_dirty_inode_bitmap_pages(
+                            &file,
+                            &sb,
+                            &ib_buf,
+                            chunk_inodes.iter().copied(),
+                        )?;
                     }
-                    if touched_db {
-                        file_write_all_at(&file, db_off, &db_buf)?;
+                    if !chunk_blocks.is_empty() {
+                        write_dirty_data_bitmap_pages(
+                            &file,
+                            &sb,
+                            &db_buf,
+                            chunk_blocks.iter().copied(),
+                        )?;
                     }
                     Ok(())
                 },
             )
         })?;
+        hints.ib_scratch = ib_buf;
+        hints.db_scratch = db_buf;
 
         for &oid in &orphan_inodes {
             self.inner.evict_inode_caches(oid);
@@ -1626,20 +1652,24 @@ impl SharedVolume {
         let existing_xb = inode.xattr_block;
 
         if existing_xb == 0 {
-            let mut db_buf = load_data_bitmap(&file, &sb)?;
+            let mut db_buf = std::mem::take(&mut hints.db_scratch);
+            load_data_bitmap_into(&file, &sb, &mut db_buf)?;
             let mut allocated =
                 allocate_data_blocks_from_buf(&mut db_buf, &sb, 1, &mut hints.free_block_hint);
             for _ in 0..2 {
                 if !allocated.is_empty() || !self.inner.try_grow_in_place(&file, &mut sb, 1)? {
                     break;
                 }
-                db_buf = load_data_bitmap(&file, &sb)?;
+                load_data_bitmap_into(&file, &sb, &mut db_buf)?;
                 allocated =
                     allocate_data_blocks_from_buf(&mut db_buf, &sb, 1, &mut hints.free_block_hint);
             }
-            let blk = *allocated.first().ok_or(DiskManagerError::Allocator(
-                crate::allocator::AllocatorError::NoSpace,
-            ))?;
+            let Some(&blk) = allocated.first() else {
+                hints.db_scratch = db_buf;
+                return Err(DiskManagerError::Allocator(
+                    crate::allocator::AllocatorError::NoSpace,
+                ));
+            };
             inode.xattr_block = blk;
 
             let ops = vec![
@@ -1657,7 +1687,6 @@ impl SharedVolume {
                     inode_bytes: Box::new(encode_v2(&inode)),
                 },
             ];
-            let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
             self.inner.flush_wal_and_checkpoint(
                 &file,
                 &sb,
@@ -1666,10 +1695,11 @@ impl SharedVolume {
                 || {
                     file_write_all_at(&file, blk * BLOCK_SIZE as u64, &encoded_block)?;
                     self.inner.write_inode_direct(&file, &sb, inode_id, &inode)?;
-                    file_write_all_at(&file, db_off, &db_buf)?;
+                    write_dirty_data_bitmap_pages(&file, &sb, &db_buf, [blk])?;
                     Ok(())
                 },
             )?;
+            hints.db_scratch = db_buf;
         } else {
             let ops = vec![
                 MetadataOp::WriteBlockSlice {
@@ -1762,7 +1792,8 @@ impl SharedVolume {
 
             let mut hints = crate::lock_unpoisoned(&self.inner.alloc_hints);
             let mut sb = self.inner.sync_alloc_state_and_wal(&file, &mut hints)?;
-            let mut db_buf = load_data_bitmap(&file, &sb)?;
+            let mut db_buf = std::mem::take(&mut hints.db_scratch);
+            load_data_bitmap_into(&file, &sb, &mut db_buf)?;
             if self.inner.ensure_data_block(&file, &mut sb, old_xb)? {
                 set_bitmap_bit(&mut db_buf, (old_xb - sb.data_block_start) as usize, false);
                 let rel = old_xb - sb.data_block_start;
@@ -1780,7 +1811,6 @@ impl SharedVolume {
                     allocated: false,
                 },
             ];
-            let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
             self.inner.flush_wal_and_checkpoint(
                 &file,
                 &sb,
@@ -1788,10 +1818,11 @@ impl SharedVolume {
                 &ops,
                 || {
                     self.inner.write_inode_direct(&file, &sb, inode_id, &inode)?;
-                    file_write_all_at(&file, db_off, &db_buf)?;
+                    write_dirty_data_bitmap_pages(&file, &sb, &db_buf, [old_xb])?;
                     Ok(())
                 },
             )?;
+            hints.db_scratch = db_buf;
         } else {
             let encoded_block = self.inner.encode_xattr_block(&sb_snap, inode_id, &xb)?;
             let _wal = self.inner.acquire_alloc_wal_timed()?;
@@ -4346,7 +4377,8 @@ impl SharedVolumeInner {
             let file = self.coord.file_arc();
             let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
             let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
-            let mut db_buf = load_data_bitmap(&file, &sb)?;
+            let mut db_buf = std::mem::take(&mut hints.db_scratch);
+            load_data_bitmap_into(&file, &sb, &mut db_buf)?;
             let mut allocated = allocate_data_blocks_from_buf(
                 &mut db_buf,
                 &sb,
@@ -4361,7 +4393,7 @@ impl SharedVolumeInner {
                 if !self.try_grow_in_place(&file, &mut sb, missing)? {
                     break;
                 }
-                db_buf = load_data_bitmap(&file, &sb)?;
+                load_data_bitmap_into(&file, &sb, &mut db_buf)?;
                 for &b in &allocated {
                     set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, true);
                 }
@@ -4374,12 +4406,13 @@ impl SharedVolumeInner {
                 allocated.extend(extra);
             }
             if allocated.len() < total_needed {
+                hints.db_scratch = db_buf;
                 return Err(DiskManagerError::Allocator(
                     crate::allocator::AllocatorError::NoSpace,
                 ));
             }
-            let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
-            file_write_all_at(&file, db_off, &db_buf)?;
+            write_dirty_data_bitmap_pages(&file, &sb, &db_buf, allocated.iter().copied())?;
+            hints.db_scratch = db_buf;
             if need_sync {
                 file.sync_data()?;
             }
@@ -4420,7 +4453,8 @@ impl SharedVolumeInner {
             let mut hints = crate::lock_unpoisoned(&self.alloc_hints);
             let mut sb = self.sync_alloc_state_and_wal(&file, &mut hints)?;
             let old_blocks = self.collect_inode_all_blocks(&file, &mut sb, old_inode)?;
-            let mut db_buf = load_data_bitmap(&file, &sb)?;
+            let mut db_buf = std::mem::take(&mut hints.db_scratch);
+            load_data_bitmap_into(&file, &sb, &mut db_buf)?;
 
             for &b in &actually_allocated {
                 set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, true);
@@ -4458,7 +4492,6 @@ impl SharedVolumeInner {
                 });
             }
 
-            let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
             self.flush_wal_and_checkpoint(
                 &file,
                 &sb,
@@ -4466,10 +4499,20 @@ impl SharedVolumeInner {
                 &ops,
                 || {
                     self.write_inode_direct(&file, &sb, inode_id, &new_inode)?;
-                    file_write_all_at(&file, db_off, &db_buf)?;
+                    write_dirty_data_bitmap_pages(
+                        &file,
+                        &sb,
+                        &db_buf,
+                        actually_allocated
+                            .iter()
+                            .copied()
+                            .chain(ind_pool.iter().copied())
+                            .chain(old_blocks.iter().copied()),
+                    )?;
                     Ok(())
                 },
             )?;
+            hints.db_scratch = db_buf;
         }
 
         self.inode_cache.insert(inode_id, new_inode);
@@ -4499,7 +4542,8 @@ impl SharedVolumeInner {
             .checked_add(indirect_upper_bound)
             .ok_or_else(|| io_invalid_input("File exceeds maximum inode addressing capacity"))?;
 
-        let mut db_buf = load_data_bitmap(&file, &sb)?;
+        let mut db_buf = std::mem::take(&mut hints.db_scratch);
+        load_data_bitmap_into(&file, &sb, &mut db_buf)?;
         let mut allocated = allocate_data_blocks_from_buf(
             &mut db_buf,
             &sb,
@@ -4514,7 +4558,7 @@ impl SharedVolumeInner {
             if !self.try_grow_in_place(&file, &mut sb, missing)? {
                 break;
             }
-            db_buf = load_data_bitmap(&file, &sb)?;
+            load_data_bitmap_into(&file, &sb, &mut db_buf)?;
             for &b in &allocated {
                 set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, true);
             }
@@ -4527,6 +4571,7 @@ impl SharedVolumeInner {
             allocated.extend(extra);
         }
         if allocated.len() < total_needed {
+            hints.db_scratch = db_buf;
             return Err(DiskManagerError::Allocator(
                 crate::allocator::AllocatorError::NoSpace,
             ));
@@ -4582,7 +4627,6 @@ impl SharedVolumeInner {
             set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, false);
         }
 
-        let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
         self.flush_wal_and_checkpoint(
             &file,
             &sb,
@@ -4592,10 +4636,19 @@ impl SharedVolumeInner {
                 // Switch 256-byte inode slot FIRST (atomic replacement of pointers),
                 // then persist updated data bitmap.
                 self.write_inode_direct(&file, &sb, inode_id, &new_inode)?;
-                file_write_all_at(&file, db_off, &db_buf)?;
+                write_dirty_data_bitmap_pages(
+                    &file,
+                    &sb,
+                    &db_buf,
+                    actually_allocated
+                        .iter()
+                        .copied()
+                        .chain(old_blocks.iter().copied()),
+                )?;
                 Ok(())
             },
         )?;
+        hints.db_scratch = db_buf;
 
         self.inode_cache.insert(inode_id, new_inode);
         self.invalidate_inode_payload_caches(inode_id);
@@ -4652,11 +4705,15 @@ impl SharedVolumeInner {
             )));
         }
 
-        let mut ib_buf = load_inode_bitmap(&file, &sb)?;
-        let child_id = allocate_inode_from_buf(&mut ib_buf, &sb, &mut hints.free_inode_hint)
-            .ok_or(DiskManagerError::Allocator(
+        let mut ib_buf = std::mem::take(&mut hints.ib_scratch);
+        load_inode_bitmap_into(&file, &sb, &mut ib_buf)?;
+        let Some(child_id) = allocate_inode_from_buf(&mut ib_buf, &sb, &mut hints.free_inode_hint)
+        else {
+            hints.ib_scratch = ib_buf;
+            return Err(DiskManagerError::Allocator(
                 crate::allocator::AllocatorError::NoSpace,
-            ))?;
+            ));
+        };
 
         let mut child_inode = Inode::new(file_type);
         child_inode.encrypted = self.encryption_key.is_some();
@@ -4677,11 +4734,13 @@ impl SharedVolumeInner {
             None
         };
 
-        let mut db_buf = load_data_bitmap(&file, &sb)?;
+        let mut db_buf = std::mem::take(&mut hints.db_scratch);
+        let mut db_loaded = false;
         let plan = self.prepare_dir_insert(
             &file,
             &mut sb,
             &mut db_buf,
+            &mut db_loaded,
             &mut parent_inode,
             child_id,
             &stored_name,
@@ -4725,8 +4784,6 @@ impl SharedVolumeInner {
             inode_bytes: Box::new(encode_v2(&parent_inode)),
         });
 
-        let ib_off = sb.inode_bitmap_block * BLOCK_SIZE as u64;
-        let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
         self.flush_wal_and_checkpoint(
             &file,
             &sb,
@@ -4734,9 +4791,14 @@ impl SharedVolumeInner {
             &ops,
             || {
                 // Crash-safe order: child inode & bitmaps FIRST, indirect & dir blocks SECOND, parent LAST.
-                file_write_all_at(&file, ib_off, &ib_buf)?;
+                write_dirty_inode_bitmap_pages(&file, &sb, &ib_buf, [child_id])?;
                 if db_dirty {
-                    file_write_all_at(&file, db_off, &db_buf)?;
+                    write_dirty_data_bitmap_pages(
+                        &file,
+                        &sb,
+                        &db_buf,
+                        plan.newly_allocated.iter().copied(),
+                    )?;
                 }
                 self.write_inode_direct(&file, &sb, child_id, &child_inode)?;
                 for (ind_blk, ind_bytes) in &plan.indirect_writes {
@@ -4751,6 +4813,8 @@ impl SharedVolumeInner {
                 Ok(())
             },
         )?;
+        hints.ib_scratch = ib_buf;
+        hints.db_scratch = db_buf;
 
         self.inode_cache.insert(child_id, child_inode);
         self.inode_cache.insert(parent_id, parent_inode);
@@ -4781,11 +4845,15 @@ impl SharedVolumeInner {
         if self.ensure_data_block(&file, &mut sb, target_inode.xattr_block)? {
             freed_blocks.push(target_inode.xattr_block);
         }
-        let mut ib_buf = load_inode_bitmap(&file, &sb)?;
+        let mut ib_buf = std::mem::take(&mut hints.ib_scratch);
+        load_inode_bitmap_into(&file, &sb, &mut ib_buf)?;
         set_bitmap_bit(&mut ib_buf, target_id as usize, false);
-        let mut db_buf = load_data_bitmap(&file, &sb)?;
-        for &b in &freed_blocks {
-            set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, false);
+        let mut db_buf = std::mem::take(&mut hints.db_scratch);
+        if !freed_blocks.is_empty() {
+            load_data_bitmap_into(&file, &sb, &mut db_buf)?;
+            for &b in &freed_blocks {
+                set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, false);
+            }
         }
         let zeroed_target = Inode::new(FileType::File);
 
@@ -4814,8 +4882,6 @@ impl SharedVolumeInner {
             });
         }
 
-        let ib_off = sb.inode_bitmap_block * BLOCK_SIZE as u64;
-        let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
         self.flush_wal_and_checkpoint(
             &file,
             &sb,
@@ -4826,13 +4892,20 @@ impl SharedVolumeInner {
                 file_write_all_at(&file, dir_blk_phys * BLOCK_SIZE as u64, &dir_blk_bytes)?;
                 self.write_inode_direct(&file, &sb, parent_id, &parent_inode)?;
                 self.write_inode_direct(&file, &sb, target_id, &zeroed_target)?;
-                file_write_all_at(&file, ib_off, &ib_buf)?;
+                write_dirty_inode_bitmap_pages(&file, &sb, &ib_buf, [target_id])?;
                 if !freed_blocks.is_empty() {
-                    file_write_all_at(&file, db_off, &db_buf)?;
+                    write_dirty_data_bitmap_pages(
+                        &file,
+                        &sb,
+                        &db_buf,
+                        freed_blocks.iter().copied(),
+                    )?;
                 }
                 Ok(())
             },
         )?;
+        hints.ib_scratch = ib_buf;
+        hints.db_scratch = db_buf;
 
         self.inode_cache.insert(parent_id, parent_inode);
         self.dir_cache.remove(parent_id);
@@ -4883,8 +4956,11 @@ impl SharedVolumeInner {
         let mut dst_parent_ref = if same_parent { sp_inode } else { dp_inode };
 
         // Remove victim entry if overwriting.
-        let mut ib_buf = None;
-        let mut db_buf = load_data_bitmap(&file, &sb)?;
+        let mut ib_buf = std::mem::take(&mut hints.ib_scratch);
+        let mut victim_ib_id: Option<u64> = None;
+        let mut db_buf = std::mem::take(&mut hints.db_scratch);
+        let mut db_loaded = false;
+        let mut dirty_db_blocks: Vec<u64> = Vec::new();
         let mut db_dirty = false;
         if let Some(vid) = victim {
             let (vb, vbytes) = if same_parent && src_blk != 0 {
@@ -4921,16 +4997,21 @@ impl SharedVolumeInner {
             if self.ensure_data_block(&file, &mut sb, v_inode.xattr_block)? {
                 freed.push(v_inode.xattr_block);
             }
-            let mut ib = load_inode_bitmap(&file, &sb)?;
-            set_bitmap_bit(&mut ib, vid as usize, false);
-            ib_buf = Some(ib);
-            for &b in &freed {
-                set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, false);
-                db_dirty = true;
-                ops.push(MetadataOp::SetDataBitmap {
-                    block_id: b,
-                    allocated: false,
-                });
+            load_inode_bitmap_into(&file, &sb, &mut ib_buf)?;
+            set_bitmap_bit(&mut ib_buf, vid as usize, false);
+            victim_ib_id = Some(vid);
+            if !freed.is_empty() {
+                load_data_bitmap_into(&file, &sb, &mut db_buf)?;
+                db_loaded = true;
+                for &b in &freed {
+                    set_bitmap_bit(&mut db_buf, (b - sb.data_block_start) as usize, false);
+                    dirty_db_blocks.push(b);
+                    db_dirty = true;
+                    ops.push(MetadataOp::SetDataBitmap {
+                        block_id: b,
+                        allocated: false,
+                    });
+                }
             }
             ops.push(MetadataOp::SetInodeBitmap {
                 inode_id: vid,
@@ -4966,6 +5047,7 @@ impl SharedVolumeInner {
                 &file,
                 &mut sb,
                 &mut db_buf,
+                &mut db_loaded,
                 &mut dst_parent_ref,
                 target_id,
                 stored_dst,
@@ -4974,6 +5056,7 @@ impl SharedVolumeInner {
             )?
         };
         for &b in &plan.newly_allocated {
+            dirty_db_blocks.push(b);
             db_dirty = true;
             ops.push(MetadataOp::SetDataBitmap {
                 block_id: b,
@@ -5024,8 +5107,6 @@ impl SharedVolumeInner {
             });
         }
 
-        let ib_off = sb.inode_bitmap_block * BLOCK_SIZE as u64;
-        let db_off = sb.data_bitmap_block * BLOCK_SIZE as u64;
         self.flush_wal_and_checkpoint(
             &file,
             &sb,
@@ -5039,11 +5120,16 @@ impl SharedVolumeInner {
                 if !same_parent {
                     self.write_inode_direct(&file, &sb, dst_parent, &dp_inode)?;
                 }
-                if let Some(ref ib) = ib_buf {
-                    file_write_all_at(&file, ib_off, ib)?;
+                if let Some(vid) = victim_ib_id {
+                    write_dirty_inode_bitmap_pages(&file, &sb, &ib_buf, [vid])?;
                 }
                 if db_dirty {
-                    file_write_all_at(&file, db_off, &db_buf)?;
+                    write_dirty_data_bitmap_pages(
+                        &file,
+                        &sb,
+                        &db_buf,
+                        dirty_db_blocks.iter().copied(),
+                    )?;
                 }
                 if let Some(vid) = victim {
                     self.write_inode_direct(&file, &sb, vid, &Inode::new(FileType::File))?;
@@ -5051,6 +5137,8 @@ impl SharedVolumeInner {
                 Ok(())
             },
         )?;
+        hints.ib_scratch = ib_buf;
+        hints.db_scratch = db_buf;
 
         self.inode_cache.insert(src_parent, sp_inode);
         self.dir_cache.remove(src_parent);
@@ -5094,6 +5182,7 @@ impl SharedVolumeInner {
         file: &File,
         sb: &mut SuperBlock,
         db_buf: &mut Vec<u8>,
+        db_loaded: &mut bool,
         dir_inode: &mut Inode,
         child_id: u64,
         stored_name: &str,
@@ -5175,6 +5264,10 @@ impl SharedVolumeInner {
             ));
         }
 
+        if !*db_loaded {
+            load_data_bitmap_into(file, sb, db_buf)?;
+            *db_loaded = true;
+        }
         let mut allocated = allocate_data_blocks_from_buf(db_buf, sb, 1, block_hint);
         for _ in 0..2 {
             if !allocated.is_empty() {
@@ -5308,20 +5401,143 @@ fn read_journal_state(
     Ok(JournalState::decode(&hdr))
 }
 
-fn load_inode_bitmap(file: &File, sb: &SuperBlock) -> Result<Vec<u8>, DiskManagerError> {
+pub(super) const BITS_PER_BITMAP_BLOCK: usize = BLOCK_SIZE * 8;
+
+pub(super) fn load_inode_bitmap_into(
+    file: &File,
+    sb: &SuperBlock,
+    buf: &mut Vec<u8>,
+) -> Result<(), DiskManagerError> {
     let off = sb.inode_bitmap_block * BLOCK_SIZE as u64;
     let len = (sb.inode_bitmap_blocks() as usize) * BLOCK_SIZE;
-    let mut buf = vec![0u8; len];
-    file_read_exact_at(file, off, &mut buf)?;
+    buf.resize(len, 0);
+    file_read_exact_at(file, off, buf)?;
+    Ok(())
+}
+
+pub(super) fn load_data_bitmap_into(
+    file: &File,
+    sb: &SuperBlock,
+    buf: &mut Vec<u8>,
+) -> Result<(), DiskManagerError> {
+    let off = sb.data_bitmap_block * BLOCK_SIZE as u64;
+    let len = (sb.data_bitmap_blocks() as usize) * BLOCK_SIZE;
+    buf.resize(len, 0);
+    file_read_exact_at(file, off, buf)?;
+    Ok(())
+}
+
+pub(super) fn load_data_bitmap(file: &File, sb: &SuperBlock) -> Result<Vec<u8>, DiskManagerError> {
+    let mut buf = Vec::new();
+    load_data_bitmap_into(file, sb, &mut buf)?;
     Ok(buf)
 }
 
-fn load_data_bitmap(file: &File, sb: &SuperBlock) -> Result<Vec<u8>, DiskManagerError> {
-    let off = sb.data_bitmap_block * BLOCK_SIZE as u64;
-    let len = (sb.data_bitmap_blocks() as usize) * BLOCK_SIZE;
-    let mut buf = vec![0u8; len];
-    file_read_exact_at(file, off, &mut buf)?;
-    Ok(buf)
+/// Sorts, deduplicates, and merges adjacent 4 KiB bitmap page indices into
+/// contiguous `(start_page, count)` runs.
+pub(super) fn coalesce_dirty_bitmap_page_list(pages: &mut Vec<usize>) -> Vec<(usize, usize)> {
+    if pages.is_empty() {
+        return Vec::new();
+    }
+    pages.sort_unstable();
+    pages.dedup();
+    let mut runs = Vec::new();
+    let mut start = pages[0];
+    let mut count = 1usize;
+    for &p in &pages[1..] {
+        if p == start + count {
+            count += 1;
+        } else {
+            runs.push((start, count));
+            start = p;
+            count = 1;
+        }
+    }
+    runs.push((start, count));
+    runs
+}
+
+/// Writes only the 4 KiB bitmap pages touched by `dirty_bits`, coalescing adjacent
+/// dirty pages into contiguous `pwrite` calls. Returns the total number of 4 KiB pages written.
+pub(super) fn write_dirty_bitmap_pages_for_bits(
+    file: &File,
+    bitmap_start_blk: u64,
+    buf: &[u8],
+    dirty_bits: impl IntoIterator<Item = usize>,
+) -> Result<usize, DiskManagerError> {
+    let num_bm_blocks = buf.len() / BLOCK_SIZE;
+    if num_bm_blocks == 0 {
+        return Ok(0);
+    }
+    let mut first: Option<usize> = None;
+    let mut multi: Option<Vec<usize>> = None;
+    for bit in dirty_bits {
+        let p = bit / BITS_PER_BITMAP_BLOCK;
+        if p >= num_bm_blocks {
+            continue;
+        }
+        match (&mut multi, first) {
+            (Some(v), _) => v.push(p),
+            (None, None) => first = Some(p),
+            (None, Some(f)) if p == f => {}
+            (None, Some(f)) => {
+                multi = Some(vec![f, p]);
+            }
+        }
+    }
+    let Some(first_page) = first else {
+        return Ok(0);
+    };
+    if let Some(mut pages) = multi {
+        let runs = coalesce_dirty_bitmap_page_list(&mut pages);
+        let mut written = 0usize;
+        for (start_page, count) in runs {
+            let off = (bitmap_start_blk + start_page as u64) * BLOCK_SIZE as u64;
+            let byte_start = start_page * BLOCK_SIZE;
+            let byte_end = (start_page + count) * BLOCK_SIZE;
+            file_write_all_at(file, off, &buf[byte_start..byte_end])?;
+            written += count;
+        }
+        Ok(written)
+    } else {
+        let off = (bitmap_start_blk + first_page as u64) * BLOCK_SIZE as u64;
+        let byte_start = first_page * BLOCK_SIZE;
+        file_write_all_at(file, off, &buf[byte_start..byte_start + BLOCK_SIZE])?;
+        Ok(1)
+    }
+}
+
+#[inline]
+pub(super) fn write_dirty_inode_bitmap_pages(
+    file: &File,
+    sb: &SuperBlock,
+    ib_buf: &[u8],
+    inode_ids: impl IntoIterator<Item = u64>,
+) -> Result<usize, DiskManagerError> {
+    write_dirty_bitmap_pages_for_bits(
+        file,
+        sb.inode_bitmap_block,
+        ib_buf,
+        inode_ids.into_iter().filter_map(|id| usize::try_from(id).ok()),
+    )
+}
+
+#[inline]
+pub(super) fn write_dirty_data_bitmap_pages(
+    file: &File,
+    sb: &SuperBlock,
+    db_buf: &[u8],
+    block_ids: impl IntoIterator<Item = u64>,
+) -> Result<usize, DiskManagerError> {
+    let start = sb.data_block_start;
+    write_dirty_bitmap_pages_for_bits(
+        file,
+        sb.data_bitmap_block,
+        db_buf,
+        block_ids
+            .into_iter()
+            .filter_map(|b| b.checked_sub(start).and_then(|rel| usize::try_from(rel).ok())),
+    )
 }
 
 #[inline]
@@ -5591,6 +5807,74 @@ mod pure_tests {
             assert_eq!(chunks, expected_chunks);
         }
     }
+
+    #[test]
+    fn test_write_dirty_bitmap_pages_writes_only_touched_pages_and_coalesces() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dirty_bm.bin");
+        let num_blocks = 8usize;
+        let sentinel = vec![0xAAu8; num_blocks * BLOCK_SIZE];
+        std::fs::write(&path, &sentinel).unwrap();
+
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+
+        let mut buf = vec![0x55u8; num_blocks * BLOCK_SIZE];
+        for blk in [1usize, 2, 6] {
+            buf[blk * BLOCK_SIZE..(blk + 1) * BLOCK_SIZE].fill(0x11 * blk as u8);
+        }
+        // Flip bits in pages 1, 2 (contiguous), and 6 (disjoint), plus an out-of-bounds bit.
+        let dirty_bits = [
+            6 * BITS_PER_BITMAP_BLOCK + 9,
+            BITS_PER_BITMAP_BLOCK + 3,
+            2 * BITS_PER_BITMAP_BLOCK + 17,
+            BITS_PER_BITMAP_BLOCK + 100,
+            99 * BITS_PER_BITMAP_BLOCK,
+        ];
+        let written = write_dirty_bitmap_pages_for_bits(&file, 0, &buf, dirty_bits).unwrap();
+        assert_eq!(written, 3);
+
+        let disk = std::fs::read(&path).unwrap();
+        for blk in 0..num_blocks {
+            let slice = &disk[blk * BLOCK_SIZE..(blk + 1) * BLOCK_SIZE];
+            if matches!(blk, 1 | 2 | 6) {
+                assert!(
+                    slice.iter().all(|&b| b == 0x11 * blk as u8),
+                    "dirty bitmap page {blk} was not written"
+                );
+            } else {
+                assert!(
+                    slice.iter().all(|&b| b == 0xAA),
+                    "untouched bitmap page {blk} was unexpectedly overwritten"
+                );
+            }
+        }
+
+        // Empty dirty set writes zero pages.
+        assert_eq!(
+            write_dirty_bitmap_pages_for_bits(&file, 0, &buf, std::iter::empty()).unwrap(),
+            0
+        );
+
+        // Single dirty page fast path writes only page 4.
+        buf[4 * BLOCK_SIZE..5 * BLOCK_SIZE].fill(0xCC);
+        assert_eq!(
+            write_dirty_bitmap_pages_for_bits(
+                &file,
+                0,
+                &buf,
+                [4 * BITS_PER_BITMAP_BLOCK, 4 * BITS_PER_BITMAP_BLOCK + 7]
+            )
+            .unwrap(),
+            1
+        );
+        let disk_after = std::fs::read(&path).unwrap();
+        assert!(disk_after[4 * BLOCK_SIZE..5 * BLOCK_SIZE].iter().all(|&b| b == 0xCC));
+        assert!(disk_after[3 * BLOCK_SIZE..4 * BLOCK_SIZE].iter().all(|&b| b == 0xAA));
+    }
 }
 
 #[cfg(kani)]
@@ -5716,5 +6000,50 @@ mod kani_proofs {
         });
         assert!(res.is_ok());
         assert_eq!(covered, count);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn proof_coalesce_dirty_bitmap_page_list_soundness_and_bounds() {
+        let num_bm_blocks: usize = kani::any();
+        kani::assume((1..=8).contains(&num_bm_blocks));
+        let len: usize = kani::any();
+        kani::assume(len <= 4);
+
+        let raw_bits: [usize; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
+        let mut expected = [false; 8];
+        let mut pages = Vec::new();
+        for &bit in &raw_bits[..len] {
+            let p = bit / BITS_PER_BITMAP_BLOCK;
+            if p < num_bm_blocks {
+                expected[p] = true;
+                pages.push(p);
+            }
+        }
+
+        let runs = coalesce_dirty_bitmap_page_list(&mut pages);
+        let mut covered = [false; 8];
+        let mut prev_end: Option<usize> = None;
+        for &(start, count) in &runs {
+            assert!(count >= 1);
+            assert!(start + count <= num_bm_blocks);
+            if let Some(pe) = prev_end {
+                // Strictly sorted and non-adjacent (contiguous pages merged).
+                assert!(pe < start);
+            }
+            for p in start..start + count {
+                assert!(!covered[p]);
+                covered[p] = true;
+            }
+            prev_end = Some(start + count);
+        }
+        for p in 0..8 {
+            assert_eq!(covered[p], expected[p]);
+        }
+        kani::cover!(runs.len() >= 2, "disjoint dirty bitmap pages stay split");
+        kani::cover!(
+            runs.iter().any(|&(_, c)| c >= 2),
+            "adjacent dirty bitmap pages coalesced"
+        );
     }
 }

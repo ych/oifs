@@ -8,8 +8,8 @@
 # harnesses.
 #
 # Modes:
-#   fast            (default, CI) 9 fast contract/compositional + 30 core smoke
-#                   harnesses (39 total)
+#   fast            (default, CI) 9 fast contract/compositional + 31 core smoke
+#                   harnesses (40 total)
 #   contracts-only  Only the 9 fast contract & compositional harnesses
 #   contracts-all   All 13 contract & compositional harnesses, including the 4
 #                   heavy CRC32C / bounded-loop contracts excluded from `fast`:
@@ -88,6 +88,7 @@ CORE_SMOKE_HARNESSES=(
     "shared_lock::kani_proofs::proof_shared_lease_refcount_state_machine"
     "shared_lock::kani_proofs::proof_shared_coherence_resolution_total"
     "shared_volume::kani_proofs::proof_coalesce_phys_runs_conservation_and_contiguity"
+    "shared_volume::kani_proofs::proof_coalesce_dirty_bitmap_page_list_soundness_and_bounds"
     "shared_volume::kani_proofs::proof_encode_dir_entry_at_bounds_and_trailer_preserved"
     "shared_volume::kani_proofs::proof_reclaim_orphan_selection_and_chunking"
     "shared_volume::chunked::kani_proofs::proof_allocate_contiguous_run_bounds_and_u32_cap"

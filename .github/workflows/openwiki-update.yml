@@ -93,21 +93,16 @@ jobs:
         id: openwiki
         if: ${{ steps.preflight.outputs.should_run == 'true' }}
         continue-on-error: true
-        run: |
-          openwiki code --update --print
-          openwiki visualize openwiki --export docs/openwiki-visualizer
-          # Preserve SEO metadata, GitHub links, and Google Search Console verification file
-          node .github/scripts/patch-visualizer-seo.cjs docs/openwiki-visualizer/index.html
-          if [ -f docs/googledcf9a288fe2b6689.html ]; then
-            cp -f docs/googledcf9a288fe2b6689.html docs/openwiki-visualizer/googledcf9a288fe2b6689.html
-          fi
+        # Stop 1h before GitHub Actions' 6h hard job limit so partial progress is saved as a PR.
+        timeout-minutes: 300
+        run: openwiki code --update --print
         env:
           NODE_OPTIONS: "--require ${{ github.workspace }}/.github/scripts/openrouter-rate-limit.cjs"
           OPENWIKI_PROVIDER: openrouter
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENWIKI_MODEL_ID: ${{ inputs.model_id || 'z-ai/glm-5.3:free' }}
           OIFS_OPENROUTER_FALLBACK_MODELS: "prime-intellect/intellect-4:free,nvidia/nemotron-3.5-lightning:free"
-          OPENWIKI_PAGE_CONCURRENCY: "1"
+          OPENWIKI_PAGE_CONCURRENCY: "2"
           OPENWIKI_PROVIDER_RETRY_ATTEMPTS: "10"
           # Optional: also trace this workflow's own OpenWiki run to LangSmith.
           LANGCHAIN_PROJECT: openwiki
@@ -116,6 +111,16 @@ jobs:
       - name: Remove transient OpenWiki run state
         if: ${{ !cancelled() && steps.preflight.outputs.should_run == 'true' }}
         run: rm -f -- openwiki/.run.json
+
+      - name: Export OpenWiki visualizer
+        if: ${{ !cancelled() && steps.preflight.outputs.should_run == 'true' }}
+        run: |
+          openwiki visualize openwiki --export docs/openwiki-visualizer
+          # Preserve SEO metadata, GitHub links, and Google Search Console verification file
+          node .github/scripts/patch-visualizer-seo.cjs docs/openwiki-visualizer/index.html
+          if [ -f docs/googledcf9a288fe2b6689.html ]; then
+            cp -f docs/googledcf9a288fe2b6689.html docs/openwiki-visualizer/googledcf9a288fe2b6689.html
+          fi
 
       - name: List OpenWiki update paths
         id: paths

@@ -13,6 +13,13 @@ const MIN_INTERVAL_MS = (() => {
 // Never sleep longer than 2 minutes on a 429; longer reset windows indicate a daily
 // RPD quota exhaustion rather than a per-minute RPM limit and would hit the 6h CI timeout.
 const MAX_RETRY_WAIT_MS = 120000;
+// Abort any single OpenRouter HTTP request that stalls longer than 5 minutes so retries can proceed.
+const REQUEST_TIMEOUT_MS = (() => {
+  const envVal = Number(process.env.OIFS_OPENROUTER_REQUEST_TIMEOUT_MS);
+  return Number.isFinite(envVal) && envVal > 0 ? envVal : 300000;
+})();
+const PROGRESS_EVERY_REQUESTS = 20;
+const PROGRESS_EVERY_MS = 300000;
 const SHORT_OUTPUT_THRESHOLD = 100;
 const FALLBACK_MODELS = (process.env.OIFS_OPENROUTER_FALLBACK_MODELS || "")
   .split(",")
@@ -22,6 +29,9 @@ const RETRYABLE_5XX = new Set([502, 503, 504]);
 
 let lastRequestTime = 0;
 let queue = Promise.resolve();
+const runStartMs = Date.now();
+let lastProgressLogMs = runStartMs;
+let lastProgressRequests = 0;
 
 const stats = {
   totalRequests: 0,
@@ -29,6 +39,7 @@ const stats = {
   http429: 0,
   httpOther: 0,
   networkErrors: 0,
+  timeouts: 0,
   chatCompletions: 0,
   plannerTurns: 0,
   plannerBudgetNudges: 0,
@@ -370,6 +381,27 @@ function observeChatCompletionResponse(res, isPlanner) {
   }
 }
 
+function maybeLogProgress() {
+  const now = Date.now();
+  if (
+    stats.totalRequests - lastProgressRequests < PROGRESS_EVERY_REQUESTS &&
+    now - lastProgressLogMs < PROGRESS_EVERY_MS
+  ) {
+    return;
+  }
+  lastProgressLogMs = now;
+  lastProgressRequests = stats.totalRequests;
+  const elapsedMin = ((now - runStartMs) / 60000).toFixed(1);
+  console.log(
+    [
+      `[RateLimiter] Progress (${elapsedMin}m):`,
+      `requests=${stats.totalRequests} (2xx=${stats.http2xx}, 429=${stats.http429}, other=${stats.httpOther}, netErr=${stats.networkErrors}, timeout=${stats.timeouts})`,
+      `chat=${stats.chatCompletions}`,
+      `tokens(prompt=${stats.totalPromptTokens}, completion=${stats.totalCompletionTokens})`,
+    ].join(" | ")
+  );
+}
+
 function printSummary() {
   if (summaryPrinted || stats.totalRequests === 0) {
     return;
@@ -388,7 +420,7 @@ function printSummary() {
   console.log(
     [
       "[RateLimiter] OpenRouter Run Summary:",
-      `requests=${stats.totalRequests} (2xx=${stats.http2xx}, 429=${stats.http429}, other=${stats.httpOther}, netErr=${stats.networkErrors})`,
+      `requests=${stats.totalRequests} (2xx=${stats.http2xx}, 429=${stats.http429}, other=${stats.httpOther}, netErr=${stats.networkErrors}, timeout=${stats.timeouts})`,
       `chat=${stats.chatCompletions}`,
       `planner_turns=${stats.plannerTurns}(nudges=${stats.plannerBudgetNudges})`,
       `tool_turns(single=${stats.singleToolCallTurns}, multi=${stats.multiToolCallTurns})`,
@@ -431,11 +463,19 @@ globalThis.fetch = async function (input, init) {
           lastRequestTime = Date.now();
           stats.totalRequests++;
 
+          const callerSignal = effectiveInit?.signal;
+          const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+          const mergedSignal = callerSignal
+            ? AbortSignal.any([callerSignal, timeoutSignal])
+            : timeoutSignal;
+          const attemptInit = { ...(effectiveInit || {}), signal: mergedSignal };
+
           try {
-            const res = await origFetch(input, effectiveInit);
+            const res = await origFetch(input, attemptInit);
 
             if (res.status === 429) {
               stats.http429++;
+              maybeLogProgress();
               const resetHeader = res.headers.get("x-ratelimit-reset");
               let waitMs = 25000; // default 25s
               if (resetHeader) {
@@ -464,6 +504,7 @@ globalThis.fetch = async function (input, init) {
 
             if (RETRYABLE_5XX.has(res.status) && attempts < maxAttempts) {
               stats.httpOther++;
+              maybeLogProgress();
               const waitMs = Math.min(15000, 3000 * attempts);
               console.log(
                 `[RateLimiter] OpenRouter HTTP ${res.status} received. Retrying in ${(waitMs / 1000).toFixed(1)}s (attempt ${attempts}/${maxAttempts})...`
@@ -480,11 +521,33 @@ globalThis.fetch = async function (input, init) {
             } else {
               stats.httpOther++;
             }
+            maybeLogProgress();
 
             resolve(res);
             return;
           } catch (err) {
+            if (callerSignal?.aborted) {
+              reject(err);
+              return;
+            }
+            if (timeoutSignal.aborted) {
+              stats.timeouts++;
+              maybeLogProgress();
+              if (attempts >= maxAttempts) {
+                console.log(
+                  `[RateLimiter] OpenRouter request timed out after ${(REQUEST_TIMEOUT_MS / 1000).toFixed(1)}s (attempt ${attempts}/${maxAttempts}). Giving up.`
+                );
+                reject(err);
+                return;
+              }
+              console.log(
+                `[RateLimiter] OpenRouter request timed out after ${(REQUEST_TIMEOUT_MS / 1000).toFixed(1)}s (attempt ${attempts}/${maxAttempts}). Retrying in 3s...`
+              );
+              await delay(3000);
+              continue;
+            }
             stats.networkErrors++;
+            maybeLogProgress();
             if (attempts >= maxAttempts) {
               reject(err);
               return;
@@ -505,6 +568,6 @@ globalThis.fetch = async function (input, init) {
 
 console.log(
   FALLBACK_MODELS.length > 0
-    ? `[RateLimiter] OpenRouter rate-limiter & telemetry initialized (<= 18.2 RPM safe pacing, fallbacks=[${FALLBACK_MODELS.join(", ")}]).`
-    : "[RateLimiter] OpenRouter rate-limiter & telemetry initialized (<= 18.2 RPM safe pacing)."
+    ? `[RateLimiter] OpenRouter rate-limiter & telemetry initialized (<= 18.2 RPM safe pacing, timeout=${(REQUEST_TIMEOUT_MS / 1000).toFixed(0)}s, fallbacks=[${FALLBACK_MODELS.join(", ")}]).`
+    : `[RateLimiter] OpenRouter rate-limiter & telemetry initialized (<= 18.2 RPM safe pacing, timeout=${(REQUEST_TIMEOUT_MS / 1000).toFixed(0)}s).`
 );
